@@ -958,17 +958,17 @@ impl SqlConnector {
                 );
                 vec![rename_query, create_query, insert_query, drop_query]
             } else {
-                build_sqlite_explicit_rebuild(
+                build_sqlite_explicit_rebuild(&SqliteExplicitRebuild {
                     flavor,
-                    &target,
-                    &target_name,
-                    schema.as_deref(),
-                    &session_id,
-                    &input.db_cols_types,
-                    &altered_types,
-                    &explicit_by_col,
+                    target: &target,
+                    target_name: &target_name,
+                    schema: schema.as_deref(),
+                    session_id: &session_id,
+                    raw_db_cols_types: &input.db_cols_types,
+                    altered_types: &altered_types,
+                    explicit_by_col: &explicit_by_col,
                     sqlite_ctx,
-                )
+                })
             };
             return AlterColumnsPlan {
                 queries,
@@ -1168,16 +1168,11 @@ fn explicit_declared_dtypes(
     db_cols_types: &IndexMap<String, String>,
     new_special_cols: &IndexMap<String, String>,
 ) -> IndexMap<String, String> {
-    let roles = columns_map(sp);
     let mut out = IndexMap::new();
-    for (key, dtype) in meerschaum_connector::pipe_ops::configured_dtypes(sp.pipe().parameters()) {
-        if key.is_empty() || dtype.is_empty() || dtype == "None" {
+    for (column, dtype) in resolve_role_dtypes(sp, db_cols_types) {
+        if column.is_empty() || dtype.is_empty() || dtype == "None" {
             continue;
         }
-        let column = match roles.get(&key) {
-            Some(role_col) if !db_cols_types.contains_key(&key) => role_col.clone(),
-            _ => key.clone(),
-        };
         if !db_cols_types.contains_key(&column)
             || new_special_cols
                 .get(&column)
@@ -1268,28 +1263,30 @@ fn sqlite_cast_expr(col_quoted: &str, target_dtype: &str, target_sql_type: &str)
     format!("CAST({col_quoted} AS {target_sql_type})")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_sqlite_explicit_rebuild(
+struct SqliteExplicitRebuild<'a> {
     flavor: Flavor,
-    target: &str,
-    target_name: &str,
-    schema: Option<&str>,
-    session_id: &str,
-    raw_db_cols_types: &IndexMap<String, String>,
-    altered_types: &IndexMap<String, String>,
-    explicit_by_col: &IndexMap<&str, &ExplicitColumnAlter>,
-    sqlite_ctx: Option<&SqliteRebuildContext>,
-) -> Vec<String> {
-    let q = |c: &str| sql_item_name(c, flavor, None);
-    let temp_table_name = format!("-{session_id}_{target}");
-    let temp_name = sql_item_name(&temp_table_name, flavor, schema);
+    target: &'a str,
+    target_name: &'a str,
+    schema: Option<&'a str>,
+    session_id: &'a str,
+    raw_db_cols_types: &'a IndexMap<String, String>,
+    altered_types: &'a IndexMap<String, String>,
+    explicit_by_col: &'a IndexMap<&'a str, &'a ExplicitColumnAlter>,
+    sqlite_ctx: Option<&'a SqliteRebuildContext>,
+}
+
+fn build_sqlite_explicit_rebuild(cfg: &SqliteExplicitRebuild<'_>) -> Vec<String> {
+    let q = |c: &str| sql_item_name(c, cfg.flavor, None);
+    let temp_table_name = format!("-{}_{}", cfg.session_id, cfg.target);
+    let temp_name = sql_item_name(&temp_table_name, cfg.flavor, cfg.schema);
     let rename_query = format!(
-        "ALTER TABLE {target_name} RENAME TO {}",
+        "ALTER TABLE {} RENAME TO {}",
+        cfg.target_name,
         q(&temp_table_name)
     );
 
     let (create_query, col_names): (String, Vec<String>) =
-        if let Some(ctx) = sqlite_ctx.filter(|c| !c.columns.is_empty()) {
+        if let Some(ctx) = cfg.sqlite_ctx.filter(|c| !c.columns.is_empty()) {
             let mut pk: Vec<&crate::queries::schema::ColumnInfo> =
                 ctx.columns.iter().filter(|c| c.pk > 0).collect();
             pk.sort_by_key(|c| c.pk);
@@ -1297,7 +1294,8 @@ fn build_sqlite_explicit_rebuild(
             let mut defs = Vec::new();
             let mut names = Vec::new();
             for c in &ctx.columns {
-                let typ = altered_types
+                let typ = cfg
+                    .altered_types
                     .get(&c.name)
                     .map(String::as_str)
                     .unwrap_or(c.db_type.as_str());
@@ -1329,16 +1327,18 @@ fn build_sqlite_explicit_rebuild(
             }
             (
                 format!(
-                    "CREATE TABLE {target_name} (\n    {}\n)",
+                    "CREATE TABLE {} (\n    {}\n)",
+                    cfg.target_name,
                     defs.join(",\n    ")
                 ),
                 names,
             )
         } else {
-            let defs: Vec<String> = raw_db_cols_types
+            let defs: Vec<String> = cfg
+                .raw_db_cols_types
                 .iter()
                 .map(|(col, typ)| {
-                    let t = altered_types.get(col).unwrap_or(typ);
+                    let t = cfg.altered_types.get(col).unwrap_or(typ);
                     if t.is_empty() {
                         q(col)
                     } else {
@@ -1348,10 +1348,11 @@ fn build_sqlite_explicit_rebuild(
                 .collect();
             (
                 format!(
-                    "CREATE TABLE {target_name} (\n    {}\n)",
+                    "CREATE TABLE {} (\n    {}\n)",
+                    cfg.target_name,
                     defs.join(",\n    ")
                 ),
-                raw_db_cols_types.keys().cloned().collect(),
+                cfg.raw_db_cols_types.keys().cloned().collect(),
             )
         };
 
@@ -1364,9 +1365,9 @@ fn build_sqlite_explicit_rebuild(
         .iter()
         .map(|col| {
             let col_q = q(col);
-            if let Some(alt) = explicit_by_col.get(col.as_str()) {
+            if let Some(alt) = cfg.explicit_by_col.get(col.as_str()) {
                 sqlite_cast_expr(&col_q, &alt.target_dtype, &alt.target_sql_type)
-            } else if let Some(t) = altered_types.get(col) {
+            } else if let Some(t) = cfg.altered_types.get(col) {
                 format!("CAST({col_q} AS {t})")
             } else {
                 col_q
@@ -1374,12 +1375,13 @@ fn build_sqlite_explicit_rebuild(
         })
         .collect();
     let insert_query = format!(
-        "INSERT INTO {target_name} ({cols_list})\nSELECT\n    {}\nFROM {temp_name}",
+        "INSERT INTO {} ({cols_list})\nSELECT\n    {}\nFROM {temp_name}",
+        cfg.target_name,
         select_exprs.join(",\n    ")
     );
     let drop_query = format!("DROP TABLE IF EXISTS {temp_name}");
     let mut queries = vec![rename_query, create_query, insert_query, drop_query];
-    if let Some(ctx) = sqlite_ctx {
+    if let Some(ctx) = cfg.sqlite_ctx {
         queries.extend(ctx.indexes.iter().cloned());
     }
     queries

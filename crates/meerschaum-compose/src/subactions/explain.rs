@@ -174,6 +174,8 @@ pub(super) fn compose_explain(
                 location: pipe.location_key().map(String::from),
                 instance: pipe.instance_keys().to_string(),
                 status: status.to_string(),
+                temporary: pipe.temporary,
+                instance_unreachable: is_unreachable,
                 local: local_params,
                 remote: include_remote.then_some(remote_params),
             });

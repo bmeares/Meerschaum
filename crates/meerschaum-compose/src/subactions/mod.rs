@@ -212,6 +212,10 @@ pub struct ExplainPipe {
     pub instance: String,
     /// The registration status (`✅ Up-to-date`, ...).
     pub status: String,
+    /// Whether the pipe is temporary (`temporary: true`).
+    pub temporary: bool,
+    /// Whether the pipe's instance was unreachable while explaining.
+    pub instance_unreachable: bool,
     /// The parameters in the compose file.
     pub local: Map,
     /// The registered parameters, when they differ.

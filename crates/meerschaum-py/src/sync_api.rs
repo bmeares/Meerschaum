@@ -34,7 +34,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use meerschaum_connector::{DateBound, InstanceConnector};
 use meerschaum_core::{Map, Value};
-use meerschaum_engine::sync::{SyncArgs, SyncBegin, SyncEnv, sync_pipe as engine_sync_pipe};
+use meerschaum_engine::sync::{SyncArgs, SyncBegin};
 use meerschaum_kernel::Value as Cell;
 use meerschaum_kernel::enforce::PipeInput;
 use pyo3::exceptions::PyValueError;
@@ -606,36 +606,24 @@ pub fn sync_pipe<'py>(
                     )
                 }
             };
-            let env = SyncEnv {
-                delivery: None,
-                registry: registry.as_ref(),
-                defaults: &defaults,
-                default_backtrack_minutes: backtrack,
-                filter_params_index_limit: limit,
-                known: None,
-            };
             let registered_before = if core.temporary {
                 None
             } else {
                 registered_parameters(&instance, &core).await
             };
+            let mut config = engine_config.clone().unwrap_or_default();
+            config.defaults = defaults.clone();
+            config.default_backtrack_minutes = backtrack;
+            config.filter_params_index_limit = limit;
+            config.home_instance = instance_keys.clone();
+            let engine = meerschaum_engine::Engine::new(registry.clone(), config);
             let result = if meerschaum_core::team_scope::sandbox::is_native_api() {
-                let mut config = engine_config.clone().unwrap_or_default();
-                config.defaults = defaults.clone();
-                config.default_backtrack_minutes = backtrack;
-                config.filter_params_index_limit = limit;
-                config.home_instance = instance_keys.clone();
-                match meerschaum_cli::native::graph_plan::attach(meerschaum_engine::Engine::new(
-                    registry.clone(),
-                    config,
-                ))
-                .await
-                {
+                match meerschaum_cli::native::graph_plan::attach(engine).await {
                     Ok(engine) => engine.sync_pipe(&core, input, &args).await,
                     Err(error) => meerschaum_core::success::SyncResult::new(false, error),
                 }
             } else {
-                engine_sync_pipe(&env, &core, input, &args, None).await
+                engine.sync_pipe(&core, input, &args).await
             };
             let mut patch = Map::new();
             if result.success

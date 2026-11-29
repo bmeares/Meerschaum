@@ -222,7 +222,11 @@ def test_lock_rules():
     assert locks_without(['all'], ['sync']) == ['parameters', 'clear', 'drop', 'delete']
     assert locks_without(['sync', 'drop'], ['all']) == []
     assert check_lock(['drop'], 'sync') is None
-    assert check_lock(['drop'], 'rebuild') == 'it is locked (drop)'
+    for op in ('flush', 'rebuild'):
+        assert check_lock(['sync'], op) == 'it is locked (sync)'
+        assert check_lock(['clear'], op) == 'it is locked (clear)'
+        assert check_lock(['drop'], op) == 'it is locked (drop)'
+        assert check_lock(['parameters'], op) is None
     assert check_lock(['clear'], 'replace') == 'it is locked (clear)'
     assert check_lock(['drop'], 'schema') == 'it is locked (drop)'
     assert check_lock(['all'], 'edit') == 'it is locked (all)'
@@ -231,6 +235,10 @@ def test_lock_rules():
     assert msg.startswith("Cannot sync Pipe('sql:main', 'weather'): it is locked (sync).")
     assert '`mrsm unlock pipes -c sql:main -m weather --locks sync`' in msg
     assert is_lock_refusal(msg) and not is_lock_refusal('Failed to sync.')
+    for op in ('flush', 'rebuild'):
+        flush_msg = lock_refusal(pipe, ['sync'], op)
+        assert flush_msg.startswith("Cannot flush Pipe('sql:main', 'weather'): it is locked (sync).")
+        assert is_lock_refusal(flush_msg)
 
 
 # ------------------------------------------------------------------------------------------

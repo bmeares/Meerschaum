@@ -372,3 +372,6 @@
 /* A card's Runs load into a fixed-height slot, swapped in place. */
 .pipeline-runs-placeholder { height: 120px; display: flex; align-items: center; justify-content: center; }
 .pipeline-card-runs { min-height: 120px; }
+.pipeline-flush-controls { margin: 8px 0; }
+.pipeline-flush-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pipeline-flush-status:not(:empty) { margin-top: 6px; }

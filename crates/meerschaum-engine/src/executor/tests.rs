@@ -667,6 +667,75 @@ async fn accept_definition_and_skip_flush_dismiss_pending_without_clearing() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn bounded_graph_sync_dismisses_flush_pending_and_advances_hash() {
+    let records = vec![rec(
+        "src",
+        r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 2", "flush": {"mode": "clear"}}"#,
+    )];
+    let mut state = MemoryStateData::default();
+    state.definition_hashes.insert(r("src"), "v3:0000".into());
+    let h = Harness::new(records, state);
+    let sel = Selection::refs([r("src")]).with_graph(true);
+    let sub = Pipeline::new(sel.clone()).resolve(&h.graph).unwrap();
+
+    // Unbounded without approval pauses in FlushPending.
+    let pending_plan = plan(&h.graph, &sub, &*h.state, &PlanOptions::default()).await;
+    assert_eq!(
+        pending_plan.node(&r("src")).unwrap().action,
+        Action::FlushPending
+    );
+    assert!(pending_plan.node(&r("src")).unwrap().is_blocking_flush());
+    assert!(pending_plan.has_blocking_flush());
+
+    // Bounded graph sync runs the requested window without clearing and advances stored hash.
+    let options = ExecutorOptions {
+        plan: PlanOptions {
+            begin: Some(dt(10, 0)),
+            end: Some(dt(11, 0)),
+            ..PlanOptions::default()
+        },
+        ..ExecutorOptions::default()
+    };
+    let (planned, record) = h.run(sel, options).await;
+    let node = planned.node(&r("src")).unwrap();
+    assert_eq!(node.action, Action::Root);
+    assert!(node.definition_changed);
+    assert!(!node.clear);
+    assert!(!node.is_blocking_flush());
+    assert!(
+        node.warnings
+            .iter()
+            .any(|w| w.contains("bounded sync accepts the new definition")),
+        "{:?}",
+        node.warnings
+    );
+    assert_eq!(
+        record.node(&r("src")).unwrap().status,
+        NodeStatus::Succeeded
+    );
+    let call = h.fake.calls().into_iter().next().unwrap();
+    assert!(!call.clear);
+    assert_eq!(
+        call.bounds,
+        Some(Bounds {
+            begin: crate::plan::Begin::At(dt(10, 0)),
+            end: Some(dt(11, 0)),
+        })
+    );
+    assert_eq!(
+        h.state.snapshot().definition_hashes[&r("src")],
+        h.graph.node(&r("src")).unwrap().definition_hash
+    );
+
+    // Subsequent unbounded plan sees no definition change and no FlushPending.
+    let after_plan = plan(&h.graph, &sub, &*h.state, &PlanOptions::default()).await;
+    let after = after_plan.node(&r("src")).unwrap();
+    assert_eq!(after.action, Action::Root);
+    assert!(!after.definition_changed);
+    assert!(!after_plan.has_blocking_flush());
+}
+
 struct LostLease;
 impl LeaseSource for LostLease {
     async fn acquire(&self, _: &PipeRef, _: &str, _: Duration) -> Result<bool, StateError> {

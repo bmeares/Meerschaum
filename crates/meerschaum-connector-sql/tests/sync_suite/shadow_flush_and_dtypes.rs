@@ -350,6 +350,18 @@ flavor_tests!(
         ok(c.sync(&live, vec![row(1, 1, 10), row(2, 2, 20)]).await);
         let live_id = c.conn.get_pipe_id(&live).await.expect("pipe id");
         assert!(live_id.is_some(), "{}", c.flavor);
+        let before_indices = c
+            .conn
+            .get_pipe_columns_indices(&live)
+            .await
+            .expect("before indices");
+        let mut before_index_names: Vec<String> = before_indices
+            .values()
+            .flatten()
+            .filter_map(|doc| doc.name.clone())
+            .collect();
+        before_index_names.sort();
+        before_index_names.dedup();
 
         let shadow_target = c
             .conn
@@ -410,6 +422,25 @@ flavor_tests!(
             "{}: swapped table should retain its indexes",
             c.flavor
         );
+        if c.is_sqlite() || c.is_pg() {
+            let mut after_index_names: Vec<String> = indices
+                .values()
+                .flatten()
+                .filter_map(|doc| doc.name.clone())
+                .collect();
+            after_index_names.sort();
+            after_index_names.dedup();
+            assert!(
+                !after_index_names.iter().any(|n| n.contains("_mf_")),
+                "{}: shadow index names leaked onto live table: {after_index_names:?}",
+                c.flavor
+            );
+            assert_eq!(
+                after_index_names, before_index_names,
+                "{}: expected canonical live index names to be preserved after shadow swap",
+                c.flavor
+            );
+        }
 
         // Promoting a shadow table when live has no table yet works too.
         let fresh = c.pipe("sf", "swap_new", None, params_json);

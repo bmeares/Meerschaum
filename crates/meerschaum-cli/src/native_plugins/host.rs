@@ -30,6 +30,9 @@ pub(crate) struct PluginHost {
     pub(super) api: Option<ApiAccess>,
     /// Open host-managed SQL transactions (`host::transaction`).
     pub(super) txs: super::host_sql::TxRegistry,
+    /// Pipe whose per-pipe lease is already held by the enclosing engine sync/hook, so
+    /// `pipe.sync(...)` from inside the plugin does not contend with its own outer lease.
+    pub(super) leased_pipe: Option<(String, String, Option<String>, String)>,
 }
 
 pub(super) type HostResult<T> = meerschaum_plugin::Result<T>;
@@ -110,7 +113,30 @@ impl PluginHost {
             args,
             api: None,
             txs: Default::default(),
+            leased_pipe: None,
         }
+    }
+
+    /// Mark `pipe` as already leased by the enclosing engine operation.
+    pub(super) fn with_leased_pipe(mut self, pipe: &Pipe) -> PluginHost {
+        self.leased_pipe = Some((
+            pipe.connector_keys().to_owned(),
+            pipe.metric_key().to_owned(),
+            pipe.location_key().map(str::to_owned),
+            pipe.instance_keys().to_owned(),
+        ));
+        self
+    }
+
+    fn holds_lease_for(&self, pipe: &Pipe) -> bool {
+        self.leased_pipe
+            .as_ref()
+            .is_some_and(|(ck, mk, lk, instance)| {
+                ck == pipe.connector_keys()
+                    && mk == pipe.metric_key()
+                    && lk.as_deref() == pipe.location_key()
+                    && instance == pipe.instance_keys()
+            })
     }
 
     /// Host calls with the full trust of a local process (an action, MCP over stdio).
@@ -121,6 +147,7 @@ impl PluginHost {
             args: SyncArgs::default(),
             api: None,
             txs: Default::default(),
+            leased_pipe: None,
         }
     }
 
@@ -142,6 +169,7 @@ impl PluginHost {
                 principal,
             }),
             txs: Default::default(),
+            leased_pipe: None,
         }
     }
 
@@ -179,6 +207,15 @@ impl PluginHost {
     pub(super) async fn api_access(
         &self,
         scope: &str,
+        what: &str,
+    ) -> HostResult<Option<meerschaum_server::access::Access>> {
+        self.api_access_any(&[scope], what).await
+    }
+
+    /// Resolve the caller again for an API host call requiring at least one of `scopes`.
+    pub(super) async fn api_access_any(
+        &self,
+        scopes: &[&str],
         what: &str,
     ) -> HostResult<Option<meerschaum_server::access::Access>> {
         let Some(api) = &self.api else {
@@ -254,15 +291,25 @@ impl PluginHost {
         };
         // Reading the process config requires the caller's own full administrator rights;
         // a plugin may not assemble them from named host grants.
-        if scope != "*" {
+        if !scopes.contains(&"*") {
             access
                 .principal
                 .permissions
                 .extend(api.host_scopes.iter().cloned());
         }
-        if !access.has(scope) {
+        if !scopes.iter().any(|scope| access.has(scope)) {
+            let needed = match scopes {
+                [single] => format!("the `{single}` scope"),
+                many => format!(
+                    "one of these scopes: {}",
+                    many.iter()
+                        .map(|s| format!("`{s}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
             return Err(host_error(format!(
-                "The caller may not {what}: that needs the `{scope}` scope."
+                "The caller may not {what}: that needs {needed}."
             )));
         }
         Ok(Some(access))
@@ -303,7 +350,12 @@ impl PluginHost {
             .is_registered(&stored.pipe, Some(pipe.instance_keys()))
             .await
             .map_err(|e| host_error(e.detail_text()))?;
-        let writes = matches!(method, m::SYNC | m::CLEAR | m::REGISTER);
+        let writes = matches!(method, m::SYNC | m::TX_SYNC_PIPE | m::CLEAR | m::REGISTER);
+        if method == m::TX_SYNC_PIPE && !registered {
+            return Err(host_error(format!(
+                "Cannot sync {pipe} inside a transaction: it is not registered."
+            )));
+        }
         if registered || !matches!(method, m::SYNC | m::REGISTER) {
             pipe = stored.pipe.clone();
         } else {
@@ -562,6 +614,8 @@ impl PluginHost {
             m::TX_BEGIN => self.serve_tx_begin(call).await,
             m::TX_READ_SQL => self.serve_tx_sql(call, true).await,
             m::TX_EXEC_SQL => self.serve_tx_sql(call, false).await,
+            m::TX_SYNC_PIPE => self.serve_tx_sync_pipe(request, call, data).await,
+            m::TX_GET_PIPE_DATA => self.serve_tx_get_pipe_data(request, call).await,
             m::TX_COMMIT => self.serve_tx_commit(call).await,
             m::TX_ROLLBACK => self.serve_tx_rollback(call).await,
             m::MINT_TOKEN | m::REVOKE_TOKEN => self.serve_token(call).await.map(json),
@@ -728,10 +782,14 @@ impl PluginHost {
                             args.extra.shift_remove("replace");
                         }
                         // Supplying input bypasses plugin_sync and fetch; no recursive plugin call.
-                        let result = self
-                            .engine_for_sync(&pipe)?
-                            .sync_pipe(&pipe, Some(data), &args)
-                            .await;
+                        // When the enclosing engine sync/hook already holds this pipe's lease,
+                        // sync without re-acquiring it so the callback does not self-contend.
+                        let engine = self.engine_for_sync(&pipe)?;
+                        let result = if self.holds_lease_for(&pipe) {
+                            engine.sync_pipe_unleased(&pipe, Some(data), &args).await
+                        } else {
+                            engine.sync_pipe(&pipe, Some(data), &args).await
+                        };
                         if result.success
                             && let Some(api) = &self.api
                         {

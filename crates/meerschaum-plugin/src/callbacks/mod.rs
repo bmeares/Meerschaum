@@ -189,6 +189,12 @@ pub mod method {
     pub const TX_READ_SQL: &str = "tx_read_sql";
     /// `{"tx_id", "query", "params"}` -> a success tuple.
     pub const TX_EXEC_SQL: &str = "tx_exec_sql";
+    /// Addressed Pipe metadata, rows in the stream, and `{"tx_id", "replace", "begin", "end",
+    /// "params"}` -> a success tuple.
+    pub const TX_SYNC_PIPE: &str = "tx_sync_pipe";
+    /// Addressed Pipe metadata and `{"tx_id", "begin", "end", "params", "select_columns",
+    /// "omit_columns", "limit", "order"}` -> the result frame in the stream.
+    pub const TX_GET_PIPE_DATA: &str = "tx_get_pipe_data";
     /// `{"tx_id"}` -> a success tuple.
     pub const TX_COMMIT: &str = "tx_commit";
     /// `{"tx_id"}` -> a success tuple.
@@ -215,6 +221,7 @@ pub mod method {
     /// host).
     pub(crate) fn minimum_version(method: &str) -> &'static str {
         match method {
+            TX_SYNC_PIPE | TX_GET_PIPE_DATA => "5.2.0",
             GET_PIPE_ID | IS_REGISTERED | READ_SQL_WITH | EXEC_SQL_WITH | ROOT_DIR | TX_BEGIN
             | TX_READ_SQL | TX_EXEC_SQL | TX_COMMIT | TX_ROLLBACK => "5.1.0",
             MINT_TOKEN | REVOKE_TOKEN | DRAINING => "5.0.0rc34",
@@ -885,6 +892,33 @@ impl Transaction {
         invoke(Some(self.host_generation), method, None, args, None, false)
     }
 
+    fn pipe_call(
+        &self,
+        pipe: &Pipe<'_>,
+        method: &str,
+        mut args: Value,
+        data: Option<&Frame>,
+    ) -> Result<(Value, Option<Frame>)> {
+        if self.finished.get() {
+            return Err(error("this SQL transaction has already finished"));
+        }
+        if pipe.host_generation != Some(self.host_generation) {
+            return Err(error(UNAVAILABLE));
+        }
+        if let Some(obj) = args.as_object_mut() {
+            obj.insert("tx_id".into(), json!(self.tx_id));
+        }
+        let pipe_meta = Some(pipe.metadata.as_ref());
+        invoke(
+            Some(self.host_generation),
+            method,
+            pipe_meta,
+            args,
+            data,
+            false,
+        )
+    }
+
     /// Run a query inside this transaction and return its rows.
     pub fn read_sql(&self, query: &str) -> Result<Frame> {
         self.read_sql_with(query, &json!({}))
@@ -911,6 +945,65 @@ impl Transaction {
             json!({"query": query, "params": params}),
         )?;
         tuple(value)
+    }
+
+    /// Sync rows into a registered `pipe` on this active transaction (enforcing pipe permissions,
+    /// locks, dtypes, column restrictions, keyed updates/upserts, and instance matching).
+    ///
+    /// Unlike [`Pipe::sync`], every read and write runs on this transaction's connection so
+    /// multiple writes commit or roll back atomically and observe uncommitted changes from earlier
+    /// operations on the same handle.
+    pub fn sync_pipe(&self, pipe: &Pipe<'_>, data: impl sdk::FetchOutput) -> Result<SuccessTuple> {
+        let data = data.into_frame()?;
+        let (value, _) = self.pipe_call(pipe, method::TX_SYNC_PIPE, json!({}), data.as_ref())?;
+        tuple(value)
+    }
+
+    /// Replace rows of a registered `pipe` in `[begin, end)` (matching `params`) with `data` on
+    /// this active transaction.
+    pub fn replace_pipe(
+        &self,
+        pipe: &Pipe<'_>,
+        data: impl sdk::FetchOutput,
+        begin: Option<Bound>,
+        end: Option<Bound>,
+        params: Option<&Value>,
+    ) -> Result<SuccessTuple> {
+        let data = data.into_frame()?;
+        let args = json!({
+            "replace": true,
+            "begin": Bound::json(begin.as_ref()),
+            "end": Bound::json(end.as_ref()),
+            "params": params,
+        });
+        let (value, _) = self.pipe_call(pipe, method::TX_SYNC_PIPE, args, data.as_ref())?;
+        tuple(value)
+    }
+
+    /// Read rows of `pipe` in `[begin, end)` matching `params` inside this transaction, observing
+    /// uncommitted writes from earlier operations on the same handle.
+    pub fn get_pipe_data(
+        &self,
+        pipe: &Pipe<'_>,
+        begin: Option<Bound>,
+        end: Option<Bound>,
+        params: Option<&Value>,
+    ) -> Result<Frame> {
+        self.get_pipe_data_with(
+            pipe,
+            &Query {
+                begin,
+                end,
+                params: params.cloned(),
+                ..Query::default()
+            },
+        )
+    }
+
+    /// [`get_pipe_data`](Transaction::get_pipe_data) with every option of [`Query`].
+    pub fn get_pipe_data_with(&self, pipe: &Pipe<'_>, query: &Query) -> Result<Frame> {
+        let (_, data) = self.pipe_call(pipe, method::TX_GET_PIPE_DATA, query.args(), None)?;
+        Ok(data.unwrap_or_else(Frame::empty))
     }
 
     fn commit(&self) -> Result<()> {
@@ -1079,7 +1172,8 @@ pub(crate) mod calls {
     /// panicking rolls it back automatically and releases the lock.
     ///
     /// Statements inside `f` should run through the passed [`Transaction`] (`tx.read_sql_with`,
-    /// `tx.exec_sql_with`) rather than opening a second pooled connection via [`read_sql`].
+    /// `tx.exec_sql_with`, `tx.get_pipe_data`, `tx.sync_pipe`, `tx.replace_pipe`) rather than
+    /// opening a second pooled connection via [`read_sql`] or [`Pipe::sync`].
     pub fn transaction<T, F>(connector_keys: &str, lock_key: Option<&str>, f: F) -> Result<T>
     where
         F: FnOnce(&Transaction) -> Result<T>,

@@ -121,8 +121,8 @@ See [`columns`](#columns) for the available index roles and [dtypes](/reference/
 
 | Parameter | Purpose | Section |
 |---|---|---|
-| `upsert` | Update existing rows in place via a unique index | [`upsert`](#upsert) |
-| `upsert_changed_only` | Skip the update of rows an upsert would leave unchanged (PostgreSQL family) | [`upsert_changed_only`](#upsert_changed_only) |
+| `upsert` | Update existing rows in place via a unique index; supports `upsert: { changed_only: true }` | [`upsert`](#upsert) |
+| `upsert_changed_only` | Compatibility alias for `upsert: { changed_only: true }` (PostgreSQL family) | [`upsert_changed_only`](#upsert_changed_only) |
 | `autoincrement` | Add an auto-incrementing integer primary key | [`autoincrement`](#autoincrement) |
 | `autotime` | Auto-populate a `datetime` timestamp on insert | [`autotime`](#autotime) |
 | `static` | Never alter the schema (no new columns) | [`static`](#static) |
@@ -764,14 +764,46 @@ tags:
 
 ## `upsert`
 
-Setting `upsert` to `true` enables high-performance syncs by combining inserts and updates into a single transaction.
+Setting `upsert` to `true` (or to a mapping such as `{changed_only: true}`) enables high-performance syncs by combining inserts and updates into a single transaction.
 
 Upserts rely on unique constraints on indices and as such should be used in situations where a table's schema is fixed. Rows whose index columns are `NULL` upsert in place too (see [`null_indices`](#null_indices)). To replace a whole window of rows instead of upserting into it, see [Replacing a window](/reference/pipes/syncing/#replacing-a-window).
 
-On PostgreSQL-family instances, [`upsert_changed_only`](#upsert_changed_only) skips the rewrite of rows whose values did not change.
+On PostgreSQL-family instances (PostgreSQL, PostGIS, TimescaleDB, Citus), pass the nested mapping `upsert: { changed_only: true }` to skip rewriting rows whose values have not changed (`WHERE ... IS DISTINCT FROM ...`). A mapping implies `enabled: true` unless `enabled: false` is set.
+
+=== "Python"
+
+    ```python
+    import meerschaum as mrsm
+
+    pipe = mrsm.Pipe(
+        'sql:source', 'readings',
+        instance = 'sql:local',
+        columns = {'datetime': 'ts', 'id': 'sensor_id'},
+        upsert = {'changed_only': True},
+        parameters = {'fetch': {'backtrack_minutes': 1440}},
+    )
+    ```
+
+=== "YAML"
+
+    ```yaml
+    upsert:
+      changed_only: true
+    fetch:
+      backtrack_minutes: 1440
+    ```
+
+This avoids dead tuples and vacuum churn on frequent in-place SQL syncs with large backtrack windows. Other flavors ignore `changed_only` (MySQL/MariaDB already skip identical rows). The sync count (`Upserted N rows.`) reports only inserted and changed rows (a no-op sync reports `0` and succeeds).
 
 !!! warning
     Ensure your instance connector supports upserts before enabling `upsert` (e.g. `SQLConnector`).
+
+    With `changed_only: true`, unchanged rows are not rewritten, so `UPDATE` triggers and logical replication streams will not fire for them.
+
+??? note "Comparison rules & TimescaleDB details (`changed_only`)"
+    - Numbers compare by value (`1.50 == 1.5`), `NULL` equals `NULL`, `jsonb` compares by value, `json` compares by text, and PostGIS geometry includes SRID.
+    - Rows with `NULL` keys ([`null_indices`](#null_indices)) follow the same change check.
+    - Skipped rows are still row-locked during `ON CONFLICT`; on TimescaleDB, compressed chunks still decompress to check keys.
 
 ??? example
 
@@ -800,45 +832,7 @@ On PostgreSQL-family instances, [`upsert_changed_only`](#upsert_changed_only) sk
 
 ## `upsert_changed_only`
 
-Set `upsert_changed_only: true` (default `false`) alongside [`upsert: true`](#upsert) on PostgreSQL-family instances (PostgreSQL, PostGIS, TimescaleDB, Citus) to skip rewriting rows whose values have not changed (`WHERE ... IS DISTINCT FROM ...`).
-
-This avoids dead tuples and vacuum churn on frequent in-place SQL syncs with large backtrack windows. Other flavors ignore it (MySQL/MariaDB already skip identical rows).
-
-=== "Python"
-
-    ```python
-    import meerschaum as mrsm
-
-    pipe = mrsm.Pipe(
-        'sql:source', 'readings',
-        instance = 'sql:local',
-        columns = {'datetime': 'ts', 'id': 'sensor_id'},
-        parameters = {
-            'upsert': True,
-            'upsert_changed_only': True,
-            'fetch': {'backtrack_minutes': 1440},
-        },
-    )
-    ```
-
-=== "YAML"
-
-    ```yaml
-    upsert: true
-    upsert_changed_only: true
-    fetch:
-      backtrack_minutes: 1440
-    ```
-
-The sync count (`Upserted N rows.`) reports only inserted and changed rows (a no-op sync reports `0` and succeeds).
-
-!!! warning "Opt-in behavior"
-    Because unchanged rows are not rewritten, `UPDATE` triggers and logical replication streams will not fire for them.
-
-??? note "Comparison rules & TimescaleDB details"
-    - Numbers compare by value (`1.50 == 1.5`), `NULL` equals `NULL`, `jsonb` compares by value, `json` compares by text, and PostGIS geometry includes SRID.
-    - Rows with `NULL` keys ([`null_indices`](#null_indices)) follow the same change check.
-    - Skipped rows are still row-locked during `ON CONFLICT`; on TimescaleDB, compressed chunks still decompress to check keys.
+Compatibility alias for the preferred nested form [`upsert: { changed_only: true }`](#upsert). Setting `upsert_changed_only: true` alongside `upsert: true` has the same effect on PostgreSQL-family instances. When `upsert` is a mapping, `upsert.changed_only` (and `upsert.enabled: false`) takes precedence over `upsert_changed_only`.
 
 ---------------
 

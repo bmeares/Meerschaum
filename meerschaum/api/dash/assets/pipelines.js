@@ -106,7 +106,8 @@
     }
     window.mrsmPaintPipelineStatuses = function (statuses) {
         const colors = {running:'#3486bd', succeeded:'#2e9e5b', failed:'#d1495b',
-                        upstream_failed:'#d1495b', cancelled:'#9aa5b1', skipped:'#9aa5b1', pending:'#e0a526'};
+                        upstream_failed:'#d1495b', flush_pending:'#e0a526', rebuild_pending:'#e0a526',
+                        cancelled:'#9aa5b1', skipped:'#9aa5b1', pending:'#e0a526'};
         document.querySelectorAll('.pipeline-stage:not(.pipeline-placeholder)').forEach(card => {
             if (!card.dataset.plannedColor) card.dataset.plannedColor = card.style.getPropertyValue('--stage-color');
             const status = (statuses || {})[card.dataset.ref];

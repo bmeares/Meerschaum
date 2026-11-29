@@ -80,6 +80,7 @@ REFS_TTL_SECONDS: float = 5.0
 PIPE_ACTION_PERMISSIONS: Dict[str, str] = {
     'sync': 'pipes:write',
     'verify': 'pipes:write',
+    'flush': 'pipes:write',
     'clear': 'pipes:delete',
     'drop': 'pipes:drop',
     'delete': 'pipes:delete',
@@ -92,6 +93,7 @@ PIPE_ACTION_PERMISSIONS: Dict[str, str] = {
 PIPE_ACTION_LOCK_OPS: Dict[str, str] = {
     'sync': 'sync',
     'verify': 'sync',
+    'flush': 'flush',
     'clear': 'clear',
     'drop': 'drop',
     'delete': 'delete_and_drop',
@@ -285,8 +287,9 @@ def can_lock(viewer: Viewer, pipe_or_parameters: Any, *, instance: Any) -> bool:
 
 def may_run_pipe_action(viewer: Viewer, pipe_or_parameters: Any, action: str) -> SuccessTuple:
     """
-    `(allowed, reason)`: whether the viewer may run a pipe action (`sync`, `verify`, `clear`,
-    `drop`, `delete`, `copy`, `edit`): its permission, edit rights on the pipe, and its lock.
+    `(allowed, reason)`: whether the viewer may run a pipe action (`sync`, `verify`, `flush`,
+    `clear`, `drop`, `delete`, `copy`, `edit`): its permission, edit rights on the pipe, and its
+    lock.
     """
     permission = PIPE_ACTION_PERMISSIONS.get(action, 'pipes:write')
     instance = pipe_or_parameters.instance_keys

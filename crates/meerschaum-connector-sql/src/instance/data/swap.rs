@@ -80,6 +80,137 @@ fn swap_old_target_name(target: &str, flavor: Flavor) -> String {
     build_prefixed_target("_mo_", token, target, shadow_target_max_bytes(flavor))
 }
 
+/// Map a shadow-table index name (such as `IX_<shadow>_ts` or `UQ_<shadow>_unique`) back to the
+/// canonical live index name (`IX_<live>_ts`, `UQ_<live>_unique`), truncated to `flavor`'s limit.
+/// Returns `None` if `old_idx` does not reference `shadow_target` or maps to itself.
+fn canonical_index_name(
+    old_idx: &str,
+    shadow_target: &str,
+    live_target: &str,
+    flavor: Flavor,
+) -> Option<String> {
+    if shadow_target.is_empty() || shadow_target == live_target {
+        return None;
+    }
+    let replaced = if let Some(pos) = old_idx.find(shadow_target) {
+        format!(
+            "{}{live_target}{}",
+            &old_idx[..pos],
+            &old_idx[pos + shadow_target.len()..]
+        )
+    } else {
+        let lower_idx = old_idx.to_ascii_lowercase();
+        let lower_shadow = shadow_target.to_ascii_lowercase();
+        let pos = lower_idx.find(&lower_shadow)?;
+        if !old_idx.is_char_boundary(pos) || !old_idx.is_char_boundary(pos + shadow_target.len()) {
+            return None;
+        }
+        format!(
+            "{}{live_target}{}",
+            &old_idx[..pos],
+            &old_idx[pos + shadow_target.len()..]
+        )
+    };
+    let canonical = truncate_item_name(&replaced, flavor);
+    (canonical != old_idx).then_some(canonical)
+}
+
+/// Read one SQL identifier (quoted `"..."`, `` `...` ``, `[...]`, or bare token) starting at or
+/// after `start`, returning `(unquoted_ident, end_byte_offset)`.
+fn next_sql_ident(sql: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = sql.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    let b = bytes[i];
+    if matches!(b, b'"' | b'`' | b'[') {
+        let close = if b == b'[' { b']' } else { b };
+        i += 1;
+        let mut ident = String::new();
+        while i < bytes.len() {
+            if bytes[i] == close {
+                if close != b']' && bytes.get(i + 1) == Some(&close) {
+                    ident.push(close as char);
+                    i += 2;
+                } else {
+                    i += 1;
+                    return Some((ident, i));
+                }
+            } else {
+                let ch = sql[i..].chars().next()?;
+                ident.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        return None;
+    }
+    let tok_start = i;
+    while i < bytes.len() {
+        let ch = sql[i..].chars().next()?;
+        if ch.is_ascii_whitespace() || matches!(ch, '(' | ')' | ',' | ';' | '.') {
+            break;
+        }
+        i += ch.len_utf8();
+    }
+    (i > tok_start).then(|| (sql[tok_start..i].to_string(), i))
+}
+
+/// Rewrite a SQLite `CREATE [UNIQUE] INDEX [IF NOT EXISTS] <old_idx> ON <shadow_table> ...`
+/// statement to create `<new_idx>` on `<live_target>` with the exact same columns/expressions and
+/// optional `WHERE` clause.
+fn rewrite_sqlite_create_index_sql(
+    sql: &str,
+    old_idx: &str,
+    new_idx: &str,
+    live_target: &str,
+) -> Option<String> {
+    let (tok, mut pos) = next_sql_ident(sql, 0)?;
+    if !tok.eq_ignore_ascii_case("CREATE") {
+        return None;
+    }
+    let (mut tok, next_pos) = next_sql_ident(sql, pos)?;
+    pos = next_pos;
+    let unique = if tok.eq_ignore_ascii_case("UNIQUE") {
+        let (t, p) = next_sql_ident(sql, pos)?;
+        tok = t;
+        pos = p;
+        true
+    } else {
+        false
+    };
+    if !tok.eq_ignore_ascii_case("INDEX") {
+        return None;
+    }
+    let (mut idx_tok, mut next_pos) = next_sql_ident(sql, pos)?;
+    if idx_tok.eq_ignore_ascii_case("IF") {
+        let (not_tok, p1) = next_sql_ident(sql, next_pos)?;
+        let (exists_tok, p2) = next_sql_ident(sql, p1)?;
+        if !not_tok.eq_ignore_ascii_case("NOT") || !exists_tok.eq_ignore_ascii_case("EXISTS") {
+            return None;
+        }
+        (idx_tok, next_pos) = next_sql_ident(sql, p2)?;
+    }
+    if !idx_tok.eq_ignore_ascii_case(old_idx) {
+        return None;
+    }
+    let (on_tok, on_end) = next_sql_ident(sql, next_pos)?;
+    if !on_tok.eq_ignore_ascii_case("ON") {
+        return None;
+    }
+    let (_tbl_tok, tbl_end) = next_sql_ident(sql, on_end)?;
+    let rest = &sql[tbl_end..];
+    let unique_kw = if unique { "UNIQUE " } else { "" };
+    let new_idx_q = sql_item_name(new_idx, Flavor::Sqlite, None);
+    let live_q = sql_item_name(live_target, Flavor::Sqlite, None);
+    Some(format!(
+        "CREATE {unique_kw}INDEX {new_idx_q} ON {live_q}{rest}"
+    ))
+}
+
 /// Whether `err` from PostgreSQL / PostGIS / TimescaleDB indicates a dependent object (view,
 /// materialized view, continuous aggregate, foreign key) blocked dropping the old table.
 fn is_pg_dependency_error(err: &SqlError) -> bool {
@@ -578,6 +709,50 @@ impl SqlConnector {
             }
         }
         tx.commit().await.map_err(be)?;
+
+        // Best-effort post-swap reconciliation: rename shadow-prefixed indexes on `<live>` back to
+        // their canonical `<live>` names when the target name is not already taken.
+        let schema_clause = match schema.filter(|s| !s.is_empty()) {
+            Some(s) => format!("schemaname = '{}'", s.replace('\'', "''")),
+            None => "schemaname = current_schema()".to_string(),
+        };
+        let live_esc = live_sp.target.replace('\'', "''");
+        let idx_query = format!(
+            "SELECT indexname FROM pg_indexes WHERE {schema_clause} AND tablename = '{live_esc}'"
+        );
+        if let Ok(idx_df) = self.driver().read_frame(&idx_query).await {
+            let names: Vec<String> = frame_docs(&idx_df)
+                .into_iter()
+                .filter_map(|doc| kv_str(doc.get("indexname")))
+                .collect();
+            let mut existing: std::collections::HashSet<String> = names.iter().cloned().collect();
+            for old_idx in names {
+                let Some(new_idx) =
+                    canonical_index_name(&old_idx, &shadow_sp.target, &live_sp.target, flavor)
+                else {
+                    continue;
+                };
+                if existing.contains(&new_idx) {
+                    continue;
+                }
+                let old_idx_q = sql_item_name(&old_idx, flavor, schema);
+                let new_idx_unq = sql_item_name(&new_idx, flavor, None);
+                let rename_idx =
+                    format!("ALTER INDEX IF EXISTS {old_idx_q} RENAME TO {new_idx_unq}");
+                self.log(&rename_idx);
+                if let Err(e) = self.driver().exec(&rename_idx).await {
+                    tracing::debug!(
+                        "Could not rename shadow index '{}' to '{}' on {}: {e}",
+                        old_idx,
+                        new_idx,
+                        live_sp.pipe()
+                    );
+                } else {
+                    existing.insert(new_idx);
+                }
+            }
+        }
+
         Ok(ShadowSwapOutcome::Swapped)
     }
 
@@ -595,9 +770,10 @@ impl SqlConnector {
 
         let mut tx = self.driver().begin_write().await.map_err(be)?;
 
-        // Inspect non-auto indexes on the shadow table inside the write transaction.
+        // Inspect non-auto indexes on the shadow table inside the write transaction so we can
+        // recreate shadow-prefixed indexes under their canonical `<live>` names after swapping.
         let shadow_esc = shadow_sp.target.replace('\'', "''");
-        let _shadow_indexes = tx
+        let shadow_indexes = tx
             .read_frame(&format!(
                 "SELECT name, sql FROM sqlite_master \
                  WHERE type = 'index' AND tbl_name = '{shadow_esc}' AND sql IS NOT NULL"
@@ -632,7 +808,8 @@ impl SqlConnector {
             }
 
             // Check foreign keys declared on any other table referencing `live`, regardless of
-            // whether `PRAGMA foreign_keys` is currently enabled on this connection.
+            // whether `PRAGMA foreign_keys` is currently enabled on this connection. Fail closed if
+            // catalog metadata cannot be read.
             let tables_df = tx
                 .read_frame(
                     "SELECT name FROM sqlite_master \
@@ -650,21 +827,20 @@ impl SqlConnector {
                     continue;
                 }
                 let fk_sql = format!("PRAGMA foreign_key_list(\"{}\")", tbl.replace('"', "\"\""));
-                if let Ok(fk_df) = tx.read_frame(&fk_sql).await {
-                    for fk in frame_docs(&fk_df) {
-                        if kv_str(fk.get("table"))
-                            .is_some_and(|parent| parent.eq_ignore_ascii_case(&live_sp.target))
-                        {
-                            let _ = tx.rollback().await;
-                            return Ok(ShadowSwapOutcome::Blocked {
-                                reason: format!(
-                                    "Cannot swap {}: table '{}' has a foreign key referencing '{}'.",
-                                    live_sp.pipe(),
-                                    tbl,
-                                    live_sp.target
-                                ),
-                            });
-                        }
+                let fk_df = tx.read_frame(&fk_sql).await.map_err(be)?;
+                for fk in frame_docs(&fk_df) {
+                    if kv_str(fk.get("table"))
+                        .is_some_and(|parent| parent.eq_ignore_ascii_case(&live_sp.target))
+                    {
+                        let _ = tx.rollback().await;
+                        return Ok(ShadowSwapOutcome::Blocked {
+                            reason: format!(
+                                "Cannot swap {}: table '{}' has a foreign key referencing '{}'.",
+                                live_sp.pipe(),
+                                tbl,
+                                live_sp.target
+                            ),
+                        });
                     }
                 }
             }
@@ -711,6 +887,46 @@ impl SqlConnector {
             }
         }
 
+        // Rename/recreate shadow-prefixed indexes on `<live>` under their canonical `<live>` names
+        // inside the same swap transaction (now that `<old>` and its indexes are dropped).
+        let mut created_indices = std::collections::HashSet::new();
+        for doc in frame_docs(&shadow_indexes) {
+            let (Some(old_idx), Some(create_sql)) =
+                (kv_str(doc.get("name")), kv_str(doc.get("sql")))
+            else {
+                continue;
+            };
+            let Some(new_idx) =
+                canonical_index_name(&old_idx, &shadow_sp.target, &live_sp.target, flavor)
+            else {
+                continue;
+            };
+            if !created_indices.insert(new_idx.to_ascii_lowercase()) {
+                continue;
+            }
+            let Some(recreate_sql) =
+                rewrite_sqlite_create_index_sql(&create_sql, &old_idx, &new_idx, &live_sp.target)
+            else {
+                continue;
+            };
+            let old_idx_q = sql_item_name(&old_idx, flavor, None);
+            let drop_idx = format!("DROP INDEX IF EXISTS {old_idx_q}");
+            self.log(&drop_idx);
+            if let Err(e) = tx.exec(&drop_idx).await {
+                let _ = tx.rollback().await;
+                return Err(be(format!(
+                    "Failed to drop shadow index '{old_idx}' during swap: {e}"
+                )));
+            }
+            self.log(&recreate_sql);
+            if let Err(e) = tx.exec(&recreate_sql).await {
+                let _ = tx.rollback().await;
+                return Err(be(format!(
+                    "Failed to recreate canonical index '{new_idx}' during swap: {e}"
+                )));
+            }
+        }
+
         tx.commit().await.map_err(be)?;
         Ok(ShadowSwapOutcome::Swapped)
     }
@@ -736,49 +952,61 @@ impl SqlConnector {
                 .exec(&rename_sql)
                 .await
                 .map_err(|e| be(format!("Failed to promote shadow table during swap: {e}")))?;
-            return Ok(ShadowSwapOutcome::Swapped);
-        }
-
-        let swap_sql = format!("RENAME TABLE {live_q} TO {old_q}, {shadow_q} TO {live_q}");
-        self.log(&swap_sql);
-        self.note_catalog_statement(&swap_sql);
-        if let Err(e) = self.driver().exec(&swap_sql).await {
-            if is_mysql_dependency_error(&e) {
-                return Ok(ShadowSwapOutcome::Blocked {
-                    reason: format!(
-                        "Cannot swap {}: dependent objects prevent renaming the live table ({e}).",
-                        live_sp.pipe()
-                    ),
-                });
+        } else {
+            let swap_sql = format!("RENAME TABLE {live_q} TO {old_q}, {shadow_q} TO {live_q}");
+            self.log(&swap_sql);
+            self.note_catalog_statement(&swap_sql);
+            if let Err(e) = self.driver().exec(&swap_sql).await {
+                if is_mysql_dependency_error(&e) {
+                    return Ok(ShadowSwapOutcome::Blocked {
+                        reason: format!(
+                            "Cannot swap {}: dependent objects prevent renaming the live table ({e}).",
+                            live_sp.pipe()
+                        ),
+                    });
+                }
+                return Err(be(format!("Failed to atomically rename tables: {e}")));
             }
-            return Err(be(format!("Failed to atomically rename tables: {e}")));
-        }
 
-        let drop_old = format!("DROP TABLE {old_q}");
-        self.log(&drop_old);
-        self.note_catalog_statement(&drop_old);
-        if let Err(drop_err) = self.driver().exec(&drop_old).await {
-            // Restore the original live table atomically via compensating RENAME TABLE.
-            let revert_sql = format!("RENAME TABLE {live_q} TO {shadow_q}, {old_q} TO {live_q}");
-            self.log(&revert_sql);
-            self.note_catalog_statement(&revert_sql);
-            if let Err(revert_err) = self.driver().exec(&revert_sql).await {
+            let drop_old = format!("DROP TABLE {old_q}");
+            self.log(&drop_old);
+            self.note_catalog_statement(&drop_old);
+            if let Err(drop_err) = self.driver().exec(&drop_old).await {
+                // Restore the original live table atomically via compensating RENAME TABLE.
+                let revert_sql =
+                    format!("RENAME TABLE {live_q} TO {shadow_q}, {old_q} TO {live_q}");
+                self.log(&revert_sql);
+                self.note_catalog_statement(&revert_sql);
+                if let Err(revert_err) = self.driver().exec(&revert_sql).await {
+                    return Err(be(format!(
+                        "Failed to drop old table during swap ({drop_err}) and failed to restore \
+                         live table ({revert_err})."
+                    )));
+                }
+                if is_mysql_dependency_error(&drop_err) {
+                    return Ok(ShadowSwapOutcome::Blocked {
+                        reason: format!(
+                            "Cannot swap {}: dependent objects prevent dropping the old table ({drop_err}).",
+                            live_sp.pipe()
+                        ),
+                    });
+                }
                 return Err(be(format!(
-                    "Failed to drop old table during swap ({drop_err}) and failed to restore \
-                     live table ({revert_err})."
+                    "Failed to drop old table during swap (live table restored): {drop_err}"
                 )));
             }
-            if is_mysql_dependency_error(&drop_err) {
-                return Ok(ShadowSwapOutcome::Blocked {
-                    reason: format!(
-                        "Cannot swap {}: dependent objects prevent dropping the old table ({drop_err}).",
-                        live_sp.pipe()
-                    ),
-                });
+        }
+
+        if live_sp.param("compress").is_some_and(Value::truthy) {
+            let compress_sql = format!("ALTER TABLE {live_q} ROW_FORMAT=COMPRESSED");
+            self.log(&compress_sql);
+            self.note_catalog_statement(&compress_sql);
+            if let Err(e) = self.driver().exec(&compress_sql).await {
+                tracing::warn!(
+                    "Failed to reapply ROW_FORMAT=COMPRESSED on {} after shadow swap: {e}",
+                    live_sp.pipe()
+                );
             }
-            return Err(be(format!(
-                "Failed to drop old table during swap (live table restored): {drop_err}"
-            )));
         }
 
         Ok(ShadowSwapOutcome::Swapped)
@@ -800,28 +1028,28 @@ impl SqlConnector {
 
         if live_exists {
             // Check for dependent views in the current schema before renaming/dropping.
-            if let Ok(views_df) = tx
+            // Fail closed if `duckdb_views()` cannot be read.
+            let views_df = tx
                 .read_frame(
                     "SELECT view_name, sql FROM duckdb_views() \
                      WHERE NOT internal AND schema_name = current_schema()",
                 )
                 .await
-            {
-                for doc in frame_docs(&views_df) {
-                    if let (Some(view_name), Some(view_sql)) =
-                        (kv_str(doc.get("view_name")), kv_str(doc.get("sql")))
-                        && view_sql_references_table(&view_sql, &live_sp.target)
-                    {
-                        let _ = tx.rollback().await;
-                        return Ok(ShadowSwapOutcome::Blocked {
-                            reason: format!(
-                                "Cannot swap {}: DuckDB view '{}' depends on table '{}'.",
-                                live_sp.pipe(),
-                                view_name,
-                                live_sp.target
-                            ),
-                        });
-                    }
+                .map_err(be)?;
+            for doc in frame_docs(&views_df) {
+                if let (Some(view_name), Some(view_sql)) =
+                    (kv_str(doc.get("view_name")), kv_str(doc.get("sql")))
+                    && view_sql_references_table(&view_sql, &live_sp.target)
+                {
+                    let _ = tx.rollback().await;
+                    return Ok(ShadowSwapOutcome::Blocked {
+                        reason: format!(
+                            "Cannot swap {}: DuckDB view '{}' depends on table '{}'.",
+                            live_sp.pipe(),
+                            view_name,
+                            live_sp.target
+                        ),
+                    });
                 }
             }
 
@@ -1093,5 +1321,59 @@ mod tests {
             r#"CREATE VIEW v AS SELECT 'my_table' AS name FROM other_tbl -- FROM my_table"#,
             "my_table"
         ));
+    }
+
+    #[test]
+    fn canonical_index_name_and_sqlite_sql_rewrite() {
+        assert_eq!(
+            canonical_index_name(
+                "IX__mf_ab12_orders_ts",
+                "_mf_ab12_orders",
+                "orders",
+                Flavor::Postgresql,
+            )
+            .as_deref(),
+            Some("IX_orders_ts")
+        );
+        assert_eq!(
+            canonical_index_name(
+                "UQ__mf_ab12_orders_unique",
+                "_mf_ab12_orders",
+                "orders",
+                Flavor::Postgresql,
+            )
+            .as_deref(),
+            Some("UQ_orders_unique")
+        );
+        assert_eq!(
+            canonical_index_name(
+                "IX_unrelated_ts",
+                "_mf_ab12_orders",
+                "orders",
+                Flavor::Sqlite
+            ),
+            None
+        );
+
+        assert_eq!(
+            rewrite_sqlite_create_index_sql(
+                r#"CREATE INDEX "IX__mf_sw01_orders_ts" ON "_mf_sw01_orders" ("ts")"#,
+                "IX__mf_sw01_orders_ts",
+                "IX_orders_ts",
+                "orders",
+            )
+            .as_deref(),
+            Some(r#"CREATE INDEX "IX_orders_ts" ON "orders" ("ts")"#)
+        );
+        assert_eq!(
+            rewrite_sqlite_create_index_sql(
+                r#"CREATE UNIQUE INDEX "IX__mf_sw01_orders_unique" ON "_mf_sw01_orders" (COALESCE("id", -1), "ts")"#,
+                "IX__mf_sw01_orders_unique",
+                "IX_orders_unique",
+                "orders",
+            )
+            .as_deref(),
+            Some(r#"CREATE UNIQUE INDEX "IX_orders_unique" ON "orders" (COALESCE("id", -1), "ts")"#)
+        );
     }
 }

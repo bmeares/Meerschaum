@@ -616,12 +616,12 @@ fn flush_pipes_checks_locks_upfront_and_swaps_atomically_via_shadow_table() {
     let flushed = sb.run(&["flush", "pipes", "-m", "target_pipe", "--yes"]);
     assert!(flushed.status.success(), "{}", combined(&flushed));
     assert_eq!(sb.query_ids("sql_local_target_pipe"), vec![2, 4]);
+    let tables_after_swap = sb.table_names();
     assert!(
-        !sb.table_names()
+        tables_after_swap
             .iter()
-            .any(|name| name.contains("__mrsm_flush_")),
-        "no shadow tables should remain after swap: {:?}",
-        sb.table_names()
+            .all(|name| !name.starts_with("_mf_") && !name.contains("_mrsm_flush_")),
+        "no shadow tables should remain after swap: {tables_after_swap:?}"
     );
 
     // 3. Break the pipe's SQL and flush -> sync fails, shadow table is cleaned up, and live rows
@@ -645,11 +645,499 @@ fn flush_pipes_checks_locks_upfront_and_swaps_atomically_via_shadow_table() {
         vec![2, 4],
         "failed shadow flush must preserve live table and rows"
     );
+    let tables_after_fail = sb.table_names();
     assert!(
-        !sb.table_names()
+        tables_after_fail
             .iter()
-            .any(|name| name.contains("__mrsm_flush_")),
-        "failed shadow flush must clean up shadow tables: {:?}",
-        sb.table_names()
+            .all(|name| !name.starts_with("_mf_") && !name.contains("_mrsm_flush_")),
+        "failed shadow flush must clean up shadow tables: {tables_after_fail:?}"
     );
+}
+
+#[test]
+fn plan_pipelines_fail_on_flush_and_rebuild_alias() {
+    let sb = Sandbox::new();
+    sb.exec_sql(&[
+        "CREATE TABLE src_pipe (ts TEXT, id INTEGER, val INTEGER)",
+        "INSERT INTO src_pipe VALUES ('2024-01-01 00:00:00', 1, 10)",
+    ]);
+    sb.register_sql_pipe(
+        "pipe_a",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val FROM src_pipe",
+            "flush": {"mode": "clear"}
+        }),
+    );
+    let init = sb.run(&["sync", "pipes", "-m", "pipe_a", "--parents"]);
+    assert!(init.status.success(), "{}", combined(&init));
+
+    let reg = sb.run(&[
+        "register",
+        "pipelines",
+        "daily_gate",
+        "-i",
+        "sql:local",
+        "-c",
+        "sql:local",
+        "-m",
+        "pipe_a",
+    ]);
+    assert!(reg.status.success(), "{}", combined(&reg));
+
+    // Unchanged pipeline passes `--fail-on-flush`.
+    let clean = sb.run(&[
+        "plan",
+        "pipelines",
+        "daily_gate",
+        "-i",
+        "sql:local",
+        "--fail-on-flush",
+    ]);
+    assert!(clean.status.success(), "{}", combined(&clean));
+
+    // Changing SQL on the opted-in pipe puts it in FlushPending.
+    sb.edit_sql_pipe(
+        "pipe_a",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val + 1 AS val FROM src_pipe",
+            "flush": {"mode": "clear"}
+        }),
+    );
+
+    // Default `plan pipelines` stays exit 0.
+    let default_plan = sb.run(&["plan", "pipelines", "daily_gate", "-i", "sql:local"]);
+    assert!(default_plan.status.success(), "{}", combined(&default_plan));
+
+    // Both `--fail-on-flush` and `--fail-on-rebuild` exit non-zero naming `pipe_a`.
+    for flag in ["--fail-on-flush", "--fail-on-rebuild"] {
+        let gated = sb.run(&["plan", "pipelines", "daily_gate", "-i", "sql:local", flag]);
+        let text = combined(&gated);
+        assert!(
+            !gated.status.success(),
+            "expected non-zero for plan pipelines {flag}:\n{text}"
+        );
+        assert!(text.contains("pipe_a"), "{text}");
+    }
+}
+
+#[test]
+fn bounded_graph_sync_dismisses_flush_pending() {
+    let sb = Sandbox::new();
+    sb.exec_sql(&[
+        "CREATE TABLE src_bg (ts TEXT, id INTEGER, val INTEGER)",
+        "INSERT INTO src_bg VALUES ('2024-01-01 00:00:00', 1, 10), ('2024-01-02 00:00:00', 2, 20)",
+    ]);
+    sb.register_sql_pipe(
+        "bg_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val FROM src_bg",
+            "flush": {"mode": "clear"}
+        }),
+    );
+    let init = sb.run(&["sync", "pipes", "-m", "bg_pipe", "--parents"]);
+    assert!(init.status.success(), "{}", combined(&init));
+    assert_eq!(sb.query_ids("sql_local_bg_pipe"), vec![1, 2]);
+
+    // Age out row 1, add row 3, and change SQL -> FlushPending.
+    sb.exec_sql(&[
+        "DELETE FROM src_bg WHERE id = 1",
+        "INSERT INTO src_bg VALUES ('2024-01-03 00:00:00', 3, 30)",
+    ]);
+    sb.edit_sql_pipe(
+        "bg_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val * 2 AS val FROM src_bg",
+            "flush": {"mode": "clear"}
+        }),
+    );
+    let pending = sb.run(&[
+        "plan",
+        "pipes",
+        "-m",
+        "bg_pipe",
+        "--parents",
+        "--fail-on-flush",
+    ]);
+    assert!(!pending.status.success(), "{}", combined(&pending));
+
+    // Bounded graph sync (`--parents --begin`) repairs the window without clearing and dismisses
+    // FlushPending by advancing the stored definition hash.
+    let bounded = sb.run(&[
+        "sync",
+        "pipes",
+        "-m",
+        "bg_pipe",
+        "--parents",
+        "--begin",
+        "2024-01-02",
+    ]);
+    let bounded_text = combined(&bounded);
+    assert!(bounded.status.success(), "{bounded_text}");
+    assert_eq!(
+        sb.query_ids("sql_local_bg_pipe"),
+        vec![1, 2, 3],
+        "bounded graph sync must not clear aged-out row 1"
+    );
+
+    let after = sb.run(&[
+        "plan",
+        "pipes",
+        "-m",
+        "bg_pipe",
+        "--parents",
+        "--fail-on-flush",
+    ]);
+    assert!(after.status.success(), "{}", combined(&after));
+}
+
+struct ScriptedTtyHost {
+    answers: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    prompts: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ScriptedTtyHost {
+    fn new(answer: &str) -> Self {
+        let mut q = std::collections::VecDeque::new();
+        q.push_back(answer.to_string());
+        Self {
+            answers: std::sync::Arc::new(std::sync::Mutex::new(q)),
+            prompts: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl meerschaum_cli::dispatch::Host for ScriptedTtyHost {
+    fn run(&mut self, _spec: &meerschaum_cli::dispatch::CommandSpec) -> std::io::Result<i32> {
+        Ok(0)
+    }
+
+    fn read_line(&mut self, prompt: &str) -> Option<String> {
+        self.prompts.lock().unwrap().push(prompt.to_string());
+        self.answers.lock().unwrap().pop_front()
+    }
+
+    fn is_stdin_tty(&self) -> bool {
+        true
+    }
+
+    fn line_reader(&self) -> Option<meerschaum_cli::dispatch::LineReader> {
+        let answers = self.answers.clone();
+        let prompts = self.prompts.clone();
+        Some(std::sync::Arc::new(move |prompt: &str| {
+            prompts.lock().unwrap().push(prompt.to_string());
+            answers.lock().unwrap().pop_front()
+        }))
+    }
+}
+
+impl Sandbox {
+    fn run_interactive_tty(
+        &self,
+        args: &[&str],
+        answer: &str,
+    ) -> (meerschaum_core::SuccessTuple, Vec<String>) {
+        use meerschaum_cli::dispatch::{Runtime, entry};
+        use meerschaum_cli::types::DateContext;
+        use meerschaum_core::config::{Config, ConfigOptions};
+
+        let host = ScriptedTtyHost::new(answer);
+        let prompts = host.prompts.clone();
+        let mut out = Vec::new();
+        let mut rt = Runtime::new(DateContext::system(), 120, &mut out, |_| None);
+        rt.host = Box::new(host);
+        let env = vec![
+            (
+                "MRSM_ROOT_DIR".to_string(),
+                self.root.to_string_lossy().into_owned(),
+            ),
+            (
+                "MRSM_PLUGINS_DIR".to_string(),
+                self.plugins.to_string_lossy().into_owned(),
+            ),
+            ("MRSM_NO_UPDATE_CHECK".to_string(), "1".to_string()),
+            (
+                "MRSM_CONFIG".to_string(),
+                Self::default_config().to_string(),
+            ),
+        ];
+        rt.config = Some(Config::new(ConfigOptions::with_env(env)).unwrap());
+        let sysargs: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        let result = entry(&sysargs, &mut rt);
+        if let Some(sess) = rt.native.take() {
+            sess.shutdown();
+        }
+        let seen_prompts = prompts.lock().unwrap().clone();
+        (result, seen_prompts)
+    }
+}
+
+#[test]
+fn interactive_foreground_flush_prompt_handles_no_accept_and_yes() {
+    let sb = Sandbox::new();
+    sb.exec_sql(&[
+        "CREATE TABLE src_tty (ts TEXT, id INTEGER, val INTEGER)",
+        "INSERT INTO src_tty VALUES ('2024-01-01 00:00:00', 1, 10), ('2024-01-02 00:00:00', 2, 20)",
+    ]);
+    sb.register_sql_pipe(
+        "tty_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val FROM src_tty",
+            "flush": {"mode": "clear"}
+        }),
+    );
+    let init = sb.run(&["sync", "pipes", "-m", "tty_pipe", "--parents"]);
+    assert!(init.status.success(), "{}", combined(&init));
+    assert_eq!(sb.query_ids("sql_local_tty_pipe"), vec![1, 2]);
+
+    // Age out row 1, add row 3, and change SQL.
+    sb.exec_sql(&[
+        "DELETE FROM src_tty WHERE id = 1",
+        "INSERT INTO src_tty VALUES ('2024-01-03 00:00:00', 3, 30)",
+    ]);
+    sb.edit_sql_pipe(
+        "tty_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val + 1 AS val FROM src_tty",
+            "flush": {"mode": "clear"}
+        }),
+    );
+
+    // 1. Answer 'n' -> keep pending, live data untouched.
+    let (res_n, prompts_n) =
+        sb.run_interactive_tty(&["sync", "pipes", "-m", "tty_pipe", "--parents"], "n");
+    assert_eq!(
+        prompts_n.len(),
+        1,
+        "expected one flush prompt: {prompts_n:?}"
+    );
+    assert!(
+        prompts_n[0].contains("[y]es") && prompts_n[0].contains("[a]ccept"),
+        "{}",
+        prompts_n[0]
+    );
+    assert!(
+        res_n.message.contains("flush_pending"),
+        "expected flush_pending after 'n': {}",
+        res_n.message
+    );
+    assert_eq!(sb.query_ids("sql_local_tty_pipe"), vec![1, 2]);
+    let still_pending = sb.run(&[
+        "plan",
+        "pipes",
+        "-m",
+        "tty_pipe",
+        "--parents",
+        "--fail-on-flush",
+    ]);
+    assert!(
+        !still_pending.status.success(),
+        "{}",
+        combined(&still_pending)
+    );
+
+    // 2. Answer 'a' -> accept definition, keep aged-out row 1, sync new row 3, clear FlushPending.
+    let (res_a, prompts_a) =
+        sb.run_interactive_tty(&["sync", "pipes", "-m", "tty_pipe", "--parents"], "a");
+    assert_eq!(
+        prompts_a.len(),
+        1,
+        "expected one flush prompt: {prompts_a:?}"
+    );
+    assert!(res_a.success, "{}", res_a.message);
+    assert_eq!(sb.query_ids("sql_local_tty_pipe"), vec![1, 2, 3]);
+    let after_a = sb.run(&[
+        "plan",
+        "pipes",
+        "-m",
+        "tty_pipe",
+        "--parents",
+        "--fail-on-flush",
+    ]);
+    assert!(after_a.status.success(), "{}", combined(&after_a));
+
+    // 3. Edit SQL again and answer 'y' -> atomic shadow flush drops aged-out row 1.
+    sb.edit_sql_pipe(
+        "tty_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val + 2 AS val FROM src_tty",
+            "flush": {"mode": "clear"}
+        }),
+    );
+    let (res_y, prompts_y) =
+        sb.run_interactive_tty(&["sync", "pipes", "-m", "tty_pipe", "--parents"], "y");
+    assert_eq!(
+        prompts_y.len(),
+        1,
+        "expected one flush prompt: {prompts_y:?}"
+    );
+    assert!(res_y.success, "{}", res_y.message);
+    assert_eq!(sb.query_ids("sql_local_tty_pipe"), vec![2, 3]);
+    let tables = sb.table_names();
+    assert!(
+        tables
+            .iter()
+            .all(|name| !name.starts_with("_mf_") && !name.contains("_mrsm_flush_")),
+        "no shadow tables should remain after interactive flush: {tables:?}"
+    );
+    let after_y = sb.run(&[
+        "plan",
+        "pipes",
+        "-m",
+        "tty_pipe",
+        "--parents",
+        "--fail-on-flush",
+    ]);
+    assert!(after_y.status.success(), "{}", combined(&after_y));
+}
+
+#[test]
+fn flush_pipes_refuses_cleanly_while_pipe_lease_is_held() {
+    use std::time::Duration;
+
+    let sb = Sandbox::new();
+    sb.exec_sql(&[
+        "CREATE TABLE src_leased (ts TEXT, id INTEGER, val INTEGER)",
+        "INSERT INTO src_leased VALUES ('2024-01-01 00:00:00', 1, 10), ('2024-01-02 00:00:00', 2, 20)",
+    ]);
+    sb.register_sql_pipe(
+        "leased_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val FROM src_leased"
+        }),
+    );
+    let init = sb.run(&["sync", "pipes", "-m", "leased_pipe"]);
+    assert!(init.status.success(), "{}", combined(&init));
+    assert_eq!(sb.query_ids("sql_local_leased_pipe"), vec![1, 2]);
+
+    // Mutate source so we can verify whether a flush ran or left live rows untouched.
+    sb.exec_sql(&[
+        "DELETE FROM src_leased WHERE id = 1",
+        "INSERT INTO src_leased VALUES ('2024-01-03 00:00:00', 3, 30)",
+    ]);
+
+    let fast_lease_cfg = r#"{"meerschaum":{"instance":"sql:local"},"system":{"engine":{"lease_wait_seconds":0.2}},"shell":{"updates":{"check":false}},"formatting":{"ansi":false,"unicode":false}}"#;
+
+    // Acquire an external lease on `leased_pipe`.
+    let (rt, conn) = sb.connector();
+    let pipe = Pipe::builder("sql:local", "leased_pipe")
+        .instance("sql:local")
+        .build()
+        .unwrap();
+    assert!(
+        rt.block_on(conn.acquire_pipe_lease(&pipe, "other-holder", Duration::from_secs(60)))
+            .unwrap()
+    );
+
+    // 1. Unbounded shadow-swap `flush pipes -y` must refuse cleanly without touching live rows
+    //    or leaving shadow tables behind.
+    let refused_swap = sb.run_config(
+        &["flush", "pipes", "-m", "leased_pipe", "-y"],
+        &[],
+        fast_lease_cfg,
+    );
+    let refused_swap_text = combined(&refused_swap);
+    assert!(
+        !refused_swap.status.success(),
+        "expected shadow flush to refuse while lease is held:\n{refused_swap_text}"
+    );
+    assert!(
+        refused_swap_text.contains("another process is syncing"),
+        "{refused_swap_text}"
+    );
+    assert_eq!(sb.query_ids("sql_local_leased_pipe"), vec![1, 2]);
+    let tables = sb.table_names();
+    assert!(
+        tables
+            .iter()
+            .all(|name| !name.starts_with("_mf_") && !name.contains("_mrsm_flush_")),
+        "contended flush must not leave shadow tables behind: {tables:?}"
+    );
+
+    // 2. Bounded `flush pipes --begin ... -y` must refuse cleanly WITHOUT clearing live rows.
+    let refused_bounded = sb.run_config(
+        &[
+            "flush",
+            "pipes",
+            "-m",
+            "leased_pipe",
+            "--begin",
+            "2024-01-01",
+            "-y",
+        ],
+        &[],
+        fast_lease_cfg,
+    );
+    let refused_bounded_text = combined(&refused_bounded);
+    assert!(
+        !refused_bounded.status.success(),
+        "expected bounded flush to refuse while lease is held:\n{refused_bounded_text}"
+    );
+    assert!(
+        refused_bounded_text.contains("another process is syncing"),
+        "{refused_bounded_text}"
+    );
+    assert_eq!(
+        sb.query_ids("sql_local_leased_pipe"),
+        vec![1, 2],
+        "contended bounded flush must not clear rows"
+    );
+
+    // 3. Unbounded in-place (`flush.swap: false`) must refuse cleanly WITHOUT dropping the table.
+    sb.edit_sql_pipe(
+        "leased_pipe",
+        serde_json::json!({
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "datetime"},
+            "sql": "SELECT ts, id, val FROM src_leased",
+            "flush": {"swap": false}
+        }),
+    );
+    let refused_inplace = sb.run_config(
+        &["flush", "pipes", "-m", "leased_pipe", "-y"],
+        &[],
+        fast_lease_cfg,
+    );
+    let refused_inplace_text = combined(&refused_inplace);
+    assert!(
+        !refused_inplace.status.success(),
+        "expected in-place flush to refuse while lease is held:\n{refused_inplace_text}"
+    );
+    assert!(
+        refused_inplace_text.contains("another process is syncing"),
+        "{refused_inplace_text}"
+    );
+    assert_eq!(
+        sb.query_ids("sql_local_leased_pipe"),
+        vec![1, 2],
+        "contended in-place flush must not drop table"
+    );
+
+    // 4. Release the lease -> `flush pipes -y` succeeds and refreshes rows cleanly.
+    assert!(
+        rt.block_on(conn.release_pipe_lease(&pipe, "other-holder"))
+            .unwrap()
+    );
+    let flushed = sb.run_config(
+        &["flush", "pipes", "-m", "leased_pipe", "-y"],
+        &[],
+        fast_lease_cfg,
+    );
+    assert!(flushed.status.success(), "{}", combined(&flushed));
+    assert_eq!(sb.query_ids("sql_local_leased_pipe"), vec![2, 3]);
 }

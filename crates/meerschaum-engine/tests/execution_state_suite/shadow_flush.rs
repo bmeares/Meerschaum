@@ -543,3 +543,79 @@ async fn confirm_callback_accept_definition_dismisses_flush_through_engine_run()
     assert_eq!(node.action, Action::Root);
     assert!(!node.definition_changed);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bare_sync_pipe_enforces_per_pipe_lease_and_succeeds_after_release() {
+    use std::time::Duration;
+
+    let env = setup_pair("bare_sync_lease").await;
+    let raw = env.pipe(
+        "raw",
+        &json!({
+            "sql": "SELECT ts, id, v FROM src",
+            "columns": {"datetime": "ts", "id": "id"},
+            "dtypes": {"ts": "int", "id": "int", "v": "int"},
+        }),
+    );
+    env.exec("INSERT INTO src VALUES (3, 1, 30)").await;
+    let before = env.table("raw").await;
+
+    let engine = env.engine_with(|c| {
+        c.lease_wait = Duration::from_millis(200);
+        c.lease_poll = Duration::from_millis(25);
+    });
+
+    // While an external holder owns the lease on `raw`, bare `Engine::sync_pipe` must refuse
+    // cleanly without mutating the table.
+    let acquired = env
+        .conn
+        .acquire_pipe_lease(&raw, "external-holder", Duration::from_secs(30))
+        .await
+        .unwrap();
+    assert!(acquired);
+
+    let contended = engine
+        .sync_pipe(&raw, None, &meerschaum_engine::SyncArgs::default())
+        .await;
+    assert!(!contended.success, "expected lease contention");
+    assert!(
+        contended.message.contains("another process is syncing"),
+        "{}",
+        contended.message
+    );
+    assert_eq!(
+        env.table("raw").await,
+        before,
+        "contended bare sync must leave table untouched"
+    );
+
+    // Same-process outer `with_pipe_lease` must also exclude a concurrent `sync_pipe` on the same
+    // Engine (distinct per-operation holders).
+    env.conn
+        .release_pipe_lease(&raw, "external-holder")
+        .await
+        .unwrap();
+    let nested_contended = engine
+        .with_pipe_lease(&raw, || async {
+            engine
+                .sync_pipe(&raw, None, &meerschaum_engine::SyncArgs::default())
+                .await
+        })
+        .await
+        .unwrap();
+    assert!(!nested_contended.success);
+    assert!(
+        nested_contended
+            .message
+            .contains("another process is syncing"),
+        "{}",
+        nested_contended.message
+    );
+
+    // Once released, bare `Engine::sync_pipe` succeeds and syncs row ts=3.
+    let synced = engine
+        .sync_pipe(&raw, None, &meerschaum_engine::SyncArgs::default())
+        .await;
+    assert!(synced.success, "{}", synced.message);
+    assert_eq!(env.rowcount("raw").await, 3);
+}

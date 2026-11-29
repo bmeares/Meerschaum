@@ -37,12 +37,12 @@ def _visible_ref(ref, session) -> bool:
         access.resolve_viewer(session), str(ref),
     )
 from meerschaum.api.dash import engine as _engine
+from meerschaum.api.dash.callbacks import pipeline_flush as _flush
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-
+_flush.register_callbacks(dash_app)
 #: The most lines of events the page shows.
 MAX_EVENT_LINES: int = 500
-
 #: How often the page polls (ms) while every live run streams its events (or none runs): the
 #: streams' events refresh the views (`pipeline-run-tick`) as they happen.
 STREAM_POLL_MS: int = 15000
@@ -105,12 +105,12 @@ def classify_nodes(graph: Dict[str, Any], targets: List[str]) -> Dict[str, str]:
             for ref in refs}
 
 
-def build_plan_table(graph: Dict[str, Any]) -> Any:
+def build_plan_table(graph: Dict[str, Any], viewer: Any = None) -> Any:
     """The plan: dependency order, planned action, reason and sync window of every Pipe."""
     positions = _engine.canvas_positions(graph)
     return html.Div(dbc.Table([html.Thead(html.Tr([html.Th('Pipe'), html.Th('Action'), html.Th('Reason'), html.Th('Window')])),
         html.Tbody([html.Tr([html.Td(html.Code(_engine.ref_label(node['pipe_ref']))),
-            html.Td(_engine.action_label(node['action'])), html.Td(node.get('reason', '')),
+            html.Td(_flush.plan_action_cell(node, viewer=viewer)), html.Td(node.get('reason', '')),
             html.Td(node.get('bounds_text') or _engine.bounds_label(node.get('bounds'), node.get('backtrack')))])
             for node in sorted(graph['nodes'], key=lambda node: positions.get(node['pipe_ref'], (0, 0)))])], size='sm'),
         className='pipeline-table-scroll pipeline-plan-table', tabIndex=0, role='region', **{'aria-label': 'Plan'})
@@ -461,15 +461,15 @@ def load_inspector_section(selection, section, resolve, retry, session):
             body = build_runs_table(_engine.get_runs(pipe.instance_connector, pipe=ref, limit=30),
                                     table_id='pipeline-stage-runs-table', registry=str(pipe.instance_connector))
         else:
-            from meerschaum.api.dash import pipes_table
+            from meerschaum.api.dash import access, pipes_table
             graph = _engine.plan_graph(pipe.instance_connector, [pipe], parents=1)
             planned = next((node for node in graph['nodes'] if node['pipe_ref'] == ref), {})
             sync_time = pipe.get_sync_time()
             body = [html.P(['Latest data: ', pipes_table.sync_time_text(
                         pipes_table._sync_time_fields(sync_time, pipe=pipe))],
                         title=(str(sync_time) if sync_time is not None else '')),
-                    html.P(_engine.action_label(planned.get('action', ''))),
-                    html.P(planned.get('reason', '')),
+                    html.P(_engine.action_label(planned.get('action', ''))), html.P(planned.get('reason', '')),
+                    _flush.build_flush_pending_controls(pipe, planned, access.resolve_viewer(session)),
                     build_data_range(planned['bounds'], planned.get('backtrack'))
                     if planned.get('bounds') else None]
         # Dash serializes component trees in a Store exactly as it does callback children.

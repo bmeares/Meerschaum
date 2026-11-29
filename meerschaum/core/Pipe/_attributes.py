@@ -475,14 +475,14 @@ def validate_indices(self, debug: bool = False) -> mrsm.SuccessTuple:
 
 @property
 def upsert(self) -> bool:
+    """Return whether `upsert` is set for the pipe.
     """
-    Return whether `upsert` is set for the pipe.
-    """
-    return self.get_parameters(debug=self.debug).get('upsert', False)
+    val = self.get_parameters(debug=self.debug).get('upsert', False)
+    return bool(val.get('enabled', True)) if isinstance(val, dict) else bool(val)
 
 
 @upsert.setter
-def upsert(self, _upsert: bool) -> None:
+def upsert(self, _upsert: Union[bool, Dict[str, Any]]) -> None:
     """
     Set the `upsert` parameter for the pipe.
     """

@@ -68,6 +68,9 @@ pub struct CommandSpec {
     pub scrub_secrets: bool,
 }
 
+/// Thread-safe line reader for interactive callbacks invoked outside `&mut Host`.
+pub type LineReader = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// The side effects actions need from the host: running processes in the foreground and
 /// reading a line of input.
 pub trait Host {
@@ -80,6 +83,12 @@ pub trait Host {
     /// Whether standard input is attached to an interactive terminal.
     fn is_stdin_tty(&self) -> bool {
         false
+    }
+
+    /// Optional thread-safe line reader for interactive callbacks invoked outside `&mut Host`
+    /// (such as the Syncing Engine's foreground flush prompt). `None` reads from the terminal/stdin.
+    fn line_reader(&self) -> Option<LineReader> {
+        None
     }
 
     /// Run a process with its output captured (`subprocess.Popen(..., stdout=PIPE,

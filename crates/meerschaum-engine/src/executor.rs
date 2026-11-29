@@ -49,7 +49,9 @@ mod pipelining;
 
 pub use fake::{FakeExecutor, FakeStep};
 pub(crate) use leasing::LeaseHold;
-pub use leasing::{LeaseSource, MemoryLeases, NoLeases, drain_lease_releases};
+pub use leasing::{
+    LeaseError, LeaseSource, MemoryLeases, NoLeases, drain_lease_releases, with_pipe_lease,
+};
 pub use pipelining::ChunkProgress;
 use pipelining::PipelinedView;
 
@@ -581,10 +583,14 @@ where
         if status == NodeStatus::Skipped
             && !self.flat
             && (node.stored_definition_hash.is_none()
-                || (self.options.plan.skip_flush && node.definition_changed))
+                || ((self.options.plan.skip_flush
+                    || self.options.plan.begin.is_some()
+                    || self.options.plan.end.is_some())
+                    && node.definition_changed))
         {
             // Establish the baseline hash for a current node, or persist the new hash when
-            // `--skip-flush` dismisses a definition diff with no new upstream data.
+            // `--skip-flush` or a bounded sync dismisses a definition diff with no new upstream
+            // data.
             self.write_hash(&node).await;
         }
         self.emitter.emit(Some(r), kind);

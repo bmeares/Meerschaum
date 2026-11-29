@@ -38,7 +38,7 @@ pub(crate) fn fail_on_flush_result(
     let affected: Vec<String> = plans
         .iter()
         .flat_map(|plan| plan.nodes.iter())
-        .filter(|n| (n.action == Action::Flush && n.clear) || n.action == Action::FlushPending)
+        .filter(|n| n.is_blocking_flush())
         .map(|n| format!("{} ({})", n.pipe_ref.label(), n.action.name()))
         .collect();
     SuccessTuple::fail(format!(

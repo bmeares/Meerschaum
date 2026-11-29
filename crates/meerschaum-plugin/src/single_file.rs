@@ -978,6 +978,10 @@ strip = "debuginfo"
             "runtime.rs",
             include_str!("single_file/runtime.rs").to_owned(),
         ),
+        (
+            "runtime_tx.rs",
+            include_str!("single_file/runtime_tx.rs").to_owned(),
+        ),
         ("rows_abi.rs", include_str!("rows_abi.rs").to_owned()),
         (
             "abi.rs",

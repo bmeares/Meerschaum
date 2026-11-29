@@ -113,7 +113,14 @@ pub(in crate::native) fn apply_flush_options(
     opts.foreground = fg;
     if fg && !opts.yes {
         opts.interactive = true;
-        opts.confirm = Some(terminal_confirm_fn());
+        opts.confirm = Some(match rt.host.line_reader() {
+            Some(reader) => Arc::new(move |plan: &Plan| {
+                let prompt = format_flush_prompt(plan);
+                let answer = reader(&prompt);
+                parse_flush_decision(answer.as_deref())
+            }),
+            None => terminal_confirm_fn(),
+        });
     } else {
         opts.interactive = false;
         opts.confirm = None;

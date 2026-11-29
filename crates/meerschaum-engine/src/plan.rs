@@ -264,6 +264,11 @@ impl PlannedNode {
         self
     }
 
+    /// Whether this node plans a destructive clearing flush or is paused in `flush_pending`.
+    pub fn is_blocking_flush(&self) -> bool {
+        (self.action == Action::Flush && self.clear) || self.action == Action::FlushPending
+    }
+
     /// The bounds in words (see [`Self::bounds_text`]): every dirty range of a `backfill`,
     /// else the overall bounds.
     pub fn describe_bounds(&self) -> String {
@@ -460,9 +465,7 @@ impl Plan {
     /// Whether any node plans a destructive clearing flush or is paused in `flush_pending`
     /// (used by `--fail-on-flush` deploy preflight gates).
     pub fn has_blocking_flush(&self) -> bool {
-        self.nodes
-            .iter()
-            .any(|n| (n.action == Action::Flush && n.clear) || n.action == Action::FlushPending)
+        self.nodes.iter().any(PlannedNode::is_blocking_flush)
     }
 
     /// The user confirmed: every pending-confirmation flush runs.
@@ -1140,6 +1143,11 @@ pub async fn plan_node<S: StateSource>(
                 "its definition changed: accepted new definition (--skip-flush) without flushing"
                     .to_string(),
             );
+        } else if options.begin.is_some() || options.end.is_some() {
+            out.warnings.push(
+                "its definition changed: bounded sync accepts the new definition without flushing"
+                    .to_string(),
+            );
         } else if flush_cfg.mode.is_none() && !options.auto_flush {
             out.warnings.push(
                 "its definition changed: syncing forward with the new definition without resyncing \
@@ -1209,7 +1217,7 @@ pub async fn plan_node<S: StateSource>(
             }
             let swap = node.pipe.flush_swap(options.flush_swap);
             let how = if swap {
-                "rebuilds into a shadow table and swaps it into place"
+                "flushes into a shadow table and swaps it into place"
             } else {
                 "clears its table and syncs everything again"
             };

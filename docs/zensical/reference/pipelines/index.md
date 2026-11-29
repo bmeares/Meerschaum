@@ -170,11 +170,17 @@ mrsm sync pipes -i sql:local --resume 01M4VCTF759XD89GSA6046KPHM
 
 ### Definition changes and flushes
 
-By default, editing a pipe's definition **never clears data or halts ingestion**. The engine logs a warning, syncs forward incrementally with the new definition, and advances the stored `v3:` definition hash once that sync succeeds (first engine runs record a baseline). To repair historical rows after an edit, run `mrsm flush pipes`, `mrsm verify pipes`, or a bounded `mrsm sync pipes --begin ...`.
+By default, editing a pipe's definition **syncs forward without clearing data or halting ingestion**.
 
-The `v3:` definition hash tracks `columns.{datetime,id,primary}`, `fetch`, and comment/whitespace-normalized `sql`. Changes to `dtypes` are excluded—explicit `pipe.dtypes` edits alter target columns in place on the next sync (failing cleanly on uncastable values rather than silently widening to `TEXT`), while undeclared columns keep automatic widening.
+| Situation | Behavior |
+|---|---|
+| Default (`flush` unset) | Logs a warning, syncs forward incrementally, and advances the stored `v3:` hash on success. |
+| `dtypes` edit | Excluded from the `v3:` hash; explicit `pipe.dtypes` alter columns in place (undeclared columns keep automatic widening). |
+| `flush: { mode: clear }` or `system.engine.flush.auto: true` | Requires approval (`--yes` or foreground `[y/N/a]` prompt), otherwise pauses in `flush_pending`. |
+| `flush: { mode: upsert }` | Replays full history via `UPSERT` (requires `upsert: true` and approval). |
 
-To opt a pipe into automatic flushing on definition change, set `flush` in pipe parameters or `system.engine.flush` in config:
+- **What triggers a definition diff:** The `v3:` hash tracks `columns.{datetime,id,primary}`, `fetch`, and comment/whitespace-normalized `sql`. Repair historical rows manually with `mrsm flush pipes`, `mrsm verify pipes`, or a bounded `mrsm sync pipes --begin ...`.
+- **Opting into automatic flushes:** Configure per-pipe `flush` parameters or `system.engine.flush` (legacy `rebuild_mode` and `system.engine.auto_rebuild` remain accepted aliases):
 
 ```yaml
 # Pipe parameters (shorthand: `flush: clear` or `flush: upsert`)
@@ -192,16 +198,8 @@ system:
       swap: true    # default atomic swap for clearing flushes
 ```
 
-Legacy `rebuild_mode` (pipe parameter) and `system.engine.auto_rebuild` (config) remain accepted as aliases.
-
-**Consent and `flush_pending`.** Interactive CLI runs prompt (`[y/N/a]`) before flushing unless `--yes` is passed; `--force` implies `--yes` in the foreground, but in background, compose, `--loop`, and API runs it **never** clears a pipe whose `flush.mode` is unset. Opted-in pipes without approval pause in `flush_pending` (repeated edits collapse into one diff). Dismiss `flush_pending` by:
-
-- Approving the flush (`--yes`),
-- Running `mrsm verify pipes` or a bounded `mrsm sync pipes --begin ...` (advances the hash on success),
-- Choosing `[a]ccept` at an interactive prompt, or
-- Running `mrsm sync pipes --skip-flush` (Python: `skip_flush=True`).
-
-**Atomic shadow-table swap.** Clearing flushes and unbounded `mrsm flush pipes` (checked against the pipe's locks upfront) build and fully sync a shadow table, then swap it into place atomically on PostgreSQL, PostGIS, TimescaleDB, SQLite, MySQL, MariaDB, DuckDB, and non-partitioned MSSQL. If the sync fails, the shadow table is dropped and live data stays untouched. Swaps blocked by dependent views or foreign keys refuse cleanly unless `flush.swap: false`; inherently non-swappable flavors/instances warn and fall back to clearing in place only when clearing was explicitly requested.
+- **Consent and dismissing `flush_pending`:** Foreground runs prompt (`[y/N/a]`) unless `--yes` is passed; in background, Compose, `--loop`, and API runs, `--force` never clears a pipe whose `flush.mode` is unset. Dismiss `flush_pending` with `--yes`, `mrsm verify pipes`, a bounded `mrsm sync pipes --begin ...`, `[a]ccept` at the prompt, or `--skip-flush` (Python: `skip_flush=True`).
+- **Atomic shadow-table swaps:** Clearing flushes and unbounded `mrsm flush pipes` check pipe locks upfront, sync into a shadow table, and swap atomically on PostgreSQL, PostGIS, TimescaleDB, SQLite, MySQL, MariaDB, DuckDB, and non-partitioned MSSQL. Failed syncs drop the shadow table and keep live data intact; blocked swaps (views/FKs) refuse cleanly unless `flush.swap: false`, while unsupported flavors warn and fall back to clearing in place.
 
 ## ⚖️ Bare Syncs and Pipelining
 

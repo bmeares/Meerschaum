@@ -627,10 +627,7 @@ fn compose_explain_preflight(
             let candidate_pipes: Vec<_> = explain_inst
                 .pipes
                 .iter()
-                .filter(|pipe| {
-                    !pipe.status.contains("Temporary")
-                        && !pipe.status.contains("Unknown (instance unreachable)")
-                })
+                .filter(|pipe| !pipe.temporary && !pipe.instance_unreachable)
                 .collect();
             if candidate_pipes.is_empty()
                 || crate::native::compose_instance::is_absent_sqlite_instance(
@@ -736,10 +733,12 @@ fn render_preflight_banner(
                 String::new()
             };
             let label = node.pipe_ref.label();
-            if node.action == Action::Flush && node.clear {
-                lines.push(format!("{prefix}[FLUSH] {label}: {}", node.reason));
-            } else if node.action == Action::FlushPending {
-                lines.push(format!("{prefix}[FLUSH PENDING] {label}: {}", node.reason));
+            if node.is_blocking_flush() {
+                if node.action == Action::FlushPending {
+                    lines.push(format!("{prefix}[FLUSH PENDING] {label}: {}", node.reason));
+                } else {
+                    lines.push(format!("{prefix}[FLUSH] {label}: {}", node.reason));
+                }
             } else if node.definition_changed {
                 let detail = if !node.warnings.is_empty() {
                     node.warnings.join("; ")

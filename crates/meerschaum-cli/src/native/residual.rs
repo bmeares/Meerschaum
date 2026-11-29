@@ -772,34 +772,116 @@ fn flush_target(inst: &super::Instance, pipe: &meerschaum_core::Pipe) -> String 
     }
 }
 
-/// Drop `sp`'s table and re-sync it unbounded in place (fallback when shadow swap is disabled or
-/// unsupported on the instance).
-fn flush_pipe_in_place(
+/// Build a single-pipe engine for `flush pipes`, honoring an optional
+/// `system.engine.lease_wait_seconds` override from configuration.
+fn build_flush_engine(
     rt: &mut Runtime<'_>,
+    sess: &super::Session,
+    inst: &super::Instance,
+    sp: &super::pipes::SelectedPipe,
+) -> Result<meerschaum_engine::Engine, ActionError> {
+    let lease_wait = rt
+        .config()
+        .get(&["system", "engine", "lease_wait_seconds"])
+        .and_then(|v| v.as_f64())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(std::time::Duration::from_secs_f64);
+    let mut engine =
+        super::sync::engine::build(rt, sess, inst, std::slice::from_ref(sp), true, false, None)?;
+    if let Some(wait) = lease_wait {
+        engine = engine.with_lease_wait(wait);
+    }
+    Ok(engine)
+}
+
+/// Confirm row deletions for a bounded `flush pipes` (matching `clear pipes`).
+fn confirm_bounded_flush(
+    rt: &mut Runtime<'_>,
+    sess: &super::Session,
+    inst: &super::Instance,
+    pipes: &mut [super::pipes::SelectedPipe],
+    args: &ArgsMap,
+    query: &meerschaum_connector::DataQuery,
+) -> Result<bool, ActionError> {
+    let mut total: i64 = 0;
+    let mut options = Vec::new();
+    for sp in pipes.iter_mut() {
+        hydrate(rt, inst, sp);
+        let rc = sess
+            .block_on(inst.conn().get_pipe_rowcount(&sp.pipe, query))
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        total += rc;
+        options.push(format!(
+            "{}\n{}\n",
+            sp.pipe,
+            meerschaum_core::pyfmt::thousands(rc)
+        ));
+    }
+    let opts = OptionsArgs {
+        header: Some("Number of Rows to be Deleted".into()),
+        ..OptionsArgs::default()
+    };
+    let text = rt.with_formatter(|f| f.print_options(&options, &opts));
+    rt.print(&text);
+    let mut question = format!(
+        "Are you sure you want to delete {} rows across {} pipe{} in the following range?\n",
+        meerschaum_core::pyfmt::thousands(total),
+        pipes.len(),
+        plural(pipes.len())
+    );
+    let begin_s = super::show::bound_str(args, "begin");
+    let end_s = super::show::bound_str(args, "end");
+    if let Some(b) = &begin_s {
+        question.push_str(&format!("\n    Newer than (>=) {b}"));
+    }
+    if let Some(e) = &end_s {
+        question.push_str(&format!(
+            "\n    Older than (<){} {e}",
+            if begin_s.is_some() { " " } else { "" }
+        ));
+    }
+    question.push_str("\n\n");
+    yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))
+}
+
+/// Drop `sp`'s table and re-sync it unbounded in place under a single per-pipe lease (fallback
+/// when shadow swap is disabled or unsupported on the instance).
+fn flush_pipe_in_place(
     sess: &super::Session,
     inst: &super::Instance,
     sp: &super::pipes::SelectedPipe,
     engine: &meerschaum_engine::Engine,
     unbounded_args: &meerschaum_engine::SyncArgs,
 ) -> SuccessTuple {
-    let dropped = sess.block_on(inst.conn().drop_pipe(&sp.pipe));
-    if !dropped.success {
-        return SuccessTuple::fail(format!("Failed to drop {}:\n{}", sp.pipe, dropped.message));
-    }
-    let sync_res = sess.block_on(engine.sync_pipe(&sp.pipe, None, unbounded_args));
-    if sync_res.success {
+    let conn = inst.conn();
+    let tup = match sess.block_on(engine.with_pipe_lease(&sp.pipe, || async {
+        let dropped = conn.drop_pipe(&sp.pipe).await;
+        if !dropped.success {
+            return SuccessTuple::fail(format!("Failed to drop {}:\n{}", sp.pipe, dropped.message));
+        }
+        let sync_res = engine
+            .sync_pipe_unleased(&sp.pipe, None, unbounded_args)
+            .await;
+        SuccessTuple {
+            success: sync_res.success,
+            message: sync_res.message,
+        }
+    })) {
+        Ok(tup) => tup,
+        Err(err) => SuccessTuple::fail(err.to_string()),
+    };
+    if tup.success {
         super::sync::record_definition_hash_best_effort(sess, inst, &sp.pipe);
     }
-    let _ = rt;
-    SuccessTuple {
-        success: sync_res.success,
-        message: sync_res.message,
-    }
+    tup
 }
 
 /// `flush pipes`: pre-check `LockOp::Flush` on every selected pipe before touching any table, then
-/// clear + sync (when bounded) or atomically sync into a shadow table and swap it into place (when
-/// unbounded and supported; falling back to drop + sync when `flush.swap: false` or unsupported).
+/// hold a per-pipe lease across clear + sync (when bounded) or atomic shadow sync + swap (when
+/// unbounded and supported; falling back to leased drop + sync when `flush.swap: false` or
+/// unsupported).
 pub fn flush_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     use meerschaum_connector::{ShadowFlushSupport, ShadowSwapOutcome};
 
@@ -824,160 +906,222 @@ pub fn flush_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         return Ok(SuccessTuple::fail(refusals.join("\n")));
     }
 
-    let present = |key: &str| args.get(key).is_some_and(|v| !matches!(v, PyValue::None));
-    let bounded =
-        present("begin") || present("end") || args.get("params").is_some_and(|p| p.is_truthy());
-    if bounded {
-        let first = super::manage::clear_pipes(args, rt)?;
-        if !first.success {
-            return Ok(first);
-        }
-        return super::sync::sync_pipes(args, rt);
-    }
-
     let (yes, force, noask, nopretty) = (
         flag(args, "yes"),
         flag(args, "force"),
         flag(args, "noask"),
         flag(args, "nopretty"),
     );
-    let mut question =
-        "Are you sure you want to flush these tables?\n    Existing rows will be replaced with freshly synced data.\n\n"
-            .to_string();
-    let mut seen: Vec<String> = Vec::new();
-    for sp in pipes.iter_mut() {
-        hydrate(rt, &inst, sp);
-        let target = flush_target(&inst, &sp.pipe);
-        if seen.contains(&target) {
-            continue;
-        }
-        question.push_str(&format!("    - {target}\n"));
-        seen.push(target);
-    }
-    question.push('\n');
-    let answer = force || yes_no(rt, &question, "n", yes, noask)?;
-    if !answer {
-        return Ok(SuccessTuple::fail("No pipes were flushed."));
-    }
-
-    let engine_config = {
-        let cfg = rt.config();
-        meerschaum_engine::EngineConfig::from_config(cfg, Some(&cfg.paths().root_dir))
-    };
+    let present = |key: &str| args.get(key).is_some_and(|v| !matches!(v, PyValue::None));
+    let bounded =
+        present("begin") || present("end") || args.get("params").is_some_and(|p| p.is_truthy());
     let sync_args = super::sync::SyncArgs::from_args(args);
-    let unbounded_args = meerschaum_engine::SyncArgs {
-        begin: meerschaum_engine::SyncBegin::Unbounded,
-        end: None,
-        params: None,
-        check_existing: sync_args.check_existing,
-        chunksize: sync_args.chunksize,
-        force,
-        extra: sync_args.extra.clone(),
-        ..Default::default()
-    };
-
     let mut results: Vec<(meerschaum_core::Pipe, SuccessTuple)> = Vec::new();
-    for sp in &pipes {
-        let engine = match super::sync::engine::build(
-            rt,
-            &sess,
-            &inst,
-            std::slice::from_ref(sp),
-            true,
-            false,
-            None,
-        ) {
-            Ok(engine) => engine,
-            Err(e) => {
-                results.push((sp.pipe.clone(), SuccessTuple::fail(e.message)));
+
+    if bounded {
+        let query = meerschaum_connector::DataQuery {
+            begin: super::show::bound(args, "begin"),
+            end: super::show::bound(args, "end"),
+            params: super::params(args),
+            ..Default::default()
+        };
+        if !force && !confirm_bounded_flush(rt, &sess, &inst, &mut pipes, args, &query)? {
+            return Ok(SuccessTuple::fail("No rows were deleted."));
+        }
+        if force {
+            for sp in pipes.iter_mut() {
+                hydrate(rt, &inst, sp);
+            }
+        }
+        let bounded_args = meerschaum_engine::SyncArgs {
+            begin: sync_args
+                .begin
+                .clone()
+                .map(meerschaum_engine::SyncBegin::At)
+                .unwrap_or_default(),
+            end: sync_args.end.clone(),
+            params: sync_args.params.clone(),
+            check_existing: sync_args.check_existing,
+            chunksize: sync_args.chunksize,
+            replace: sync_args.replace,
+            force,
+            extra: sync_args.extra.clone(),
+            ..Default::default()
+        };
+        for sp in &pipes {
+            let engine = match build_flush_engine(rt, &sess, &inst, sp) {
+                Ok(engine) => engine,
+                Err(e) => {
+                    results.push((sp.pipe.clone(), SuccessTuple::fail(e.message)));
+                    continue;
+                }
+            };
+            let tup = match sess.block_on(engine.with_pipe_lease(&sp.pipe, || async {
+                let cleared = conn.clear_pipe(&sp.pipe, &query).await;
+                if !cleared.success {
+                    return SuccessTuple::fail(format!(
+                        "Failed to clear {}:\n{}",
+                        sp.pipe, cleared.message
+                    ));
+                }
+                let sync_res = engine
+                    .sync_pipe_unleased(&sp.pipe, None, &bounded_args)
+                    .await;
+                SuccessTuple {
+                    success: sync_res.success,
+                    message: sync_res.message,
+                }
+            })) {
+                Ok(tup) => tup,
+                Err(err) => SuccessTuple::fail(err.to_string()),
+            };
+            if tup.success {
+                super::sync::record_definition_hash_best_effort(&sess, &inst, &sp.pipe);
+            } else {
+                warn(rt, &format!("{}: {}", sp.pipe, tup.message));
+            }
+            results.push((sp.pipe.clone(), tup));
+        }
+    } else {
+        let mut question =
+            "Are you sure you want to flush these tables?\n    Existing rows will be replaced with freshly synced data.\n\n"
+                .to_string();
+        let mut seen: Vec<String> = Vec::new();
+        for sp in pipes.iter_mut() {
+            hydrate(rt, &inst, sp);
+            let target = flush_target(&inst, &sp.pipe);
+            if seen.contains(&target) {
                 continue;
             }
+            question.push_str(&format!("    - {target}\n"));
+            seen.push(target);
+        }
+        question.push('\n');
+        let answer = force || yes_no(rt, &question, "n", yes, noask)?;
+        if !answer {
+            return Ok(SuccessTuple::fail("No pipes were flushed."));
+        }
+
+        let engine_config = {
+            let cfg = rt.config();
+            meerschaum_engine::EngineConfig::from_config(cfg, Some(&cfg.paths().root_dir))
         };
-        let use_swap = sp.pipe.flush_swap(engine_config.flush_swap);
-        let tup = if use_swap {
-            match conn.shadow_flush_support(&sp.pipe) {
-                ShadowFlushSupport::Supported => {
-                    let token_full = uuid::Uuid::new_v4().simple().to_string();
-                    let token = &token_full[..8];
-                    match conn.shadow_target_name(&sp.pipe, token) {
-                        Err(err) => SuccessTuple::fail(format!(
-                            "Failed to build shadow table name for {}: {err}",
-                            sp.pipe
-                        )),
-                        Ok(shadow_target) => {
-                            let shadow = sp.pipe.shadow_clone(&shadow_target);
-                            let mut sync_res =
-                                sess.block_on(engine.sync_pipe(&shadow, None, &unbounded_args));
-                            if !sync_res.success {
-                                let cleanup = sess.block_on(conn.cleanup_shadow_pipe(&shadow));
-                                if !cleanup.success {
-                                    sync_res.message.push_str(&format!(
-                                        "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
-                                        cleanup.message
-                                    ));
-                                }
-                                SuccessTuple::fail(sync_res.message)
-                            } else {
-                                match sess.block_on(conn.swap_shadow_pipe(&sp.pipe, &shadow)) {
-                                    Ok(ShadowSwapOutcome::Swapped) => {
-                                        super::sync::record_definition_hash_best_effort(
-                                            &sess, &inst, &sp.pipe,
-                                        );
-                                        SuccessTuple::ok(sync_res.message)
-                                    }
-                                    Ok(ShadowSwapOutcome::Blocked { reason }) => {
-                                        let cleanup =
-                                            sess.block_on(conn.cleanup_shadow_pipe(&shadow));
-                                        let mut msg = format!(
-                                            "Refused to swap shadow table into {}: {reason}. Set flush.swap: false to drop and re-sync in place instead.",
-                                            sp.pipe
-                                        );
-                                        if !cleanup.success {
-                                            msg.push_str(&format!(
-                                                "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
-                                                cleanup.message
-                                            ));
+        let unbounded_args = meerschaum_engine::SyncArgs {
+            begin: meerschaum_engine::SyncBegin::Unbounded,
+            end: None,
+            params: None,
+            check_existing: sync_args.check_existing,
+            chunksize: sync_args.chunksize,
+            force,
+            extra: sync_args.extra.clone(),
+            ..Default::default()
+        };
+
+        for sp in &pipes {
+            let engine = match build_flush_engine(rt, &sess, &inst, sp) {
+                Ok(engine) => engine,
+                Err(e) => {
+                    results.push((sp.pipe.clone(), SuccessTuple::fail(e.message)));
+                    continue;
+                }
+            };
+            let use_swap = sp.pipe.flush_swap(engine_config.flush_swap);
+            let tup = if use_swap {
+                match conn.shadow_flush_support(&sp.pipe) {
+                    ShadowFlushSupport::Supported => {
+                        let token_full = uuid::Uuid::new_v4().simple().to_string();
+                        let token = &token_full[..8];
+                        match conn.shadow_target_name(&sp.pipe, token) {
+                            Err(err) => SuccessTuple::fail(format!(
+                                "Failed to build shadow table name for {}: {err}",
+                                sp.pipe
+                            )),
+                            Ok(shadow_target) => {
+                                let shadow = sp.pipe.shadow_clone(&shadow_target);
+                                let tup = match sess.block_on(engine.with_pipe_lease(
+                                    &sp.pipe,
+                                    || async {
+                                        let mut sync_res = engine
+                                            .sync_pipe_unleased(&shadow, None, &unbounded_args)
+                                            .await;
+                                        if !sync_res.success {
+                                            let cleanup = conn.cleanup_shadow_pipe(&shadow).await;
+                                            if !cleanup.success {
+                                                sync_res.message.push_str(&format!(
+                                                    "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
+                                                    cleanup.message
+                                                ));
+                                            }
+                                            return SuccessTuple::fail(sync_res.message);
                                         }
-                                        SuccessTuple::fail(msg)
-                                    }
-                                    Err(err) => {
-                                        let cleanup =
-                                            sess.block_on(conn.cleanup_shadow_pipe(&shadow));
-                                        let mut msg = format!(
-                                            "Failed to swap shadow table into {}: {err}",
-                                            sp.pipe
-                                        );
-                                        if !cleanup.success {
-                                            msg.push_str(&format!(
-                                                "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
-                                                cleanup.message
-                                            ));
+                                        match conn.swap_shadow_pipe(&sp.pipe, &shadow).await {
+                                            Ok(ShadowSwapOutcome::Swapped) => {
+                                                SuccessTuple::ok(sync_res.message)
+                                            }
+                                            Ok(ShadowSwapOutcome::Blocked { reason }) => {
+                                                let cleanup =
+                                                    conn.cleanup_shadow_pipe(&shadow).await;
+                                                let mut msg = format!(
+                                                    "Refused to swap shadow table into {}: {reason}. Set flush.swap: false to drop and re-sync in place instead.",
+                                                    sp.pipe
+                                                );
+                                                if !cleanup.success {
+                                                    msg.push_str(&format!(
+                                                        "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
+                                                        cleanup.message
+                                                    ));
+                                                }
+                                                SuccessTuple::fail(msg)
+                                            }
+                                            Err(err) => {
+                                                let cleanup =
+                                                    conn.cleanup_shadow_pipe(&shadow).await;
+                                                let mut msg = format!(
+                                                    "Failed to swap shadow table into {}: {err}",
+                                                    sp.pipe
+                                                );
+                                                if !cleanup.success {
+                                                    msg.push_str(&format!(
+                                                        "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
+                                                        cleanup.message
+                                                    ));
+                                                }
+                                                SuccessTuple::fail(msg)
+                                            }
                                         }
-                                        SuccessTuple::fail(msg)
-                                    }
+                                    },
+                                )) {
+                                    Ok(tup) => tup,
+                                    Err(err) => SuccessTuple::fail(err.to_string()),
+                                };
+                                if tup.success {
+                                    super::sync::record_definition_hash_best_effort(
+                                        &sess, &inst, &sp.pipe,
+                                    );
                                 }
+                                tup
                             }
                         }
                     }
+                    ShadowFlushSupport::Unsupported { reason } => {
+                        warn(
+                            rt,
+                            &format!(
+                                "Atomic shadow-table swap is not supported for {} ({reason}); falling back to dropping and re-syncing in place.",
+                                sp.pipe
+                            ),
+                        );
+                        flush_pipe_in_place(&sess, &inst, sp, &engine, &unbounded_args)
+                    }
                 }
-                ShadowFlushSupport::Unsupported { reason } => {
-                    warn(
-                        rt,
-                        &format!(
-                            "Atomic shadow-table swap is not supported for {} ({reason}); falling back to dropping and re-syncing in place.",
-                            sp.pipe
-                        ),
-                    );
-                    flush_pipe_in_place(rt, &sess, &inst, sp, &engine, &unbounded_args)
-                }
+            } else {
+                flush_pipe_in_place(&sess, &inst, sp, &engine, &unbounded_args)
+            };
+            if !tup.success {
+                warn(rt, &format!("{}: {}", sp.pipe, tup.message));
             }
-        } else {
-            flush_pipe_in_place(rt, &sess, &inst, sp, &engine, &unbounded_args)
-        };
-        if !tup.success {
-            warn(rt, &format!("{}: {}", sp.pipe, tup.message));
+            results.push((sp.pipe.clone(), tup));
         }
-        results.push((sp.pipe.clone(), tup));
     }
 
     super::sync::print_pipes_results(

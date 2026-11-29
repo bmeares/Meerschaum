@@ -428,10 +428,10 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
                     let reg = !self.pipe_id.lock().unwrap().is_null();
                     Ok(HostReply::json(json!(reg)))
                 }
-                method::READ_SQL_WITH | method::TX_READ_SQL => {
+                method::READ_SQL_WITH | method::TX_READ_SQL | method::TX_GET_PIPE_DATA => {
                     Ok(HostReply::data(Some(Frame::empty())))
                 }
-                method::EXEC_SQL_WITH | method::TX_EXEC_SQL => {
+                method::EXEC_SQL_WITH | method::TX_EXEC_SQL | method::TX_SYNC_PIPE => {
                     Ok(HostReply::json(json!([true, "ok"])))
                 }
                 method::TX_BEGIN => {
@@ -480,6 +480,17 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
             let _ = tx.read_sql_with("SELECT 1 WHERE id = :id", &json!({"id": 1}))?;
             let res = tx.exec_sql_with("INSERT INTO q VALUES (:id)", &json!({"id": 2}))?;
             assert!(res.success);
+            let _ = tx.get_pipe_data(&pipe, None, None, Some(&json!({"id": 1})))?;
+            let synced = tx.sync_pipe(&pipe, vec![json!({"id": 1})])?;
+            assert!(synced.success);
+            let replaced = tx.replace_pipe(
+                &pipe,
+                vec![json!({"id": 2})],
+                Some(Bound::Int(1)),
+                Some(Bound::Int(3)),
+                Some(&json!({"device": "d1"})),
+            )?;
+            assert!(replaced.success);
             Ok(99_i64)
         })
         .unwrap();
@@ -518,6 +529,9 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
             "tx_begin",
             "tx_read_sql",
             "tx_exec_sql",
+            "tx_get_pipe_data",
+            "tx_sync_pipe",
+            "tx_sync_pipe",
             "tx_commit",
             "tx_begin",
             "tx_exec_sql",
@@ -528,8 +542,57 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
         ]
     );
     assert_eq!(calls[7].arg("lock_key"), &json!("cmdq:c1"));
-    assert_eq!(calls[11].arg("lock_key"), &Value::Null);
-    assert_eq!(calls[14].arg("lock_key"), &json!("cmdq:c2"));
+    assert_eq!(calls[10].arg("params"), &json!({"id": 1}));
+    assert_eq!(calls[11].arg("tx_id"), &json!(1));
+    assert_eq!(calls[12].arg("replace"), &json!(true));
+    assert_eq!(calls[12].arg("params"), &json!({"device": "d1"}));
+    assert_eq!(calls[14].arg("lock_key"), &Value::Null);
+    assert_eq!(calls[17].arg("lock_key"), &json!("cmdq:c2"));
+}
+
+#[test]
+fn older_hosts_name_5_2_0_for_tx_pipe_calls() {
+    struct PartialHost;
+    impl HostServices for PartialHost {
+        fn call(&self, _: &Request, method: &str, _: Option<Frame>) -> Result<Value> {
+            Err(crate::Error::Unsupported(method.into()))
+        }
+        fn host_call(
+            &self,
+            _: &Request,
+            call: &HostCall,
+            _: Option<PipeInput>,
+        ) -> Result<HostReply> {
+            match call.method.as_str() {
+                method::TX_BEGIN => Ok(HostReply::json(json!({"tx_id": 1}))),
+                method::TX_ROLLBACK => Ok(HostReply::json(json!([true, "rolled back"]))),
+                other => Err(crate::Error::Unsupported(other.into())),
+            }
+        }
+    }
+    let request = request();
+    with_host(&PartialHost, &request, || {
+        let pipe = request.pipe().unwrap();
+        let err = crate::host::transaction::<(), _>("sql:main", None, |tx| {
+            let sync_err = tx.sync_pipe(&pipe, vec![json!({"id": 1})]).unwrap_err();
+            assert!(
+                sync_err
+                    .to_string()
+                    .contains("upgrade Meerschaum to 5.2.0 or later"),
+                "{sync_err}"
+            );
+            let read_err = tx.get_pipe_data(&pipe, None, None, None).unwrap_err();
+            assert!(
+                read_err
+                    .to_string()
+                    .contains("upgrade Meerschaum to 5.2.0 or later"),
+                "{read_err}"
+            );
+            Err(error("done"))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("done"));
+    });
 }
 
 #[test]

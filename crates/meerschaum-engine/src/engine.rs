@@ -34,8 +34,8 @@ mod triggers;
 
 use crate::events::{Event, EventKind, EventRow, EventSink};
 use crate::executor::{
-    ExecuteContext, ExecutorOptions, LeaseHold, LeaseSource, Priority, execute, execute_deferred,
-    record_finished_run,
+    ExecuteContext, ExecutorOptions, LeaseError, LeaseHold, LeaseSource, Priority, execute,
+    execute_deferred, record_finished_run, with_pipe_lease,
 };
 use crate::graph::{Graph, GraphOptions};
 use crate::instance_state::InstanceState;
@@ -331,8 +331,63 @@ impl Engine {
         self.events.subscribe()
     }
 
+    /// Override how long this engine waits to acquire a contended per-pipe lease.
+    pub fn with_lease_wait(mut self, wait: Duration) -> Engine {
+        self.config.lease_wait = wait;
+        self
+    }
+
+    /// Run `work` while holding a per-pipe lease on `pipe` (with heartbeat renewal and release on
+    /// completion or cancellation). Uses a unique per-operation holder so concurrent tasks in the
+    /// same process cannot share a lease.
+    pub async fn with_pipe_lease<F, Fut, T>(&self, pipe: &Pipe, work: F) -> Result<T, LeaseError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let pipe_ref = PipeRef::from_pipe(pipe);
+        self.state
+            .register_pipes([(pipe_ref.clone(), pipe.clone())]);
+        let holder = format!("{}:{}", self.config.holder, uuid::Uuid::new_v4().simple());
+        with_pipe_lease(
+            self.leases.clone(),
+            pipe_ref,
+            holder,
+            self.config.lease_ttl,
+            self.config.lease_wait,
+            self.config.lease_poll,
+            work,
+        )
+        .await
+    }
+
     /// A bare `pipe.sync()` (R1): v4 behavior, no graph, no capping, no ledger.
+    ///
+    /// Non-temporary pipes hold their per-pipe lease for the duration of the sync so concurrent
+    /// bare syncs, graph runs, and flushes cannot overlap on the same pipe.
     pub async fn sync_pipe(
+        &self,
+        pipe: &Pipe,
+        input: Option<PipeInput>,
+        args: &SyncArgs,
+    ) -> SyncResult {
+        if pipe.temporary {
+            return self.sync_pipe_unleased(pipe, input, args).await;
+        }
+        match self
+            .with_pipe_lease(pipe, || self.sync_pipe_unleased(pipe, input, args))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => SyncResult::new(false, error.to_string()),
+        }
+    }
+
+    /// Run a bare `pipe.sync()` without acquiring a per-pipe lease.
+    ///
+    /// For callers that already hold an outer [`Engine::with_pipe_lease`] on the pipe (for
+    /// example, an atomic shadow-table flush whose lease spans sync and swap).
+    pub async fn sync_pipe_unleased(
         &self,
         pipe: &Pipe,
         input: Option<PipeInput>,

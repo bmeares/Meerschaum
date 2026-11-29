@@ -16,6 +16,7 @@ pub mod flush;
 pub mod refs;
 pub mod resolve;
 pub mod target;
+pub mod upsert;
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -32,6 +33,7 @@ pub use chunk::{ChunkInterval, ChunkIntervalArg, DEFAULT_BACKTRACK_MINUTES};
 pub use flush::{FlushConfig, FlushConfigError, FlushMode, parse_flush_config};
 pub use refs::{pipe_from_string, pipe_from_value};
 pub use target::{TruncateError, truncate_item_name, truncate_string_sections_best_effort};
+pub use upsert::{UpsertConfig, parse_upsert_config};
 
 /// Errors from constructing a pipe or computing an attribute.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -492,7 +494,10 @@ impl Pipe {
                 other.type_name()
             )),
         }
-        for key in ["upsert", "autoincrement", "autotime"] {
+        if let v @ (Value::Bool(_) | Value::Map(_)) = kw(a, "upsert") {
+            params.insert("upsert".into(), v.clone());
+        }
+        for key in ["autoincrement", "autotime"] {
             if let Value::Bool(b) = kw(a, key) {
                 params.insert(key.into(), Value::Bool(*b));
             }
@@ -873,14 +878,17 @@ impl Pipe {
     }
 
     /// `pipe.upsert` (default `False`).
+    ///
+    /// Supports both boolean (`upsert: true`) and nested mapping
+    /// (`upsert: { changed_only: true }`) forms.
     pub fn upsert(&self) -> bool {
-        self.bool_param("upsert", false)
+        self.upsert_config().enabled
     }
 
-    /// `upsert_changed_only` (default `False`): an upsert leaves rows whose values would not
-    /// change untouched (PostgreSQL family; see the `upsert_changed_only` parameter docs).
+    /// Whether an upsert leaves rows whose values would not change untouched
+    /// (`upsert: { changed_only: true }` or legacy `upsert_changed_only: true`, default `False`).
     pub fn upsert_changed_only(&self) -> bool {
-        self.bool_param("upsert_changed_only", false)
+        self.upsert_config().changed_only
     }
 
     /// `pipe.static` (default `False`).

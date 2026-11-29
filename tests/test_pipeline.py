@@ -333,3 +333,52 @@ def test_cli_plan_is_pipeline_plan_expected(chain):
     assert result.returncode == 0, result.stdout + result.stderr
     cli = json.loads(result.stdout.strip().splitlines()[-1])
     assert cli['nodes'] == expected.raw['plan']['nodes']
+
+
+def test_pipeline_definition_change_forward_sync_and_skip_flush(chain):
+    raw, clean, daily = chain
+    conn = _conn()
+    pipeline = mrsm.Pipeline(daily, parents=True)
+    first = pipeline.sync()
+    assert first.success, _why(first)
+    assert _rowcounts(raw, clean, daily) == [3, 3, 3]
+
+    ### Age out the first source row, add a fourth, and change `raw`'s SQL without `flush` set:
+    ### default behavior syncs forward without clearing historical rows and advances the hash.
+    assert conn.exec_queries(
+        [f"DELETE FROM {SOURCE_TABLE} WHERE temp = 1"], silent=True, break_on_error=True
+    ) is not None
+    _insert(conn, [('2024-01-01 03:00:00', 'c', 4)])
+    raw.parameters['fetch']['definition'] = f"SELECT ts, site, temp + 0 AS temp FROM {SOURCE_TABLE}"
+    assert raw.edit()[0]
+
+    fwd_plan = pipeline.plan()
+    assert fwd_plan.node(raw).action == 'root'
+    assert fwd_plan.node(raw).raw['definition_changed'] is True
+    assert fwd_plan.node(raw).raw['clear'] is False
+
+    fwd_run = pipeline.sync()
+    assert fwd_run.success, _why(fwd_run)
+    assert _rowcounts(raw, clean, daily) == [4, 4, 4]
+
+    ### Opt into `flush: {'mode': 'clear'}` and edit SQL again: unapproved plan pauses in
+    ### `flush_pending`, and `sync(skip_flush=True)` dismisses it without clearing history.
+    raw.parameters['fetch']['definition'] = f"SELECT ts, site, temp * 1 AS temp FROM {SOURCE_TABLE}"
+    raw.parameters['flush'] = {'mode': 'clear'}
+    assert raw.edit()[0]
+
+    pending_plan = pipeline.plan()
+    assert pending_plan.node(raw).action == 'flush_pending'
+
+    paused = pipeline.sync()
+    assert _statuses(paused)['w8_raw'] == 'flush_pending'
+    assert _rowcounts(raw, clean, daily) == [4, 4, 4]
+
+    dismissed = pipeline.sync(skip_flush=True)
+    assert dismissed.success, _why(dismissed)
+    assert _statuses(dismissed)['w8_raw'] == 'succeeded'
+    assert _rowcounts(raw, clean, daily) == [4, 4, 4]
+
+    after_plan = pipeline.plan()
+    assert after_plan.node(raw).action == 'root'
+    assert after_plan.node(raw).raw['definition_changed'] is False

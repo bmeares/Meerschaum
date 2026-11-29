@@ -3,6 +3,7 @@
 //! `to_sql` and `psql_insert_copy`), plus the essentials of `Pipe.sync()` (dtype enforcement,
 //! autotime, capturing new special columns) for callers that hold raw rows.
 
+mod in_tx;
 mod postgres_patch;
 mod schema;
 pub mod snapshot;
@@ -39,7 +40,7 @@ use crate::queries::table::{
 use crate::queries::templates::has_update_query;
 use crate::queries::update::{UpdateQueriesArgs, get_update_queries};
 
-use super::data::{PipeState, columns_map};
+use super::data::{PipeState, columns_map, resolve_role_dtypes};
 use super::values::{
     ColumnEncoding, csv_row, encode_copy_field, encode_json_cell, encode_param,
     numeric_precision_scale,

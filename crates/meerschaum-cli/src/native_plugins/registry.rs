@@ -160,7 +160,8 @@ impl NativeHooks {
         host_args
             .extra
             .insert("_from_sync_hook".into(), true.into());
-        let host = Arc::new(PluginHost::engine(self.registry.clone(), host_args));
+        let host =
+            Arc::new(PluginHost::engine(self.registry.clone(), host_args).with_leased_pipe(pipe));
         let pipe = serde_json::to_value(pipe_json(pipe)).unwrap_or_default();
         let reporter = self
             .reporter
@@ -240,10 +241,9 @@ pub(super) struct NativeSync(meerschaum_plugin::NativeConnector, NativeRegistry)
 #[async_trait]
 impl PluginSync for NativeSync {
     async fn sync(&self, pipe: &Pipe, args: &SyncArgs) -> SyncResult {
-        let connector = self
-            .0
-            .clone()
-            .with_host_services(Arc::new(PluginHost::engine(self.1.clone(), args.clone())));
+        let connector = self.0.clone().with_host_services(Arc::new(
+            PluginHost::engine(self.1.clone(), args.clone()).with_leased_pipe(pipe),
+        ));
         let context = sync_kwargs(pipe, args);
         tokio::task::spawn_blocking(move || {
             connector

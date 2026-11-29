@@ -83,7 +83,7 @@ mrsm start pipeline daily                               # background Pipeline jo
 Bare `sync pipes` keeps v4 semantics, except every sync records a status row in `mrsm_engine_sync_status` (`pipe.get_sync_status()`, `GET /engine/sync-status`). Inside engine runs (`--parents`, `--children`, `mrsm.Pipeline`, or `--loop` with edges):
 
 - Children never sync past their parents' minimum sync time.
-- Editing a pipe's `columns`, `fetch`, or normalized `sql` **syncs forward incrementally by default** (logging a warning and advancing the stored `v3:` hash on success; `dtypes` changes alter columns in place). Opt into automatic flushing via pipe `flush: { mode: "clear" | "upsert", swap: true }` or `system.engine.flush: { auto, swap }` (legacy aliases `rebuild_mode` and `system.engine.auto_rebuild`); unapproved flushes pause in `flush_pending` (dismiss with `verify pipes`, bounded `sync pipes`, `[a]ccept`, or `--skip-flush`), and clearing flushes use atomic shadow-table swaps where supported.
+- **Definition changes sync forward by default.** Editing `columns`, `fetch`, or normalized `sql` logs a warning and advances the stored hash on the next sync, while explicit `dtypes` edits alter columns in place. Set `flush: { mode: "clear" | "upsert" }` (or `system.engine.flush.auto: true`) to opt into automatic flushing; unapproved flushes pause in `flush_pending`, and clearing flushes use atomic shadow-table swaps where supported.
 - Scheduled children follow parent updates rather than their own timer.
 
 See [Pipelines](pipelines/index.md), [Continuous mode](pipelines/continuous.md), and [Engine state](pipelines/state.md#settings).
