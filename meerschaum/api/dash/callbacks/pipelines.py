@@ -647,7 +647,7 @@ def build_gantt_children(detail: Optional[Dict[str, Any]]) -> List[Any]:
             html.Td('running' if bar.get('actual_start') and not bar.get('actual_end')
                     else bar.get('status', '').replace('_', ' ')),
             html.Td('Started' if bar.get('actual_start') else (
-                'Not run' if bar.get('status') in ('skipped', 'observed', 'upstream_failed', 'rebuild_pending')
+                'Not run' if bar.get('status') in ('skipped', 'observed', 'upstream_failed', 'flush_pending', 'rebuild_pending')
                 else 'Waiting')),
             html.Td(t(bar.get('actual_start'))),
             html.Td(t(bar.get('actual_end'))),
@@ -1180,7 +1180,7 @@ def node_events(runs, ticks, session, run_tick=None):
                     continue
                 status = {'node_planned': 'pending', 'node_started': 'running',
                           'node_skipped': 'skipped', 'node_failed': 'failed',
-                          'node_rebuild_pending': 'upstream_failed'}.get(event)
+                          'node_flush_pending': 'upstream_failed', 'node_rebuild_pending': 'upstream_failed'}.get(event)
                 if event == 'node_finished':
                     status = 'failed' if (row.get('payload') or {}).get('result', {}).get('success') is False else 'succeeded'
                 if status:

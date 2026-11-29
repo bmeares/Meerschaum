@@ -675,7 +675,7 @@ impl SqlConnector {
                     }
                 }
             }
-            let alter_cols_queries = if window.is_some() {
+            let altered = if window.is_some() {
                 // The ordinary helper may persist numeric dtypes even before executing
                 // its returned DDL. Compute its plan purely and refuse before calling it.
                 let mut input = AlterColumnsInput {
@@ -690,9 +690,11 @@ impl SqlConnector {
                 if let Some(add) = &add_columns {
                     add.project_alter(&mut input, &incoming_types);
                 }
-                let (queries, new_dtypes) = self.alter_columns_queries_for(&sp0, &input);
-                if !queries.is_empty()
-                    || new_dtypes
+                let plan = self.alter_columns_plan(&sp0, &input, None);
+                if !plan.queries.is_empty()
+                    || !plan.incompatible_explicit.is_empty()
+                    || plan
+                        .new_dtypes
                         .as_ref()
                         .is_some_and(|dtypes| dtypes != &state.explicit_dtypes)
                 {
@@ -700,19 +702,13 @@ impl SqlConnector {
                         "This native window needs an explicit Main schema/inference transition; no legacy dtype mutation was admitted.",
                     ));
                 }
-                Vec::new()
+                false
             } else {
-                self.alter_columns_with_state(pipe, &df, Some(&special_conversions), &state)
+                self.apply_alter_columns_with_state(pipe, &df, Some(&special_conversions), &state)
                     .await
+                    .map_err(be)?
             };
-            if !alter_cols_queries.is_empty()
-                && !self
-                    .exec_queries_all(&alter_cols_queries, false, true)
-                    .await
-            {
-                tracing::warn!("Failed to alter columns for {pipe}.");
-            }
-            if !alter_cols_queries.is_empty() {
+            if altered {
                 state = self.pipe_state(&self.sql_pipe(pipe)?).await;
             }
         }

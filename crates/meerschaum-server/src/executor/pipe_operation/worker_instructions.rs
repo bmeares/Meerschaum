@@ -138,7 +138,7 @@ impl ReadAccess {
                 }
                 if matches!(
                     node.get("action").and_then(serde_json::Value::as_str),
-                    Some("root" | "incremental" | "backfill" | "rebuild")
+                    Some("root" | "incremental" | "backfill" | "flush" | "rebuild")
                 ) && !member
                     .node_window
                     .as_ref()

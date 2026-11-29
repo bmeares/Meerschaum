@@ -21,16 +21,14 @@ from datetime import datetime, timezone
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 
-#: Planned actions that mean the pipe is behind its parents (or needs a rebuild).
+#: Planned actions that mean the pipe is behind its parents (or needs a flush).
 PENDING_ACTIONS = frozenset({'incremental', 'backfill'})
-REBUILD_ACTIONS = frozenset({'rebuild', 'rebuild_pending'})
+FLUSH_ACTIONS = frozenset({'flush', 'flush_pending', 'rebuild', 'rebuild_pending'})
 
 #: The colors of a node, by status (the Rust console's palette).
 STATUS_COLORS: Dict[str, str] = {
-    'caught_up': '#2e9e5b',
-    'pending': '#e0a526',
-    'rebuild': '#d1495b',
-    'failed': '#d1495b',
+    'caught_up': '#2e9e5b', 'pending': '#e0a526',
+    'flush': '#d1495b', 'rebuild': '#d1495b', 'failed': '#d1495b',
     'root': '#3486bd',
     'observe': '#9aa5b1',
     'never_run': '#9aa5b1',
@@ -461,7 +459,8 @@ def action_label(action: str) -> str:
     return {
         'root': 'Fetch source data', 'incremental': 'New data to sync',
         'backfill': 'Reprocess changed data', 'skip': 'Up to date',
-        'rebuild': 'Rebuild required', 'rebuild_pending': 'Rebuild needs approval',
+        'flush': 'Flush required', 'flush_pending': 'Flush needs approval',
+        'rebuild': 'Flush required', 'rebuild_pending': 'Flush needs approval',
         'observe': 'Listens for new data', 'upstream_failed': 'Blocked: a parent failed',
     }.get(action, action.replace('_', ' ').capitalize())
 
@@ -473,7 +472,7 @@ STATUS_WORDS: Dict[str, str] = {
     'observed': 'listening for new data',
     'failed': 'failed',
     'upstream_failed': 'blocked by a failed parent',
-    'rebuild_pending': 'waiting for rebuild approval',
+    'flush_pending': 'waiting for flush approval', 'rebuild_pending': 'waiting for flush approval',
     'running': 'running',
     'pending': 'not started',
 }
@@ -530,7 +529,8 @@ def action_indicator(action: str, failed: bool = False) -> Any:
     label = 'Last run failed' if failed else action_label(action)
     symbol = '!' if failed else {
         'root': '☁', 'skip': '✓', 'incremental': '↻', 'backfill': '↻',
-        'rebuild': '⚠', 'rebuild_pending': '⚠', 'observe': '◌',
+        'flush': '⚠', 'flush_pending': '⚠', 'rebuild': '⚠', 'rebuild_pending': '⚠',
+        'observe': '◌',
     }.get(action, '◌')
     return html.Span([
         html.Span(symbol, **{'aria-hidden': 'true'}),
@@ -966,7 +966,7 @@ def plan_graph(
     edges = []
     for parent_ref, child_ref in plan.edges:
         child = by_ref.get(child_ref, {})
-        lagging = child.get('action') in PENDING_ACTIONS | REBUILD_ACTIONS
+        lagging = child.get('action') in PENDING_ACTIONS | FLUSH_ACTIONS
         edges.append({
             'parent': parent_ref,
             'child': child_ref,
@@ -997,10 +997,10 @@ def plan_graph(
 
 def node_status(action: str) -> str:
     """
-    The status class of a planned node (`caught_up`, `pending`, `rebuild`, `root`, `observe`).
+    The status class of a planned node (`caught_up`, `pending`, `flush`, `root`, `observe`).
     """
-    if action in REBUILD_ACTIONS:
-        return 'rebuild'
+    if action in FLUSH_ACTIONS:
+        return 'flush'
     if action in PENDING_ACTIONS:
         return 'pending'
     if action == 'root':
@@ -1352,7 +1352,7 @@ def gantt_figure(detail: Dict[str, Any]) -> Dict[str, Any]:
                 'running': '#3486bd', 'succeeded': '#2e9e5b', 'failed': '#d1495b',
                 'stopped': '#9aa5b1', 'cancelled': '#9aa5b1',
                 'upstream_failed': '#d1495b', 'skipped': '#9aa5b1',
-                'rebuild_pending': '#e0a526',
+                'flush_pending': '#e0a526', 'rebuild_pending': '#e0a526',
             }.get(status, color))
             statuses.append(status)
             ys.append(ref_label(bar['pipe_ref']))
@@ -1443,8 +1443,8 @@ def describe_event(row: Dict[str, Any]) -> str:
         text = f"{pipe} failed: {error}" + ('; trying again' if payload.get('will_retry') else '')
     elif event == 'node_skipped':
         text = f"{pipe}: {payload.get('reason', '')}"
-    elif event == 'node_rebuild_pending':
-        text = f"{pipe} waits for rebuild approval: {payload.get('reason', '')}"
+    elif event in ('node_flush_pending', 'node_rebuild_pending'):
+        text = f"{pipe} waits for flush approval: {payload.get('reason', '')}"
     elif event == 'watermark_advanced':
         to = payload.get('to')
         text = f"{pipe}: latest data now {bound_label(to)}" if to is not None else f"{pipe}: new data"

@@ -12,6 +12,7 @@
 //! [`Pipe::dtypes`] is the configured part (`get_dtypes(infer=False)`).
 
 pub mod chunk;
+pub mod flush;
 pub mod refs;
 pub mod resolve;
 pub mod target;
@@ -28,6 +29,7 @@ use crate::static_config::static_config;
 use crate::value::{Map, Value, apply_patch_maps};
 
 pub use chunk::{ChunkInterval, ChunkIntervalArg, DEFAULT_BACKTRACK_MINUTES};
+pub use flush::{FlushConfig, FlushConfigError, FlushMode, parse_flush_config};
 pub use refs::{pipe_from_string, pipe_from_value};
 pub use target::{TruncateError, truncate_item_name, truncate_string_sections_best_effort};
 

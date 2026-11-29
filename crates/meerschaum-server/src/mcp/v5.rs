@@ -157,7 +157,7 @@ pub fn tools() -> Vec<Tool> {
             "plan_pipeline",
             "Plan a Pipeline run",
             "Show what a run of a saved Pipeline would do, without moving any data: each pipe's \
-             action (sync, skip, backfill, rebuild, ...), why, and its window. Nothing is \
+             action (sync, skip, backfill, flush, ...), why, and its window. Nothing is \
              registered or written.",
             &["pipes:read"],
             true,

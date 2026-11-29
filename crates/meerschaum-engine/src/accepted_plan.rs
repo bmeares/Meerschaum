@@ -62,6 +62,7 @@ pub(crate) fn structural_proposal(
             provisional: false,
             requires_confirmation: false,
             clear: false,
+            definition_changed: false,
             consumes: Vec::new(),
             definition_hash: node.definition_hash.clone(),
             stored_definition_hash: None,
@@ -120,7 +121,7 @@ pub(crate) fn validate_node(graph: &Graph, node: &PlannedNode, ready: bool) -> R
     let registered = graph.node(&node.pipe_ref).ok_or_else(unavailable)?;
     if registered.definition_hash != node.definition_hash
         || node.clear
-        || node.action == Action::Rebuild
+        || node.action == Action::Flush
         || node.ranges.len() > MAX_SPANS
         || node.chunks.len() > MAX_SPANS
         || ready && node.provisional

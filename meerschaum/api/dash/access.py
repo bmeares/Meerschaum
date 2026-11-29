@@ -103,7 +103,7 @@ LOCKS: Tuple[Tuple[str, str], ...] = (
     ('parameters', 'Edit parameters'),
     ('sync', 'Sync'),
     ('clear', 'Clear rows'),
-    ('drop', 'Drop or rebuild'),
+    ('drop', 'Drop or flush'),
     ('delete', 'Delete'),
 )
 

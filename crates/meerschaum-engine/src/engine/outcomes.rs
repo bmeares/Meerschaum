@@ -1,4 +1,4 @@
-//! What runs report: each node's outcome, a run's result and pending rebuilds, continuous-mode
+//! What runs report: each node's outcome, a run's result and pending flushes, continuous-mode
 //! laps and their events, and a plan made without execution.
 
 use std::sync::Arc;
@@ -85,16 +85,16 @@ impl RunResult {
         self.outcomes.iter().find(|o| o.pipe_ref == *pipe_ref)
     }
 
-    /// The pipes this run left `rebuild_pending`: their definition changed and the rebuild (clear
-    /// the table, re-sync the full range) was not approved. They were not synced.
-    pub fn rebuild_pending(&self) -> Vec<PendingRebuild> {
+    /// The pipes this run left `flush_pending`: their definition changed under an opted-in flush
+    /// policy and the flush was not approved. They were not synced.
+    pub fn flush_pending(&self) -> Vec<PendingFlush> {
         self.record
             .as_ref()
             .map(|r| {
                 r.nodes
                     .iter()
-                    .filter(|n| n.status == NodeStatus::RebuildPending)
-                    .map(|n| PendingRebuild {
+                    .filter(|n| n.status == NodeStatus::FlushPending)
+                    .map(|n| PendingFlush {
                         pipe_ref: n.pipe_ref.clone(),
                         reason: n.reason.clone(),
                     })
@@ -113,13 +113,13 @@ impl RunResult {
             failure_pipes: bad.iter().map(|o| o.pipe.clone()).collect(),
             duration: self.duration,
             aborted: self.record.is_none(),
-            rebuild_pending: self.rebuild_pending(),
+            flush_pending: self.flush_pending(),
             locked: self.locked(),
         }
     }
 
     /// The pipes this run did not sync because they are locked (`parameters['locks']`: `sync`,
-    /// or `drop` / `clear` for a rebuild): their node status is `locked`, not a failure.
+    /// or `drop` / `clear` for a flush): their node status is `locked`, not a failure.
     pub fn locked(&self) -> Vec<PipeRef> {
         self.record
             .as_ref()
@@ -134,19 +134,19 @@ impl RunResult {
     }
 }
 
-/// A pipe a run did not sync because its definition changed and the rebuild was not approved
-/// (`--yes`, `system.engine.auto_rebuild`).
+/// A pipe a run did not sync because its definition changed under an opted-in flush policy and
+/// the flush was not approved (`--yes`, `system.engine.flush.auto`, or `--skip-flush`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingRebuild {
+pub struct PendingFlush {
     /// The pipe.
     pub pipe_ref: PipeRef,
-    /// Why (what changed and how to approve it).
+    /// Why (what changed and how to approve or dismiss it).
     pub reason: String,
 }
 
-impl PendingRebuild {
-    /// How to approve the rebuilds, for the line printed under the list.
-    pub const HOW_TO_APPROVE: &'static str = "Approve the rebuild with `--yes` (it clears each table, then re-syncs the full range), or set `system.engine.auto_rebuild: true`.";
+impl PendingFlush {
+    /// How to approve or dismiss pending flushes, for the line printed under the list.
+    pub const HOW_TO_APPROVE: &'static str = "Approve the flush with `--yes`, set `system.engine.flush.auto: true`, or pass `--skip-flush` to accept the new definition without flushing.";
 }
 
 /// One lap of continuous mode, as v4 reports it.
@@ -162,8 +162,8 @@ pub struct LapSummary {
     pub duration: Duration,
     /// The lap could not start (v4: "Syncing was aborted.").
     pub aborted: bool,
-    /// Pipes the lap did not sync, waiting for a rebuild nobody approved (v5 only).
-    pub rebuild_pending: Vec<PendingRebuild>,
+    /// Pipes the lap did not sync, waiting for an opted-in flush nobody approved (v5 only).
+    pub flush_pending: Vec<PendingFlush>,
     /// Pipes the lap did not sync because they are locked (v5 only): not failures.
     pub locked: Vec<PipeRef>,
 }
@@ -181,10 +181,10 @@ impl LapSummary {
             self.success_pipes.len(),
             self.failure_pipes.len()
         );
-        if !self.rebuild_pending.is_empty() {
+        if !self.flush_pending.is_empty() {
             message.push_str(&format!(
-                "\n    {} not synced: rebuild_pending.",
-                self.rebuild_pending.len()
+                "\n    {} not synced: flush_pending.",
+                self.flush_pending.len()
             ));
         }
         if !self.locked.is_empty() {

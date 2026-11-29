@@ -1,5 +1,5 @@
 {
-  "description": "The same change in a non-interactive context (a job, --loop, the API) without --yes: the node is `rebuild_pending`, it does not sync, and its descendants run against the stale data. The run is never blocked.",
+  "description": "The same opted-in `flush: { mode: clear }` change in a non-interactive context (a job, --loop, the API) without --yes: the node is `flush_pending`, it does not sync, and its descendants run against the stale data. The run is never blocked.",
   "records": [
     {
       "instance": "sql:main",
@@ -32,6 +32,9 @@
         ],
         "dtypes": {
           "amount": "numeric"
+        },
+        "flush": {
+          "mode": "clear"
         },
         "sql": "SELECT ts, order_id, amount::numeric AS amount FROM orders_raw_view WHERE status <> 'void'"
       }
@@ -121,9 +124,10 @@
       },
       {
         "node": "sql:main|sql:main|orders_clean|None",
-        "action": "rebuild_pending",
+        "action": "flush_pending",
         "bounds": null,
         "provisional": true,
+        "definition_changed": true,
         "consumes": [],
         "reason_contains": [
           "its definition changed",

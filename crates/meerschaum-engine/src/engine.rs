@@ -53,9 +53,9 @@ use crate::stream::{SinkOptions, StopToken, StreamConfig, SuperviseOptions, run_
 use crate::sync::{SyncArgs, SyncEnv};
 
 pub use config::{EngineConfig, EventGranularity};
-pub use options::{ConfirmFn, LoopOptions, RunOptions};
+pub use options::{ConfirmFn, FlushDecision, LoopOptions, RunOptions};
 pub use outcomes::{
-    LapEvent, LapSummary, LoopResult, NodeOutcome, PendingRebuild, PlannedRun, RETAINED_LAPS,
+    LapEvent, LapSummary, LoopResult, NodeOutcome, PendingFlush, PlannedRun, RETAINED_LAPS,
     RunResult,
 };
 
@@ -496,8 +496,11 @@ impl Engine {
             begin: opts.begin,
             end: opts.end,
             interactive: opts.interactive,
+            foreground: opts.foreground,
             yes: opts.yes,
-            auto_rebuild: self.config.auto_rebuild,
+            auto_flush: opts.auto_flush.unwrap_or(self.config.auto_flush),
+            flush_swap: opts.flush_swap.unwrap_or(self.config.flush_swap),
+            skip_flush: opts.skip_flush,
             inclusive_cap: self.config.inclusive_cap,
             ..PlanOptions::default()
         }
@@ -708,10 +711,20 @@ impl Engine {
         } else {
             plan(&graph, &sub, self.state.as_ref(), &plan_opts).await
         };
+        let mut flush_decision = None;
         if self.plan_authority.is_none() && the_plan.needs_confirmation() {
-            match &opts.confirm {
-                Some(f) if f(&the_plan) => the_plan.confirm_rebuilds(),
-                _ => the_plan.decline_rebuilds(),
+            let decision = opts
+                .confirm
+                .as_ref()
+                .map_or(FlushDecision::KeepPending, |f| f(&the_plan));
+            flush_decision = Some(decision);
+            match decision {
+                FlushDecision::Flush => the_plan.confirm_flushes(),
+                FlushDecision::KeepPending => the_plan.decline_flushes(),
+                FlushDecision::AcceptDefinition => {
+                    plan_opts.skip_flush = true;
+                    the_plan = plan(&graph, &sub, self.state.as_ref(), &plan_opts).await;
+                }
             }
         }
         if meerschaum_core::debug::enabled() {
@@ -903,6 +916,7 @@ impl Engine {
                     .new_runtime_run_id(&self.config.home_instance)
             }),
             plan: plan_opts.clone(),
+            flush_decision,
             selection: serde_json::to_value(&selection).ok().map(|mut snapshot| {
                 snapshot["pipeline_definitions"] = serde_json::json!(opts.pipeline_definitions);
                 snapshot["resolved_targets"] = serde_json::json!(sub.order);

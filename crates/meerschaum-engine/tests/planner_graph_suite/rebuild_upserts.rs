@@ -1,4 +1,4 @@
-//! Approved UPSERT rebuilds retain data and only accept a new definition after a full pass.
+//! Approved UPSERT flushes retain data and only accept a new definition after a full pass.
 
 use crate::common::*;
 use meerschaum_connector_sql::driver::SqlValue;
@@ -17,7 +17,7 @@ struct InterruptFirstCommit(AtomicBool);
 impl FaultInjector for InterruptFirstCommit {
     fn after_data_commit(&self, _: &PipeRef) -> Result<(), String> {
         if self.0.swap(false, Ordering::SeqCst) {
-            Err("interrupted UPSERT rebuild".into())
+            Err("interrupted UPSERT flush".into())
         } else {
             Ok(())
         }
@@ -57,7 +57,7 @@ async fn upsert_rebuild_preserves_history_and_retries_without_accepting_a_partia
     assert!(original_hash.is_some());
 
     parameters["sql"] = json!("SELECT ts,id,v*2 AS v FROM source_rows");
-    parameters["rebuild_mode"] = json!("upsert");
+    parameters["flush"] = json!({"mode": "upsert"});
     parameters["locks"] = json!({"clear":true,"drop":true});
     let changed = env.pipe("result", &parameters);
     let edited = env.conn.edit_pipe(&changed, false).await;
@@ -66,7 +66,7 @@ async fn upsert_rebuild_preserves_history_and_retries_without_accepting_a_partia
     let pending = engine.plan(&options(false)).await.unwrap();
     assert_eq!(
         pending.plan.node(&env.pipe_ref("result")).unwrap().action,
-        Action::RebuildPending
+        Action::FlushPending
     );
     let approved = engine.plan(&options(true)).await.unwrap();
     let node = approved.plan.node(&env.pipe_ref("result")).unwrap();
@@ -132,7 +132,12 @@ async fn upsert_rebuild_preserves_history_and_retries_without_accepting_a_partia
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upsert_rebuild_refuses_non_upsert_pipes_and_unknown_modes() {
-    for (mode, upsert) in [("upsert", false), ("unknown", true)] {
+    for (key, mode, upsert) in [
+        ("rebuild_mode", "upsert", false),
+        ("flush", "upsert", false),
+        ("rebuild_mode", "unknown", true),
+        ("flush", "unknown", true),
+    ] {
         let env = env("invalid_rebuild").await;
         let mut parameters = json!({
             "columns":{"datetime":"ts"}, "dtypes":{"ts":"int","v":"int"},
@@ -147,7 +152,7 @@ async fn upsert_rebuild_refuses_non_upsert_pipes_and_unknown_modes() {
         let first = env.engine().run(options.clone()).await;
         assert!(first.success, "{}", first.message);
         parameters["sql"] = json!("SELECT 1 AS ts,2 AS v");
-        parameters["rebuild_mode"] = json!(mode);
+        parameters[key] = json!(mode);
         let result = env
             .conn
             .edit_pipe(&env.pipe("result", &parameters), false)
@@ -155,7 +160,7 @@ async fn upsert_rebuild_refuses_non_upsert_pipes_and_unknown_modes() {
         assert!(result.success, "{}", result.message);
         let plan = env.engine().plan(&options).await.unwrap();
         let node = plan.plan.node(&env.pipe_ref("result")).unwrap();
-        assert_eq!(node.action, Action::RebuildPending);
+        assert_eq!(node.action, Action::FlushPending);
         assert!(!node.clear);
         assert_eq!(env.conn.value("SELECT 1").await, Some(SqlValue::Int(1)));
     }

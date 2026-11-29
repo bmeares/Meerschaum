@@ -60,6 +60,10 @@ struct ExpectedNode {
     #[serde(default)]
     requires_confirmation: bool,
     #[serde(default)]
+    definition_changed: Option<bool>,
+    #[serde(default)]
+    warnings_contains: Vec<String>,
+    #[serde(default)]
     reason_contains: Vec<String>,
     #[serde(default)]
     consumes: Option<Vec<ExpectedConsumption>>,
@@ -174,6 +178,13 @@ async fn check(path: &Path) -> Vec<String> {
             n.requires_confirmation.to_string(),
             x.requires_confirmation.to_string(),
         );
+        if let Some(changed) = x.definition_changed {
+            diff(
+                "definition_changed",
+                n.definition_changed.to_string(),
+                changed.to_string(),
+            );
+        }
         if let Some(ranges) = &x.ranges {
             diff("ranges", format!("{:?}", n.ranges), format!("{ranges:?}"));
         }
@@ -194,6 +205,14 @@ async fn check(path: &Path) -> Vec<String> {
                 .map(|c| (c.parent_ref.to_string(), c.state_instance.clone(), c.seq))
                 .collect();
             diff("consumes", format!("{got:?}"), format!("{want:?}"));
+        }
+        for needle in &x.warnings_contains {
+            if !n.warnings.iter().any(|w| w.contains(needle.as_str())) {
+                errs.push(format!(
+                    "{label}: no node warning contains `{needle}`: {:?}",
+                    n.warnings
+                ));
+            }
         }
         for needle in &x.reason_contains {
             if !n.reason.contains(needle.as_str()) {

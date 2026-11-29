@@ -40,9 +40,9 @@ Locks
 -----
 `parameters['locks']`: a list of `'parameters'`, `'sync'`, `'clear'`, `'drop'`, `'delete'` or
 `'all'`. `check_lock(locks, op)` says whether a write is refused; the writes (`op`) are
-`'edit'`, `'sync'`, `'replace'`, `'deduplicate'`, `'clear'`, `'drop'`, `'rebuild'`, `'schema'`
-(table schema changes: `verify schema`, repartitioning, dropping indices), `'delete'` and
-`'delete_and_drop'`.
+`'edit'`, `'sync'`, `'replace'`, `'deduplicate'`, `'clear'`, `'drop'`, `'flush'` (with `'rebuild'`
+as a compatibility alias), `'schema'` (table schema changes: `verify schema`, repartitioning,
+dropping indices), `'delete'` and `'delete_and_drop'`.
 
 Examples
 --------
@@ -177,8 +177,8 @@ VISIBILITIES: Tuple[str, ...] = ('team', 'private', 'everyone')
 EDIT_MODES: Tuple[str, ...] = ('team', 'owner')
 LOCKS: Tuple[str, ...] = ('parameters', 'sync', 'clear', 'drop', 'delete', 'all')
 LOCK_OPS: Tuple[str, ...] = (
-    'edit', 'sync', 'replace', 'deduplicate', 'clear', 'drop', 'rebuild', 'schema', 'delete',
-    'delete_and_drop',
+    'edit', 'sync', 'replace', 'deduplicate', 'clear', 'drop', 'flush', 'rebuild', 'schema',
+    'delete', 'delete_and_drop',
 )
 #: The permissions a walled-off principal (every team of theirs is isolated) never holds: actions,
 #: the web terminal and instance chaining act with the server's own credentials.

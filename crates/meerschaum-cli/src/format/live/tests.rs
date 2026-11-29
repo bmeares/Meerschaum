@@ -356,7 +356,7 @@ fn a_lagging_receiver_notes_the_gap_and_resyncs_from_the_outcomes() {
                 NodeStatus::UpstreamFailed,
                 "not synced because its parent b failed",
             ),
-            node("f", NodeStatus::RebuildPending, "definition changed"),
+            node("f", NodeStatus::FlushPending, "definition changed"),
             node("g", NodeStatus::Pending, ""),
         ],
     };
@@ -375,7 +375,7 @@ fn a_lagging_receiver_notes_the_gap_and_resyncs_from_the_outcomes() {
             format!("  ✘ {} no table", label("c")),
             format!("  ○ {} no new rows", label("d")),
             format!("  ○ {} not synced because its parent b failed", label("e")),
-            format!("  ○ {} rebuild pending: definition changed", label("f")),
+            format!("  ○ {} flush pending: definition changed", label("f")),
         ],
         "a is not printed again; g never ran"
     );

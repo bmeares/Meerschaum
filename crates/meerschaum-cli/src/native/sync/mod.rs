@@ -4,7 +4,12 @@
 //! the inline live view of a graph run on a terminal.
 
 pub mod engine;
+mod flush;
 mod live;
+
+pub(in crate::native) use flush::{
+    apply_flush_options, record_definition_hash_best_effort, report_flush_pending,
+};
 
 use std::time::Instant;
 
@@ -184,6 +189,10 @@ pub fn sync_pipe(
         ..Default::default()
     };
     let result = session.block_on(engine.sync_pipe(&sp.pipe, None, &args));
+    if result.success && (args.begin != meerschaum_engine::SyncBegin::Default || args.end.is_some())
+    {
+        record_definition_hash_best_effort(session, inst, &sp.pipe);
+    }
     print_hook_results(rt, session);
     print_chunk_progress(rt, &result.message);
     SuccessTuple {
@@ -485,44 +494,6 @@ pub fn print_pipes_results(
     }
 }
 
-/// Say which pipes a run did not sync because their definition changed and nobody approved the
-/// rebuild: never a silent stop. Pretty mode warns; `--nopretty` prints one `rebuild_pending:`
-/// line per pipe (and the way out) on stdout so a script or a job log sees it too.
-pub(in crate::native) fn report_rebuild_pending(
-    rt: &mut Runtime<'_>,
-    pending: &[meerschaum_engine::PendingRebuild],
-    nopretty: bool,
-) {
-    if pending.is_empty() {
-        return;
-    }
-    let how = meerschaum_engine::PendingRebuild::HOW_TO_APPROVE;
-    if nopretty {
-        let mut text = String::new();
-        for p in pending {
-            text.push_str(&format!(
-                "rebuild_pending: {}: {}\n",
-                p.pipe_ref.label(),
-                p.reason
-            ));
-        }
-        text.push_str(&format!("rebuild_pending: {how}\n"));
-        rt.print(&text);
-        return;
-    }
-    let mut text = format!(
-        "{} pipe{} {} NOT synced: the definition changed and the rebuild needs approval.",
-        pending.len(),
-        plural(pending.len()),
-        if pending.len() == 1 { "was" } else { "were" }
-    );
-    for p in pending {
-        text.push_str(&format!("\n  - {}: {}", p.pipe_ref.label(), p.reason));
-    }
-    text.push_str(&format!("\n{how}"));
-    warn(rt, &text);
-}
-
 /// Which `Pipe` method a lap calls (`_wrap_pipe`'s `sync_method`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LapMethod {
@@ -574,11 +545,13 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
         }
         let lap_begin = Instant::now();
         let mut gantt_text: Option<String> = None;
-        let mut pending: Vec<meerschaum_engine::PendingRebuild> = Vec::new();
+        let mut pending: Vec<meerschaum_engine::PendingFlush> = Vec::new();
         let mut locked: Vec<meerschaum_engine::PipeRef> = Vec::new();
         let mut report = PipeReport::new(super::pipes::defaults(rt));
         let mut summary_extra = String::new();
         let (inst, pipes) = super::pipes::selected_pipes(rt, args)?;
+        let graph_run = method == LapMethod::Sync
+            && (flag(args, "parents") || flag(args, "children") || args.contains_key("resume"));
         let engine_results = if method == LapMethod::Sync {
             let traversal = flag(args, "parents") || flag(args, "children");
             // The graph build reads every registration: cover the silence before the first line.
@@ -587,8 +560,8 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
             let engine = engine::build(rt, &session, &inst, &pipes, !traversal, false, None);
             drop(progress);
             let engine = engine?;
-            let opts = run_options(args, &inst, &pipes, &sync_args);
-            let graph_run = traversal || args.contains_key("resume");
+            let mut opts = run_options(args, &inst, &pipes, &sync_args);
+            apply_flush_options(&mut opts, args, rt, true);
             let result = if nopretty {
                 session.block_on(engine.run(opts))
             } else if graph_run && rt.live && live::possible(rt, args) {
@@ -615,7 +588,7 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
             for warning in &result.warnings {
                 warn(rt, warning);
             }
-            pending = result.rebuild_pending();
+            pending = result.flush_pending();
             locked = result.locked();
             if !result.success && result.outcomes.is_empty() {
                 return Ok(SuccessTuple::fail(result.message));
@@ -693,6 +666,14 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
                     print_pipe_block(rt, &sp.pipe.to_string(), &tup, &suffix);
                 }
             }
+            if method == LapMethod::Sync
+                && tup.success
+                && !graph_run
+                && (sync_args.begin.is_some() || sync_args.end.is_some())
+            {
+                hydrate(rt, &inst, &mut sp);
+                record_definition_hash_best_effort(&session, &inst, &sp.pipe);
+            }
             results.push((sp.pipe.clone(), tup));
             if stop.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
@@ -720,7 +701,7 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
             rt.print("\n");
             rt.print(&text);
         }
-        report_rebuild_pending(rt, &pending, nopretty);
+        report_flush_pending(rt, &pending, nopretty);
         let total = success_count + failure_count;
         msg = format!(
             "It took {} to sync {total} pipe{}\n    ({success_count} succeeded, {failure_count} failed).",
@@ -730,7 +711,7 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
         msg.push_str(&summary_extra);
         if !pending.is_empty() {
             msg.push_str(&format!(
-                "\n    {} not synced: rebuild_pending.",
+                "\n    {} not synced: flush_pending.",
                 pending.len()
             ));
         }
@@ -1110,7 +1091,8 @@ fn listen(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         flag(args, "listen"),
         Some(stream_kwargs(args)),
     )?;
-    let opts = run_options(args, &inst, &pipes, &sync_args);
+    let mut opts = run_options(args, &inst, &pipes, &sync_args);
+    apply_flush_options(&mut opts, args, rt, false);
     // Job health (`meerschaum_jobs::health`): each lap, and with `--listen` each stream flush.
     let mut heartbeat = super::jobs_laps::sync_heartbeat(args, &pipes);
     let end = run_continuous(
@@ -1270,7 +1252,7 @@ pub(super) fn run_continuous(
                 );
                 results.clear();
                 // Every lap says it again: an unattended `--loop` job must not stop quietly.
-                report_rebuild_pending(rt, &summary.rebuild_pending, nopretty);
+                report_flush_pending(rt, &summary.flush_pending, nopretty);
                 result = SuccessTuple {
                     success: summary.v4_success(),
                     message: summary.v4_message(&interval_str(summary.duration.as_secs_f64())),

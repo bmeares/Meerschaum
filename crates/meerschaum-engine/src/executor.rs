@@ -41,14 +41,17 @@ use crate::plan::{Action, Bounds, ParentState, Plan, PlanOptions, PlannedNode, S
 use crate::runs::{NodeRow, NodeStatus, RunRecord, RunRow, new_run_id};
 use crate::schedule::{DurationSource, schedule};
 use crate::selection::Subgraph;
-use crate::state::{CachedState, StateError, StateSource, StateWriter};
+use crate::state::{CachedState, StateSource, StateWriter};
 
 mod fake;
 mod leasing;
+mod pipelining;
 
 pub use fake::{FakeExecutor, FakeStep};
 pub(crate) use leasing::LeaseHold;
 pub use leasing::{LeaseSource, MemoryLeases, NoLeases, drain_lease_releases};
+pub use pipelining::ChunkProgress;
+use pipelining::PipelinedView;
 
 /// Emits events for one node from inside a [`SyncExecutor`] (chunk progress).
 #[derive(Debug, Clone)]
@@ -75,10 +78,12 @@ pub struct SyncRequest {
     pub pipe_ref: PipeRef,
     /// The node's record (keys and parameters).
     pub record: PipeRecord,
-    /// The action (`root`, `incremental`, `backfill` or `rebuild`).
+    /// The action (`root`, `incremental`, `backfill` or `flush`).
     pub action: Action,
-    /// Clear the pipe first (`rebuild`).
+    /// Clear (or atomically shadow-swap) the pipe first (`flush`).
     pub clear: bool,
+    /// Whether a clearing flush should build a shadow table and swap it atomically.
+    pub flush_swap: bool,
     /// Overall bounds.
     pub bounds: Option<Bounds>,
     /// The dirty ranges (`backfill`).
@@ -92,150 +97,6 @@ pub struct SyncRequest {
     /// Set when chunk pipelining is on: publish the ledger sequence numbers committed so far
     /// after every finished window (see [`ChunkProgress`]).
     pub progress: Option<Arc<ChunkProgress>>,
-}
-
-/// What the running, chunked nodes of a run have committed so far (`--chunk-pipelining`, R6).
-///
-/// A parent that syncs its chunks one window at a time publishes, after each window's data
-/// commit, the highest ledger sequence number it has written. A child may then consume ledger
-/// entries up to that number while the parent keeps running, because every such entry's data
-/// is committed. Entries of the window in flight are written *before* its commit (§5.8), so the
-/// child never sees them until the next window finishes.
-#[derive(Debug, Default)]
-pub struct ChunkProgress {
-    committed: Mutex<HashMap<PipeRef, HashMap<String, i64>>>,
-    commits: Mutex<HashMap<PipeRef, u64>>,
-    notify: tokio::sync::Notify,
-}
-
-impl ChunkProgress {
-    /// A node starts running with its ledger already at `initial` (per state instance).
-    pub fn register(&self, node: &PipeRef, initial: HashMap<String, i64>) {
-        self.committed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(node.clone(), initial);
-        self.commits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(node.clone(), 0);
-    }
-
-    /// A window of `node` finished and its data is committed. Ignored unless the node was
-    /// registered as running chunk by chunk.
-    pub fn commit(&self, node: &PipeRef, seqs: HashMap<String, i64>) {
-        {
-            let mut committed = self.committed.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = committed.get_mut(node) else {
-                return;
-            };
-            for (instance, seq) in seqs {
-                let slot = entry.entry(instance).or_insert(seq);
-                *slot = (*slot).max(seq);
-            }
-        }
-        *self
-            .commits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(node.clone())
-            .or_insert(0) += 1;
-        self.notify.notify_one();
-    }
-
-    /// `node` stopped running: its ledger is fully committed.
-    pub fn finish(&self, node: &PipeRef) {
-        self.committed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(node);
-        self.notify.notify_one();
-    }
-
-    /// Whether `node` is running chunk by chunk.
-    pub fn is_running(&self, node: &PipeRef) -> bool {
-        self.committed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(node)
-    }
-
-    /// The highest committed sequence number of a running node on `instance`.
-    fn committed_seq(&self, node: &PipeRef, instance: &str) -> Option<Option<i64>> {
-        self.committed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(node)
-            .map(|m| m.get(instance).copied())
-    }
-
-    /// How many windows of `node` have committed.
-    fn commit_count(&self, node: &PipeRef) -> u64 {
-        self.commits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(node)
-            .copied()
-            .unwrap_or(0)
-    }
-}
-
-/// Planning state for a child whose parents are still running: running parents show only the
-/// ledger entries they have committed.
-struct PipelinedView<'a, S> {
-    inner: &'a CachedState<'a, S>,
-    progress: &'a ChunkProgress,
-}
-
-impl<S: StateSource> StateSource for PipelinedView<'_, S> {
-    async fn oldest_watermark(&self, node: &PipeRef) -> Result<Option<Bound>, StateError> {
-        self.inner.oldest_watermark(node).await
-    }
-
-    async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, StateError> {
-        self.inner.watermark(node).await
-    }
-    async fn definition_hash(&self, node: &PipeRef) -> Result<Option<String>, StateError> {
-        self.inner.definition_hash(node).await
-    }
-    async fn cursor(
-        &self,
-        state_instance: &str,
-        parent: &PipeRef,
-        child: &PipeRef,
-    ) -> Result<Option<EdgeCursor>, StateError> {
-        self.inner.cursor(state_instance, parent, child).await
-    }
-    async fn ledger_after(
-        &self,
-        state_instance: &str,
-        parent: &PipeRef,
-        after_seq: i64,
-    ) -> Result<Vec<crate::ledger::LedgerEntry>, StateError> {
-        let mut entries = self
-            .inner
-            .ledger_after(state_instance, parent, after_seq)
-            .await?;
-        if let Some(cap) = self.progress.committed_seq(parent, state_instance) {
-            let cap = cap.unwrap_or(i64::MIN);
-            entries.retain(|e| e.seq <= cap);
-        }
-        Ok(entries)
-    }
-    async fn latest_seq(
-        &self,
-        state_instance: &str,
-        parent: &PipeRef,
-    ) -> Result<Option<i64>, StateError> {
-        let latest = self.inner.latest_seq(state_instance, parent).await?;
-        Ok(match self.progress.committed_seq(parent, state_instance) {
-            Some(cap) => match (latest, cap) {
-                (Some(l), Some(c)) => Some(l.min(c)),
-                (_, c) => c,
-            },
-            None => latest,
-        })
-    }
 }
 
 /// Runs one node's sync (D11). Implementations: the native Rust `Pipe::sync`, the Python
@@ -328,6 +189,9 @@ pub struct ExecutorOptions {
     pub run_id: Option<String>,
     /// The planner options used to re-plan provisional nodes (must match the plan's).
     pub plan: PlanOptions,
+    /// Interactive flush decision applied to pending-confirmation flushes (when executing a plan
+    /// directly or carrying an `AcceptDefinition` decision from `Engine::run`).
+    pub flush_decision: Option<crate::engine::FlushDecision>,
     /// The selection as JSON, recorded on the run row for `--resume`.
     pub selection: Option<String>,
     /// Dispatch order among ready nodes.
@@ -359,6 +223,7 @@ impl Default for ExecutorOptions {
             chunk_pipelining: false,
             run_id: None,
             plan: PlanOptions::default(),
+            flush_decision: None,
             selection: None,
             priority: Priority::UpwardRank,
         }
@@ -570,9 +435,15 @@ where
                 &self.options.plan,
             )
             .await;
-            if node.action == Action::Rebuild && !node.requires_confirmation {
-                // A confirmed rebuild stays confirmed.
+            if node.action == Action::Flush && !node.requires_confirmation {
+                // A confirmed flush stays confirmed.
                 replanned.requires_confirmation = false;
+            }
+            for w in &replanned.warnings {
+                let formatted = format!("{}: {w}", r.label());
+                if !self.state_warnings.contains(&formatted) {
+                    self.state_warnings.push(formatted);
+                }
             }
             self.emitter.emit(
                 Some(r),
@@ -584,6 +455,58 @@ where
             );
             node = replanned;
             self.planned.insert(r.clone(), node.clone());
+        }
+        if self.options.plan_authority.is_none()
+            && !self.flat
+            && self.options.flush_decision == Some(crate::engine::FlushDecision::AcceptDefinition)
+            && (node.requires_confirmation
+                || (node.action == Action::FlushPending && node.definition_changed))
+        {
+            self.write_hash(&node).await;
+            self.cached.invalidate(r);
+            let states: HashMap<PipeRef, ParentState> = self
+                .parents
+                .get(r)
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    (
+                        p.clone(),
+                        self.outcome.get(p).copied().unwrap_or(ParentState::Idle),
+                    )
+                })
+                .collect();
+            let mut accept_opts = self.options.plan.clone();
+            accept_opts.skip_flush = true;
+            let mut replanned = plan_node(
+                self.ctx.graph,
+                self.ctx.subgraph,
+                r,
+                &states,
+                &self.cached,
+                &accept_opts,
+            )
+            .await;
+            replanned.clear = false;
+            replanned.requires_confirmation = false;
+            self.emitter.emit(
+                Some(r),
+                EventKind::NodePlanned {
+                    action: replanned.action,
+                    reason: replanned.reason.clone(),
+                    provisional: false,
+                },
+            );
+            node = replanned;
+            self.planned.insert(r.clone(), node.clone());
+        } else if self.options.plan_authority.is_none()
+            && !self.flat
+            && self.options.flush_decision == Some(crate::engine::FlushDecision::AcceptDefinition)
+            && node.definition_changed
+        {
+            // Persist the accepted definition hash before running the forward sync so a transient
+            // source failure does not re-trigger flush prompts for the same definition edit.
+            self.write_hash(&node).await;
         }
         if matches!(node.action, Action::Skip) && !self.flat && self.early.contains_key(r) {
             // Early passes already synced everything: the node succeeded.
@@ -617,15 +540,15 @@ where
         }
         let (status, kind) = match node.action {
             a if a.runs() && !node.requires_confirmation => return true,
-            Action::Rebuild => (
-                NodeStatus::RebuildPending,
-                EventKind::NodeRebuildPending {
-                    reason: format!("{}; the rebuild was not approved", node.reason),
+            Action::Flush => (
+                NodeStatus::FlushPending,
+                EventKind::NodeFlushPending {
+                    reason: format!("{}; the flush was not approved", node.reason),
                 },
             ),
-            Action::RebuildPending => (
-                NodeStatus::RebuildPending,
-                EventKind::NodeRebuildPending {
+            Action::FlushPending => (
+                NodeStatus::FlushPending,
+                EventKind::NodeFlushPending {
                     reason: node.reason.clone(),
                 },
             ),
@@ -655,8 +578,13 @@ where
                 },
             ),
         };
-        if status == NodeStatus::Skipped && !self.flat && node.stored_definition_hash.is_none() {
-            // Establish the baseline hash for a node whose data is current.
+        if status == NodeStatus::Skipped
+            && !self.flat
+            && (node.stored_definition_hash.is_none()
+                || (self.options.plan.skip_flush && node.definition_changed))
+        {
+            // Establish the baseline hash for a current node, or persist the new hash when
+            // `--skip-flush` dismisses a definition diff with no new upstream data.
             self.write_hash(&node).await;
         }
         self.emitter.emit(Some(r), kind);
@@ -859,7 +787,7 @@ pub(crate) fn held_back_warning(
 ) -> Option<String> {
     if !matches!(
         node.action,
-        Action::Incremental | Action::Backfill | Action::Rebuild
+        Action::Incremental | Action::Backfill | Action::Flush
     ) {
         return None;
     }
@@ -1298,6 +1226,7 @@ where
                 record: node.record.clone(),
                 action: planned.action,
                 clear: planned.clear,
+                flush_swap: node.pipe.flush_swap(options.plan.flush_swap),
                 bounds: planned.bounds,
                 ranges: planned.ranges.clone(),
                 chunks: planned.chunks.clone(),
@@ -1397,6 +1326,7 @@ where
                     record: gnode.record.clone(),
                     action: node.action,
                     clear: false,
+                    flush_swap: false,
                     bounds: node.bounds,
                     ranges: node.ranges.clone(),
                     chunks: node.chunks.clone(),
@@ -1622,7 +1552,7 @@ where
     let count = |s: NodeStatus| d.rows.values().filter(|r| r.status == s).count();
     let failed = count(NodeStatus::Failed);
     let upstream_failed = count(NodeStatus::UpstreamFailed);
-    let pending = count(NodeStatus::RebuildPending);
+    let pending = count(NodeStatus::FlushPending);
     let success = failed == 0 && upstream_failed == 0 && count(NodeStatus::Pending) == 0;
     let mut message = run_summary(&[
         (count(NodeStatus::Succeeded), "synced"),
@@ -1631,7 +1561,7 @@ where
         (count(NodeStatus::Locked), "locked"),
         (failed, "failed"),
         (upstream_failed, "not synced because a parent failed"),
-        (pending, "waiting for rebuild approval"),
+        (pending, "waiting for flush approval"),
         (count(NodeStatus::Pending), "not started"),
     ]);
     for w in &d.state_warnings {

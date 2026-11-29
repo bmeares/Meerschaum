@@ -1,0 +1,103 @@
+{
+  "description": "ADR 0013 forward-sync default: when a pipe's definition changes without `flush.mode` or `auto_flush`, even a non-interactive run with `--yes` (such as a compose job with `-f`) never clears or stalls the pipe. It marks `definition_changed`, emits a forward-sync warning, and falls through to normal planning.",
+  "records": [
+    {
+      "instance": "sql:main",
+      "connector": "plugin:orders",
+      "metric": "orders_raw",
+      "parameters": {
+        "columns": {
+          "datetime": "ts",
+          "id": "order_id"
+        },
+        "verify": {
+          "chunk_days": 1
+        }
+      }
+    },
+    {
+      "instance": "sql:main",
+      "connector": "sql:main",
+      "metric": "orders_clean",
+      "parameters": {
+        "columns": {
+          "datetime": "ts",
+          "id": "order_id"
+        },
+        "verify": {
+          "chunk_days": 1
+        },
+        "parents": [
+          "Pipe('plugin:orders', 'orders_raw')"
+        ],
+        "sql": "SELECT ts, order_id, amount FROM orders_raw_view WHERE status <> 'void'"
+      }
+    }
+  ],
+  "selection": {
+    "targets": {
+      "refs": [
+        "sql:main|sql:main|orders_clean|None"
+      ]
+    },
+    "parents": "all"
+  },
+  "options": {
+    "interactive": false,
+    "foreground": false,
+    "yes": true
+  },
+  "state": {
+    "watermarks": {
+      "sql:main|plugin:orders|orders_raw|None": "2026-10-12T10:00:00Z",
+      "sql:main|sql:main|orders_clean|None": "2026-10-12T09:00:00Z"
+    },
+    "definition_hashes": {
+      "sql:main|plugin:orders|orders_raw|None": "@current",
+      "sql:main|sql:main|orders_clean|None": "v3:hash-of-the-previous-sql-definition"
+    },
+    "ledger": {
+      "sql:main": [
+        {
+          "pipe_ref": "sql:main|plugin:orders|orders_raw|None",
+          "seq": 5,
+          "begin": "2026-10-12T00:00:00Z",
+          "end": "2026-10-13T00:00:00Z"
+        }
+      ]
+    },
+    "cursors": {
+      "sql:main": [
+        {
+          "parent_ref": "sql:main|plugin:orders|orders_raw|None",
+          "child_ref": "sql:main|sql:main|orders_clean|None",
+          "seq": 5,
+          "parent_watermark_at_cursor": "2026-10-12T10:00:00Z"
+        }
+      ]
+    }
+  },
+  "expected": {
+    "nodes": [
+      {
+        "node": "sql:main|plugin:orders|orders_raw|None",
+        "action": "root",
+        "bounds": {
+          "begin": "",
+          "end": null
+        }
+      },
+      {
+        "node": "sql:main|sql:main|orders_clean|None",
+        "action": "skip",
+        "bounds": null,
+        "provisional": true,
+        "definition_changed": true,
+        "warnings_contains": [
+          "syncing forward with the new definition without resyncing history"
+        ],
+        "consumes": []
+      }
+    ]
+  }
+}

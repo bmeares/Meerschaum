@@ -40,8 +40,8 @@ A lock refuses matching operations until explicitly unlocked—`-y`, `--force`, 
 |---|---|
 | `parameters` | Parameter edits (`pipe.edit()`, `set_access()`, `edit pipes`). Syncs still write; lock edits stay allowed. |
 | `sync` | Syncs, replaced windows (`replace=True`), deduplication, and verification syncs. |
-| `clear` | Row deletes (`clear`, replaced windows, rebuilds). |
-| `drop` | Drops, rebuilds, `verify schema`, repartitioning, and dropping indices. |
+| `clear` | Row deletes (`clear`, replaced windows, flushes). |
+| `drop` | Drops, flushes, `verify schema`, repartitioning, and dropping indices. |
 | `delete` | Deleting (unregistering) the pipe. |
 | `all` | All of the above. |
 
@@ -50,7 +50,7 @@ Compound operations require every affected lock to be open:
 | Operation | Refused by |
 |---|---|
 | `sync --replace` / `pipe.sync(..., replace=True)` | `sync`, `clear` |
-| Definition rebuild | `sync`, `clear`, `drop` |
+| Flush (`mrsm flush pipes` / engine flush) | `sync`, `clear`, `drop` |
 | `delete pipes` / `pipe.delete()` | `drop`, `delete` |
 | `pipe.delete(drop=False)` | `delete` |
 | `repartition pipes` / `pipe.repartition()` | `drop`, `parameters` |
@@ -145,7 +145,7 @@ visible = filter_visible_pipes(alice, mrsm.get_pipes(instance='sql:main', as_lis
 | `can_see(principal, access)` / `can_edit(...)` | Check visibility and edit rights for a pipe or access dict. |
 | `can_manage_access(...)` / `can_lock(...)` | Check if caller is owner, team manager, or admin. |
 | `can_see_email(viewer, user_teams, target_username=)` | Check email visibility (self, team manager, or admin). |
-| `check_lock(locks, op)` / `lock_refusal(pipe, locks, op)` | Check whether an operation (`sync`, `clear`, `drop`, etc.) is locked. |
+| `check_lock(locks, op)` / `lock_refusal(pipe, locks, op)` | Check whether an operation (`sync`, `clear`, `drop`, `flush` / legacy `rebuild`, etc.) is locked. |
 | `user_permissions(...)`, `role_permissions(...)`, `token_permissions(...)` | Compute effective permissions. |
 
 Custom [instance connectors](/reference/connectors/instance-connectors/) inherit teams, access, and locks automatically—teams are stored in `Pipe('mrsm', 'teams')` and locks are checked before every write.

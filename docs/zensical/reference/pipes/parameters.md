@@ -404,6 +404,20 @@ rollups and sources that restate history. See [Replacing a window](/reference/pi
 
 ---------------
 
+## `flush`
+
+*New in v5.2.* Controls how the [Syncing Engine](/reference/pipelines/#definition-changes-and-flushes) handles definition changes (`columns`, `fetch`, or normalized `sql`). By default (`flush` unset), definition changes sync forward incrementally without clearing data.
+
+```yaml
+flush:
+  mode: clear   # `clear` (atomic shadow swap / clear + full sync) or `upsert` (replay in place)
+  swap: true    # default: true; set `false` to clear in place when views/FKs block swaps
+```
+
+Shorthand `flush: clear` or `flush: upsert` sets `flush.mode` directly; legacy `rebuild_mode` remains accepted as an alias. `flush.swap` also governs unbounded `mrsm flush pipes`.
+
+---------------
+
 ## `hypertable`
 
 Controls TimescaleDB hypertables and [native range partitioning](/reference/connectors/sql-connectors/#native-range-partitioning) on **PostgreSQL / PostGIS**, **MySQL / MariaDB**, and **MSSQL** (defaults to `True` for pipes with a [`datetime`](#the-datetime-index) column; set `False` for a plain table).
@@ -489,8 +503,8 @@ locks: [drop, delete]   # syncs and clears still run; dropping and deleting are 
 |---|---|
 | `parameters` | Parameter edits (changing `locks` stays allowed; syncs still write). |
 | `sync` | Syncs, replaced windows, deduplication and verification syncs. |
-| `clear` | Row deletes (clears, replaced windows, rebuilds). |
-| `drop` | Drops, rebuilds and table schema changes (`verify schema`, repartitioning). |
+| `clear` | Row deletes (clears, replaced windows, flushes). |
+| `drop` | Drops, flushes and table schema changes (`verify schema`, repartitioning). |
 | `delete` | Deleting the pipe. |
 | `all` | All of the above. |
 

@@ -1,5 +1,5 @@
 {
-  "description": "The definition hash of a middle node changed (its SQL and dtypes were edited). In an interactive context without --yes the planner proposes `rebuild` and asks for confirmation; the rebuild clears the pipe and re-syncs the full range, capped at the parent's watermark.",
+  "description": "The definition hash of a middle node opted into `flush: { mode: clear }` changed. In an interactive foreground context without --yes the planner proposes `flush` and asks for confirmation; the flush rebuilds into a shadow table and swaps it into place (or clears in place) over the full range, capped at the parent's watermark.",
   "records": [
     {
       "instance": "sql:main",
@@ -33,6 +33,9 @@
         "dtypes": {
           "amount": "numeric"
         },
+        "flush": {
+          "mode": "clear"
+        },
         "sql": "SELECT ts, order_id, amount::numeric AS amount FROM orders_raw_view WHERE status <> 'void'"
       }
     },
@@ -63,6 +66,7 @@
   },
   "options": {
     "interactive": true,
+    "foreground": true,
     "yes": false
   },
   "state": {
@@ -121,7 +125,7 @@
       },
       {
         "node": "sql:main|sql:main|orders_clean|None",
-        "action": "rebuild",
+        "action": "flush",
         "bounds": {
           "begin": null,
           "end": "2026-10-12T10:00:00Z"
@@ -129,6 +133,7 @@
         "chunks": [],
         "provisional": true,
         "requires_confirmation": true,
+        "definition_changed": true,
         "consumes": [
           {
             "parent_ref": "sql:main|plugin:orders|orders_raw|None",

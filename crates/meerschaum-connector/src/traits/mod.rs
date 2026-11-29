@@ -40,6 +40,33 @@ pub use arguments::{
 };
 pub use catalog::{ColumnIndexInfo, PipeKeysEntry, PipesKeys, PipesKeysQuery, PluginRecord};
 
+/// Whether an instance supports building a pipe into a shadow table and atomically swapping it
+/// into place during a clearing flush.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShadowFlushSupport {
+    /// Atomic shadow-table build and swap is supported.
+    Supported,
+    /// Atomic shadow-table swap is not supported on this instance or pipe; callers should warn and
+    /// fall back to in-place clearing when clearing was explicitly requested.
+    Unsupported {
+        /// Human-readable reason why shadow swap is unavailable.
+        reason: String,
+    },
+}
+
+/// Outcome of swapping a populated shadow table into a live pipe's target table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShadowSwapOutcome {
+    /// The shadow table replaced the live table atomically.
+    Swapped,
+    /// Dependent objects (views, foreign keys, etc.) prevented replacing the live table; the live
+    /// table was left untouched.
+    Blocked {
+        /// Human-readable explanation of why the swap was refused.
+        reason: String,
+    },
+}
+
 /// The error type for connector methods that return data.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
@@ -614,6 +641,47 @@ pub trait InstanceConnector: Connector {
             "`clear_pipe()` is not implemented for instance connectors of type '{}'.",
             self.connector_type()
         ))
+    }
+
+    /// Whether this instance supports building a pipe into a shadow table and atomically swapping
+    /// it into place during a clearing flush.
+    fn shadow_flush_support(&self, _pipe: &Pipe) -> ShadowFlushSupport {
+        ShadowFlushSupport::Unsupported {
+            reason: format!(
+                "Instance connector of type '{}' does not support atomic shadow-table swaps.",
+                self.connector_type()
+            ),
+        }
+    }
+
+    /// Build a unique, flavor-safe shadow table name for `pipe` using `token`.
+    fn shadow_target_name(&self, pipe: &Pipe, token: &str) -> ConnectorResult<String> {
+        let target = pipe
+            .target(None)
+            .map_err(|e| ConnectorError::Invalid(e.to_string()))?;
+        Ok(format!("_mrsm_flush_{token}_{target}"))
+    }
+
+    /// Atomically replace `live`'s target table with the populated `shadow` table and drop the old
+    /// table. Returns [`ShadowSwapOutcome::Blocked`] without touching `live` when dependent views
+    /// or foreign keys prevent dropping the old table.
+    async fn swap_shadow_pipe(
+        &self,
+        live: &Pipe,
+        shadow: &Pipe,
+    ) -> ConnectorResult<ShadowSwapOutcome> {
+        let _ = (live, shadow);
+        Err(ConnectorError::NotImplemented(format!(
+            "`swap_shadow_pipe()` is not implemented for instance connectors of type '{}'.",
+            self.connector_type()
+        )))
+    }
+
+    /// Drop a temporary shadow table (and its auxiliary partitions/indices) without modifying
+    /// `mrsm_pipes` or engine state for the live pipe.
+    async fn cleanup_shadow_pipe(&self, shadow: &Pipe) -> SuccessTuple {
+        let _ = shadow;
+        SuccessTuple::success()
     }
 
     /// Query a pipe's target table and return the DataFrame (`None` if the table does not exist).

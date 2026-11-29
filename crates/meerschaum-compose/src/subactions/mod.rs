@@ -113,6 +113,9 @@ pub struct ComposeArgs {
     pub debug: bool,
     /// `--allow-protected` (forwarded to the commands and jobs compose runs).
     pub allow_protected: bool,
+    /// `--fail-on-flush` / `--fail-on-rebuild` (exit non-zero from `explain` on planned clearing
+    /// flushes or `flush_pending` nodes).
+    pub fail_on_flush: bool,
     /// The console width for `explain`.
     pub width: Option<usize>,
     /// `--standalone`: ignore the file's `parent:` and run it on its own.

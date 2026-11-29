@@ -1,7 +1,7 @@
 {
  "_about": "Rust files over 1700 lines and Python files (meerschaum/, tests/) over 1000 lines. This list may only shrink: lower a number or drop an entry.",
  "crates/meerschaum-cli/src/action_docs.rs": 2068,
- "crates/meerschaum-connector-sql/src/instance/inplace/mod.rs": 2071,
+ "crates/meerschaum-connector-sql/src/instance/inplace/mod.rs": 2070,
  "crates/meerschaum-core/src/yaml/scanner.rs": 1743,
  "crates/meerschaum-plugin/src/single_file/runtime.rs": 2434,
  "meerschaum/_internal/docs/index.py": 1009,

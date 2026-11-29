@@ -7,6 +7,7 @@ use meerschaum_core::success::Bound;
 use meerschaum_core::{Map, Value};
 
 use super::*;
+use crate::StateError;
 use crate::events::{Event, VecSink};
 use crate::graph::{Graph, GraphOptions};
 use crate::plan::{Action, PlanOptions, plan};
@@ -469,23 +470,20 @@ async fn a_held_lease_is_not_recorded_as_a_failed_sync() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn rebuild_pending_does_not_block_descendants() {
+async fn flush_pending_does_not_block_descendants() {
     let records = vec![
-        rec("src", r#"{"sql": "SELECT 2"}"#),
+        rec("src", r#"{"sql": "SELECT 2", "flush": {"mode": "clear"}}"#),
         rec("dst", r#"{"parents": ["Pipe('sql:main', 'src')"]}"#),
     ];
     let mut state = MemoryStateData::default();
-    state.definition_hashes.insert(r("src"), "v1:0000".into());
+    state.definition_hashes.insert(r("src"), "v3:0000".into());
     let h = Harness::new(records, state);
     let sel = Selection::refs([r("dst")]).with_parents(Some(Depth::All));
     let (first, record) = h.run(sel, ExecutorOptions::default()).await;
-    assert_eq!(
-        first.node(&r("src")).unwrap().action,
-        Action::RebuildPending
-    );
+    assert_eq!(first.node(&r("src")).unwrap().action, Action::FlushPending);
     assert_eq!(
         record.node(&r("src")).unwrap().status,
-        NodeStatus::RebuildPending
+        NodeStatus::FlushPending
     );
     assert_eq!(h.fake.synced(), vec![r("dst")]);
     // The run names the pipe and how to approve, for the CLI to print (never a silent stop).
@@ -499,29 +497,29 @@ async fn rebuild_pending_does_not_block_descendants() {
         warnings: Vec::new(),
         duration: std::time::Duration::ZERO,
     };
-    let pending = result.rebuild_pending();
+    let pending = result.flush_pending();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].pipe_ref, r("src"));
     assert!(pending[0].reason.contains("--yes"), "{}", pending[0].reason);
-    assert_eq!(result.lap_summary(1).rebuild_pending, pending);
+    assert_eq!(result.lap_summary(1).flush_pending, pending);
     assert!(
         result
             .lap_summary(1)
             .v4_message("1 second")
-            .contains("1 not synced: rebuild_pending")
+            .contains("1 not synced: flush_pending")
     );
     assert!(
         h.sink
             .names(Some(&r("src")))
-            .contains(&"node_rebuild_pending")
+            .contains(&"node_flush_pending")
     );
-    // The stale hash is kept until someone confirms.
+    // The stale hash is kept until someone approves or dismisses.
     assert_eq!(
         h.state.snapshot().definition_hashes[&r("src")],
-        "v1:0000".to_string()
+        "v3:0000".to_string()
     );
 
-    // With --yes, the rebuild clears and re-syncs, then records the new hash.
+    // With --yes, the opted-in flush clears/swaps and re-syncs, then records the new hash.
     let options = ExecutorOptions {
         plan: PlanOptions {
             yes: true,
@@ -534,7 +532,7 @@ async fn rebuild_pending_does_not_block_descendants() {
         .resolve(&h.graph)
         .unwrap();
     let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
-    assert_eq!(plan.node(&r("src")).unwrap().action, Action::Rebuild);
+    assert_eq!(plan.node(&r("src")).unwrap().action, Action::Flush);
     let ctx = ExecuteContext {
         graph: &h.graph,
         subgraph: &sub,
@@ -552,9 +550,120 @@ async fn rebuild_pending_does_not_block_descendants() {
         .find(|c| c.pipe_ref == r("src"))
         .unwrap();
     assert!(last.clear);
+    assert!(last.flush_swap);
     assert_ne!(
         h.state.snapshot().definition_hashes[&r("src")],
-        "v1:0000".to_string()
+        "v3:0000".to_string()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_sync_default_advances_hash_without_clearing() {
+    let records = vec![rec("src", r#"{"sql": "SELECT 2"}"#)];
+    let mut state = MemoryStateData::default();
+    state.definition_hashes.insert(r("src"), "v3:0000".into());
+    let h = Harness::new(records, state);
+    let sel = Selection::refs([r("src")]).with_graph(true);
+    let (planned, record) = h
+        .run(
+            sel,
+            ExecutorOptions {
+                plan: PlanOptions {
+                    yes: true,
+                    foreground: false,
+                    ..PlanOptions::default()
+                },
+                ..ExecutorOptions::default()
+            },
+        )
+        .await;
+    let node = planned.node(&r("src")).unwrap();
+    assert_eq!(node.action, Action::Root);
+    assert!(node.definition_changed);
+    assert!(!node.clear);
+    assert!(
+        node.warnings.iter().any(|w| w.contains("syncing forward")),
+        "{:?}",
+        node.warnings
+    );
+    assert_eq!(
+        record.node(&r("src")).unwrap().status,
+        NodeStatus::Succeeded
+    );
+    let call = h.fake.calls().into_iter().next().unwrap();
+    assert!(!call.clear);
+    assert_eq!(
+        h.state.snapshot().definition_hashes[&r("src")],
+        h.graph.node(&r("src")).unwrap().definition_hash
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn accept_definition_and_skip_flush_dismiss_pending_without_clearing() {
+    // 1. AcceptDefinition on an interactive flush prompt persists the new hash and runs forward.
+    let records = vec![rec(
+        "src",
+        r#"{"sql": "SELECT 2", "flush": {"mode": "clear"}}"#,
+    )];
+    let mut state = MemoryStateData::default();
+    state.definition_hashes.insert(r("src"), "v3:0000".into());
+    let h = Harness::new(records, state);
+    let sel = Selection::refs([r("src")]).with_graph(true);
+    let options = ExecutorOptions {
+        plan: PlanOptions {
+            interactive: true,
+            foreground: true,
+            ..PlanOptions::default()
+        },
+        flush_decision: Some(crate::engine::FlushDecision::AcceptDefinition),
+        ..ExecutorOptions::default()
+    };
+    let (planned, record) = h.run(sel, options).await;
+    assert_eq!(planned.node(&r("src")).unwrap().action, Action::Flush);
+    assert!(planned.node(&r("src")).unwrap().requires_confirmation);
+    assert_eq!(
+        record.node(&r("src")).unwrap().status,
+        NodeStatus::Succeeded
+    );
+    let call = h.fake.calls().into_iter().next().unwrap();
+    assert!(!call.clear);
+    assert_eq!(call.action, Action::Root);
+    assert_eq!(
+        h.state.snapshot().definition_hashes[&r("src")],
+        h.graph.node(&r("src")).unwrap().definition_hash
+    );
+
+    // 2. `--skip-flush` persists the new hash even when the node ends up `Skipped` (no new
+    //    upstream data).
+    let records = vec![
+        rec("parent", r#"{"columns": {"datetime": "ts"}}"#),
+        rec(
+            "child",
+            r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 2", "flush": "clear",
+                "parents": ["Pipe('sql:main', 'parent')"]}"#,
+        ),
+    ];
+    let mut state = MemoryStateData::default();
+    state.watermarks.insert(r("parent"), Some(Bound::Int(10)));
+    state.watermarks.insert(r("child"), Some(Bound::Int(10)));
+    state.definition_hashes.insert(r("child"), "v3:0000".into());
+    let h = Harness::new(records, state);
+    let sel = Selection::refs([r("child")]).with_parents(Some(Depth::All));
+    let options = ExecutorOptions {
+        plan: PlanOptions {
+            skip_flush: true,
+            ..PlanOptions::default()
+        },
+        ..ExecutorOptions::default()
+    };
+    let (_, record) = h.run(sel, options).await;
+    assert_eq!(
+        record.node(&r("child")).unwrap().status,
+        NodeStatus::Skipped
+    );
+    assert_eq!(
+        h.state.snapshot().definition_hashes[&r("child")],
+        h.graph.node(&r("child")).unwrap().definition_hash
     );
 }
 

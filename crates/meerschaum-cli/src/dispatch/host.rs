@@ -71,6 +71,10 @@ impl Host for SystemHost {
         }
     }
 
+    fn is_stdin_tty(&self) -> bool {
+        std::io::IsTerminal::is_terminal(&std::io::stdin())
+    }
+
     fn output(
         &mut self,
         spec: &CommandSpec,

@@ -628,7 +628,8 @@ impl Controller {
                     .and_then(|value| Value::from_json_str(&value.to_string()).ok())
                     .is_some_and(|value| value.truthy())
             }),
-            auto_rebuild: settings.auto_rebuild,
+            auto_flush: settings.auto_flush,
+            flush_swap: settings.flush_swap,
             inclusive_cap: settings.inclusive_cap,
             ..Default::default()
         };

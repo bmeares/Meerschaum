@@ -170,7 +170,7 @@ pub fn render_gantt(run: &RunRecord, critical_path: &[PipeRef], width: usize) ->
                 let word = match status {
                     NodeStatus::Skipped => "skip",
                     NodeStatus::UpstreamFailed => "upstream_failed",
-                    NodeStatus::RebuildPending => "rebuild_pending",
+                    NodeStatus::FlushPending => "flush_pending",
                     NodeStatus::Observed => "observe",
                     NodeStatus::Locked => "locked",
                     NodeStatus::Pending => "never ran",

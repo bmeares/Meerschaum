@@ -166,8 +166,8 @@ pub fn describe(kind: &EventKind) -> (String, Tone) {
             if *will_retry { Tone::Warn } else { Tone::Bad },
         ),
         EventKind::NodeSkipped { reason } => (format!("skipped: {reason}"), Tone::Warn),
-        EventKind::NodeRebuildPending { reason } => (
-            format!("rebuild pending (re-run with --yes): {reason}"),
+        EventKind::NodeFlushPending { reason } => (
+            format!("flush pending (re-run with --yes or --skip-flush): {reason}"),
             Tone::Warn,
         ),
         EventKind::WatermarkAdvanced { from, to } => (

@@ -323,8 +323,13 @@ fn graph_sync_ends_with_a_gantt_and_runs_are_listed() {
     assert!(String::from_utf8_lossy(&missing.stdout).contains("No run '01NOPE'"));
 }
 
-/// Replace the `columns` of a registered pipe of the chain (what `pipe.edit()` does).
-fn edit_columns(env: &Env, metric: &str, columns: serde_json::Value) {
+/// Replace the `columns` (and optional `flush` config) of a registered pipe of the chain.
+fn edit_pipe_params(
+    env: &Env,
+    metric: &str,
+    columns: serde_json::Value,
+    flush: Option<serde_json::Value>,
+) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let attrs = ConnectorAttributes {
         flavor: Some(Flavor::Sqlite),
@@ -348,6 +353,12 @@ fn edit_columns(env: &Env, metric: &str, columns: serde_json::Value) {
         "columns".into(),
         Value::from_json_str(&columns.to_string()).unwrap(),
     );
+    if let Some(flush) = flush {
+        parameters.insert(
+            "flush".into(),
+            Value::from_json_str(&flush.to_string()).unwrap(),
+        );
+    }
     edited.set_parameters(parameters);
     assert!(
         runtime
@@ -357,25 +368,46 @@ fn edit_columns(env: &Env, metric: &str, columns: serde_json::Value) {
 }
 
 #[test]
-fn a_pending_rebuild_is_printed_with_the_way_out_and_never_a_silent_stop() {
+fn a_pending_flush_is_printed_with_the_way_out_and_never_a_silent_stop() {
     let env = chain();
     env.ok(&["sync", "pipes", "-m", "raw", "--parents"]);
-    // A `value` column is not part of the definition: the pipe still syncs.
-    edit_columns(
+    // A `value` column is not part of the definition: the pipe still syncs without warnings.
+    edit_pipe_params(
         &env,
         "raw",
         serde_json::json!({"datetime": "ts", "id": "site", "value": "temp"}),
+        None,
     );
     let out = env.ok(&["sync", "pipes", "-m", "raw", "--parents"]);
     assert!(
-        !out.contains("rebuild_pending") && out.contains("Successfully synced pipes"),
+        !out.contains("flush_pending") && out.contains("Successfully synced pipes"),
         "{out}"
     );
-    // A different `id` column is a definition change: nothing syncs, and the run says why.
-    edit_columns(
+    // By default (ADR 0013), changing `id` without `flush` configured syncs forward with a warning.
+    edit_pipe_params(
         &env,
         "raw",
         serde_json::json!({"datetime": "ts", "id": "temp"}),
+        None,
+    );
+    let forward = env.run(&["sync", "pipes", "-m", "raw", "--parents"]);
+    let forward_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&forward.stdout),
+        String::from_utf8_lossy(&forward.stderr)
+    );
+    assert!(forward.status.success(), "{forward_text}");
+    assert!(
+        forward_text.contains("syncing forward") && !forward_text.contains("flush_pending"),
+        "{forward_text}"
+    );
+    // When `flush: { mode: "clear" }` is opted in and `--yes` is absent, nothing syncs and the run
+    // explains how to approve or skip it.
+    edit_pipe_params(
+        &env,
+        "raw",
+        serde_json::json!({"datetime": "ts", "id": "site"}),
+        Some(serde_json::json!({"mode": "clear"})),
     );
     let run = env.run(&["sync", "pipes", "-m", "raw", "--parents"]);
     let text = format!(
@@ -387,17 +419,19 @@ fn a_pending_rebuild_is_printed_with_the_way_out_and_never_a_silent_stop() {
     assert!(text.contains("NOT synced"), "{text}");
     assert!(text.contains("raw"), "{text}");
     assert!(
-        text.contains("--yes") && text.contains("auto_rebuild"),
+        text.contains("--yes")
+            && text.contains("system.engine.flush.auto")
+            && text.contains("--skip-flush"),
         "{text}"
     );
-    assert!(text.contains("1 not synced: rebuild_pending"), "{text}");
+    assert!(text.contains("1 not synced: flush_pending"), "{text}");
     // `--nopretty` prints one line per pipe on stdout.
     let plain = env.run(&["sync", "pipes", "-m", "raw", "--parents", "--nopretty"]);
     let stdout = String::from_utf8_lossy(&plain.stdout);
     assert!(!plain.status.success(), "{stdout}");
-    assert!(stdout.contains("rebuild_pending: "), "{stdout}");
+    assert!(stdout.contains("flush_pending: "), "{stdout}");
     assert!(stdout.contains("--yes"), "{stdout}");
-    // `--yes` approves it.
+    // `--yes` approves the opted-in flush.
     let approved = env.ok(&["sync", "pipes", "-m", "raw", "--parents", "--yes"]);
     assert!(
         approved.contains("Successfully synced pipes") && !approved.contains("NOT synced"),

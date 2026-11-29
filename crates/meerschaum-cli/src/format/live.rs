@@ -285,14 +285,14 @@ impl LiveRun {
             } => {
                 use meerschaum_engine::Action;
                 // Only final decisions: a provisional plan is planned again once the parents
-                // finish. Skips and pending rebuilds get their own final line.
+                // finish. Skips and pending flushes get their own final line.
                 let runs = !*provisional
                     && !matches!(
                         action,
                         Action::Skip
                             | Action::Observe
                             | Action::UpstreamFailed
-                            | Action::RebuildPending
+                            | Action::FlushPending
                     );
                 let key = (action.to_string(), reason.clone());
                 if runs && self.planned.get(pipe_ref) != Some(&key) {
@@ -414,10 +414,10 @@ impl LiveRun {
                     style.paint("2", "\u{25cb}")
                 ));
             }
-            EventKind::NodeRebuildPending { reason } => {
+            EventKind::NodeFlushPending { reason } => {
                 self.done(pipe_ref, false);
                 lines.push(format!(
-                    "  {} {label} rebuild pending: {}",
+                    "  {} {label} flush pending: {}",
                     style.paint("33", "\u{25cb}"),
                     first_line(reason)
                 ));
@@ -500,8 +500,8 @@ impl LiveRun {
                     style.paint("33", "\u{25cb}"),
                     first_line(&node.reason)
                 ),
-                NodeStatus::RebuildPending => format!(
-                    "  {} {label} rebuild pending: {}",
+                NodeStatus::FlushPending => format!(
+                    "  {} {label} flush pending: {}",
                     style.paint("33", "\u{25cb}"),
                     first_line(&node.reason)
                 ),

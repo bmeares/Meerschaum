@@ -109,8 +109,8 @@ def lock(self, *locks: str, debug: bool = False) -> mrsm.SuccessTuple:
 
     - `'parameters'`: parameter edits (changing `locks` stays allowed);
     - `'sync'`: syncs, replace windows, deduplication and verification syncs;
-    - `'clear'`: row deletes (clears, replace windows, rebuilds);
-    - `'drop'`: drops, rebuilds and table schema changes (`verify schema`, repartitioning);
+    - `'clear'`: row deletes (clears, replace windows, flushes);
+    - `'drop'`: drops, flushes and table schema changes (`verify schema`, repartitioning);
     - `'delete'`: deleting (unregistering) the pipe;
     - `'all'` (the default): all of them.
 

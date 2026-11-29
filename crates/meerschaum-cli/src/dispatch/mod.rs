@@ -77,6 +77,11 @@ pub trait Host {
     /// Print a prompt and read a line from stdin (`None` at end of input).
     fn read_line(&mut self, prompt: &str) -> Option<String>;
 
+    /// Whether standard input is attached to an interactive terminal.
+    fn is_stdin_tty(&self) -> bool {
+        false
+    }
+
     /// Run a process with its output captured (`subprocess.Popen(..., stdout=PIPE,
     /// stderr=PIPE).communicate(timeout=...)`). The default runs it attached and captures
     /// nothing.

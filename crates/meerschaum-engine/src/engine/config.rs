@@ -61,8 +61,10 @@ pub struct EngineConfig {
     pub workers: usize,
     /// `system.engine.limits` and `system.engine.python_workers`.
     pub limits: Limits,
-    /// `system.engine.auto_rebuild`.
-    pub auto_rebuild: bool,
+    /// `system.engine.flush.auto` (legacy alias `system.engine.auto_rebuild`).
+    pub auto_flush: bool,
+    /// `system.engine.flush.swap`: build a shadow table and swap atomically on clearing flushes.
+    pub flush_swap: bool,
     /// `system.engine.inclusive_cap`: cap children at their parents' watermark plus one unit
     /// (see [`PlanOptions::inclusive_cap`](crate::plan::PlanOptions::inclusive_cap)).
     pub inclusive_cap: bool,
@@ -114,7 +116,8 @@ impl Default for EngineConfig {
             implicit_edges: true,
             workers: 4,
             limits: Limits::default(),
-            auto_rebuild: false,
+            auto_flush: false,
+            flush_swap: true,
             inclusive_cap: true,
             flat_ledger: true,
             persist_runs: true,
@@ -149,6 +152,12 @@ impl EngineConfig {
         let get = |keys: &[&str]| config.get(keys);
         let int = |keys: &[&str]| get(keys).as_ref().and_then(meerschaum_core::pyfmt::py_int);
         let flag = |keys: &[&str], default: bool| get(keys).map_or(default, |v| v.truthy());
+        let flag_opt = |keys: &[&str]| {
+            get(keys).and_then(|v| match v {
+                Value::Null => None,
+                other => Some(other.truthy()),
+            })
+        };
         let mut limits = Limits::default();
         if let Some(Value::Map(m)) = get(&["system", "engine", "limits", "connectors"]) {
             for (k, v) in m {
@@ -177,7 +186,10 @@ impl EngineConfig {
             implicit_edges: flag(&["system", "engine", "implicit_edges"], d.implicit_edges),
             workers: int(&["system", "engine", "workers"]).map_or(d.workers, |n| n.max(1) as usize),
             limits,
-            auto_rebuild: flag(&["system", "engine", "auto_rebuild"], d.auto_rebuild),
+            auto_flush: flag_opt(&["system", "engine", "flush", "auto"])
+                .or_else(|| flag_opt(&["system", "engine", "auto_rebuild"]))
+                .unwrap_or(d.auto_flush),
+            flush_swap: flag_opt(&["system", "engine", "flush", "swap"]).unwrap_or(d.flush_swap),
             inclusive_cap: flag(&["system", "engine", "inclusive_cap"], d.inclusive_cap),
             flat_ledger: flag(&["system", "engine", "flat_ledger"], d.flat_ledger),
             persist_runs: flag(&["system", "engine", "persist_runs"], d.persist_runs),
@@ -217,5 +229,55 @@ impl EngineConfig {
                 .filter(|s| *s >= 0.0),
             ..d
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerschaum_core::config::ConfigOptions;
+
+    fn load(mrsm_config: Option<&str>) -> EngineConfig {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/mrsm-engine-cfg-test")
+            .join(uuid::Uuid::new_v4().simple().to_string());
+        std::fs::create_dir_all(&root).expect("create test root");
+        let mut env = vec![(
+            "MRSM_ROOT_DIR".to_string(),
+            root.to_string_lossy().to_string(),
+        )];
+        if let Some(patch) = mrsm_config {
+            env.push(("MRSM_CONFIG".to_string(), patch.to_string()));
+        }
+        let mut opts = ConfigOptions::with_env(env);
+        opts.allow_writes = false;
+        let cfg = Config::new(opts).expect("config");
+        let loaded = EngineConfig::from_config(&cfg, Some(&root));
+        let _ = std::fs::remove_dir_all(&root);
+        loaded
+    }
+
+    #[test]
+    fn flush_config_defaults_and_nested_precedence_over_legacy_auto_rebuild() {
+        let default_cfg = load(None);
+        assert!(!default_cfg.auto_flush);
+        assert!(default_cfg.flush_swap);
+
+        let legacy = load(Some(r#"{"system": {"engine": {"auto_rebuild": true}}}"#));
+        assert!(legacy.auto_flush);
+        assert!(legacy.flush_swap);
+
+        let nested = load(Some(
+            r#"{"system": {"engine": {"flush": {"auto": true, "swap": false}}}}"#,
+        ));
+        assert!(nested.auto_flush);
+        assert!(!nested.flush_swap);
+
+        // Explicit `system.engine.flush.auto: false` overrides legacy `auto_rebuild: true`.
+        let override_legacy = load(Some(
+            r#"{"system": {"engine": {"auto_rebuild": true, "flush": {"auto": false}}}}"#,
+        ));
+        assert!(!override_legacy.auto_flush);
+        assert!(override_legacy.flush_swap);
     }
 }

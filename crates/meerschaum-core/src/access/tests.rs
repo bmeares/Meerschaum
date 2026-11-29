@@ -558,7 +558,7 @@ fn every_write_is_refused_by_its_locks() {
         (LockOp::Deduplicate, &[Lock::Sync]),
         (LockOp::Clear, &[Lock::Clear]),
         (LockOp::Drop, &[Lock::Drop]),
-        (LockOp::Rebuild, &[Lock::Sync, Lock::Clear, Lock::Drop]),
+        (LockOp::Flush, &[Lock::Sync, Lock::Clear, Lock::Drop]),
         (LockOp::Schema, &[Lock::Drop]),
         (LockOp::Delete, &[Lock::Delete]),
         (LockOp::DeleteAndDrop, &[Lock::Drop, Lock::Delete]),

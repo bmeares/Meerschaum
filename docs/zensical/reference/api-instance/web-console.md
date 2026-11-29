@@ -99,7 +99,7 @@ Click **New pipe** (`/dash/pipes/new`) to bootstrap a pipe with a 10-row SQL **P
 From a pipe's **Manage** menu, owners, team managers, and admins can set:
 
 - **Access…:** Visibility (**Its team**, **Private**, **Everyone**) and edit mode (**Anyone who can see it** vs. **Owner and team managers**).
-- **Locks…:** Block **Edit parameters**, **Sync**, **Clear rows**, **Drop or rebuild**, or **Delete** everywhere—including CLI, Python, jobs, and admins.
+- **Locks…:** Block **Edit parameters**, **Sync**, **Clear rows**, **Drop or flush**, or **Delete** everywhere—including CLI, Python, jobs, and admins.
 
 See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 

@@ -30,7 +30,7 @@ The monitor reads the events the Syncing Engine persists on the instance (`syste
 
 - **A header**: the run's status, wall time, node count, workers and how many nodes are running, done, failed and waiting.
 - **The timeline**: one bar per node on the run's observed time axis (`█` while it syncs, `░` while it waited). It is the live form of the chart `show run RUN_ID` prints. <kbd>p</kbd> shades each node's forecast (`▒`, the average of its earlier runs); forecasts never stretch the axis.
-- **The nodes**: state (`planned`, `running`, `retrying`, `succeeded`, `failed`, `skipped`, `upstream_failed`, `rebuild_pending`, `observed`), action (`root`, `incremental`, `backfill`, `rebuild`, ...), chunk progress (`3/8` planned windows, or the fetched chunks), rows inserted and updated, rows per second, attempts (with retries) and duration.
+- **The nodes**: state (`planned`, `running`, `retrying`, `succeeded`, `failed`, `skipped`, `upstream_failed`, `flush_pending`, `observed`), action (`root`, `incremental`, `backfill`, `flush`, ...), chunk progress (`3/8` planned windows, or the fetched chunks), rows inserted and updated, rows per second, attempts (with retries) and duration.
 - **The events**: `node_started`, `chunk_finished`, `node_failed`, ... as they happen.
 
 <kbd>Enter</kbd> opens the selected node's details (its reason, window, counts, timestamps and the sync's message or error); <kbd>Tab</kbd> moves the arrow keys to the event log.

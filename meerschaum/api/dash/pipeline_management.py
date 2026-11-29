@@ -219,7 +219,7 @@ def build_manage_dialogs():
                          type='number', min=1, step=1, value=4, size='sm')], md=4),
                 dbc.Col([dbc.Label('Retries', size='sm'), dbc.Input(id='pipeline-job-retries',
                          type='number', min=0, step=1, value=0, size='sm')], md=4),
-                dbc.Col(dbc.Checkbox(id='pipeline-job-force', label='Allow rebuilds', value=False),
+                dbc.Col(dbc.Checkbox(id='pipeline-job-force', label='Allow flushes', value=False),
                         md=4, className='pipeline-job-force'),
             ], className='g-2 mt-1 mb-3'),
             dbc.Button('Create scheduled job', id='pipeline-job-create', size='sm'),

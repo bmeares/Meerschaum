@@ -100,7 +100,7 @@ class PlannedNode:
         The pipe (built on first access).
 
     action: str
-        `root`, `skip`, `incremental`, `backfill`, `rebuild` or `observe`.
+        `root`, `skip`, `incremental`, `backfill`, `flush`, `flush_pending` (`rebuild*` aliases), or `observe`.
 
     bounds: Optional[Dict[str, Any]]
         The overall sync window (`None` when nothing syncs).
@@ -1034,9 +1034,9 @@ class Pipeline:
         workers: Optional[int], default None
             Run up to this many nodes at once (default `system.engine.workers`).
 
-        force, retries, min_seconds, check_existing, enforce_dtypes, chunksize, params, yes:
-            The `Pipe.sync()` options, applied to every node. `yes` (or `force`) confirms a
-            `rebuild`; without it a node whose definition changed is left `rebuild_pending`.
+        force, retries, min_seconds, check_existing, enforce_dtypes, chunksize, params, yes, skip_flush:
+            `Pipe.sync()` options per node. `yes`/`force` confirms an opted-in `flush` (else `flush_pending`);
+            `skip_flush=True` dismisses a pending flush and advances the stored definition hash on success.
 
         resume: Optional[str], default None
             Re-plan only the nodes that failed or never ran in this earlier run ID.
@@ -1407,7 +1407,7 @@ class Pipeline:
             Retry a failed pipe this many times (`--retries`).
 
         force: bool, default False
-            Confirm rebuilds without asking (`--force`).
+            Confirm opted-in flushes without asking (`--force`).
 
         executor_keys: Optional[str], default None
             Where the job runs (`'local'`, `'systemd'` or an `api:` instance; default: as `Job`).

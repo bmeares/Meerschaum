@@ -35,7 +35,7 @@ transport grants everything, because it runs as the user who launched it.
 | `list_pipelines` | `pipes:read` | ✅ |  | List the saved Pipelines on an instance: named groups of pipes that sync together in dependency order, with their members and latest run. |
 | `list_pipes` | `pipes:read` | ✅ |  | List registered Meerschaum pipes and their keys, tags, index columns, and dtypes. |
 | `list_runs` | `pipes:read` | ✅ |  | List the runs of Pipelines and dependency syncs, newest first, with their status and timing. |
-| `plan_pipeline` | `pipes:read` | ✅ |  | Show what a run of a saved Pipeline would do, without moving any data: each pipe's action (sync, skip, backfill, rebuild, ...), why, and its window. |
+| `plan_pipeline` | `pipes:read` | ✅ |  | Show what a run of a saved Pipeline would do, without moving any data: each pipe's action (sync, skip, backfill, flush, ...), why, and its window. |
 | `read_sql` | `sql:read` | ✅ |  | Run a read-only SQL query (or read a whole table by name) through a SQL connector and return the rows. |
 | `register_pipe` | `pipes:register` |  |  | Create and register a new pipe (the programmatic equivalent of 'bootstrap pipe'). |
 | `sync_documents` | `pipes:write` |  |  | Insert or update rows in a pipe from a list of records you supply. |
@@ -330,7 +330,7 @@ List the runs of Pipelines and dependency syncs, newest first, with their status
 
 ### `plan_pipeline`
 
-Show what a run of a saved Pipeline would do, without moving any data: each pipe's action (sync, skip, backfill, rebuild, ...), why, and its window. Nothing is registered or written.
+Show what a run of a saved Pipeline would do, without moving any data: each pipe's action (sync, skip, backfill, flush, ...), why, and its window. Nothing is registered or written.
 
 **Scope:** `pipes:read`
 

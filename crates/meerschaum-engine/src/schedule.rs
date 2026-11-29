@@ -267,6 +267,7 @@ mod tests {
             provisional: false,
             requires_confirmation: false,
             clear: false,
+            definition_changed: false,
             consumes: vec![],
             definition_hash: String::new(),
             stored_definition_hash: None,

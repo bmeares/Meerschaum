@@ -626,3 +626,14 @@ groups['plugins'].add_argument(
     '--plugin-manifest', action='store_true',
     help="Return bounded plugin metadata from this confined execution context (show plugins).",
 )
+groups['sync'].add_argument(
+    '--skip-flush', action='store_true',
+    help="Accept changed pipe definitions without flushing, advancing their stored definition hash.",
+)
+groups['sync'].add_argument(
+    '--fail-on-flush', '--fail-on-rebuild', dest='fail_on_flush', action='store_true',
+    help=(
+        "Exit non-zero from `compose explain`, `plan pipes`, or `plan pipelines` "
+        "if any pipe has a planned clearing flush or is `flush_pending`."
+    ),
+)
