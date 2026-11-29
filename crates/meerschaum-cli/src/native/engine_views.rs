@@ -26,9 +26,34 @@ fn json(rt: &mut Runtime<'_>, value: &serde_json::Value) {
     rt.print(&format!("{value}\n"));
 }
 
+/// Return a failing `SuccessTuple` when `--fail-on-flush` (or `--fail-on-rebuild`) is set and any
+/// plan contains a destructive clearing flush or a `flush_pending` node (ADR 0013).
+pub(crate) fn fail_on_flush_result(
+    fail_on_flush: bool,
+    plans: &[&meerschaum_engine::Plan],
+) -> SuccessTuple {
+    if !fail_on_flush || !plans.iter().any(|p| p.has_blocking_flush()) {
+        return SuccessTuple::success();
+    }
+    let affected: Vec<String> = plans
+        .iter()
+        .flat_map(|plan| plan.nodes.iter())
+        .filter(|n| n.is_blocking_flush())
+        .map(|n| format!("{} ({})", n.pipe_ref.label(), n.action.name()))
+        .collect();
+    SuccessTuple::fail(format!(
+        "Blocked by --fail-on-flush: {} pipe{} require{} a clearing flush or are flush_pending:\n  - {}",
+        affected.len(),
+        super::plural(affected.len()),
+        if affected.len() == 1 { "s" } else { "" },
+        affected.join("\n  - "),
+    ))
+}
+
 /// `plan pipes`: print the plan for the selection without syncing.
 pub fn plan_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let nopretty = flag(args, "nopretty");
+    let fail_on_flush = flag(args, "fail_on_flush");
     let session = session(rt);
     let progress = Progress::start(rt, args, "Selecting pipes");
     let (inst, pipes) = selected_pipes(rt, args)?;
@@ -38,7 +63,8 @@ pub fn plan_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     progress.set_message(format!("Reading {} pipe registrations", pipes.len()));
     let engine = engine::build(rt, &session, &inst, &pipes, true, false, None)?;
     let sync_args = SyncArgs::from_args(args);
-    let opts = run_options(args, &inst, &pipes, &sync_args);
+    let mut opts = run_options(args, &inst, &pipes, &sync_args);
+    super::sync::apply_flush_options(&mut opts, args, rt, false);
     progress.set_message("Planning the run");
     let planned = match session.block_on(engine.plan(&opts)) {
         Ok(planned) => planned,
@@ -56,10 +82,15 @@ pub fn plan_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             Ok(value) => json(rt, &value),
             Err(error) => return Ok(SuccessTuple::fail(error.to_string())),
         }
-        return Ok(SuccessTuple::success());
+        return Ok(fail_on_flush_result(fail_on_flush, &[&expected]));
     }
     for warning in &planned.subgraph.warnings {
         warn(rt, warning);
+    }
+    for node in &expected.nodes {
+        for warning in &node.warnings {
+            warn(rt, &format!("{}: {warning}", node.pipe_ref.label()));
+        }
     }
     let plan = &expected;
     rt.print(&format!("{plan}"));
@@ -81,7 +112,7 @@ pub fn plan_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         );
     }
     info(rt, &format!("{summary}). Nothing was synced."));
-    Ok(SuccessTuple::success())
+    Ok(fail_on_flush_result(fail_on_flush, &[plan]))
 }
 
 /// `show graph`: the selection as a DAG.
@@ -378,9 +409,11 @@ pub fn gantt(record: &RunRecord, columns: usize) -> String {
     if record
         .nodes
         .iter()
-        .any(|n| n.action == Action::Rebuild && n.status == NodeStatus::RebuildPending)
+        .any(|n| n.action == Action::Flush && n.status == NodeStatus::FlushPending)
     {
-        text.push_str("rebuild_pending: re-run with --yes to rebuild.\n");
+        text.push_str(
+            "flush_pending: re-run with --yes to flush, or --skip-flush to accept the new definition.\n",
+        );
     }
     text
 }

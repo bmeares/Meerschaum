@@ -98,7 +98,10 @@ impl NativeInstructions {
             if !seen.insert(reference)
                 || !members.get(reference).is_some_and(|member| member.writable)
                 || node.get("clear").and_then(Json::as_bool).unwrap_or(false)
-                || node.get("action").and_then(Json::as_str) == Some("rebuild")
+                || matches!(
+                    node.get("action").and_then(Json::as_str),
+                    Some("flush" | "rebuild")
+                )
                 || node
                     .get("definition_hash")
                     .and_then(Json::as_str)
@@ -184,7 +187,10 @@ impl NativeInstructions {
                 .and_then(Json::as_bool)
                 .unwrap_or(false);
             if !provisional
-                && matches!(action, "root" | "incremental" | "backfill" | "rebuild")
+                && matches!(
+                    action,
+                    "root" | "incremental" | "backfill" | "flush" | "rebuild"
+                )
                 && (node.get("bounds").and_then(|bounds| bounds.get("begin"))
                     == Some(&Json::String(String::new()))
                     || !members
@@ -208,5 +214,42 @@ impl NativeInstructions {
             })
             .cloned()
             .ok_or_else(unavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerschaum_core::{Map, Value};
+    use serde_json::json;
+
+    #[test]
+    fn from_main_rejects_flush_and_legacy_rebuild_actions() {
+        let reference = "sql:main|sql:src|metric|None".to_string();
+        let members = BTreeMap::from([(
+            reference.clone(),
+            SnapshotMember {
+                registration: Value::Int(1),
+                parameters: Map::new(),
+                writable: true,
+                node_window: None,
+            },
+        )]);
+
+        for action in ["flush", "rebuild"] {
+            let plan = json!({
+                "nodes": [{
+                    "pipe_ref": reference,
+                    "action": action,
+                    "bounds": {"begin": 1, "end": 10},
+                    "definition_hash": "v3:fixture"
+                }],
+                "edges": []
+            });
+            assert!(
+                NativeInstructions::from_main(plan, &members).is_err(),
+                "expected NativeInstructions::from_main to reject action '{action}'"
+            );
+        }
     }
 }

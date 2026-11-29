@@ -112,7 +112,7 @@ Command | Description | Useful Flags
 `compose down` | Take down the syncing jobs. | `-v`: Drop the pipes ("volumes").
 `compose logs` | Follow the jobs' logs. | `--nopretty`: Print the logs files instead of following.
 `compose ps` | Show the running status of background jobs.
-`compose explain` | Print the defined pipes, whether they are registered, and a lint of the file. Nothing is created, installed or fetched. | `--project`: Limit the output to one project.
+`compose explain` | Print defined pipes, registration status, a read-only engine plan (definition changes, planned flushes, `flush_pending`), and lint findings. Nothing is created, installed or fetched. | `--project`: Limit to one project; `--fail-on-flush`: Exit `1` if any node plans `flush` or `flush_pending`.
 
 For our example project `awesome-sauce`, let's bring up the syncing jobs:
 
@@ -158,6 +158,7 @@ Flag | Description | Example
 `--project` | Limit the command to one project of an [included tree](#multiple-projects-include-and-parent). | `mrsm compose up --project weather`
 `--standalone` | Ignore the file's `parent:` and run it on its own. | `mrsm compose up --standalone`
 `--no-stagger` | Start jobs without the [startup jitter and slots](/reference/background-jobs/). | `mrsm compose up --no-stagger`
+`--fail-on-flush` | Exit `1` from `compose explain` if any node plans `flush` or `flush_pending` (alias `--fail-on-rebuild`). | `mrsm compose explain --fail-on-flush`
 
 The flags may come before or after the subaction, and `-f <file>.yaml` is accepted as a shorthand for `--file` (a bare `-f` still follows the logs): `mrsm compose --file other.yaml up` and `mrsm compose up -f other.yaml` are the same command.
 
@@ -285,6 +286,7 @@ Define custom jobs under `jobs` to override the default per-instance syncing job
 
 - **Project ownership:** `compose up`, `start/stop/pause/restart/delete jobs` only touch jobs stamped by this project (refusing to clobber another project's job before making any changes).
 - **`systemd` by default:** On systemd hosts, Compose starts jobs as user units (`mrsm-<project>.<job>.service`) so they survive reboots. Set `config: {meerschaum: {executor: local}}` to keep local daemons instead ([Executors](/reference/background-jobs/executors/)).
+- **Non-destructive `-f` guard:** Background and Compose jobs append `-f` for job-lifecycle prompts, but `-f` never consents to clearing a pipe whose [`flush.mode`](/reference/pipelines/#definition-changes-and-flushes) is unset.
 
 ## 🧩 Multiple Projects: `include` and `parent`
 
@@ -336,14 +338,15 @@ Each included project keeps its own `project_name`, `plugins_dir`, and relative 
 
 ## 🔎 Explaining a project
 
-`mrsm compose explain` prints defined pipes, registration status, parameter diffs, and lint findings—completely **read-only** (no directories created, no packages installed, no plugins downloaded):
+`mrsm compose explain` prints defined pipes, registration status, parameter diffs, a read-only engine plan against the proposed pipe definitions, and lint findings—completely **read-only** (no directories created, no packages installed, no plugins downloaded):
 
 ```bash
 mrsm compose explain
 mrsm compose explain --project weather
+mrsm compose explain --fail-on-flush
 ```
 
-It reports missing connectors, uninstalled plugins, unresolved `MRSM{...}` symlinks, broken `{{ Pipe() }}` references, and unreachable instances. `compose up` and `run` fail fast on missing connectors.
+It reports missing connectors, uninstalled plugins, unresolved `MRSM{...}` symlinks, broken `{{ Pipe() }}` references, unreachable instances, and any pipes with definition changes, planned flushes, or `flush_pending` state. It exits `0` by default; pass `--fail-on-flush` (alias `--fail-on-rebuild`) in CI deploy gates to exit `1` when any node plans `flush` or `flush_pending`. `compose up` and `run` fail fast on missing connectors.
 
 !!! tip "Generate a Compose file from existing pipes"
     Run `mrsm compose init -c <connector> -m <metric> -t <tag> -i <instance>` in an empty folder to scaffold a new `mrsm-compose.yaml` from matching registered pipes.

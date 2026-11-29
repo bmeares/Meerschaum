@@ -163,7 +163,7 @@ mrsm copy pipes sql:dest -i sql:src --sync-data incremental -y
 | `sync` | Fetch and sync new/changed rows into pipes or Pipelines. |
 | `verify` | Backfill historical ranges in chunks (`verify pipes`), reconcile table types (`verify schema`), or check packages. |
 | `clear` | Delete rows within a `--begin`/`--end`/`--params` window while keeping the table (bare `clear` clears the terminal). |
-| `flush` | Drop target tables/indices and re-sync from scratch. |
+| `flush` | Re-sync a pipe from scratch; unbounded `flush pipes` checks locks upfront and swaps a synced shadow table atomically on swap-capable SQL flavors ([Definition changes and flushes](/reference/pipelines/#definition-changes-and-flushes)). |
 | `deduplicate` | Detect and remove duplicate rows chunk-by-chunk across the datetime axis. |
 
 ```bash

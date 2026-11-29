@@ -65,7 +65,7 @@ See the [v5 changelog](../changelog/v5.md) for new features and [Stack upgrades]
 - **Staggered startup & job health.** Bulk starts stagger via `jobs.startup.*` (`--no-stagger` skips). `--loop` repeats *any* action and tracks laps/health ([Job health](background-jobs/health.md)).
 - **Stricter jobs & API redaction.** Job names must be one path component. Remote jobs inherit the server's env (keeping Compose stamps), `GET /jobs` redacts secrets, and console workers are scoped to owner, team managers, and admins.
 - **Chains vs Pipelines.** `a + b : <flags>` action chains (and saved 4.1 chain jobs) keep running; `start pipeline NAME` / `stop pipeline NAME` now manage saved Pipelines.
-- **Compose & copy.** `mrsm compose explain` is side-effect free (no DBs, caches, or installs) and validates missing references; `compose up` checks job ownership first and forwards `--allow-protected`; `include:` / `parent:` support multi-project trees ([Compose](compose.md)). `copy pipes` exits `1` if any pipe fails, and `--sync-data incremental` syncs only new rows.
+- **Compose & copy.** `mrsm compose explain` is side-effect free (no DBs, caches, or installs), validates missing references, and runs a read-only engine plan (`--fail-on-flush` for CI deploy gates); `compose up` checks job ownership first and forwards `--allow-protected`; `include:` / `parent:` support multi-project trees ([Compose](compose.md)). `copy pipes` exits `1` if any pipe fails, and `--sync-data incremental` syncs only new rows.
 - **Interactive UX.** `show data` truncates like pandas (`--all` prints all); `show sizes` counts shared tables once; `show pipes` lists failing pipes; `bootstrap pipes` suggests keys with a new SQL prompt order; Ctrl-C cleanly cancels and releases leases.
 
 ## The syncing engine
@@ -83,7 +83,7 @@ mrsm start pipeline daily                               # background Pipeline jo
 Bare `sync pipes` keeps v4 semantics, except every sync records a status row in `mrsm_engine_sync_status` (`pipe.get_sync_status()`, `GET /engine/sync-status`). Inside engine runs (`--parents`, `--children`, `mrsm.Pipeline`, or `--loop` with edges):
 
 - Children never sync past their parents' minimum sync time.
-- Editing a pipe's `sql`, `fetch`, `dtypes`, or `columns` triggers a **rebuild** (prompts interactively; in jobs sets `rebuild_pending` without blocking unless `--yes` or `system.engine.auto_rebuild: true`).
+- **Definition changes sync forward by default.** Editing `columns`, `fetch`, or normalized `sql` logs a warning and advances the stored hash on the next sync, while explicit `dtypes` edits alter columns in place. Set `flush: { mode: "clear" | "upsert" }` (or `system.engine.flush.auto: true`) to opt into automatic flushing; unapproved flushes pause in `flush_pending`, and clearing flushes use atomic shadow-table swaps where supported.
 - Scheduled children follow parent updates rather than their own timer.
 
 See [Pipelines](pipelines/index.md), [Continuous mode](pipelines/continuous.md), and [Engine state](pipelines/state.md#settings).

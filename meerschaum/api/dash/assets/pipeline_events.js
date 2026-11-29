@@ -27,18 +27,20 @@
     var STABLE_MS = 20000;
     var EVENT_NAMES = [
         'run_started', 'node_planned', 'node_started', 'chunk_started', 'chunk_finished',
-        'node_finished', 'node_failed', 'node_skipped', 'node_rebuild_pending',
-        'watermark_advanced', 'stream_flushed', 'children_triggered', 'stream_restarted',
-        'run_finished', 'run_closed'
+        'node_finished', 'node_failed', 'node_skipped', 'node_flush_pending',
+        'node_rebuild_pending', 'watermark_advanced', 'stream_flushed',
+        'children_triggered', 'stream_restarted', 'run_finished', 'run_closed'
     ];
     var NODE_STATUS = {
         node_planned: 'pending', node_started: 'running', node_skipped: 'skipped',
-        node_failed: 'failed', node_rebuild_pending: 'upstream_failed'
+        node_failed: 'failed', node_flush_pending: 'upstream_failed',
+        node_rebuild_pending: 'upstream_failed'
     };
     // Events after which the server-rendered views (Gantt, stage table, log) are refreshed.
     var TICK_EVENTS = {
         run_started: 1, node_started: 1, chunk_finished: 1, node_finished: 1, node_failed: 1,
-        node_skipped: 1, node_rebuild_pending: 1, stream_flushed: 1, run_finished: 1
+        node_skipped: 1, node_flush_pending: 1, node_rebuild_pending: 1,
+        stream_flushed: 1, run_finished: 1
     };
 
     var follows = window._mrsmRunFollows = window._mrsmRunFollows || new Map();

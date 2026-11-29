@@ -100,21 +100,26 @@ fn write_canonical(value: &Value, out: &mut String) {
 
 /// The scheme prefix of [`definition_hash`]. A stored hash with a scheme this build does not
 /// know was computed by a different scheme and is treated as unknown rather than as a change.
-pub const DEFINITION_HASH_SCHEME: &str = "v2:";
+pub const DEFINITION_HASH_SCHEME: &str = "v3:";
 
-/// The scheme of rc1, which hashed `dtypes`, `fetch` and `sql` only. A stored `v1:` hash is still
-/// compared (against [`legacy_definition_hash`]) so a definition changed before the upgrade is
-/// noticed, and is replaced by a `v2:` hash after the next successful sync.
+/// The `v2:` scheme, which hashed `columns.{datetime,id,primary}`, `dtypes`, `fetch` and raw `sql`.
+/// A stored `v2:` hash is compared against [`v2_definition_hash`] so upgrading never triggers a
+/// spurious definition change, and is replaced by a `v3:` hash after the next successful sync.
+pub const V2_DEFINITION_HASH_SCHEME: &str = "v2:";
+
+/// The `v1:` scheme, which hashed `dtypes`, `fetch` and raw `sql` only. A stored `v1:` hash is
+/// compared against [`legacy_definition_hash`] so upgrading never triggers a spurious definition
+/// change, and is replaced by a `v3:` hash after the next successful sync.
 pub const LEGACY_DEFINITION_HASH_SCHEME: &str = "v1:";
 
-/// The parameters a definition change is detected in (`columns` since 5.0.0rc2, reduced to the
-/// roles in [`DEFINITION_COLUMN_ROLES`]).
-const DEFINITION_KEYS: [&str; 4] = ["columns", "dtypes", "fetch", "sql"];
+/// The parameters a definition change is detected in (`v3:` drops `dtypes` and normalizes SQL
+/// comments and whitespace).
+const DEFINITION_KEYS: [&str; 3] = ["columns", "fetch", "sql"];
 
 /// The `columns` roles that are part of the definition: a changed or renamed `datetime`, `id` or
 /// `primary` column changes what the table is keyed and ordered by. Other roles (`value`, custom
-/// index roles) and a column set to `null` / `''` do not: adding an index must not make a
-/// rebuild that clears the table and re-fetches its whole history.
+/// index roles) and a column set to `null` / `''` do not: adding an index must not trigger a
+/// definition change.
 const DEFINITION_COLUMN_ROLES: [&str; 3] = ["datetime", "id", "primary"];
 
 /// `columns` as the definition hash sees it: each of [`DEFINITION_COLUMN_ROLES`] with its column
@@ -134,19 +139,182 @@ fn definition_columns(columns: Option<&Value>) -> Value {
     Value::Map(m)
 }
 
-/// The keys of the rc1 (`v1:`) scheme.
+/// If `bytes[start..]` starts a PostgreSQL dollar-quote delimiter (`$$` or `$tag$` where `tag`
+/// begins with an ASCII letter or `_` and continues with ASCII alphanumerics or `_`), return its
+/// byte length (including both `$` delimiters).
+fn dollar_quote_tag_len(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let next = *bytes.get(start + 1)?;
+    if next == b'$' {
+        return Some(2);
+    }
+    if !(next.is_ascii_alphabetic() || next == b'_') {
+        return None;
+    }
+    let mut i = start + 2;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'$' {
+            return Some(i - start + 1);
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'_') {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Normalize a SQL string for `v3:` definition hashing: strip line comments (`-- ...`) and
+/// (possibly nested) block comments (`/* ... */`), collapse runs of ASCII whitespace into a single
+/// space, and trim leading/trailing whitespace while preserving content inside single-quoted
+/// literals (`'...'` with `''` escapes), double-quoted identifiers (`"..."` with `""` escapes),
+/// backtick identifiers (`` `...` ``), bracket identifiers (`[...]`), and PostgreSQL dollar-quoted
+/// strings (`$tag$...$tag$`).
+pub(crate) fn normalize_sql(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    let mut pending_space = false;
+
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+
+        if matches!(b, b'\'' | b'"' | b'`') {
+            let quote = b;
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == quote {
+                    if bytes.get(i + 1) == Some(&quote) {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+
+        if b == b'[' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b']' {
+                    if bytes.get(i + 1) == Some(&b']') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+
+        if b == b'$'
+            && let Some(tag_len) = dollar_quote_tag_len(bytes, i)
+        {
+            let start = i;
+            let tag = &sql[i..i + tag_len];
+            i += tag_len;
+            if let Some(rel) = sql[i..].find(tag) {
+                i += rel + tag_len;
+            } else {
+                i = len;
+            }
+            out.push_str(&sql[start..i]);
+            continue;
+        }
+
+        let ch = sql[i..].chars().next().expect("i < len");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn normalized_fetch(fetch: Option<&Value>) -> Value {
+    match fetch {
+        Some(Value::Map(map)) => {
+            let mut normalized = map.clone();
+            if let Some(Value::Str(def)) = normalized.get("definition") {
+                let norm = normalize_sql(def);
+                normalized.insert("definition".to_string(), Value::Str(norm));
+            }
+            Value::Map(normalized)
+        }
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
+fn normalized_sql_value(sql: Option<&Value>) -> Value {
+    match sql {
+        Some(Value::Str(s)) => Value::Str(normalize_sql(s)),
+        Some(other) => other.clone(),
+        None => Value::Null,
+    }
+}
+
+/// The keys of the `v2:` scheme.
+const V2_DEFINITION_KEYS: [&str; 4] = ["columns", "dtypes", "fetch", "sql"];
+
+/// The keys of the `v1:` scheme.
 const LEGACY_DEFINITION_KEYS: [&str; 3] = ["dtypes", "fetch", "sql"];
 
-fn hash_keys(parameters: &Map, keys: &[&str], scheme: &str) -> String {
-    let mut m = Map::new();
-    for key in keys {
-        let value = if scheme == DEFINITION_HASH_SCHEME && *key == "columns" {
-            definition_columns(parameters.get("columns"))
-        } else {
-            parameters.get(*key).cloned().unwrap_or(Value::Null)
-        };
-        m.insert((*key).to_string(), value);
-    }
+fn hash_map(m: Map, scheme: &str) -> String {
     let digest = Sha256::digest(canonical_json(&Value::Map(m)).as_bytes());
     let mut hex = String::with_capacity(scheme.len() + 64);
     hex.push_str(scheme);
@@ -157,30 +325,56 @@ fn hash_keys(parameters: &Map, keys: &[&str], scheme: &str) -> String {
 }
 
 /// The definition hash of a pipe's **registered** parameters: SHA-256 over the canonical JSON
-/// of `{"columns": {"datetime", "id", "primary"}, "dtypes": ..., "fetch": ..., "sql": ...}`
-/// (missing keys are `null`), prefixed with the scheme (`v2:`). Templates and `MRSM{}` symlinks are hashed as written,
+/// of `{"columns": {"datetime", "id", "primary"}, "fetch": ..., "sql": ...}` (missing keys are
+/// `null`, `dtypes` excluded, SQL in `sql` and `fetch.definition` comment/whitespace-normalized),
+/// prefixed with the scheme (`v3:`). Templates and `MRSM{}` symlinks are hashed as written,
 /// unresolved.
 pub fn definition_hash(parameters: &Map) -> String {
-    hash_keys(parameters, &DEFINITION_KEYS, DEFINITION_HASH_SCHEME)
+    let mut m = Map::new();
+    for key in DEFINITION_KEYS {
+        let value = match key {
+            "columns" => definition_columns(parameters.get("columns")),
+            "fetch" => normalized_fetch(parameters.get("fetch")),
+            "sql" => normalized_sql_value(parameters.get("sql")),
+            _ => parameters.get(key).cloned().unwrap_or(Value::Null),
+        };
+        m.insert(key.to_string(), value);
+    }
+    hash_map(m, DEFINITION_HASH_SCHEME)
 }
 
-/// The rc1 (`v1:`) hash, over `dtypes`, `fetch` and `sql` only.
+/// The `v2:` hash, over `columns.{datetime,id,primary}`, `dtypes`, raw `fetch`, and raw `sql`.
+pub fn v2_definition_hash(parameters: &Map) -> String {
+    let mut m = Map::new();
+    for key in V2_DEFINITION_KEYS {
+        let value = if key == "columns" {
+            definition_columns(parameters.get("columns"))
+        } else {
+            parameters.get(key).cloned().unwrap_or(Value::Null)
+        };
+        m.insert(key.to_string(), value);
+    }
+    hash_map(m, V2_DEFINITION_HASH_SCHEME)
+}
+
+/// The `v1:` hash, over `dtypes`, raw `fetch`, and raw `sql` only.
 pub fn legacy_definition_hash(parameters: &Map) -> String {
-    hash_keys(
-        parameters,
-        &LEGACY_DEFINITION_KEYS,
-        LEGACY_DEFINITION_HASH_SCHEME,
-    )
+    let mut m = Map::new();
+    for key in LEGACY_DEFINITION_KEYS {
+        let value = parameters.get(key).cloned().unwrap_or(Value::Null);
+        m.insert(key.to_string(), value);
+    }
+    hash_map(m, LEGACY_DEFINITION_HASH_SCHEME)
 }
 
 /// Whether a stored hash differs from the current parameters under the stored hash's scheme.
 /// No stored hash, or a scheme this build does not know, is a baseline and not a change; a
-/// stored rc1 `v1:` hash is compared with the rc1 scheme, so upgrading never rebuilds a pipe
-/// whose definition did not change, and a `columns` edit is only noticed once a `v2:` hash is
-/// stored.
+/// stored `v1:` or `v2:` hash is compared with its own scheme so upgrading never triggers a
+/// spurious definition change on an unmodified pipe.
 pub fn definition_changed(stored: Option<&str>, parameters: &Map) -> bool {
     match stored {
         Some(s) if s.starts_with(DEFINITION_HASH_SCHEME) => s != definition_hash(parameters),
+        Some(s) if s.starts_with(V2_DEFINITION_HASH_SCHEME) => s != v2_definition_hash(parameters),
         Some(s) if s.starts_with(LEGACY_DEFINITION_HASH_SCHEME) => {
             s != legacy_definition_hash(parameters)
         }
@@ -406,18 +600,119 @@ mod tests {
         let b = Value::from_json_str(r#"{"fetch": {"b": 2, "a": 1}, "sql": "SELECT 1"}"#).unwrap();
         let c = Value::from_json_str(r#"{"fetch": {"b": 2, "a": 1}, "sql": "SELECT 2"}"#).unwrap();
         let ha = definition_hash(a.as_map().unwrap());
-        assert!(ha.starts_with("v2:") && ha.len() == 67);
+        assert!(ha.starts_with("v3:") && ha.len() == 67);
         assert_eq!(ha, definition_hash(b.as_map().unwrap()));
         assert_ne!(ha, definition_hash(c.as_map().unwrap()));
         let a = a.as_map().unwrap();
         assert!(!definition_changed(None, a));
         assert!(!definition_changed(Some("v0:abc"), a));
-        assert!(definition_changed(Some("v2:abc"), a));
+        assert!(definition_changed(Some("v3:abc"), a));
         assert!(!definition_changed(Some(&ha), a));
         assert_eq!(
             canonical_json(&Value::from_json_str(r#"{"b": [1, 2.5, null], "a": "é"}"#).unwrap()),
             r#"{"a":"é","b":[1,2.5,null]}"#
         );
+    }
+
+    #[test]
+    fn v3_drops_dtypes_from_definition_hash() {
+        let json = |s: &str| Value::from_json_str(s).unwrap();
+        let base =
+            json(r#"{"columns": {"datetime": "ts"}, "dtypes": {"v": "int"}, "sql": "SELECT 1"}"#);
+        let edited_dtypes = json(
+            r#"{"columns": {"datetime": "ts"}, "dtypes": {"v": "numeric"}, "sql": "SELECT 1"}"#,
+        );
+        let no_dtypes = json(r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 1"}"#);
+        let stored = definition_hash(base.as_map().unwrap());
+        assert!(!definition_changed(
+            Some(&stored),
+            edited_dtypes.as_map().unwrap()
+        ));
+        assert!(!definition_changed(
+            Some(&stored),
+            no_dtypes.as_map().unwrap()
+        ));
+    }
+
+    #[test]
+    fn normalize_sql_strips_comments_and_collapses_whitespace_while_preserving_literals() {
+        assert_eq!(
+            normalize_sql(
+                "  -- leading\nSELECT   a,\n\t/* block /* nested */ comment */  b  FROM t -- trailing"
+            ),
+            "SELECT a, b FROM t"
+        );
+        assert_eq!(normalize_sql("SELECT/*c*/1"), "SELECT 1");
+        assert_eq!(normalize_sql("SELECT--c\n1"), "SELECT 1");
+        assert_eq!(
+            normalize_sql("SELECT 'a  -- keep /* all */' AS s, 'it''s  spaced' FROM t"),
+            "SELECT 'a  -- keep /* all */' AS s, 'it''s  spaced' FROM t"
+        );
+        assert_eq!(
+            normalize_sql(r#"SELECT "my  col -- 1", "x""y  z" FROM t"#),
+            r#"SELECT "my  col -- 1", "x""y  z" FROM t"#
+        );
+        assert_eq!(
+            normalize_sql("SELECT `my  col /* 1 */`, `a``b  c` FROM t"),
+            "SELECT `my  col /* 1 */`, `a``b  c` FROM t"
+        );
+        assert_eq!(
+            normalize_sql("SELECT [my  col -- 1], [a]]b  c] FROM t"),
+            "SELECT [my  col -- 1], [a]]b  c] FROM t"
+        );
+        assert_eq!(
+            normalize_sql(
+                "SELECT $$hello  -- keep\n/* nested */$$, $tag$a  $other$  b$tag$ FROM t"
+            ),
+            "SELECT $$hello  -- keep\n/* nested */$$, $tag$a  $other$  b$tag$ FROM t"
+        );
+        // Positional parameters are not dollar-quoted strings.
+        assert_eq!(
+            normalize_sql("SELECT $1 +   $2 -- comment"),
+            "SELECT $1 + $2"
+        );
+        // UTF-8 literals and identifiers stay valid.
+        assert_eq!(
+            normalize_sql("SELECT 'café  -- 1' /* résumé */ AS über FROM t"),
+            "SELECT 'café  -- 1' AS über FROM t"
+        );
+        // Unclosed constructs never panic or loop.
+        assert_eq!(
+            normalize_sql("SELECT 'unclosed  str"),
+            "SELECT 'unclosed  str"
+        );
+        assert_eq!(normalize_sql("SELECT 1 /* unclosed"), "SELECT 1");
+    }
+
+    #[test]
+    fn v3_normalizes_sql_and_fetch_definition_comments_and_whitespace() {
+        let json = |s: &str| Value::from_json_str(s).unwrap();
+        let clean = json(r#"{"sql": "SELECT a, b FROM t WHERE x = '  keep  '"}"#);
+        let formatted = json(
+            r#"{"sql": "-- query\nSELECT\n  a,\n  /* note /* inner */ */\n  b\nFROM   t\nWHERE x = '  keep  ' -- end"}"#,
+        );
+        let changed_literal = json(r#"{"sql": "SELECT a, b FROM t WHERE x = ' keep '"}"#);
+        let h_clean = definition_hash(clean.as_map().unwrap());
+        assert_eq!(h_clean, definition_hash(formatted.as_map().unwrap()));
+        assert!(!definition_changed(
+            Some(&h_clean),
+            formatted.as_map().unwrap()
+        ));
+        assert!(definition_changed(
+            Some(&h_clean),
+            changed_literal.as_map().unwrap()
+        ));
+
+        let fetch_a =
+            json(r#"{"fetch": {"definition": "SELECT 1 FROM t", "backtrack_minutes": 5}}"#);
+        let fetch_b = json(
+            r#"{"fetch": {"definition": "  SELECT /* c */ 1\nFROM   t  ", "backtrack_minutes": 5}}"#,
+        );
+        let fetch_c =
+            json(r#"{"fetch": {"definition": "SELECT 2 FROM t", "backtrack_minutes": 5}}"#);
+        let ha = definition_hash(fetch_a.as_map().unwrap());
+        assert_eq!(ha, definition_hash(fetch_b.as_map().unwrap()));
+        assert_ne!(ha, definition_hash(fetch_c.as_map().unwrap()));
     }
 
     #[test]
@@ -472,23 +767,42 @@ mod tests {
     }
 
     #[test]
-    fn rc1_hashes_are_compared_with_the_rc1_scheme() {
+    fn legacy_v1_and_v2_hashes_compare_under_their_own_schemes() {
         let json = |s: &str| Value::from_json_str(s).unwrap();
-        let rc1 = json(r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 1"}"#);
-        let rc1 = rc1.as_map().unwrap();
-        let stored = legacy_definition_hash(rc1);
-        assert!(stored.starts_with("v1:"));
-        // Upgrading does not rebuild a pipe whose rc1 definition is unchanged ...
-        assert!(!definition_changed(Some(&stored), rc1));
-        // ... a `columns` edit made before the first rc2 sync is not noticed (baseline) ...
-        let renamed = json(r#"{"columns": {"datetime": "time"}, "sql": "SELECT 1"}"#);
+        let params = json(
+            r#"{"columns": {"datetime": "ts"}, "dtypes": {"v": "int"}, "sql": "SELECT  1 -- c"}"#,
+        );
+        let params = params.as_map().unwrap();
+
+        let stored_v1 = legacy_definition_hash(params);
+        assert!(stored_v1.starts_with("v1:"));
+        // Upgrading never triggers a spurious change when parameters are unchanged.
+        assert!(!definition_changed(Some(&stored_v1), params));
+        let renamed_col = json(
+            r#"{"columns": {"datetime": "time"}, "dtypes": {"v": "int"}, "sql": "SELECT  1 -- c"}"#,
+        );
         assert!(!definition_changed(
-            Some(&stored),
-            renamed.as_map().unwrap()
+            Some(&stored_v1),
+            renamed_col.as_map().unwrap()
         ));
-        // ... and a `sql` edit still is.
-        let edited = json(r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 2"}"#);
-        assert!(definition_changed(Some(&stored), edited.as_map().unwrap()));
+        let edited_sql =
+            json(r#"{"columns": {"datetime": "ts"}, "dtypes": {"v": "int"}, "sql": "SELECT 2"}"#);
+        assert!(definition_changed(
+            Some(&stored_v1),
+            edited_sql.as_map().unwrap()
+        ));
+
+        let stored_v2 = v2_definition_hash(params);
+        assert!(stored_v2.starts_with("v2:"));
+        assert!(!definition_changed(Some(&stored_v2), params));
+        assert!(definition_changed(
+            Some(&stored_v2),
+            renamed_col.as_map().unwrap()
+        ));
+        assert!(definition_changed(
+            Some(&stored_v2),
+            edited_sql.as_map().unwrap()
+        ));
     }
 
     #[test]

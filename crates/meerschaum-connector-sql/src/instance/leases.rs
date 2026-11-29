@@ -15,22 +15,27 @@ use crate::ident::sql_item_name;
 const LEASE_ATTEMPTS: u32 = 3;
 
 impl SqlConnector {
-    fn lease_table(&self) -> String {
-        sql_item_name("mrsm_pipe_leases", self.flavor, self.internal_schema())
+    fn lease_table_for(&self, schema: Option<&str>) -> String {
+        sql_item_name("mrsm_pipe_leases", self.flavor, schema)
     }
 
-    async fn ensure_leases(&self) -> ConnectorResult<()> {
-        if self.state.lock().expect("state").leases_ready {
-            return Ok(());
-        }
-        for q in crate::queries::table::get_create_schema_if_not_exists_queries(
-            self.internal_schema(),
-            self.flavor,
-        )? {
+    fn lease_table(&self) -> String {
+        let schema = if self.state.lock().expect("state").leases_in_instance_schema {
+            self.schema()
+        } else {
+            self.internal_schema()
+        };
+        self.lease_table_for(schema)
+    }
+
+    async fn ensure_leases_in_schema(&self, schema: Option<&str>) -> ConnectorResult<()> {
+        for q in
+            crate::queries::table::get_create_schema_if_not_exists_queries(schema, self.flavor)?
+        {
             // Concurrent CREATE SCHEMA can race on PostgreSQL; table creation below verifies it.
             let _ = self.driver.exec(&q).await;
         }
-        let table = self.lease_table();
+        let table = self.lease_table_for(schema);
         // Several processes (or workers) create the table at once on first use: say IF NOT
         // EXISTS where the flavor can, so the common case logs no server-side error. A race
         // can still fail inside the server (PostgreSQL's catalog unique index), which the
@@ -54,8 +59,33 @@ impl SqlConnector {
                 .await
                 .map_err(|_| be(e))?;
         }
-        self.state.lock().expect("state").leases_ready = true;
         Ok(())
+    }
+
+    async fn ensure_leases(&self) -> ConnectorResult<()> {
+        if self.state.lock().expect("state").leases_ready {
+            return Ok(());
+        }
+        let primary = self.internal_schema();
+        match self.ensure_leases_in_schema(primary).await {
+            Ok(()) => {
+                self.state.lock().expect("state").leases_ready = true;
+                Ok(())
+            }
+            Err(primary_err) => {
+                let fallback = self.schema();
+                if primary.is_some()
+                    && primary != fallback
+                    && self.ensure_leases_in_schema(fallback).await.is_ok()
+                {
+                    let mut st = self.state.lock().expect("state");
+                    st.leases_in_instance_schema = true;
+                    st.leases_ready = true;
+                    return Ok(());
+                }
+                Err(primary_err)
+            }
+        }
     }
 
     fn lease_clock(&self) -> &'static str {

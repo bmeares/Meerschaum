@@ -204,6 +204,9 @@ struct State {
     /// Whether the instance tables were created (or found) in this process.
     tables_ready: bool,
     leases_ready: bool,
+    /// When the caller lacks privilege on `internal_schema` (e.g. a per-schema PostgreSQL role),
+    /// store `mrsm_pipe_leases` in the connector's own schema instead.
+    leases_in_instance_schema: bool,
     /// `db_version`.
     db_version: Option<String>,
     /// Whether the PostGIS catalog views exist (`SqlConnector::postgis_catalog`).

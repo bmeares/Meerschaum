@@ -68,9 +68,10 @@ pub use accepted_plan::PlanAuthority;
 pub use axis::{Axis, AxisKind, Interval};
 pub use cadence::{Cadence, PipeSchedules, Timer};
 pub use engine::{
-    Engine, EngineConfig, EventGranularity, LapEvent, LapSummary, LoopOptions, LoopResult,
-    NodeOutcome, PendingRebuild, PlannedRun, ProcessEventSink, ProcessEventSinkRegistration,
-    RETAINED_LAPS, RunOptions, RunResult, add_process_event_sink, process_event_sinks,
+    Engine, EngineConfig, EventGranularity, FlushDecision, LapEvent, LapSummary, LoopOptions,
+    LoopResult, NodeOutcome, PendingFlush, PlannedRun, ProcessEventSink,
+    ProcessEventSinkRegistration, RETAINED_LAPS, RunOptions, RunResult, add_process_event_sink,
+    process_event_sinks,
 };
 pub use events::{ChunkSource, Event, EventKind, EventSink};
 pub use executor::{
@@ -80,7 +81,7 @@ pub use executor::{
 pub use graph::{Edge, EdgeOptions, EdgeRole, Graph, GraphError, GraphOptions, GraphWarning, Node};
 pub use instance_state::InstanceState;
 pub use leases::{FileLeases, InstanceLeases};
-pub use ledger::{EdgeCursor, LedgerEntry, definition_hash};
+pub use ledger::{EdgeCursor, LedgerEntry, definition_hash, v2_definition_hash};
 pub use native::{FaultInjector, NativeConfig, NativeExecutor, NodeSyncOptions};
 pub use node::{PipeRecord, PipeRef};
 pub use plan::{Action, Begin, Bounds, Plan, PlanOptions, PlannedNode, Span, expected, plan};

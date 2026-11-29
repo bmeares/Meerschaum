@@ -4,7 +4,7 @@ The Syncing Engine creates **no local database files**. All state lives on your 
 
 | Table | Purpose | Stored on |
 |---|---|---|
-| `mrsm_engine_state` | Per-pipe definition hash (rebuilds) & cross-instance cleanup markers | Pipe's instance |
+| `mrsm_engine_state` | Per-pipe `v3:` definition hash (definition changes/flushes) & cross-instance cleanup markers | Pipe's instance |
 | `mrsm_engine_ledger` | [Dirty-range ledger](#dirty-range-ledger-and-cursors) | Child's instance |
 | `mrsm_engine_cursors` | Per-edge [cursors](#dirty-range-ledger-and-cursors) | Child's instance |
 | `mrsm_engine_runs`, `mrsm_engine_nodes` | [Run history](#run-history) and per-node outcomes | Home instance |
@@ -92,7 +92,8 @@ All keys live under `system.engine` (`mrsm edit config system`):
 | `python_team_env_passthrough` | `[]` | Extra env var names passed to team workers/jobs |
 | `python_team_sandbox` | `auto` | Linux Landlock mode: `auto`, `require`, `require_sockets`, `off` |
 | `implicit_edges` | `true` | Infer edges from `{{ Pipe() }}` references |
-| `auto_rebuild` | `false` | Approve definition-change rebuilds automatically |
+| `flush.auto` | `false` | Opt pipes into definition-change flushes automatically (legacy alias: `auto_rebuild`) |
+| `flush.swap` | `true` | Use atomic shadow-table swap for clearing flushes (`false`: clear in place) |
 | `inclusive_cap` | `true` | Cap children at parent watermark + 1 unit (`false`: half-open) |
 | `flat_ledger` | `true` | Write ledger entries for flat syncs |
 | `persist_runs` | `true` | Persist runs, nodes, and events (`false`: memory only) |

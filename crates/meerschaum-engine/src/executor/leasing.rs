@@ -4,11 +4,111 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::node::PipeRef;
 use crate::state::StateError;
+
+/// Failure to acquire or hold a per-pipe lease during an operation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LeaseError {
+    /// Another holder kept the lease past the wait timeout.
+    #[error("another process is syncing {pipe} (it holds the pipe's lease)")]
+    Contended {
+        /// Human-readable pipe label.
+        pipe: String,
+    },
+    /// Acquiring the lease failed with a backend error.
+    #[error("cannot acquire the lease: {0}")]
+    Acquire(String),
+    /// The lease was lost while the operation was running.
+    #[error("the lease on {pipe} was lost during operation")]
+    Lost {
+        /// Human-readable pipe label.
+        pipe: String,
+    },
+    /// Renewing the lease failed with a backend error.
+    #[error("cannot renew the lease: {0}")]
+    Renew(String),
+}
+
+/// Acquire a per-pipe lease on `pipe_ref` (polling up to `wait` every `poll`), run `work` while
+/// renewing the lease every `ttl / 3`, and release the lease on completion or cancellation.
+///
+/// If acquisition times out or renewal is lost/fails, `work` is dropped before releasing the
+/// lease and a [`LeaseError`] is returned.
+pub async fn with_pipe_lease<L, F, Fut, T>(
+    leases: Arc<L>,
+    pipe_ref: PipeRef,
+    holder: String,
+    ttl: Duration,
+    wait: Duration,
+    poll: Duration,
+    work: F,
+) -> Result<T, LeaseError>
+where
+    L: LeaseSource,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    let t0 = tokio::time::Instant::now();
+    let deadline = t0 + wait;
+    let poll = poll.max(Duration::from_millis(1));
+    let mut errored = false;
+    let mut hold = loop {
+        match LeaseHold::acquire(leases.clone(), pipe_ref.clone(), holder.clone(), ttl).await {
+            Ok(Some(hold)) => break hold,
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(LeaseError::Contended {
+                        pipe: pipe_ref.label(),
+                    });
+                }
+                errored = false;
+                tokio::time::sleep(poll.min(remaining)).await;
+            }
+            Err(error) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if !errored && !remaining.is_zero() {
+                    errored = true;
+                    tokio::time::sleep(poll.min(remaining)).await;
+                } else {
+                    return Err(LeaseError::Acquire(error.to_string()));
+                }
+            }
+        }
+    };
+
+    let outcome = {
+        let fut = work();
+        tokio::pin!(fut);
+        let period = (ttl / 3).max(Duration::from_millis(1));
+        let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        loop {
+            tokio::select! {
+                value = &mut fut => break Ok(value),
+                _ = heartbeat.tick() => {
+                    match leases.renew(&pipe_ref, &holder, ttl).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            break Err(LeaseError::Lost {
+                                pipe: pipe_ref.label(),
+                            });
+                        }
+                        Err(error) => {
+                            break Err(LeaseError::Renew(error.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let _ = leases.release(&pipe_ref, &holder).await;
+    hold.disarm();
+    outcome
+}
 
 /// Per-pipe leases (§5.8): an atomic acquire with a TTL, renewed while a node syncs.
 pub trait LeaseSource: Send + Sync + 'static {
@@ -117,6 +217,34 @@ impl LeaseSource for NoLeases {
 /// Pending acquisitions and held leases of this process not handed back yet.
 static HELD_LEASES: AtomicUsize = AtomicUsize::new(0);
 
+/// Pipe references currently leased by this process (for nested worker callbacks on the same pipe).
+static HELD_PIPE_REFS: LazyLock<Mutex<HashMap<PipeRef, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn record_held_pipe(pipe_ref: &PipeRef) {
+    let mut map = HELD_PIPE_REFS.lock().unwrap_or_else(|e| e.into_inner());
+    *map.entry(pipe_ref.clone()).or_insert(0) += 1;
+}
+
+fn release_held_pipe(pipe_ref: &PipeRef) {
+    let mut map = HELD_PIPE_REFS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(count) = map.get_mut(pipe_ref) {
+        if *count <= 1 {
+            map.remove(pipe_ref);
+        } else {
+            *count -= 1;
+        }
+    }
+}
+
+/// Whether this process currently holds an active lease on `pipe_ref`.
+pub(crate) fn process_holds_lease(pipe_ref: &PipeRef) -> bool {
+    HELD_PIPE_REFS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(pipe_ref)
+}
+
 /// Wait (up to `timeout`) until every lease a node attempt of this process took has been handed
 /// back to its instance.
 ///
@@ -139,6 +267,7 @@ pub(crate) struct LeaseHold<L: LeaseSource> {
     pipe_ref: PipeRef,
     holder: String,
     armed: bool,
+    tracked_pipe: bool,
 }
 
 impl<L: LeaseSource> LeaseHold<L> {
@@ -150,6 +279,7 @@ impl<L: LeaseSource> LeaseHold<L> {
             pipe_ref,
             holder,
             armed: true,
+            tracked_pipe: false,
         }
     }
 
@@ -168,7 +298,11 @@ impl<L: LeaseSource> LeaseHold<L> {
         tokio::spawn(async move {
             let acquired = hold.leases.acquire(&hold.pipe_ref, &hold.holder, ttl).await;
             let result = match acquired {
-                Ok(true) => Ok(Some(hold)),
+                Ok(true) => {
+                    record_held_pipe(&hold.pipe_ref);
+                    hold.tracked_pipe = true;
+                    Ok(Some(hold))
+                }
                 Ok(false) => {
                     hold.disarm();
                     Ok(None)
@@ -190,6 +324,9 @@ impl<L: LeaseSource> LeaseHold<L> {
 
     /// The attempt handed the lease back itself.
     pub(super) fn disarm(&mut self) {
+        if std::mem::replace(&mut self.tracked_pipe, false) {
+            release_held_pipe(&self.pipe_ref);
+        }
         if std::mem::replace(&mut self.armed, false) {
             HELD_LEASES.fetch_sub(1, Ordering::SeqCst);
         }
@@ -197,10 +334,15 @@ impl<L: LeaseSource> LeaseHold<L> {
 }
 
 /// Uncounts a lease when dropped (the release task finished, or never got to run).
-struct Uncount;
+struct Uncount {
+    tracked_pipe: Option<PipeRef>,
+}
 
 impl Drop for Uncount {
     fn drop(&mut self) {
+        if let Some(pipe_ref) = self.tracked_pipe.take() {
+            release_held_pipe(&pipe_ref);
+        }
         HELD_LEASES.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -210,9 +352,11 @@ impl<L: LeaseSource> Drop for LeaseHold<L> {
         if !self.armed {
             return;
         }
+        let tracked_pipe =
+            std::mem::replace(&mut self.tracked_pipe, false).then(|| self.pipe_ref.clone());
         // The count moves to the release task (or ends here when there is no runtime to run it:
         // it is shutting down, and the TTL expires the lease).
-        let uncount = Uncount;
+        let uncount = Uncount { tracked_pipe };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -225,5 +369,71 @@ impl<L: LeaseSource> Drop for LeaseHold<L> {
             let _uncount = uncount;
             let _ = leases.release(&pipe_ref, &holder).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn with_pipe_lease_excludes_other_holders_and_releases_on_completion() {
+        let leases = Arc::new(MemoryLeases::default());
+        let pipe_ref = PipeRef::from_string("sql:main|sql:src|readings|None");
+        let ttl = Duration::from_secs(5);
+
+        assert!(leases.acquire(&pipe_ref, "other", ttl).await.unwrap());
+        let contended = with_pipe_lease(
+            leases.clone(),
+            pipe_ref.clone(),
+            "caller-1".into(),
+            ttl,
+            Duration::from_millis(60),
+            Duration::from_millis(20),
+            || async { 42 },
+        )
+        .await;
+        assert!(matches!(contended, Err(LeaseError::Contended { .. })));
+
+        leases.release(&pipe_ref, "other").await.unwrap();
+        let ok = with_pipe_lease(
+            leases.clone(),
+            pipe_ref.clone(),
+            "caller-2".into(),
+            ttl,
+            Duration::from_millis(60),
+            Duration::from_millis(20),
+            || async { 42 },
+        )
+        .await;
+        assert_eq!(ok, Ok(42));
+        assert_eq!(leases.holder(&pipe_ref), None);
+    }
+
+    #[tokio::test]
+    async fn with_pipe_lease_cancels_work_when_renewal_is_lost() {
+        let leases = Arc::new(MemoryLeases::default());
+        let pipe_ref = PipeRef::from_string("sql:main|sql:src|readings|None");
+        let leases_for_work = leases.clone();
+        let ref_for_work = pipe_ref.clone();
+
+        let err = with_pipe_lease(
+            leases.clone(),
+            pipe_ref.clone(),
+            "holder-a".into(),
+            Duration::from_millis(90),
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+            move || async move {
+                // Simulate losing the lease mid-operation before the heartbeat ticks.
+                leases_for_work
+                    .release(&ref_for_work, "holder-a")
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            },
+        )
+        .await;
+        assert!(matches!(err, Err(LeaseError::Lost { .. })), "{err:?}");
     }
 }

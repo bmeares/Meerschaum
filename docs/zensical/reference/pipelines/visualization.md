@@ -2,7 +2,7 @@
 
 One typed event stream drives the terminal live view, Gantt timelines, web console, Python callbacks, and HTTP SSE:
 
-`run_started`, `node_planned`, `node_started`, `chunk_started`, `chunk_finished`, `node_finished`, `node_failed`, `node_skipped`, `node_rebuild_pending`, `watermark_advanced`, `stream_flushed`, `children_triggered`, `stream_restarted`, `run_finished`.
+`run_started`, `node_planned`, `node_started`, `chunk_started`, `chunk_finished`, `node_finished`, `node_failed`, `node_skipped`, `node_flush_pending`, `watermark_advanced`, `stream_flushed`, `children_triggered`, `stream_restarted`, `run_finished`.
 
 ## Running a Pipeline in the console
 
@@ -95,7 +95,7 @@ Every event carries `event`, `run_id`, `seq` (from `0`), `ts` (UTC `datetime` li
 | `chunk_finished` | `chunk`, `success`, `message`, `source`, `rows`, `inserted`, `updated`, `upserted`, `begin`, `end`, `duration_ms` |
 | `node_finished` | `result` (`success`, `message`, `inserted`, `updated`, `upserted`, `deleted`, `changed_intervals`, `duration`, `begin`, `end`) |
 | `node_failed` | `error`, `traceback`, `attempt`, `will_retry` |
-| `node_skipped` / `node_rebuild_pending` | `reason` |
+| `node_skipped` / `node_flush_pending` | `reason` (legacy alias `node_rebuild_pending`) |
 | `watermark_advanced` | `from`, `to` |
 | `stream_flushed` | `rows`, `bytes`, `trigger`, `success`, `begin`, `end`, `inserted`, `updated`, `upserted`, `message` |
 | `children_triggered` | `run_id`, `nodes`, `held`, `flushes` |

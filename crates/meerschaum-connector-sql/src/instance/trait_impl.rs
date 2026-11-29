@@ -22,7 +22,8 @@ use indexmap::IndexMap;
 use meerschaum_connector::{
     ChunkStream, ColumnIndexInfo, Connector, ConnectorError, ConnectorResult, DataQuery, DateBound,
     InplaceBegin, InplaceObserver, InplaceSyncOptions, InstanceConnector, PipeId, PipesKeys,
-    PipesKeysQuery, PluginRecord, SyncOptions, async_trait, pipe_ops,
+    PipesKeysQuery, PluginRecord, ShadowFlushSupport, ShadowSwapOutcome, SyncOptions, async_trait,
+    pipe_ops,
 };
 use meerschaum_core::users::User;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
@@ -392,6 +393,26 @@ impl InstanceConnector for SqlConnector {
 
     async fn clear_pipe(&self, pipe: &Pipe, query: &DataQuery) -> SuccessTuple {
         SqlConnector::clear_pipe(self, pipe, query).await
+    }
+
+    fn shadow_flush_support(&self, pipe: &Pipe) -> ShadowFlushSupport {
+        SqlConnector::shadow_flush_support(self, pipe)
+    }
+
+    fn shadow_target_name(&self, pipe: &Pipe, token: &str) -> ConnectorResult<String> {
+        SqlConnector::shadow_target_name(self, pipe, token)
+    }
+
+    async fn swap_shadow_pipe(
+        &self,
+        live: &Pipe,
+        shadow: &Pipe,
+    ) -> ConnectorResult<ShadowSwapOutcome> {
+        SqlConnector::swap_shadow_pipe(self, live, shadow).await
+    }
+
+    async fn cleanup_shadow_pipe(&self, shadow: &Pipe) -> SuccessTuple {
+        SqlConnector::cleanup_shadow_pipe(self, shadow).await
     }
 
     async fn get_pipe_data(

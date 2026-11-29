@@ -5,7 +5,8 @@
 //! - `root` syncs with v4 semantics (`begin=''` or the user's bounds).
 //! - `incremental` / `backfill` sync each planned chunk (or each dirty range) with explicit
 //!   bounds; one ledger entry set per chunk.
-//! - `rebuild` clears the pipe, then syncs the capped full range.
+//! - `flush` builds a shadow table and swaps it atomically (or clears in place when `flush.swap` is
+//!   false or unsupported), then syncs the capped full range.
 //!
 //! The executor never advances cursors: [`crate::executor::execute`] does that after the node
 //! succeeds. Python pipes reach this executor through the worker agent's `PythonConnector`
@@ -14,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use meerschaum_connector::{DataQuery, async_trait};
+use meerschaum_connector::{DataQuery, ShadowFlushSupport, ShadowSwapOutcome, async_trait};
 use meerschaum_core::pipe::PipeDefaults;
 use meerschaum_core::success::{Bound, ChangedInterval, SyncResult};
 use meerschaum_core::{Map, Pipe, Value};
@@ -797,7 +798,7 @@ pub(crate) fn native_call_args(
     ranges: &[Span],
     base: &SyncArgs,
 ) -> Vec<SyncArgs> {
-    if matches!(action, Action::Root | Action::Rebuild) {
+    if matches!(action, Action::Root | Action::Flush) {
         let mut args = base.clone();
         if let Some(bounds) = bounds {
             args.begin = match bounds.begin {
@@ -882,35 +883,167 @@ impl<S: StateWriter + 'static> SyncExecutor for NativeExecutor<S> {
         let ledger = self.ledger_for(pipe_ref, &node.axis);
         let _ = self.flat;
 
-        if request.clear && request.action == Action::Rebuild {
+        let mut fallback_warning: Option<String> = None;
+        if request.clear && request.action == Action::Flush {
             let instance = match self.registry.instance(pipe.instance_keys()) {
                 Ok(i) => i,
                 Err(e) => return SyncResult::new(false, e),
             };
-            // A rebuild is a drop: the pipe's current locks are read again before anything is
-            // cleared (a lock set after the plan was made still refuses it).
+            // A clearing flush is a drop: the pipe's current locks are read again before anything
+            // is cleared or swapped (a lock set after the plan was made still refuses it).
             if let Some(refused) = meerschaum_connector::lock_refusal(
                 instance.as_ref(),
                 &pipe,
-                meerschaum_core::access::LockOp::Rebuild,
+                meerschaum_core::access::LockOp::Flush,
             )
             .await
             {
                 return refused.into();
             }
-            let res = instance.clear_pipe(&pipe, &DataQuery::default()).await;
-            if !res.success {
-                return SyncResult::new(false, format!("Failed to clear {pipe}:\n{}", res.message));
-            }
-            // The cleared range is dirty for every child.
-            if let Some(l) = &ledger {
-                for instance in &l.instances {
-                    if let Err(e) = self
-                        .state
-                        .append_ledger(instance, pipe_ref, vec![(None, None)])
-                        .await
-                    {
-                        return SyncResult::new(false, format!("cannot write the ledger: {e}"));
+            if request.flush_swap {
+                match instance.shadow_flush_support(&pipe) {
+                    ShadowFlushSupport::Supported => {
+                        let token = uuid::Uuid::new_v4().simple().to_string();
+                        let token = &token[..8];
+                        let shadow_target = match instance.shadow_target_name(&pipe, token) {
+                            Ok(t) => t,
+                            Err(e) => {
+                                return SyncResult::new(
+                                    false,
+                                    format!("Failed to build shadow table name for {pipe}: {e}"),
+                                );
+                            }
+                        };
+                        let shadow_pipe = pipe.shadow_clone(&shadow_target);
+                        let mut shadow_args = base.clone();
+                        shadow_args.begin = SyncBegin::Unbounded;
+                        shadow_args.end = request.bounds.and_then(|b| b.end).map(Into::into);
+                        let mut sync_res = self
+                            .sync_window(
+                                &shadow_pipe,
+                                pipe_ref,
+                                &shadow_args,
+                                None,
+                                Some(&request.events),
+                                request.delivery.as_ref(),
+                            )
+                            .await;
+                        if !sync_res.success {
+                            let cleanup = instance.cleanup_shadow_pipe(&shadow_pipe).await;
+                            if !cleanup.success {
+                                sync_res.message.push_str(&format!(
+                                    "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
+                                    cleanup.message
+                                ));
+                            }
+                            sync_res.duration = Some(started.elapsed());
+                            return sync_res;
+                        }
+                        match instance.swap_shadow_pipe(&pipe, &shadow_pipe).await {
+                            Ok(ShadowSwapOutcome::Swapped) => {
+                                if let Some(l) = &ledger {
+                                    for inst in &l.instances {
+                                        if let Err(e) = self
+                                            .state
+                                            .append_ledger(inst, pipe_ref, vec![(None, None)])
+                                            .await
+                                        {
+                                            return SyncResult::new(
+                                                false,
+                                                format!("cannot write the ledger: {e}"),
+                                            );
+                                        }
+                                    }
+                                    sync_res.changed_intervals = vec![ChangedInterval {
+                                        begin: None,
+                                        end: None,
+                                    }];
+                                }
+                                if let Some(b) = request.bounds {
+                                    sync_res.begin = b.begin.bound();
+                                    sync_res.end = b.end;
+                                }
+                                sync_res.duration = Some(started.elapsed());
+                                return sync_res;
+                            }
+                            Ok(ShadowSwapOutcome::Blocked { reason }) => {
+                                let cleanup = instance.cleanup_shadow_pipe(&shadow_pipe).await;
+                                let mut message = format!(
+                                    "Refused to swap shadow table into {pipe}: {reason}. \
+                                     Set flush.swap: false to clear in place instead."
+                                );
+                                if !cleanup.success {
+                                    message.push_str(&format!(
+                                        "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
+                                        cleanup.message
+                                    ));
+                                }
+                                let mut out = SyncResult::new(false, message);
+                                out.duration = Some(started.elapsed());
+                                return out;
+                            }
+                            Err(err) => {
+                                let cleanup = instance.cleanup_shadow_pipe(&shadow_pipe).await;
+                                let mut message =
+                                    format!("Failed to swap shadow table into {pipe}: {err}");
+                                if !cleanup.success {
+                                    message.push_str(&format!(
+                                        "\nwarning: failed to clean up shadow table '{shadow_target}': {}",
+                                        cleanup.message
+                                    ));
+                                }
+                                let mut out = SyncResult::new(false, message);
+                                out.duration = Some(started.elapsed());
+                                return out;
+                            }
+                        }
+                    }
+                    ShadowFlushSupport::Unsupported { reason } => {
+                        fallback_warning = Some(format!(
+                            "Atomic shadow-table swap is not supported for {pipe} ({reason}); \
+                             falling back to clearing in place."
+                        ));
+                        let res = instance.clear_pipe(&pipe, &DataQuery::default()).await;
+                        if !res.success {
+                            return SyncResult::new(
+                                false,
+                                format!("Failed to clear {pipe}:\n{}", res.message),
+                            );
+                        }
+                        if let Some(l) = &ledger {
+                            for inst in &l.instances {
+                                if let Err(e) = self
+                                    .state
+                                    .append_ledger(inst, pipe_ref, vec![(None, None)])
+                                    .await
+                                {
+                                    return SyncResult::new(
+                                        false,
+                                        format!("cannot write the ledger: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let res = instance.clear_pipe(&pipe, &DataQuery::default()).await;
+                if !res.success {
+                    return SyncResult::new(
+                        false,
+                        format!("Failed to clear {pipe}:\n{}", res.message),
+                    );
+                }
+                // The cleared range is dirty for every child.
+                if let Some(l) = &ledger {
+                    for inst in &l.instances {
+                        if let Err(e) = self
+                            .state
+                            .append_ledger(inst, pipe_ref, vec![(None, None)])
+                            .await
+                        {
+                            return SyncResult::new(false, format!("cannot write the ledger: {e}"));
+                        }
                     }
                 }
             }
@@ -991,6 +1124,13 @@ impl<S: StateWriter + 'static> SyncExecutor for NativeExecutor<S> {
         if let Some(b) = bounds {
             result.begin = b.begin.bound();
             result.end = b.end;
+        }
+        if let Some(warning) = fallback_warning {
+            if result.message.is_empty() {
+                result.message = format!("warning: {warning}");
+            } else {
+                result.message = format!("warning: {warning}\n{}", result.message);
+            }
         }
         result.duration = Some(started.elapsed());
         result

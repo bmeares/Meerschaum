@@ -28,6 +28,7 @@ use super::values::{date_arg, sync_time_from_sql};
 use super::{SqlConnector, be, reflect};
 
 mod removal;
+mod swap;
 
 /// What `Pipe` reads from the instance while building queries: the table's columns and the
 /// pipe's dtypes with and without inference.
@@ -114,6 +115,26 @@ fn sqlite_datetimes_as_text(mut df: Frame) -> Result<Frame, String> {
     Ok(df)
 }
 
+/// Resolve `parameters['dtypes']` keys through `pipe.columns`, mapping role keys (such as
+/// `"value"`) to their configured column names whenever no table column has the role key's literal
+/// name.
+pub(crate) fn resolve_role_dtypes(
+    pipe: &Pipe,
+    cols_types: &IndexMap<String, String>,
+) -> IndexMap<String, String> {
+    let columns = columns_map(pipe);
+    let configured = configured_dtypes(pipe);
+    let mut resolved = IndexMap::with_capacity(configured.len());
+    for (key, dtype) in configured {
+        let col = match columns.get(&key) {
+            Some(role_col) if !cols_types.contains_key(&key) => role_col.clone(),
+            _ => key,
+        };
+        resolved.insert(col, dtype);
+    }
+    resolved
+}
+
 /// `Pipe.get_dtypes(infer)` given the table's columns types.
 pub fn pipe_dtypes(
     pipe: &Pipe,
@@ -125,12 +146,9 @@ pub fn pipe_dtypes(
     } else {
         IndexMap::new()
     };
-    pipe_get_dtypes(
-        &configured_dtypes(pipe),
-        &remote,
-        &columns_map(pipe),
-        pipe.autoincrement(),
-    )
+    let columns = columns_map(pipe);
+    let resolved = resolve_role_dtypes(pipe, cols_types);
+    pipe_get_dtypes(&resolved, &remote, &columns, pipe.autoincrement())
 }
 
 /// `pipe.guess_datetime()` over `pipe.dtypes`.

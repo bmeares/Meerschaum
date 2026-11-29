@@ -41,7 +41,7 @@ struct IssuedPlan {
 }
 
 /// Mirror NativeExecutor::sync's actual call selection, not a hull of the plan's
-/// display bounds. Root/Rebuild ignore chunks/ranges; other actions prefer chunks.
+/// display bounds. Root/Flush ignore chunks/ranges; other actions prefer chunks.
 /// Default is not an unbounded spelling: the native Main issuer resolves it first.
 fn native_call_windows(planned: &PlannedNode) -> Result<Vec<WindowRange>, String> {
     if !planned.action.runs() || planned.provisional {
@@ -51,7 +51,7 @@ fn native_call_windows(planned: &PlannedNode) -> Result<Vec<WindowRange>, String
     if matches!(bounds.begin, Begin::Default) {
         return Err(unavailable());
     }
-    let spans = if matches!(planned.action, Action::Root | Action::Rebuild) {
+    let spans = if matches!(planned.action, Action::Root | Action::Flush) {
         Vec::new()
     } else if !planned.chunks.is_empty() {
         planned.chunks.clone()
@@ -968,7 +968,7 @@ impl Controller {
             end: normalize(end)?,
             interactive: false,
             yes: false,
-            auto_rebuild: false,
+            auto_flush: false,
             max_chunks: MAX_RANGES,
             inclusive_cap: settings.inclusive_cap,
             ..Default::default()

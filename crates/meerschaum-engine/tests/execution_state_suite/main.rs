@@ -22,5 +22,6 @@ mod protected_sync;
 mod remote_state_forget;
 mod replace_chunks;
 mod replace_ledger;
+mod shadow_flush;
 mod state_cost;
 mod sync_status;

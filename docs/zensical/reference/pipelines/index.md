@@ -2,13 +2,13 @@
 
 > New in v5. The **Syncing Engine** tracks pipe dependencies, computes the exact window each node needs, runs independent branches in parallel, and records every run.
 
-Plain `mrsm sync pipes` still works like v4: every selected pipe syncs independently with no capping or rebuild checks. The engine takes over when you pass `--parents`, `--children`, or `--resume`, run a saved Pipeline, or use [continuous mode](/reference/pipelines/continuous/) on pipes with edges.
+Plain `mrsm sync pipes` still works like v4: every selected pipe syncs independently with no capping or definition-change checks. The engine takes over when you pass `--parents`, `--children`, or `--resume`, run a saved Pipeline, or use [continuous mode](/reference/pipelines/continuous/) on pipes with edges.
 
 !!! note "Pipelines vs. action chains"
 
     A **Pipeline** is a named selection over the pipe graph stored on an instance (members may live on different instances). Commands joined with `+` and `:` are [action chains](/reference/actions/#chaining-actions), which are unrelated to Pipelines.
 
-Configure engine behavior via `parents`/`children`, `retry`, `schedule`, `min_seconds`, and `stream` in [pipe parameters](/reference/pipes/parameters/). Moving from v4? See the [migration guide](/reference/migrating-to-v5/#the-syncing-engine).
+Configure engine behavior via `parents`/`children`, `flush`, `retry`, `schedule`, `min_seconds`, and `stream` in [pipe parameters](/reference/pipes/parameters/). Moving from v4? See the [migration guide](/reference/migrating-to-v5/#the-syncing-engine).
 
 | Page | Covers |
 |---|---|
@@ -63,6 +63,8 @@ Combine standard `-c`, `-m`, `-l`, `-t`, `-i` filters with graph flags:
 | `--children [N]` | Sync targets, then propagate to descendants (`--children 1` for direct children) |
 | `--resume <run_id>` | Re-plan only failed or unrun nodes from that run |
 | `--chunk-pipelining` | Pre-sync committed parent chunks early (see [below](#chunk-pipelining)) |
+| `--fail-on-flush` | On `plan pipes` / `plan pipelines`, exit `1` if any node plans `flush` or `flush_pending` (alias `--fail-on-rebuild`) |
+| `--skip-flush` | Dismiss `flush_pending`, sync forward, and advance the stored definition hash |
 
 ```bash
 mrsm plan pipes -i sql:local -m daily --parents
@@ -123,10 +125,10 @@ The planner checks edge cursors (see [Engine State](/reference/pipelines/state/)
 | `skip` | Parents and definition unchanged since cursor | None |
 | `incremental` | Parent watermark advanced, no earlier dirty ranges | Child watermark − backtrack up to min parent watermark |
 | `backfill` | Parent changed rows before the child's tail | Dirty ranges widened to the child's chunk grid |
-| `rebuild` | `sql`, `fetch`, `dtypes`, or `columns` changed | Clear and full sync (requires `--yes` or confirmation) |
+| `flush` | Opted-in pipe (`flush.mode` or `system.engine.flush.auto: true`) changed `columns`, `fetch`, or normalized `sql` | Clear/swap or upsert replay (requires approval) |
 | `observe` | [Streaming source](/reference/pipelines/continuous/#streaming-sources) | Read-only watermark and ledger check |
 
-Skipped/blocked states are recorded as `upstream_failed` or `rebuild_pending`, each with a stored `reason`.
+Skipped/blocked states are recorded as `upstream_failed` or `flush_pending` (legacy alias `rebuild_pending`), each with a stored `reason`.
 
 **Capping and bounds.** Children never sync past `min(parent watermarks) + 1 unit` (`system.engine.inclusive_cap: false` for half-open), preventing rollups on partial periods. Explicit `--begin`/`--end` apply verbatim to roots and clamp downstream nodes. Pipes without a datetime column re-sync in full on any parent change; mixed integer/datetime edges convert via [`precision`](/reference/pipes/parameters/#precision) or `axis: {unit: ms}`.
 
@@ -166,22 +168,51 @@ Changed lookups recheck the declared window (or full history in chunks if omitte
 mrsm sync pipes -i sql:local --resume 01M4VCTF759XD89GSA6046KPHM
 ```
 
-### Rebuilds
+### Definition changes and flushes
 
-Edits to `sql`, `fetch`, `dtypes`, or `columns` trigger a `rebuild` (first engine runs record a baseline without rebuilding). Interactive CLI prompts unless `--yes` or `system.engine.auto_rebuild: true` is set; jobs, `--loop`, and API runs mark `rebuild_pending` without blocking. Set `upsert: true` and `rebuild_mode: upsert` in pipe parameters to replay in place without clearing existing rows.
+By default, editing a pipe's definition **syncs forward without clearing data or halting ingestion**.
+
+| Situation | Behavior |
+|---|---|
+| Default (`flush` unset) | Logs a warning, syncs forward incrementally, and advances the stored `v3:` hash on success. |
+| `dtypes` edit | Excluded from the `v3:` hash; explicit `pipe.dtypes` alter columns in place (undeclared columns keep automatic widening). |
+| `flush: { mode: clear }` or `system.engine.flush.auto: true` | Requires approval (`--yes` or foreground `[y/N/a]` prompt), otherwise pauses in `flush_pending`. |
+| `flush: { mode: upsert }` | Replays full history via `UPSERT` (requires `upsert: true` and approval). |
+
+- **What triggers a definition diff:** The `v3:` hash tracks `columns.{datetime,id,primary}`, `fetch`, and comment/whitespace-normalized `sql`. Repair historical rows manually with `mrsm flush pipes`, `mrsm verify pipes`, or a bounded `mrsm sync pipes --begin ...`.
+- **Opting into automatic flushes:** Configure per-pipe `flush` parameters or `system.engine.flush` (legacy `rebuild_mode` and `system.engine.auto_rebuild` remain accepted aliases):
+
+```yaml
+# Pipe parameters (shorthand: `flush: clear` or `flush: upsert`)
+flush:
+  mode: clear   # `clear` (atomic shadow swap or clear + full sync) or `upsert` (replay in place)
+  swap: true    # default: true; set `false` to clear in place when views/FKs block swaps
+```
+
+```yaml
+# System config (`mrsm edit config system`)
+system:
+  engine:
+    flush:
+      auto: false   # true opts all pipes into flushing on definition change
+      swap: true    # default atomic swap for clearing flushes
+```
+
+- **Consent and dismissing `flush_pending`:** Foreground runs prompt (`[y/N/a]`) unless `--yes` is passed; in background, Compose, `--loop`, and API runs, `--force` never clears a pipe whose `flush.mode` is unset. Dismiss `flush_pending` with `--yes`, `mrsm verify pipes`, a bounded `mrsm sync pipes --begin ...`, `[a]ccept` at the prompt, or `--skip-flush` (Python: `skip_flush=True`).
+- **Atomic shadow-table swaps:** Clearing flushes and unbounded `mrsm flush pipes` check pipe locks upfront, sync into a shadow table, and swap atomically on PostgreSQL, PostGIS, TimescaleDB, SQLite, MySQL, MariaDB, DuckDB, and non-partitioned MSSQL. Failed syncs drop the shadow table and keep live data intact; blocked swaps (views/FKs) refuse cleanly unless `flush.swap: false`, while unsupported flavors warn and fall back to clearing in place.
 
 ## ⚖️ Bare Syncs and Pipelining
 
 | Behavior | `sync pipes` (flat) | `--parents` / `--children` |
 |---|---|---|
 | Ordering | Edges if present, else `connector, metric, location` | Dependency order |
-| Watermark capping, rebuild detection, failure propagation | No | Yes |
+| Watermark capping, definition-change checks, failure propagation | No | Yes |
 | Cursors & definition hashes written | No | Yes |
 | Ledger entries written | Yes (`system.engine.flat_ledger`, default `true`) | Yes |
 
 ### Chunk pipelining
 
-With `--chunk-pipelining` (or `system.engine.chunk_pipelining: true`), a child starts syncing committed chunks from a running `incremental` or `backfill` parent before the parent finishes, followed by one final pass. Pipelining runs one level deep, requires the native executor, and never applies to flat syncs or `rebuild`.
+With `--chunk-pipelining` (or `system.engine.chunk_pipelining: true`), a child starts syncing committed chunks from a running `incremental` or `backfill` parent before the parent finishes, followed by one final pass. Pipelining runs one level deep, requires the native executor, and never applies to flat syncs or `flush`.
 
 ## 📦 Saved Pipelines and Jobs
 

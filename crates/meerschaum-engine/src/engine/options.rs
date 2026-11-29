@@ -12,8 +12,20 @@ use crate::plan::Plan;
 use crate::selection::Selection;
 use crate::stream::StopToken;
 
-/// Asks the user to confirm rebuilds (interactive runs).
-pub type ConfirmFn = Arc<dyn Fn(&Plan) -> bool + Send + Sync>;
+/// The user's choice when an interactive run asks how to handle a planned clearing flush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlushDecision {
+    /// Proceed with the planned clearing / shadow-swap flush.
+    Flush,
+    /// Decline the flush and leave the affected pipe(s) in `flush_pending`.
+    KeepPending,
+    /// Accept the new definition without clearing history (advance the stored definition hash and
+    /// sync forward instead).
+    AcceptDefinition,
+}
+
+/// Asks the user how to handle planned flushes (interactive foreground runs).
+pub type ConfirmFn = Arc<dyn Fn(&Plan) -> FlushDecision + Send + Sync>;
 
 /// One engine run's options (`sync pipes` flags, `pipe.sync(parents=...)`, `Pipeline.run`).
 #[derive(Clone, Default)]
@@ -26,11 +38,20 @@ pub struct RunOptions {
     pub begin: Option<Bound>,
     /// `--end`.
     pub end: Option<Bound>,
-    /// `--yes` / `force` for rebuilds.
+    /// `--yes` / `force` for opted-in flushes.
     pub yes: bool,
-    /// A person can confirm rebuilds.
+    /// A person can confirm flushes interactively.
     pub interactive: bool,
-    /// Asked when a rebuild needs confirmation (interactive runs).
+    /// Running in an interactive foreground context (`false` by default for safety in jobs,
+    /// `--loop`, and API requests).
+    pub foreground: bool,
+    /// `--skip-flush`: dismiss changed definitions without flushing, advancing their stored hash.
+    pub skip_flush: bool,
+    /// Override `system.engine.flush.auto` for this run (`None` uses the engine config).
+    pub auto_flush: Option<bool>,
+    /// Override `system.engine.flush.swap` for this run (`None` uses the engine config).
+    pub flush_swap: Option<bool>,
+    /// Asked when a flush needs confirmation (interactive foreground runs).
     pub confirm: Option<ConfirmFn>,
     /// `--resume <run_id>`.
     pub resume: Option<String>,

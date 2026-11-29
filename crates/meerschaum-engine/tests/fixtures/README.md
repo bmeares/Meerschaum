@@ -15,7 +15,7 @@ All data is synthetic.
 | `records` | `PipeRecord`s: `instance`, `connector`, `metric`, `location`, `parameters`, and `streaming` for stream sources. The graph is built from these exactly as from a `fetch_pipes_keys` dict. |
 | `implicit_edges` | `system.engine.implicit_edges` (default `true`). |
 | `selection` | `{"targets": {"refs": [pipe_ref, ...]} \| {"filter": {...}}, "parents": "all" \| {"n": N}, "children": ...}`. |
-| `options` | `PlanOptions`: `begin`, `end`, `interactive`, `yes`, `auto_rebuild`, `completed`. |
+| `options` | `PlanOptions`: `begin`, `end`, `interactive`, `foreground`, `yes`, `auto_flush` (alias `auto_rebuild`), `flush_swap`, `skip_flush`, `completed`. |
 | `state` | `MemoryStateData`: `watermarks`, `definition_hashes`, `ledger` and `cursors` keyed by the **state instance** (the child's instance), `unreachable_instances`. A definition hash of `"@current"` is replaced by the node's current hash (unchanged definition). |
 | `expected.error` | A substring of the planning error, when planning must fail. |
 | `expected.warnings` | Substrings that must appear in the plan's warnings. When empty, the plan must have none. |
@@ -56,7 +56,7 @@ in the `keys()` dict form.
 
 `zoning_overlay` is provisional although its parent is `skip`: that parent is itself provisional
 (re-planned after `parcels_clean` runs) and may run first, so every descendant of a provisional
-`skip` is provisional too. A provisional `rebuild_pending` or `observe` parent never runs, so it
+`skip` is provisional too. A provisional `flush_pending` or `observe` parent never runs, so it
 does not make its children provisional.
 
 ### `diamond.json` — branches, a join, and the capping rule
@@ -122,16 +122,20 @@ Entry 9 (`[1791158400000, 1791244800000)` ms) maps to `[10-05, 10-06)`; entry 4
 child's daily grid `[10-07, 10-08)`. Both start before the tail (10-12, backtrack 0) → `backfill`
 over the two days. Watermarks are converted the same way for the cap (`min` = 10-12 05:00).
 
-### `rebuild_interactive.json` / `rebuild_job.json` — a changed definition
+### `rebuild_interactive.json` / `rebuild_job.json` / `definition_change_forward_sync.json` — a changed definition
 
-`orders_clean`'s stored hash differs from the hash of its current `sql`/`dtypes`.
+`orders_clean`'s stored hash differs from the hash of its current `sql`.
 
-- **Interactive, no `--yes`:** `rebuild` with `requires_confirmation`; bounds `[None, 10-12 10:00)`
-  (the full range, capped at the parent), cleared first. The report below is provisional on it.
-- **Job context (non-interactive), no `--yes`:** **`rebuild_pending`**: no sync, no cursor advance,
-  and a warning on every run. Its child `orders_report` still runs (`incremental`, the clean
-  pipe's watermark advanced 08:00 → 09:00) against the stale data, and is not provisional because
-  a pending node does not run.
+- **Default (no `flush.mode`, `definition_change_forward_sync.json`):** even with `--yes` in a job
+  context, `orders_clean` never clears and never pauses — it sets `definition_changed: true`,
+  emits the forward-sync warning, and falls through to normal planning.
+- **Interactive foreground, opted into `flush: { mode: clear }`, no `--yes` (`rebuild_interactive.json`):**
+  `flush` with `requires_confirmation`; bounds `[None, 10-12 10:00)` (the full range, capped at the
+  parent). The report below is provisional on it.
+- **Job context (non-interactive), opted into `flush: { mode: clear }`, no `--yes` (`rebuild_job.json`):**
+  **`flush_pending`**: no sync, no cursor advance, and a warning on every run. Its child
+  `orders_report` still runs (`incremental`, the clean pipe's watermark advanced 08:00 → 09:00)
+  against the stale data, and is not provisional because a pending node does not run.
 
 ### `edge_lookback.json` — a trailing-window edge
 

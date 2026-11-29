@@ -40,7 +40,7 @@ async fn duration_samples_are_projected_bounded_and_scoped_to_each_pipe_and_acti
         (
             "rare",
             &raw,
-            Action::Rebuild,
+            Action::Flush,
             start,
             NodeStatus::Succeeded,
             99.0,
@@ -77,10 +77,7 @@ async fn duration_samples_are_projected_bounded_and_scoped_to_each_pipe_and_acti
     env.conn.enable_query_log();
     let samples = state
         .node_duration_history(
-            &[
-                (raw.clone(), Action::Root),
-                (quiet.clone(), Action::Rebuild),
-            ],
+            &[(raw.clone(), Action::Root), (quiet.clone(), Action::Flush)],
             Some(start - TimeDelta::seconds(1)),
             Some(Utc::now()),
             64,
@@ -118,7 +115,7 @@ async fn duration_samples_are_projected_bounded_and_scoped_to_each_pipe_and_acti
         assert!(!query.contains("\"message\""), "{query}");
     }
     let rare = state
-        .node_duration_history(&[(raw, Action::Rebuild)], None, Some(Utc::now()), 64)
+        .node_duration_history(&[(raw, Action::Flush)], None, Some(Utc::now()), 64)
         .await
         .unwrap();
     assert_eq!(rare.len(), 1);

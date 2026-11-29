@@ -10,6 +10,7 @@ mod compose_pipelines;
 mod compose_registration;
 mod engine_registry_scope;
 mod explicit_target_sync;
+mod flush_preflight_and_consent;
 #[cfg(target_os = "linux")]
 mod job_prompts;
 #[cfg(unix)]

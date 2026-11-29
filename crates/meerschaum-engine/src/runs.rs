@@ -29,12 +29,13 @@ pub enum NodeStatus {
     Skipped,
     /// A parent failed.
     UpstreamFailed,
-    /// A rebuild is waiting for confirmation.
-    RebuildPending,
+    /// An opted-in flush is waiting for approval.
+    #[serde(alias = "rebuild_pending")]
+    FlushPending,
     /// A stream source (read only).
     Observed,
     /// Not synced because the pipe is locked (`parameters['locks']`: `sync`, or `drop` /
-    /// `clear` for a rebuild). Not a failure: pipes downstream use its current data.
+    /// `clear` for a flush). Not a failure: pipes downstream use its current data.
     Locked,
 }
 
@@ -230,7 +231,7 @@ impl RunRecord {
             .iter()
             .filter(|n| {
                 !n.status.is_complete()
-                    && !matches!(n.status, NodeStatus::RebuildPending | NodeStatus::Locked)
+                    && !matches!(n.status, NodeStatus::FlushPending | NodeStatus::Locked)
             })
             .map(|n| n.pipe_ref.clone())
             .collect()
@@ -432,5 +433,21 @@ mod tests {
         ] {
             assert_eq!(run_name(invalid), None, "{invalid}");
         }
+    }
+
+    #[test]
+    fn node_status_serde_accepts_legacy_rebuild_pending() {
+        assert_eq!(
+            serde_json::from_str::<NodeStatus>(r#""rebuild_pending""#).unwrap(),
+            NodeStatus::FlushPending
+        );
+        assert_eq!(
+            serde_json::from_str::<NodeStatus>(r#""flush_pending""#).unwrap(),
+            NodeStatus::FlushPending
+        );
+        assert_eq!(
+            serde_json::to_string(&NodeStatus::FlushPending).unwrap(),
+            r#""flush_pending""#
+        );
     }
 }

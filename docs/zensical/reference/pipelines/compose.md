@@ -29,15 +29,13 @@ flowchart LR
 ## Preview and apply
 
 ```bash
-mrsm compose explain
+mrsm compose explain --fail-on-flush
 mrsm compose up --dry
-mrsm compose plan pipelines weather
+mrsm compose plan pipelines weather --fail-on-flush
 mrsm compose sync pipelines weather
 ```
 
-`explain` reads definitions without creating a root or writing registrations.
-`up --dry` updates Pipe and Pipeline registrations without starting jobs or syncing
-data. `up` and `run` also apply Pipeline definitions before executing their work.
+`explain` reads definitions and runs a read-only engine plan (flagging definition changes, planned flushes, and `flush_pending` nodes) without creating a root or writing registrations; `--fail-on-flush` (alias `--fail-on-rebuild`) exits `1` on planned or pending flushes. `up --dry` updates Pipe and Pipeline registrations without starting jobs or syncing data. `up` and `run` also apply Pipeline definitions before executing their work.
 
 ## Definition fields
 

@@ -43,6 +43,13 @@ Owner: `crates/meerschaum-engine/src/sync.rs` (with instance writes in each inst
 Re-syncing a pipe chunk by chunk across a bounded range to repair gaps and drift.
 Owner: `crates/meerschaum-cli/src/native/verify.rs`.
 
+**Flush**:
+Dropping (or clearing, when bounded) a pipe's stored data and re-syncing it from its source;
+performed atomically via a shadow-table swap where supported.
+Owner: `crates/meerschaum-cli/src/native/residual.rs` (`flush_pipes`); engine plan action
+`crates/meerschaum-engine/src/plan.rs`.
+_Avoid_: rebuild (kept as a compatibility synonym for engine wire names and legacy parameters).
+
 **Backtrack**:
 The window before a pipe's sync time that a sync re-reads (`fetch.backtrack_minutes`), so late
 rows are caught.
@@ -67,9 +74,11 @@ Owner: `crates/meerschaum-engine/src/graph.rs`.
 
 **Plan** and plan kinds:
 The planner's decision for one node in a run: `skip` (nothing changed upstream), `incremental`
-(sync the tail up to the parents' watermarks), `backfill` (re-sync dirty ranges), `rebuild`
-(definition changed: clear and re-sync; needs confirmation), `observe` (a stream source, read
-only), `root` (no parents in the selection: a v4 sync).
+(sync the tail up to the parents' watermarks), `backfill` (re-sync dirty ranges), `flush`
+(a planned **flush** triggered by an opted-in definition change; requires explicit consent; legacy
+alias `rebuild`), `flush_pending` (an opted-in flush awaiting approval; legacy alias
+`rebuild_pending`), `observe` (a stream source, read only), `root` (no parents in the selection: a
+v4 sync).
 Owner: `crates/meerschaum-engine/src/plan.rs` (`Action`).
 
 **Dirty range**:

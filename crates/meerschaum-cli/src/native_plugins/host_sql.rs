@@ -1,5 +1,6 @@
 //! Parameterized SQL (`read_sql_with` / `exec_sql_with`) and host-managed SQL transactions
-//! (`tx_begin` / `tx_read_sql` / `tx_exec_sql` / `tx_commit` / `tx_rollback`) for [`PluginHost`].
+//! (`tx_begin` / `tx_read_sql` / `tx_exec_sql` / `tx_sync_pipe` / `tx_get_pipe_data` /
+//! `tx_commit` / `tx_rollback`) for [`PluginHost`].
 
 use std::collections::HashMap;
 use std::sync::{
@@ -12,16 +13,26 @@ use meerschaum_connector_sql::{
     driver::{SqlTransaction, named_params::bind_named_sql},
 };
 use meerschaum_core::SuccessTuple;
+use meerschaum_kernel::enforce::PipeInput;
 use meerschaum_plugin::{HostCall, HostReply};
 use serde_json::json;
 
-use super::host::{HostResult, PluginHost, host_error, tuple_json};
+use super::host::{
+    HostResult, PluginHost, data_query, date_bound, host_error, map_arg, tuple_json,
+};
+
+const MAX_OPEN_TRANSACTIONS: usize = 16;
+const MAX_LOCK_KEY_BYTES: usize = 1024;
+const MAX_TX_TOUCHED_TARGETS: usize = 256;
+const MAX_TX_QUERIES: usize = 1024;
 
 pub(super) struct OpenTx {
     connector_keys: String,
     sql: Arc<SqlConnector>,
     tx: Option<SqlTransaction>,
+    read_only: bool,
     wrote_queries: Vec<String>,
+    touched_targets: Vec<String>,
 }
 
 /// Concurrent map of open host-managed SQL transactions for a [`PluginHost`].
@@ -36,13 +47,18 @@ pub(super) struct TxRegistry {
 }
 
 impl TxRegistry {
-    fn insert(&self, tx: OpenTx) -> u64 {
+    fn len(&self) -> usize {
+        self.open.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    fn insert(&self, tx: OpenTx) -> Result<u64, Box<OpenTx>> {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if open.len() >= MAX_OPEN_TRANSACTIONS {
+            return Err(Box::new(tx));
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        self.open
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, Arc::new(tokio::sync::Mutex::new(tx)));
-        id
+        open.insert(id, Arc::new(tokio::sync::Mutex::new(tx)));
+        Ok(id)
     }
 
     fn get(&self, id: u64) -> Option<Arc<tokio::sync::Mutex<OpenTx>>> {
@@ -174,32 +190,68 @@ impl PluginHost {
             .str_arg("connector_keys")
             .ok_or_else(|| host_error("`connector_keys` names no connector"))?;
         let lock_key = call.str_arg("lock_key");
+        if lock_key.is_some_and(|key| key.len() > MAX_LOCK_KEY_BYTES) {
+            return Err(host_error(format!(
+                "`lock_key` exceeds maximum length of {MAX_LOCK_KEY_BYTES} bytes."
+            )));
+        }
 
         let access = self
-            .api_access("sql:read", "start a SQL transaction")
+            .api_access_any(
+                &["sql:read", "pipes:read", "pipes:write", "actions:execute"],
+                "start a SQL transaction",
+            )
             .await?;
         if let (Some(api), Some(access)) = (&self.api, &access) {
             self.instance(keys)?;
             meerschaum_server::access::guard::check_connector_teams(&api.state, access, keys)
                 .map_err(|e| host_error(e.detail_text()))?;
         }
+        let has_write_scope = access
+            .as_ref()
+            .is_none_or(|a| a.has("pipes:write") || a.has("actions:execute"));
+        if !has_write_scope && lock_key.is_some() {
+            return Err(host_error(
+                "The caller may not acquire a transaction advisory lock: that needs the \
+                 `pipes:write` or `actions:execute` scope.",
+            ));
+        }
 
         let sql = self.env()?.sql(keys).map_err(host_error)?;
-        let mut tx = if let Err(refused) =
+        if self.txs.len() >= MAX_OPEN_TRANSACTIONS {
+            return Err(host_error(format!(
+                "Too many open SQL transactions (limit {MAX_OPEN_TRANSACTIONS})."
+            )));
+        }
+        let (mut tx, read_only) = if !has_write_scope {
+            (
+                sql.driver()
+                    .begin_read_only()
+                    .await
+                    .map_err(|e| host_error(e.to_string()))?,
+                true,
+            )
+        } else if let Err(refused) =
             meerschaum_connector::check_protected(&*sql, "start a write SQL transaction")
         {
             if lock_key.is_some() {
                 return Err(host_error(refused));
             }
-            sql.driver()
-                .begin_read_only()
-                .await
-                .map_err(|e| host_error(e.to_string()))?
+            (
+                sql.driver()
+                    .begin_read_only()
+                    .await
+                    .map_err(|e| host_error(e.to_string()))?,
+                true,
+            )
         } else {
-            sql.driver()
-                .begin_write()
-                .await
-                .map_err(|e| host_error(e.to_string()))?
+            (
+                sql.driver()
+                    .begin_write()
+                    .await
+                    .map_err(|e| host_error(e.to_string()))?,
+                false,
+            )
         };
 
         if let Some(key) = lock_key
@@ -209,12 +261,24 @@ impl PluginHost {
             return Err(host_error(err.to_string()));
         }
 
-        let tx_id = self.txs.insert(OpenTx {
+        let tx_id = match self.txs.insert(OpenTx {
             connector_keys: keys.to_string(),
             sql,
             tx: Some(tx),
+            read_only,
             wrote_queries: Vec::new(),
-        });
+            touched_targets: Vec::new(),
+        }) {
+            Ok(id) => id,
+            Err(mut open_tx) => {
+                if let Some(tx) = open_tx.tx.take() {
+                    let _ = tx.rollback().await;
+                }
+                return Err(host_error(format!(
+                    "Too many open SQL transactions (limit {MAX_OPEN_TRANSACTIONS})."
+                )));
+            }
+        };
         Ok(HostReply::json(json!({"tx_id": tx_id})))
     }
 
@@ -254,6 +318,16 @@ impl PluginHost {
         if let Err(refused) = meerschaum_connector::check_protected(&*open.sql, "execute SQL") {
             return Ok(HostReply::json(tuple_json(&SuccessTuple::fail(refused))));
         }
+        if open.read_only {
+            return Err(host_error(
+                "Cannot execute write statements inside a read-only SQL transaction.",
+            ));
+        }
+        if open.wrote_queries.len() >= MAX_TX_QUERIES {
+            return Err(host_error(format!(
+                "Too many write statements in one SQL transaction (limit {MAX_TX_QUERIES})."
+            )));
+        }
         open.sql.note_raw_statement(&rewritten, false);
         let tx = open
             .tx
@@ -272,6 +346,153 @@ impl PluginHost {
         })))
     }
 
+    pub(super) async fn serve_tx_sync_pipe(
+        &self,
+        request: &meerschaum_plugin::Request,
+        call: &HostCall,
+        data: Option<PipeInput>,
+    ) -> HostResult<HostReply> {
+        let access = self.api_access("pipes:write", "sync pipes").await?;
+        let tx_id = call
+            .arg("tx_id")
+            .as_u64()
+            .ok_or_else(|| host_error("missing or invalid `tx_id`"))?;
+        let entry = self
+            .txs
+            .get(tx_id)
+            .ok_or_else(|| host_error(format!("unknown or finished SQL transaction {tx_id}")))?;
+        let mut open = entry.lock().await;
+        if open.tx.is_none() {
+            return Err(host_error(format!(
+                "SQL transaction {tx_id} has already closed"
+            )));
+        }
+
+        let pipe = self.pipe_for(request, call)?;
+        if pipe.instance_keys().trim() != open.connector_keys.trim() {
+            return Err(host_error(format!(
+                "Cannot sync {pipe} on transaction for '{}': pipe instance '{}' does not match.",
+                open.connector_keys,
+                pipe.instance_keys()
+            )));
+        }
+        let instance = self.instance(pipe.instance_keys())?;
+        let pipe = self
+            .api_pipe(
+                pipe,
+                &instance,
+                access.as_ref(),
+                meerschaum_plugin::callbacks::method::TX_SYNC_PIPE,
+            )
+            .await?;
+
+        if let Some(refused) = Self::protected(&*instance, &pipe, "sync") {
+            return Ok(refused);
+        }
+        if open.read_only {
+            return Err(host_error(
+                "Cannot sync pipes inside a read-only SQL transaction.",
+            ));
+        }
+        let replace = call.arg("replace").as_bool() == Some(true);
+        if self.api.is_some()
+            && let Some(error) = meerschaum_server::access::guard::lock_conflict(
+                &pipe,
+                meerschaum_connector::locks::sync_op(replace),
+            )
+        {
+            return Err(host_error(error.detail_text()));
+        }
+        let data = match data {
+            Some(data) => data,
+            None if replace => PipeInput::Frame(meerschaum_plugin::Frame::empty()),
+            None => return Ok(HostReply::json(json!([true, "No data to sync."]))),
+        };
+        let opts = meerschaum_connector::SyncOptions {
+            begin: date_bound(call, "begin")?,
+            end: date_bound(call, "end")?,
+            params: map_arg(call, "params")?,
+            check_existing: true,
+            replace,
+            ..Default::default()
+        };
+        let target = pipe.target(None).ok();
+        if let Some(ref target) = target
+            && !open.touched_targets.contains(target)
+            && open.touched_targets.len() >= MAX_TX_TOUCHED_TARGETS
+        {
+            return Err(host_error(format!(
+                "Too many distinct pipe targets modified in one SQL transaction (limit {MAX_TX_TOUCHED_TARGETS})."
+            )));
+        }
+        let sql = open.sql.clone();
+        let tx = open
+            .tx
+            .as_mut()
+            .ok_or_else(|| host_error(format!("SQL transaction {tx_id} has already closed")))?;
+        let result = sql
+            .sync_pipe_in_tx(tx, &pipe, data, &opts)
+            .await
+            .map_err(|e| host_error(e.to_string()))?;
+        if let Some(target) = target
+            && !open.touched_targets.contains(&target)
+        {
+            open.touched_targets.push(target);
+        }
+        Ok(HostReply::json(json!([result.success, result.message])))
+    }
+
+    pub(super) async fn serve_tx_get_pipe_data(
+        &self,
+        request: &meerschaum_plugin::Request,
+        call: &HostCall,
+    ) -> HostResult<HostReply> {
+        let access = self.api_access("pipes:read", "read pipes").await?;
+        let tx_id = call
+            .arg("tx_id")
+            .as_u64()
+            .ok_or_else(|| host_error("missing or invalid `tx_id`"))?;
+        let entry = self
+            .txs
+            .get(tx_id)
+            .ok_or_else(|| host_error(format!("unknown or finished SQL transaction {tx_id}")))?;
+        let mut open = entry.lock().await;
+        if open.tx.is_none() {
+            return Err(host_error(format!(
+                "SQL transaction {tx_id} has already closed"
+            )));
+        }
+
+        let pipe = self.pipe_for(request, call)?;
+        if pipe.instance_keys().trim() != open.connector_keys.trim() {
+            return Err(host_error(format!(
+                "Cannot read {pipe} on transaction for '{}': pipe instance '{}' does not match.",
+                open.connector_keys,
+                pipe.instance_keys()
+            )));
+        }
+        let instance = self.instance(pipe.instance_keys())?;
+        let pipe = self
+            .api_pipe(
+                pipe,
+                &instance,
+                access.as_ref(),
+                meerschaum_plugin::callbacks::method::TX_GET_PIPE_DATA,
+            )
+            .await?;
+        let query = data_query(call)?;
+        let sql = open.sql.clone();
+        let tx = open
+            .tx
+            .as_mut()
+            .ok_or_else(|| host_error(format!("SQL transaction {tx_id} has already closed")))?;
+        let frame = sql
+            .get_pipe_data_in_tx(tx, &pipe, &query)
+            .await
+            .map_err(|e| host_error(e.to_string()))?;
+        Ok(HostReply::data(frame))
+    }
+
     pub(super) async fn serve_tx_commit(&self, call: &HostCall) -> HostResult<HostReply> {
         let tx_id = call
             .arg("tx_id")
@@ -288,6 +509,9 @@ impl PluginHost {
             )));
         };
         let result = tx.commit().await;
+        for target in &open.touched_targets {
+            open.sql.forget_tx_target(target);
+        }
         match result {
             Ok(()) => {
                 for q in &open.wrote_queries {
@@ -317,6 +541,9 @@ impl PluginHost {
         let mut open = entry.lock().await;
         if let Some(tx) = open.tx.take() {
             let _ = tx.rollback().await;
+        }
+        for target in &open.touched_targets {
+            open.sql.forget_tx_target(target);
         }
         Ok(HostReply::json(tuple_json(&SuccessTuple::ok(
             "Rolled back the transaction.",
@@ -555,5 +782,280 @@ mod tests {
             )
             .unwrap();
         assert_eq!(final_read.data.unwrap().height(), 2);
+    }
+
+    #[test]
+    fn tx_sync_pipe_enforces_secure_api_permissions_locks_and_instance_match() {
+        use meerschaum_connector::InstanceConnector;
+        use meerschaum_core::access::{Lock, Locks};
+        use meerschaum_core::users::User;
+        use meerschaum_core::{Map, Pipe, Value};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let uri_local = format!(
+            "sqlite:///{}",
+            tmp.path().join("sqlite/mrsm_local.db").display()
+        );
+        let uri_other = format!(
+            "sqlite:///{}",
+            tmp.path().join("sqlite/mrsm_other.db").display()
+        );
+        std::fs::create_dir_all(tmp.path().join("sqlite")).unwrap();
+        let env = vec![
+            (
+                "MRSM_ROOT_DIR".to_string(),
+                tmp.path().to_string_lossy().into_owned(),
+            ),
+            ("MRSM_SQL_OTHER".to_string(), uri_other.clone()),
+        ];
+        let config = Arc::new(Config::new(ConfigOptions::with_env(env)).unwrap());
+        let session = Session::new();
+        let rt = session.handle();
+
+        let (state, pipe_ok, pipe_priv, pipe_other, caller) = rt.block_on(async {
+            let sql_local = Arc::new(SqlConnector::from_uri("local", &uri_local).await.unwrap());
+            let sql_other = Arc::new(SqlConnector::from_uri("other", &uri_other).await.unwrap());
+
+            let mut dev = User::new("device_user", Some("synthetic-pass-1"));
+            let mut attrs = Map::new();
+            attrs.insert(
+                "scopes".into(),
+                Value::List(vec![
+                    Value::Str("pipes:read".into()),
+                    Value::Str("pipes:write".into()),
+                ]),
+            );
+            dev.attributes = Some(attrs);
+            assert!(sql_local.register_user(&mut dev).await.success);
+
+            let mut owner = User::new("alice", Some("synthetic-pass-1"));
+            assert!(sql_local.register_user(&mut owner).await.success);
+
+            let ok_params: Map = serde_json::from_value(json!({
+                "columns": {"id": "id"},
+                "dtypes": {"id": "int", "status": "string"},
+                "upsert": true,
+                "access": {"owner": "device_user", "visibility": "everyone", "edit": "owner"}
+            }))
+            .unwrap();
+            let pipe_ok = Pipe::builder("plugin:cmdq", "queue")
+                .instance("sql:local")
+                .parameters(ok_params)
+                .build()
+                .unwrap();
+            assert!(sql_local.register_pipe(&pipe_ok).await.success);
+
+            let priv_params: Map = serde_json::from_value(json!({
+                "columns": {"id": "id"},
+                "dtypes": {"id": "int", "status": "string"},
+                "upsert": true,
+                "access": {"owner": "alice", "visibility": "private", "edit": "owner"}
+            }))
+            .unwrap();
+            let pipe_priv = Pipe::builder("plugin:cmdq", "secret")
+                .instance("sql:local")
+                .parameters(priv_params)
+                .build()
+                .unwrap();
+            assert!(sql_local.register_pipe(&pipe_priv).await.success);
+
+            let other_params: Map = serde_json::from_value(json!({
+                "columns": {"id": "id"},
+                "dtypes": {"id": "int", "status": "string"},
+                "upsert": true
+            }))
+            .unwrap();
+            let pipe_other = Pipe::builder("plugin:cmdq", "other_inst")
+                .instance("sql:other")
+                .parameters(other_params)
+                .build()
+                .unwrap();
+            assert!(sql_other.register_pipe(&pipe_other).await.success);
+
+            let mut sc = meerschaum_server::ServerConfig::for_root("sql:local", tmp.path());
+            sc.actions_non_admin = false;
+            sc.system_actions_non_admin = false;
+            let instance: Arc<dyn InstanceConnector> = sql_local;
+            let state = meerschaum_server::AppState::builder(sc, instance)
+                .secret(b"0123456789abcdef0123456789abcdef".to_vec())
+                .build()
+                .unwrap();
+            let principal = meerschaum_server::auth::load_user(&state, "device_user")
+                .await
+                .unwrap();
+            (state, pipe_ok, pipe_priv, pipe_other, principal)
+        });
+
+        let natives = Arc::new(NativePlugins::empty());
+        let host = PluginHost::api(
+            HostEnv::new(session.clone(), config, natives, Some("sql:local".into())),
+            state.clone(),
+            vec!["pipes:read".into(), "pipes:write".into()],
+            caller,
+        );
+        let r = req();
+        let meta = |p: &Pipe| {
+            json!({
+                "keys": serde_json::to_value(p.keys()).unwrap(),
+                "parameters": {},
+                "temporary": false,
+            })
+        };
+        let row_input = |rows: serde_json::Value| {
+            let docs =
+                meerschaum_plugin::sdk::rows_to_docs(rows.as_array().unwrap().clone()).unwrap();
+            Some(PipeInput::Docs(docs))
+        };
+
+        // Non-admin caller with only pipes:read + pipes:write opens a tx and syncs pipe_ok.
+        let tx = host
+            .host_call(
+                &r,
+                &call(
+                    m::TX_BEGIN,
+                    json!({"connector_keys": "sql:local", "lock_key": "q:1"}),
+                ),
+                None,
+            )
+            .unwrap();
+        let tx_id = tx.value["tx_id"].as_u64().unwrap();
+
+        // Raw SQL writes are denied under --secure.
+        let denied_sql = host
+            .host_call(
+                &r,
+                &call(
+                    m::TX_EXEC_SQL,
+                    json!({"tx_id": tx_id, "query": "SELECT 1", "params": {}}),
+                ),
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            denied_sql.to_string().contains("actions:execute"),
+            "{denied_sql}"
+        );
+
+        // Permitted pipe write succeeds inside the transaction.
+        let mut sync_ok = call(m::TX_SYNC_PIPE, json!({"tx_id": tx_id}));
+        sync_ok.pipe = Some(meta(&pipe_ok));
+        let synced = host
+            .host_call(
+                &r,
+                &sync_ok,
+                row_input(json!([{"id": 1, "status": "sent"}])),
+            )
+            .unwrap();
+        assert_eq!(synced.value[0], json!(true), "{:?}", synced.value);
+
+        // Uncommitted write is visible via tx_get_pipe_data.
+        let mut read_ok = call(m::TX_GET_PIPE_DATA, json!({"tx_id": tx_id}));
+        read_ok.pipe = Some(meta(&pipe_ok));
+        let read = host.host_call(&r, &read_ok, None).unwrap();
+        assert_eq!(read.data.unwrap().height(), 1);
+
+        // Private pipe owned by alice is refused.
+        let mut sync_priv = call(m::TX_SYNC_PIPE, json!({"tx_id": tx_id}));
+        sync_priv.pipe = Some(meta(&pipe_priv));
+        assert!(
+            host.host_call(&r, &sync_priv, row_input(json!([{"id": 1, "status": "x"}])))
+                .is_err()
+        );
+
+        // Pipe on a different instance than the transaction is refused.
+        let mut sync_other = call(m::TX_SYNC_PIPE, json!({"tx_id": tx_id}));
+        sync_other.pipe = Some(meta(&pipe_other));
+        let mismatch = host
+            .host_call(
+                &r,
+                &sync_other,
+                row_input(json!([{"id": 1, "status": "x"}])),
+            )
+            .unwrap_err();
+        assert!(
+            mismatch.to_string().contains("does not match"),
+            "{mismatch}"
+        );
+
+        // Commit persists pipe_ok.
+        let committed = host
+            .host_call(&r, &call(m::TX_COMMIT, json!({"tx_id": tx_id})), None)
+            .unwrap();
+        assert_eq!(committed.value[0], json!(true));
+
+        // Lock pipe_ok with Sync lock and verify tx_sync_pipe refuses.
+        rt.block_on(async {
+            assert!(
+                state
+                    .instance()
+                    .lock_pipe(&pipe_ok, &Locks::of(&[Lock::Sync]))
+                    .await
+                    .success
+            );
+            state.access_cache().forget_pipes();
+        });
+        let tx2 = host
+            .host_call(
+                &r,
+                &call(m::TX_BEGIN, json!({"connector_keys": "sql:local"})),
+                None,
+            )
+            .unwrap();
+        let tx2_id = tx2.value["tx_id"].as_u64().unwrap();
+        let mut sync_locked = call(m::TX_SYNC_PIPE, json!({"tx_id": tx2_id}));
+        sync_locked.pipe = Some(meta(&pipe_ok));
+        let locked_err = host
+            .host_call(
+                &r,
+                &sync_locked,
+                row_input(json!([{"id": 2, "status": "x"}])),
+            )
+            .unwrap_err();
+        assert!(locked_err.to_string().contains("locked"), "{locked_err}");
+        let _ = host
+            .host_call(&r, &call(m::TX_ROLLBACK, json!({"tx_id": tx2_id})), None)
+            .unwrap();
+
+        // A read-only caller (`pipes:read` / `sql:read` without `pipes:write` or
+        // `actions:execute`) is refused `lock_key` and opened read-only.
+        let ro_host = PluginHost::api(
+            HostEnv::new(
+                session.clone(),
+                host.env().unwrap().config,
+                Arc::new(NativePlugins::empty()),
+                Some("sql:local".into()),
+            ),
+            state.clone(),
+            vec!["pipes:read".into(), "sql:read".into()],
+            host.api.as_ref().unwrap().principal.clone(),
+        );
+        let ro_lock_err = ro_host
+            .host_call(
+                &r,
+                &call(
+                    m::TX_BEGIN,
+                    json!({"connector_keys": "sql:local", "lock_key": "q:ro"}),
+                ),
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            ro_lock_err.to_string().contains("pipes:write"),
+            "{ro_lock_err}"
+        );
+        let ro_tx = ro_host
+            .host_call(
+                &r,
+                &call(m::TX_BEGIN, json!({"connector_keys": "sql:local"})),
+                None,
+            )
+            .unwrap();
+        let ro_tx_id = ro_tx.value["tx_id"].as_u64().unwrap();
+        let ro_entry = ro_host.txs.get(ro_tx_id).unwrap();
+        assert!(rt.block_on(async { ro_entry.lock().await.read_only }));
+        let _ = ro_host
+            .host_call(&r, &call(m::TX_ROLLBACK, json!({"tx_id": ro_tx_id})), None)
+            .unwrap();
+        session.shutdown();
     }
 }

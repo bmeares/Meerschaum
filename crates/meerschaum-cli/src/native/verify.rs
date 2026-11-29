@@ -410,6 +410,21 @@ pub fn verify_pipe_with(
     va: &VerifyArgs,
     sync_args: &SyncArgs,
 ) -> SuccessTuple {
+    let result = verify_pipe_inner(rt, session, inst, sp, va, sync_args);
+    if result.success && !va.check_rowcounts_only {
+        super::sync::record_definition_hash_best_effort(session, inst, &sp.pipe);
+    }
+    result
+}
+
+fn verify_pipe_inner(
+    rt: &mut Runtime<'_>,
+    session: &Session,
+    inst: &Instance,
+    sp: &mut SelectedPipe,
+    va: &VerifyArgs,
+    sync_args: &SyncArgs,
+) -> SuccessTuple {
     hydrate(rt, inst, sp);
     match confined_verify(rt, session, inst, sp, va, sync_args) {
         Ok(Some(result)) => return result,

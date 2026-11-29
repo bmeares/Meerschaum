@@ -107,9 +107,9 @@ command line, Python, background jobs, the Syncing Engine, the API and the web c
 | Lock | Refuses |
 |---|---|
 | `parameters` | Parameter edits (changing the locks themselves stays allowed). |
-| `sync` | Writes: syncs, replaced windows (`--replace`), deduplication, verification syncs, rebuilds. |
-| `clear` | Row deletes: `clear pipes`, replaced windows, rebuilds. |
-| `drop` | Drops, rebuilds, table schema changes (`verify schema`, repartitioning, dropping indices) and deleting the pipe (which drops its table). |
+| `sync` | Writes: syncs, replaced windows (`--replace`), deduplication, verification syncs, flushes. |
+| `clear` | Row deletes: `clear pipes`, replaced windows, flushes. |
+| `drop` | Drops, flushes, table schema changes (`verify schema`, repartitioning, dropping indices) and deleting the pipe (which drops its table). |
 | `delete` | Deleting the pipe. |
 | `all` | All of the above. |
 

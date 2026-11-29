@@ -396,6 +396,10 @@ fn run_options(request: &Json, instance_keys: &str) -> PyResult<RunOptions> {
         begin: bound_field(request, "begin")?,
         end: bound_field(request, "end")?,
         yes: request.get("yes").and_then(Json::as_bool).unwrap_or(false),
+        skip_flush: request
+            .get("skip_flush")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
         resume: str_field(request, "resume").map(str::to_owned),
         workers: request
             .get("workers")

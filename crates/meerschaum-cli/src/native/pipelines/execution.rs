@@ -142,6 +142,12 @@ fn prepare_run(
         &pipes,
         &super::sync::SyncArgs::from_args(&effective),
     );
+    super::sync::apply_flush_options(
+        &mut options,
+        &effective,
+        rt,
+        action == "sync" && !continuous,
+    );
     options.selection =
         Some(Selection::refs(refs.iter().map(PipeRef::from_string)).with_graph(dependency_order));
     options.pipeline_definitions = definitions
@@ -191,15 +197,27 @@ pub(super) fn execute(
     let session = session(rt);
     if action == "plan" {
         let plan = session.block_on(engine.plan(&options)).map_err(error)?;
+        let fail_on_flush = flag(args, "fail_on_flush");
         if flag(args, "nopretty") {
             rt.print(&format!(
                 "{}\n",
                 serde_json::to_string(&plan.plan).map_err(error)?
             ));
         } else {
+            for warning in &plan.plan.warnings {
+                super::warn(rt, warning);
+            }
+            for node in &plan.plan.nodes {
+                for warning in &node.warnings {
+                    super::warn(rt, &format!("{}: {warning}", node.pipe_ref.label()));
+                }
+            }
             rt.print(&format!("{}", plan.plan));
         }
-        return Ok(SuccessTuple::success());
+        return Ok(crate::native::engine_views::fail_on_flush_result(
+            fail_on_flush,
+            &[&plan.plan],
+        ));
     }
     let run_id = options
         .run_id
@@ -209,11 +227,14 @@ pub(super) fn execute(
     options.run_id = Some(run_id);
     // Each member's block prints as it ends (a job's log too), then the totals.
     let view = super::sync::LiveView::Nodes { instance, args };
+    let nopretty = flag(args, "nopretty");
     let (result, summary) =
-        super::sync::run_reported(rt, &session, engine, options, view, flag(args, "nopretty"));
+        super::sync::run_reported(rt, &session, engine, options, view, nopretty);
+    let pending = result.flush_pending();
     for warning in result.warnings {
         super::warn(rt, &warning);
     }
+    super::sync::report_flush_pending(rt, &pending, nopretty);
     Ok(SuccessTuple {
         success: result.success,
         message: format!("{}{summary}", result.message),

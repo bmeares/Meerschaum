@@ -99,14 +99,14 @@ Click **New pipe** (`/dash/pipes/new`) to bootstrap a pipe with a 10-row SQL **P
 From a pipe's **Manage** menu, owners, team managers, and admins can set:
 
 - **Access…:** Visibility (**Its team**, **Private**, **Everyone**) and edit mode (**Anyone who can see it** vs. **Owner and team managers**).
-- **Locks…:** Block **Edit parameters**, **Sync**, **Clear rows**, **Drop or rebuild**, or **Delete** everywhere—including CLI, Python, jobs, and admins.
+- **Locks…:** Block **Edit parameters**, **Sync**, **Clear rows**, **Drop or flush**, or **Delete** everywhere—including CLI, Python, jobs, and admins.
 
 See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 
 ## Connectors, Pipelines & Plugins
 
 - **Connectors (`/dash/connectors`):** Lists visible connectors with passwords masked (`••••••`). Admins can inspect settings and click **Test connection**.
-- **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)).
+- **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)). Nodes waiting for flush approval expose **Flush** (`--yes`) and **Accept definition** (`--skip-flush`) actions in the pipe inspector and Plan dialog, gated by `pipes:write`, pipe edit rights, and pipe locks.
 - **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, and install/uninstall as tracked runs.
 
 <img src="/assets/screenshots/web-console-plugins.png" alt="Plugins page">

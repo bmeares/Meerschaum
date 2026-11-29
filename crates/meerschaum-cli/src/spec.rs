@@ -926,6 +926,18 @@ pub static ARGUMENTS: &[ArgSpec] = &[
         "Give each step of a looping action chain its own interval and failure cooldown.",
         G::Actions,
     ),
+    flag(
+        "skip_flush",
+        &["--skip-flush"],
+        "Accept changed pipe definitions without flushing, advancing their stored definition hash.",
+        G::Sync,
+    ),
+    flag(
+        "fail_on_flush",
+        &["--fail-on-flush", "--fail-on-rebuild"],
+        "Exit non-zero from `compose explain`, `plan pipes`, or `plan pipelines` if any pipe has a planned clearing flush or is `flush_pending`.",
+        G::Sync,
+    ),
 ];
 
 /// The arguments added since v4.1 (absent from the v4 parser fixture `tests/fixtures/parser.json`).
@@ -936,6 +948,8 @@ pub const V5_ONLY_DESTS: &[&str] = &[
     "allow_protected",
     "plugin_manifest",
     "control_root",
+    "skip_flush",
+    "fail_on_flush",
 ];
 
 /// Find an argument by `dest`.

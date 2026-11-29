@@ -547,10 +547,8 @@ impl SqlConnector {
             AddColumns::new(self, &sql_pipe, &state, &incoming)?
                 .project_alter(&mut alter, &incoming);
         }
-        let change = !self
-            .alter_columns_queries_for(&sql_pipe, &alter)
-            .0
-            .is_empty();
+        let plan = self.alter_columns_plan(&sql_pipe, &alter, None);
+        let change = !plan.queries.is_empty() || !plan.incompatible_explicit.is_empty();
         if change || (add && !alter.new_special_cols.is_empty()) {
             // Main-owned diagnostics only: never emit row values, query text,
             // credentials, or full definitions into the public refusal body.

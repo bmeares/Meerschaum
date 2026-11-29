@@ -185,8 +185,8 @@ fn locks_of(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Locks> {
 fn op_of(text: &str) -> PyResult<LockOp> {
     LockOp::parse(text).ok_or_else(|| {
         PyValueError::new_err(format!(
-            "Unknown write '{text}': use edit, sync, replace, deduplicate, clear, drop, rebuild, \
-             schema, delete or delete_and_drop."
+            "Unknown write '{text}': use edit, sync, replace, deduplicate, clear, drop, flush, \
+             schema, delete, delete_and_drop (or rebuild)."
         ))
     })
 }

@@ -7,8 +7,8 @@ use meerschaum_kernel::enforce::PipeInput;
 
 /// Same Root/chunk precedence as scheduled native execution.
 fn calls(node: &PlannedNode, args: &SyncArgs) -> Result<Vec<SyncArgs>, String> {
-    if node.provisional || node.clear || node.action == Action::Rebuild {
-        return Err("Main has not admitted a bare clear, rebuild or provisional sync.".into());
+    if node.provisional || node.clear || node.action == Action::Flush {
+        return Err("Main has not admitted a bare clear, flush or provisional sync.".into());
     }
     if !node.action.runs() {
         return Ok(Vec::new()); // explicit Main no-op, never worker zero-row evidence

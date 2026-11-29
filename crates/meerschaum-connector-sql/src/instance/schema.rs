@@ -22,7 +22,7 @@ use super::{SqlConnector, be, frame_docs, kv_int, kv_str};
 
 /// Whether `get_db_type_from_pd_type` knows `dtype` (an unknown dtype falls back to `TEXT`
 /// there, which a plan must not turn into a type change).
-fn known_dtype(dtype: &str) -> bool {
+pub(in crate::instance) fn known_dtype(dtype: &str) -> bool {
     let resolved = alias_dtype(dtype).unwrap_or(dtype);
     if ["numeric[", "geometry[", "geography["]
         .iter()
@@ -126,7 +126,7 @@ fn declared_columns(
 
 impl SqlConnector {
     /// The table's columns as [`ColumnInfo`]s (full types, nullability, SQLite keys).
-    async fn schema_columns(
+    pub(in crate::instance) async fn schema_columns(
         &self,
         sp: &SqlPipe,
         schema: Option<&str>,

@@ -66,5 +66,5 @@ pub use traits::{
     CPI_FIRST_POINT, CPI_PRIME, ChunkStream, ChunkedFetch, ColumnIndexInfo, Connector,
     ConnectorError, ConnectorResult, CpiPolynomials, CpiSamples, CpiSeries, DataQuery, DateBound,
     FetchedKind, InstanceConnector, PipeId, PipeKeysEntry, PipesKeys, PipesKeysQuery, PluginRecord,
-    SyncOptions,
+    ShadowFlushSupport, ShadowSwapOutcome, SyncOptions,
 };

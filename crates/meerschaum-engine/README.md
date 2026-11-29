@@ -73,7 +73,7 @@ engine.state().load_events(&run_id).await?;
 | `Engine::run_loop` | Continuous mode; reports `LapEvent`s in v4's output order. |
 | `Engine::state()` | `InstanceState`: the `mrsm:engine_*` pipes (run history, ledger, cursors, hashes). |
 | `ConnectorRegistry` | How the engine reaches connectors. Hosts (CLI, `meerschaum-py`, server) implement it; `StaticRegistry` is a fixed map. |
-| `EngineConfig::from_config` | `system.engine.*` (`workers`, `limits.connectors`, `limits.instances`, `python_workers`, `auto_rebuild`, `implicit_edges`, `state_flush_ms`, `run_history_days`, `events`, `inclusive_cap`, `flat_ledger`, `persist_runs`, `chunk_pipelining`). |
+| `EngineConfig::from_config` | `system.engine.*` (`workers`, `limits.connectors`, `limits.instances`, `python_workers`, `flush.auto` / legacy `auto_rebuild`, `flush.swap`, `implicit_edges`, `state_flush_ms`, `run_history_days`, `events`, `inclusive_cap`, `flat_ledger`, `persist_runs`, `chunk_pipelining`). |
 
 ## Locks
 
@@ -81,13 +81,14 @@ A pipe's `parameters['locks']` (`meerschaum_core::access`) decide what a run may
 
 - A pipe locked against syncs (`sync`, or `all`) is planned `Action::Locked` and ends
   `NodeStatus::Locked`: it is not synced, it is not a failure (the run succeeds), and its children
-  plan against its current data. A rebuild (definition changed) of a pipe with a `drop` or
-  `clear` lock is `Locked` too, `--yes` and `auto_rebuild` included. The reason names the lock and
+  plan against its current data. A clearing flush (opted-in definition change) of a pipe with a
+  `drop` or `clear` lock is `Locked` too, `--yes` and `flush.auto` included. The reason names the
+  lock and
   the `mrsm unlock pipes ...` command; `RunResult::locked()` lists them, the run's warnings say
   so, and `LapSummary::v4_message` adds "N not synced: locked." (`v4_success` holds when nothing
   failed and the rest is locked).
 - A lock set after planning is met by the instance's write: a sync refused by a lock
-  (`access::is_lock_refusal`) finishes the node `Locked`, never retried. A rebuild reads the
+  (`access::is_lock_refusal`) finishes the node `Locked`, never retried. A clearing flush reads the
   locks again before it clears the table.
 - A bare `Engine::sync_pipe` checks the registered locks before it fetches (`sync`, or `sync` and
   `clear` for a replacing sync), as the instance connectors do on every write.
@@ -110,7 +111,7 @@ A pipe's `parameters['locks']` (`meerschaum_core::access`) decide what a run may
   that only shows committed ledger entries (`PipelinedView`) and, if it needs to run, runs an
   *early pass*; early passes advance the edge cursors only to the committed seq, so at-least-once
   delivery holds. The normal finish-to-start pass still follows (usually a `skip`, in which case the
-  node is reported `succeeded` with the early passes' counts). One level deep; `rebuild` never runs
+  node is reported `succeeded` with the early passes' counts). One level deep; `flush` never runs
   early.
 
 ## Seams for other crates
@@ -171,7 +172,7 @@ in the same process write what it still holds first, and hosts flush before they
 (`sync_status::flush`: the CLI's `run`, `start api`, the Python extension's `atexit`).
 `SyncArgs::status_owner` marks a sync whose outcome its caller records (an engine node, a
 plugin's own `sync()`), so nested syncs of the same pipe are part of it. Skipped, observed,
-blocked and rebuild-pending nodes record nothing, nor does an attempt that never ran because
+blocked and flush-pending nodes record nothing, nor does an attempt that never ran because
 another process held the pipe's lease. Successes are debounced (5 s per pipe), writes are
 time-bounded and never fail a sync, and `forget_engine_state` drops what the process still holds
 for a removed pipe (`sync_status::forget`). The row counts come from

@@ -218,7 +218,7 @@ class Pipe:
         target: Optional[str] = None,
         dtypes: Optional[Dict[str, str]] = None,
         instance: Optional[Union[str, InstanceConnector]] = None,
-        upsert: Optional[bool] = None,
+        upsert: Union[bool, Dict[str, Any], None] = None,
         autoincrement: Optional[bool] = None,
         autotime: Optional[bool] = None,
         precision: Union[str, Dict[str, Union[str, int]], None] = None,
@@ -285,8 +285,9 @@ class Pipe:
         instance: Optional[Union[str, InstanceConnector]], default None
             Alias for `mrsm_instance`. If `mrsm_instance` is supplied, this value is ignored.
 
-        upsert: Optional[bool], default None
-            If `True`, set `upsert` to `True` in the parameters.
+        upsert: Union[bool, Dict[str, Any], None], default None
+            If `True` or a dictionary (e.g. `{'changed_only': True}`), set `upsert` in the
+            parameters.
 
         autoincrement: Optional[bool], default None
             If `True`, set `autoincrement` in the parameters.
@@ -479,7 +480,7 @@ class Pipe:
         elif dtypes is not None:
             warn(f"The provided dtypes are of invalid type '{type(dtypes)}'.")
 
-        if isinstance(upsert, bool):
+        if isinstance(upsert, (bool, dict)):
             self._attributes['parameters']['upsert'] = upsert
 
         if isinstance(autoincrement, bool):

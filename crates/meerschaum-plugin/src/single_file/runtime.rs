@@ -422,6 +422,7 @@ fn host_call(
 /// The first Meerschaum whose hosts answer `method` (for the upgrade message of an older host).
 fn minimum_version(method: &str) -> &'static str {
     match method {
+        "tx_sync_pipe" | "tx_get_pipe_data" => "5.2.0",
         "get_pipe_id" | "is_registered" | "read_sql_with" | "exec_sql_with" | "root_dir"
         | "tx_begin" | "tx_read_sql" | "tx_exec_sql" | "tx_commit" | "tx_rollback" => "5.1.0",
         "mint_token" | "revoke_token" | "draining" => "5.0.0rc34",
@@ -740,83 +741,7 @@ impl<'a> Pipe<'a> {
         host_tuple(self.call("register", json!({}), None)?)
     }
 }
-/// An active host-managed SQL transaction opened by [`host::transaction`].
-pub struct Transaction {
-    tx_id: u64,
-    generation: u64,
-    finished: std::cell::Cell<bool>,
-    _thread: PhantomData<Rc<()>>,
-}
-impl Transaction {
-    fn call(&self, method: &str, mut args: Value) -> Result<Value> {
-        if self.finished.get() {
-            return Err(error("this SQL transaction has already finished"));
-        }
-        if let Some(obj) = args.as_object_mut() {
-            obj.insert("tx_id".into(), json!(self.tx_id));
-        }
-        host_call(
-            Some(self.generation),
-            method,
-            None,
-            args,
-            None,
-            &format!("tx.{method}()"),
-        )
-    }
-    /// Run a query inside this transaction and return its rows as JSON objects.
-    pub fn read_sql(&self, query: &str) -> Result<Vec<Value>> {
-        self.read_sql_with(query, &json!({}))
-    }
-    /// Run a parameterized query (`:name` binds) inside this transaction and return its rows.
-    pub fn read_sql_with(&self, query: &str, params: &Value) -> Result<Vec<Value>> {
-        host_rows(self.call("tx_read_sql", json!({"query": query, "params": params}))?)
-    }
-    /// Execute a statement inside this transaction.
-    pub fn exec_sql(&self, query: &str) -> Result<SuccessTuple> {
-        self.exec_sql_with(query, &json!({}))
-    }
-    /// Execute a parameterized statement (`:name` binds) inside this transaction.
-    pub fn exec_sql_with(&self, query: &str, params: &Value) -> Result<SuccessTuple> {
-        host_tuple(self.call("tx_exec_sql", json!({"query": query, "params": params}))?)
-    }
-    fn commit(&self) -> Result<()> {
-        if self.finished.replace(true) {
-            return Ok(());
-        }
-        let res = host_tuple(host_call(
-            Some(self.generation),
-            "tx_commit",
-            None,
-            json!({"tx_id": self.tx_id}),
-            None,
-            "host::transaction()",
-        )?)?;
-        if res.success {
-            Ok(())
-        } else {
-            Err(error(res.message))
-        }
-    }
-    fn rollback(&self) {
-        if self.finished.replace(true) {
-            return;
-        }
-        let _ = host_call(
-            Some(self.generation),
-            "tx_rollback",
-            None,
-            json!({"tx_id": self.tx_id}),
-            None,
-            "host::transaction()",
-        );
-    }
-}
-impl Drop for Transaction {
-    fn drop(&mut self) {
-        self.rollback();
-    }
-}
+include!("runtime_tx.rs");
 /// Host calls that are not about one Pipe. Each works during a plugin call (fetch, sync, hooks,
 /// actions, routes, pages, MCP entries), on the calling thread.
 pub mod host {

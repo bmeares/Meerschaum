@@ -126,7 +126,7 @@ During [syncing](/reference/pipes/syncing/), incoming data is cast to the pipe's
 - **`enforce=True`** (default), every incoming DataFrame is coerced to match `parameters['dtypes']`.
 - **`enforce=False`**, coercion is skipped for performance. Only use this when your source already produces clean, correctly-typed data.
 
-When a sync introduces a **new column** or a value that conflicts with the inferred dtype, Meerschaum auto-alters the target table, adding the column or widening the type (e.g. `int` → `numeric`, or a numeric column → `string` if text arrives). This automatic schema evolution is disabled by [`static=True`](/reference/pipes/parameters/#static), in which case new columns and type changes are rejected instead.
+When a sync introduces a **new column** or a value that conflicts with the inferred dtype of an **undeclared** column, Meerschaum auto-alters the target table, adding the column or widening the type (e.g. `int` → `numeric`, or numeric → `string` if text arrives). For **explicitly declared** `pipe.dtypes`, edits alter the target column directly to the declared database type in place on the next sync (failing cleanly on uncastable values rather than silently widening to `TEXT`), without triggering an engine definition flush. Automatic schema evolution is disabled by [`static=True`](/reference/pipes/parameters/#static), in which case new columns and type changes are rejected instead.
 
 ## Inspecting and changing dtypes
 

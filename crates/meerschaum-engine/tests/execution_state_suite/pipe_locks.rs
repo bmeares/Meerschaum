@@ -149,7 +149,7 @@ async fn a_rebuild_of_a_drop_locked_pipe_is_locked_even_with_yes() {
     assert!(first.success, "{}", first.message);
     assert_eq!(env.rowcount("clean").await, 2);
 
-    // A new definition means a rebuild (clear, then sync everything again).
+    // A new definition on a pipe opted into `flush: { mode: clear }` triggers a clearing flush.
     lock(&env, "clean", &[Lock::Drop]).await;
     let edited = env.pipe(
         "clean",
@@ -157,6 +157,7 @@ async fn a_rebuild_of_a_drop_locked_pipe_is_locked_even_with_yes() {
             "sql": "SELECT ts, id, v * 3 AS v FROM {{ Pipe('sql:eng', 'raw', instance='sql:eng') }}",
             "columns": {"datetime": "ts", "id": "id"},
             "dtypes": {"ts": "datetime", "id": "int", "v": "float"},
+            "flush": {"mode": "clear"},
             "locks": ["drop"],
         }),
     );
@@ -206,7 +207,7 @@ async fn a_rebuild_of_a_drop_locked_pipe_is_locked_even_with_yes() {
         clean.reason
     );
 
-    // Unlocked, `--yes` rebuilds it with the new definition.
+    // Unlocked, `--yes` flushes it with the new definition.
     unlock(&env, "clean").await;
     let run = engine.run(graph_run(&env, true)).await;
     assert!(run.success, "{}", run.message);
@@ -215,7 +216,7 @@ async fn a_rebuild_of_a_drop_locked_pipe_is_locked_even_with_yes() {
         .as_ref()
         .and_then(|r| r.node(&env.pipe_ref("clean")).cloned())
         .expect("clean's node");
-    assert_eq!(clean.action, Action::Rebuild, "{}", clean.reason);
+    assert_eq!(clean.action, Action::Flush, "{}", clean.reason);
     assert_eq!(clean.status, NodeStatus::Succeeded);
     let after = env.table("clean").await;
     assert_eq!(after.rows.len(), 2);

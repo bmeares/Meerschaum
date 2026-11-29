@@ -212,25 +212,80 @@ def test_layout_handles_cycles_and_isolated_nodes(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
-from meerschaum.api.dash.engine import layered_positions, ref_label, node_status, split_ref
+from meerschaum.api.dash.engine import (
+    FLUSH_ACTIONS,
+    action_label,
+    describe_event,
+    gantt_figure,
+    layered_positions,
+    node_status,
+    ref_label,
+    split_ref,
+)
 
 positions = layered_positions(['a|c|m|None', 'b|c|n|None', 'c|c|o|None'], [
     ('a|c|m|None', 'b|c|n|None'), ('b|c|n|None', 'a|c|m|None'),
 ])
+ref = 'i|conn|metric|None'
+gantt = gantt_figure({
+    'summary': {'run': {'run_id': 'flush-gantt'}},
+    'bars': [
+        {
+            'pipe_ref': ref, 'status': 'flush_pending',
+            'actual_start': '2026-10-27T12:00:00Z', 'actual_end': '2026-10-27T12:00:01Z',
+        },
+        {
+            'pipe_ref': 'i|conn|legacy|None', 'status': 'rebuild_pending',
+            'actual_start': '2026-10-27T12:00:00Z', 'actual_end': '2026-10-27T12:00:01Z',
+        },
+    ],
+})
 out = {
     'count': len(positions),
     'isolated_column': positions['c|c|o|None'][0],
     'label': ref_label('i|conn|metric|loc'),
     'label_no_loc': ref_label('i|conn|metric|None'),
     'split': list(split_ref('i|conn|metric|None')),
-    'status': [node_status(a) for a in ('skip', 'incremental', 'backfill', 'rebuild', 'root', 'observe')],
+    'flush_actions': sorted(FLUSH_ACTIONS),
+    'status': [
+        node_status(a) for a in (
+            'skip', 'incremental', 'backfill', 'flush', 'flush_pending',
+            'rebuild', 'rebuild_pending', 'root', 'observe',
+        )
+    ],
+    'labels': {
+        a: action_label(a)
+        for a in ('flush', 'flush_pending', 'rebuild', 'rebuild_pending')
+    },
+    'events': {
+        ev: describe_event({
+            'event': ev, 'ts': '2026-10-27T12:00:01.250000',
+            'pipe_ref': ref, 'payload': {'reason': 'definition changed'},
+        })
+        for ev in ('node_flush_pending', 'node_rebuild_pending')
+    },
+    'gantt_colors': gantt['data'][0]['marker']['color'],
+    'gantt_statuses': gantt['data'][0]['customdata'],
 }
 print('JSON:' + json.dumps(out))
 '''))
     assert out['count'] == 3 and out['isolated_column'] == 0.0
     assert out['label'] == "Pipe('conn', 'metric', 'loc', instance='i')" and out['label_no_loc'] == "Pipe('conn', 'metric', instance='i')"
     assert out['split'] == ['i', 'conn', 'metric', None]
-    assert out['status'] == ['caught_up', 'pending', 'pending', 'rebuild', 'root', 'observe']
+    assert out['flush_actions'] == ['flush', 'flush_pending', 'rebuild', 'rebuild_pending']
+    assert out['status'] == [
+        'caught_up', 'pending', 'pending', 'flush', 'flush', 'flush', 'flush', 'root', 'observe',
+    ]
+    assert out['labels'] == {
+        'flush': 'Flush required',
+        'flush_pending': 'Flush needs approval',
+        'rebuild': 'Flush required',
+        'rebuild_pending': 'Flush needs approval',
+    }
+    assert out['events']['node_flush_pending'] == out['events']['node_rebuild_pending']
+    assert 'waits for flush approval: definition changed' in out['events']['node_flush_pending']
+    assert out['gantt_colors'] == ['#e0a526', '#e0a526']
+    assert out['gantt_statuses'] == ['flush_pending', 'rebuild_pending']
 
 
 def test_pipe_query_helpers(sandbox):

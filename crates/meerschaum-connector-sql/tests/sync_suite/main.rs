@@ -21,4 +21,5 @@ mod null_markers;
 #[cfg(feature = "oracle")]
 mod oracle_internal_indices;
 mod replace_sync;
+mod shadow_flush_and_dtypes;
 mod upsert_changed_only;

@@ -2,7 +2,7 @@
 //!
 //! Every transition emits one [`Event`]: `run_started`, `node_planned`, `node_started`,
 //! `chunk_started`, `chunk_finished`, `node_finished{SyncResult}`, `node_failed{error,
-//! traceback}`, `node_skipped{reason}`, `node_rebuild_pending`, `watermark_advanced`,
+//! traceback}`, `node_skipped{reason}`, `node_flush_pending`, `watermark_advanced`,
 //! `stream_flushed{rows, bytes, trigger}`, `children_triggered{run_id, nodes, held, flushes}`,
 //! `stream_restarted{error}`, `run_finished`.
 
@@ -136,8 +136,9 @@ pub enum EventKind {
         /// Why.
         reason: String,
     },
-    /// A node needs a confirmed rebuild and did not run.
-    NodeRebuildPending {
+    /// A node needs an approved flush and did not run.
+    #[serde(alias = "node_rebuild_pending")]
+    NodeFlushPending {
         /// Why.
         reason: String,
     },
@@ -222,7 +223,7 @@ impl EventKind {
             EventKind::NodeFinished { .. } => "node_finished",
             EventKind::NodeFailed { .. } => "node_failed",
             EventKind::NodeSkipped { .. } => "node_skipped",
-            EventKind::NodeRebuildPending { .. } => "node_rebuild_pending",
+            EventKind::NodeFlushPending { .. } => "node_flush_pending",
             EventKind::WatermarkAdvanced { .. } => "watermark_advanced",
             EventKind::StreamFlushed { .. } => "stream_flushed",
             EventKind::ChildrenTriggered { .. } => "children_triggered",
@@ -417,5 +418,25 @@ mod tests {
         assert!(row.payload.contains("\"reason\""));
         let back: Event = serde_json::from_value(json).unwrap();
         assert_eq!(&back, e);
+
+        // Legacy `node_rebuild_pending` wire name deserializes into `NodeFlushPending`, while
+        // canonical serialization emits `node_flush_pending`.
+        let legacy = serde_json::json!({
+            "run_id": "run1",
+            "seq": 1,
+            "ts": "2026-10-12T00:00:00Z",
+            "pipe_ref": r,
+            "event": "node_rebuild_pending",
+            "reason": "legacy pending"
+        });
+        let parsed: Event = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            parsed.kind,
+            EventKind::NodeFlushPending {
+                reason: "legacy pending".into()
+            }
+        );
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["event"], "node_flush_pending");
     }
 }

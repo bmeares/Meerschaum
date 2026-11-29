@@ -58,8 +58,8 @@ pub enum Phase {
     Skipped,
     /// A parent failed.
     UpstreamFailed,
-    /// A rebuild is waiting for `--yes`.
-    RebuildPending,
+    /// A flush is waiting for approval (`--yes` or `system.engine.flush.auto`).
+    FlushPending,
     /// A stream source.
     Observed,
     /// Not synced: the pipe is locked (`parameters['locks']`).
@@ -78,7 +78,7 @@ impl Phase {
             Phase::Failed => "failed",
             Phase::Skipped => "skipped",
             Phase::UpstreamFailed => "upstream_failed",
-            Phase::RebuildPending => "rebuild_pending",
+            Phase::FlushPending => "flush_pending",
             Phase::Observed => "observed",
             Phase::Locked => "locked",
         }
@@ -89,7 +89,7 @@ impl Phase {
         match self {
             Phase::Pending | Phase::Planned => Tone::Dim,
             Phase::Running | Phase::Observed => Tone::Active,
-            Phase::Retrying | Phase::RebuildPending | Phase::Skipped | Phase::Locked => Tone::Warn,
+            Phase::Retrying | Phase::FlushPending | Phase::Skipped | Phase::Locked => Tone::Warn,
             Phase::Succeeded => Tone::Good,
             Phase::Failed | Phase::UpstreamFailed => Tone::Bad,
         }
@@ -110,7 +110,7 @@ impl Phase {
             NodeStatus::Failed => Phase::Failed,
             NodeStatus::Skipped => Phase::Skipped,
             NodeStatus::UpstreamFailed => Phase::UpstreamFailed,
-            NodeStatus::RebuildPending => Phase::RebuildPending,
+            NodeStatus::FlushPending => Phase::FlushPending,
             NodeStatus::Observed => Phase::Observed,
             NodeStatus::Locked => Phase::Locked,
         }
@@ -465,8 +465,8 @@ impl RunState {
                         node.reason = reason.clone();
                         node.finished = Some(ts);
                     }
-                    EventKind::NodeRebuildPending { reason } => {
-                        node.phase = Phase::RebuildPending;
+                    EventKind::NodeFlushPending { reason } => {
+                        node.phase = Phase::FlushPending;
                         node.reason = reason.clone();
                         node.finished = Some(ts);
                     }
@@ -585,7 +585,7 @@ impl RunState {
                 Phase::Running | Phase::Retrying | Phase::Observed => t.0 += 1,
                 Phase::Succeeded => t.1 += 1,
                 Phase::Failed | Phase::UpstreamFailed => t.2 += 1,
-                Phase::Skipped | Phase::RebuildPending | Phase::Locked => t.3 += 1,
+                Phase::Skipped | Phase::FlushPending | Phase::Locked => t.3 += 1,
                 Phase::Pending | Phase::Planned => t.4 += 1,
             }
         }

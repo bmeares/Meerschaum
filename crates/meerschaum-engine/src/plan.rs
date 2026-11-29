@@ -5,8 +5,8 @@
 //! | `skip` | no unconsumed ledger entries on any in-selection parent edge, no parent watermark advanced since its edge cursor moved, definition unchanged | none |
 //! | `incremental` | a parent watermark advanced since the cursor moved (or entries exist only at the tail) | `[own watermark − backtrack, min(parent watermarks))` |
 //! | `backfill` | unconsumed dirty ranges from parents that start before the tail | the dirty ranges mapped onto this node's chunk grid |
-//! | `rebuild` | the definition hash changed | the full range, capped (cleared first) |
-//! | `rebuild_pending` | `rebuild` without `--yes` in a non-interactive context | none; descendants run against the stale data |
+//! | `flush` | an opted-in definition change (or `system.engine.flush.auto: true`) approved for clearing / shadow-swap | the full range, capped (cleared / swapped) |
+//! | `flush_pending` | an opted-in definition change without approval (or invalid `flush` config) | none; descendants run against the stale data |
 //! | `observe` | the node is a stream source | none |
 //! | `root` | no parents in the selection | v4 semantics (`begin=''`) |
 //! | `upstream_failed` | a parent failed, or a parent's instance cannot be reached | none |
@@ -23,8 +23,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
-use meerschaum_core::Value;
 use meerschaum_core::access::LockOp;
+use meerschaum_core::pipe::FlushMode;
 use meerschaum_core::success::Bound;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -45,10 +45,12 @@ pub enum Action {
     Incremental,
     /// Re-sync the dirty ranges reported by parents' ledger entries.
     Backfill,
-    /// Clear and fully re-sync because the definition changed.
-    Rebuild,
-    /// A rebuild is needed but was not confirmed (non-interactive context).
-    RebuildPending,
+    /// Clear (or atomically shadow-swap) and fully re-sync because an opted-in definition changed.
+    #[serde(alias = "rebuild")]
+    Flush,
+    /// An opted-in flush is needed but was not approved (or its `flush` config is invalid).
+    #[serde(alias = "rebuild_pending")]
+    FlushPending,
     /// A stream source: watermark and ledger are read only.
     Observe,
     /// No parents in the selection: a v4 sync.
@@ -56,7 +58,7 @@ pub enum Action {
     /// A parent failed or cannot be reached.
     UpstreamFailed,
     /// The pipe is locked against this sync (`parameters['locks']`: `sync`, or `drop` /
-    /// `clear` for a rebuild): it is not synced, and pipes downstream use its current data.
+    /// `clear` for a flush): it is not synced, and pipes downstream use its current data.
     Locked,
 }
 
@@ -67,8 +69,8 @@ impl Action {
             Action::Skip => "skip",
             Action::Incremental => "incremental",
             Action::Backfill => "backfill",
-            Action::Rebuild => "rebuild",
-            Action::RebuildPending => "rebuild_pending",
+            Action::Flush => "flush",
+            Action::FlushPending => "flush_pending",
             Action::Observe => "observe",
             Action::Root => "root",
             Action::UpstreamFailed => "upstream_failed",
@@ -80,7 +82,7 @@ impl Action {
     pub fn runs(&self) -> bool {
         matches!(
             self,
-            Action::Root | Action::Incremental | Action::Backfill | Action::Rebuild
+            Action::Root | Action::Incremental | Action::Backfill | Action::Flush
         )
     }
 }
@@ -190,7 +192,7 @@ pub struct PlannedNode {
     /// The dirty ranges of a `backfill` (on the node's chunk grid, capped).
     #[serde(default)]
     pub ranges: Vec<Span>,
-    /// The chunk list (empty when the sync chooses its own chunks: `root`, `rebuild`, or an
+    /// The chunk list (empty when the sync chooses its own chunks: `root`, `flush`, or an
     /// unbounded range).
     #[serde(default)]
     pub chunks: Vec<Span>,
@@ -199,12 +201,15 @@ pub struct PlannedNode {
     /// Parents run first; the executor re-plans this node when they finish.
     #[serde(default)]
     pub provisional: bool,
-    /// A `rebuild` waiting for interactive confirmation.
+    /// A `flush` waiting for interactive foreground confirmation.
     #[serde(default)]
     pub requires_confirmation: bool,
-    /// Clear the pipe before syncing (`rebuild`).
+    /// Clear (or atomically shadow-swap) the pipe before syncing (`flush`).
     #[serde(default)]
     pub clear: bool,
+    /// Whether the pipe's current definition hash differs from its stored definition hash.
+    #[serde(default)]
+    pub definition_changed: bool,
     /// Cursors to write after a successful sync.
     #[serde(default)]
     pub consumes: Vec<Consumption>,
@@ -241,6 +246,7 @@ impl PlannedNode {
             provisional: false,
             requires_confirmation: false,
             clear: false,
+            definition_changed: false,
             consumes: Vec::new(),
             definition_hash: definition_hash.to_string(),
             stored_definition_hash: None,
@@ -256,6 +262,11 @@ impl PlannedNode {
         self.reason = reason.into();
         self.bounds_text = self.describe_bounds();
         self
+    }
+
+    /// Whether this node plans a destructive clearing flush or is paused in `flush_pending`.
+    pub fn is_blocking_flush(&self) -> bool {
+        (self.action == Action::Flush && self.clear) || self.action == Action::FlushPending
     }
 
     /// The bounds in words (see [`Self::bounds_text`]): every dirty range of a `backfill`,
@@ -344,6 +355,10 @@ fn duration_words(micros: i64) -> String {
     parts.join(" ")
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Planner options.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -352,12 +367,21 @@ pub struct PlanOptions {
     pub begin: Option<Bound>,
     /// `pipeline.plan(end=...)`: the upper bound for roots, and a clamp for everyone else.
     pub end: Option<Bound>,
-    /// Whether a person can confirm a rebuild (a TTY, not a job, `--loop` or the API).
+    /// Whether a person can confirm a flush (a TTY, not a job, `--loop` or the API).
     pub interactive: bool,
+    /// Running in an interactive foreground context (`false` by default for safety in jobs,
+    /// `--loop`, and API requests).
+    pub foreground: bool,
     /// `--yes` / `force`.
     pub yes: bool,
-    /// `system.engine.auto_rebuild`.
-    pub auto_rebuild: bool,
+    /// `system.engine.flush.auto` (legacy alias `auto_rebuild`).
+    #[serde(alias = "auto_rebuild")]
+    pub auto_flush: bool,
+    /// `system.engine.flush.swap`: build a shadow table and swap atomically on clearing flushes.
+    #[serde(default = "default_true")]
+    pub flush_swap: bool,
+    /// `--skip-flush`: dismiss changed definitions without flushing, advancing their stored hash.
+    pub skip_flush: bool,
     /// `--resume`: nodes that already succeeded in the resumed run (planned as `skip`).
     pub completed: BTreeSet<PipeRef>,
     /// The resumed run's ID, for reasons.
@@ -377,8 +401,11 @@ impl Default for PlanOptions {
             begin: None,
             end: None,
             interactive: false,
+            foreground: false,
             yes: false,
-            auto_rebuild: false,
+            auto_flush: false,
+            flush_swap: true,
+            skip_flush: false,
             completed: BTreeSet::new(),
             resumed_from: None,
             max_chunks: 10_000,
@@ -392,7 +419,7 @@ impl Default for PlanOptions {
 pub enum ParentState {
     /// Planned to sync in this run (static plan only).
     WillRun,
-    /// Will not sync in this run (`skip`, `observe`, `rebuild_pending`).
+    /// Will not sync in this run (`skip`, `observe`, `flush_pending`).
     Idle,
     /// Synced successfully in this run.
     Succeeded,
@@ -430,29 +457,35 @@ impl Plan {
         self.nodes.iter().find(|n| n.pipe_ref == *pipe_ref)
     }
 
-    /// Whether any rebuild waits for confirmation.
+    /// Whether any flush waits for confirmation.
     pub fn needs_confirmation(&self) -> bool {
         self.nodes.iter().any(|n| n.requires_confirmation)
     }
 
-    /// The user confirmed: every pending-confirmation rebuild runs.
-    pub fn confirm_rebuilds(&mut self) {
+    /// Whether any node plans a destructive clearing flush or is paused in `flush_pending`
+    /// (used by `--fail-on-flush` deploy preflight gates).
+    pub fn has_blocking_flush(&self) -> bool {
+        self.nodes.iter().any(PlannedNode::is_blocking_flush)
+    }
+
+    /// The user confirmed: every pending-confirmation flush runs.
+    pub fn confirm_flushes(&mut self) {
         for n in &mut self.nodes {
             n.requires_confirmation = false;
         }
     }
 
-    /// The user declined: every pending-confirmation rebuild becomes `rebuild_pending`.
-    pub fn decline_rebuilds(&mut self) {
+    /// The user declined: every pending-confirmation flush becomes `flush_pending`.
+    pub fn decline_flushes(&mut self) {
         for n in &mut self.nodes {
             if n.requires_confirmation {
                 n.requires_confirmation = false;
-                n.action = Action::RebuildPending;
+                n.action = Action::FlushPending;
                 n.bounds = None;
                 n.clear = false;
                 n.consumes.clear();
                 n.reason = format!(
-                    "{}; the rebuild was not approved",
+                    "{}; the flush was not approved",
                     n.reason.trim_end_matches(CONFIRM).trim_end()
                 );
                 n.bounds_text = n.describe_bounds();
@@ -461,7 +494,7 @@ impl Plan {
     }
 }
 
-/// The end of a rebuild's reason while it waits for approval in an interactive run.
+/// The end of a flush's reason while it waits for approval in an interactive foreground run.
 const CONFIRM: &str = "(approve it, or pass --yes)";
 
 /// The reason a node is planned [`Action::Locked`] (`None` when its locks allow `op`):
@@ -584,7 +617,23 @@ impl fmt::Display for Plan {
             writeln!(f, "* planned again after its parents sync")?;
         }
         if self.needs_confirmation() {
-            writeln!(f, "? the rebuild needs approval (--yes)")?;
+            writeln!(
+                f,
+                "? the flush needs approval (--yes, or --skip-flush to accept without flushing)"
+            )?;
+        }
+        for n in &self.nodes {
+            if n.action == Action::Flush && n.clear {
+                writeln!(
+                    f,
+                    "warning: {} will perform a destructive flush ({})",
+                    n.pipe_ref.label(),
+                    n.reason
+                )?;
+            }
+            for w in &n.warnings {
+                writeln!(f, "warning: {}: {w}", n.pipe_ref.label())?;
+            }
         }
         for w in &self.warnings {
             writeln!(f, "warning: {w}")?;
@@ -1073,98 +1122,128 @@ pub async fn plan_node<S: StateSource>(
     }
     let cap = caps.into_iter().min();
 
-    // Rebuild takes precedence over everything but failures and streams.
+    // Definition-change handling (ADR 0013):
+    // - By default (`flush.mode` unset and `auto_flush == false`), sync forward with a warning.
+    // - Opted-in `flush.mode` (`clear` / `upsert`) or `auto_flush` enforces consent and locks.
+    // - `--skip-flush` dismisses the definition diff without flushing.
     if definition_changed(
         out.stored_definition_hash.as_deref(),
         node.pipe.raw_parameters(),
     ) {
-        let cap_iv = if in_edges.is_empty() {
-            Interval::full()
-        } else {
-            Interval::new(None, cap)
+        out.definition_changed = true;
+        let flush_cfg = match node.pipe.flush_config() {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                out.consumes.clear();
+                return out.set(Action::FlushPending, err.to_string());
+            }
         };
-        let what = "its definition changed (SQL, fetch, dtypes or columns)";
-        let preserve = match node.pipe.parameters().get("rebuild_mode") {
-            None | Some(Value::Null) => false,
-            Some(Value::Str(mode)) if mode == "clear" => false,
-            Some(Value::Str(mode)) if mode == "upsert" => {
-                if !node
-                    .pipe
-                    .parameters()
-                    .get("upsert")
-                    .is_some_and(Value::truthy)
-                {
+        if options.skip_flush {
+            out.warnings.push(
+                "its definition changed: accepted new definition (--skip-flush) without flushing"
+                    .to_string(),
+            );
+        } else if options.begin.is_some() || options.end.is_some() {
+            out.warnings.push(
+                "its definition changed: bounded sync accepts the new definition without flushing"
+                    .to_string(),
+            );
+        } else if flush_cfg.mode.is_none() && !options.auto_flush {
+            out.warnings.push(
+                "its definition changed: syncing forward with the new definition without resyncing \
+                 history; run `mrsm verify pipes` or `mrsm flush pipes` if historical rows need \
+                 updating"
+                    .to_string(),
+            );
+        } else {
+            let cap_iv = if in_edges.is_empty() {
+                Interval::full()
+            } else {
+                Interval::new(None, cap)
+            };
+            let what = "its definition changed (SQL, fetch or columns)";
+            if flush_cfg.mode == Some(FlushMode::Upsert) {
+                if !node.pipe.upsert() {
+                    out.consumes.clear();
                     return out.set(
-                        Action::RebuildPending,
-                        "rebuild_mode 'upsert' requires upsert: true",
+                        Action::FlushPending,
+                        "flush.mode 'upsert' requires upsert: true",
                     );
                 }
-                true
-            }
-            _ => {
+                if let Some(reason) =
+                    locked_reason(&node.pipe, &locks, LockOp::Sync, &format!("{what}, but "))
+                {
+                    out.consumes.clear();
+                    return out.set(Action::Locked, reason);
+                }
+                if options.yes || options.auto_flush {
+                    out.bounds = Some(to_bounds(axis, &cap_iv));
+                    out.clear = false;
+                    out.ranges = vec![to_span(axis, &cap_iv)];
+                    out.chunks = historical_chunks(
+                        axis,
+                        pipe_ref,
+                        &[cap_iv],
+                        own_pos,
+                        options.max_chunks,
+                        state,
+                        &mut out.warnings,
+                    )
+                    .await;
+                    return out.set(
+                        Action::Backfill,
+                        format!(
+                            "{what}: replays the full range using UPSERTs, retaining stored rows"
+                        ),
+                    );
+                }
+                out.consumes.clear();
                 return out.set(
-                    Action::RebuildPending,
-                    "rebuild_mode must be 'clear' or 'upsert'",
+                    Action::FlushPending,
+                    format!(
+                        "{what}: not synced until the UPSERT flush is approved (--yes or \
+                         system.engine.flush.auto), or pass --skip-flush to accept the new \
+                         definition; pipes downstream use its current data"
+                    ),
                 );
             }
-        };
-        // Default rebuilds clear the table; preserving rebuilds only sync. Each respects
-        // its operation locks (`--yes` never bypasses a lock).
-        if let Some(reason) = locked_reason(
-            &node.pipe,
-            &locks,
-            if preserve {
-                LockOp::Sync
+
+            // Clearing flush (`flush.mode == clear` or `system.engine.flush.auto == true`).
+            if let Some(reason) =
+                locked_reason(&node.pipe, &locks, LockOp::Flush, &format!("{what}, but "))
+            {
+                out.consumes.clear();
+                return out.set(Action::Locked, reason);
+            }
+            let swap = node.pipe.flush_swap(options.flush_swap);
+            let how = if swap {
+                "flushes into a shadow table and swaps it into place"
             } else {
-                LockOp::Rebuild
-            },
-            &format!("{what}, but "),
-        ) {
-            out.consumes.clear();
-            return out.set(Action::Locked, reason);
-        }
-        if options.yes || options.auto_rebuild {
-            out.bounds = Some(to_bounds(axis, &cap_iv));
-            if preserve {
-                out.ranges = vec![to_span(axis, &cap_iv)];
-                out.chunks = historical_chunks(
-                    axis,
-                    pipe_ref,
-                    &[cap_iv],
-                    own_pos,
-                    options.max_chunks,
-                    state,
-                    &mut out.warnings,
-                )
-                .await;
-                return out.set(
-                    Action::Backfill,
-                    format!("{what}: replays the full range using UPSERTs, retaining stored rows"),
-                );
+                "clears its table and syncs everything again"
+            };
+            if options.auto_flush
+                || (options.yes && (flush_cfg.mode == Some(FlushMode::Clear) || options.foreground))
+            {
+                out.bounds = Some(to_bounds(axis, &cap_iv));
+                out.clear = true;
+                return out.set(Action::Flush, format!("{what}: {how}"));
             }
-            out.clear = true;
+            if options.interactive && options.foreground {
+                out.bounds = Some(to_bounds(axis, &cap_iv));
+                out.clear = true;
+                out.requires_confirmation = true;
+                return out.set(Action::Flush, format!("{what}: {how} {CONFIRM}"));
+            }
+            out.consumes.clear();
             return out.set(
-                Action::Rebuild,
-                format!("{what}: clears its table and syncs everything again"),
+                Action::FlushPending,
+                format!(
+                    "{what}: not synced until the flush is approved (--yes, \
+                     system.engine.flush.auto, or flush.mode: 'clear'), or pass --skip-flush to \
+                     accept the new definition; pipes downstream use its current data"
+                ),
             );
         }
-        if options.interactive && !preserve {
-            out.bounds = Some(to_bounds(axis, &cap_iv));
-            out.clear = true;
-            out.requires_confirmation = true;
-            return out.set(
-                Action::Rebuild,
-                format!("{what}: clears its table and syncs everything again {CONFIRM}"),
-            );
-        }
-        out.consumes.clear();
-        return out.set(
-            Action::RebuildPending,
-            format!(
-                "{what}: not synced until the rebuild is approved (--yes or \
-                 system.engine.auto_rebuild); pipes downstream use its current data"
-            ),
-        );
     }
 
     let independent_source = !in_edges.is_empty()
@@ -1343,7 +1422,7 @@ pub async fn plan_node<S: StateSource>(
 ///
 /// This re-plans every provisional node in order, as the executor would, assuming that each
 /// node that runs before it writes new rows from its watermark on: one ledger entry from the
-/// watermark, open-ended (the full range for a `rebuild`, a node without a
+/// watermark, open-ended (the full range for a `flush`, a node without a
 /// watermark or without a datetime axis). The parents' watermarks stay as they are now, so an
 /// expected window ends at the parents' current watermarks; the executor caps it at their new
 /// ones. Expected nodes keep `provisional` (what the parents really write decides).
@@ -1411,7 +1490,7 @@ struct PredictedState<'a, S> {
 impl<S> PredictedState<'_, S> {
     fn write(&self, node: &PlannedNode, axis: &Axis) {
         let from = match (node.action, axis.kind) {
-            (Action::Rebuild, _) | (_, AxisKind::None) => None,
+            (Action::Flush, _) | (_, AxisKind::None) => None,
             _ => node.watermark,
         };
         self.writes

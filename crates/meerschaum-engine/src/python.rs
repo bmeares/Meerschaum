@@ -358,10 +358,17 @@ impl CallbackHandler for NativeCallbacks {
         };
         let args = callback_args(&request.kwargs);
         let config = registry.config.clone();
-        Engine::new(registry, config)
-            .sync_pipe(&pipe, input, &args)
-            .await
-            .into()
+        let engine = Engine::new(registry, config);
+        // Nested callbacks from an active worker RPC (`chunk_hook`, plugin `sync()`, sync hooks)
+        // run while the outer sync already holds this pipe's lease; re-acquiring it would deadlock.
+        let result = if request.call_id != 0
+            && crate::executor::process_holds_lease(&crate::PipeRef::from_pipe(&pipe))
+        {
+            engine.sync_pipe_unleased(&pipe, input, &args).await
+        } else {
+            engine.sync_pipe(&pipe, input, &args).await
+        };
+        result.into()
     }
 }
 

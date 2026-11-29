@@ -915,7 +915,7 @@ def render_plan(is_open, definition, search, session):
         from meerschaum.api.dash.pipeline_editing import make_pipe
         graph = engine.plan_graph(_instance(search), [make_pipe(ref) for ref in definition.get('targets', [])],
                                   parents=definition.get('parents'), children=definition.get('children'))
-        return [build_plan_table(graph), *[dbc.Alert(str(message), color='warning') for message in graph['warnings']]]
+        return [build_plan_table(graph, viewer=_viewer(session)), *[dbc.Alert(str(message), color='warning') for message in graph['warnings']]]
     except Exception as exc:
         return alert_from_success_tuple((False, f'Could not plan this Pipeline: {exc}'))
 

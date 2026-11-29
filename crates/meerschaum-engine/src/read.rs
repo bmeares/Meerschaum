@@ -824,7 +824,7 @@ pub fn aggregate_health(
         .iter()
         .filter(|n| run_ids.contains(n.run_id.as_str()) && selected(n.pipe_ref.as_str()))
         .filter(|n| match n.status {
-            NodeStatus::Failed | NodeStatus::UpstreamFailed | NodeStatus::RebuildPending => true,
+            NodeStatus::Failed | NodeStatus::UpstreamFailed | NodeStatus::FlushPending => true,
             NodeStatus::Pending => !unfinished_runs.contains(n.run_id.as_str()),
             _ => n.attempts > 1,
         })

@@ -310,9 +310,9 @@ pub enum LockOp {
     Clear,
     /// Drop the table (refused by `drop`).
     Drop,
-    /// Clear and fully re-sync after a definition change (refused by `drop`, `clear` and
-    /// `sync`).
-    Rebuild,
+    /// Clear (or drop/swap) and fully re-sync a pipe (refused by `drop`, `clear` and `sync`).
+    #[serde(alias = "rebuild")]
+    Flush,
     /// Change the table's schema: `verify schema`, repartitioning, dropping indices (refused by
     /// `drop`).
     Schema,
@@ -332,7 +332,7 @@ impl LockOp {
             LockOp::Replace => &[Lock::Sync, Lock::Clear],
             LockOp::Clear => &[Lock::Clear],
             LockOp::Drop | LockOp::Schema => &[Lock::Drop],
-            LockOp::Rebuild => &[Lock::Sync, Lock::Clear, Lock::Drop],
+            LockOp::Flush => &[Lock::Sync, Lock::Clear, Lock::Drop],
             LockOp::Delete => &[Lock::Delete],
             LockOp::DeleteAndDrop => &[Lock::Drop, Lock::Delete],
         }
@@ -347,7 +347,7 @@ impl LockOp {
             LockOp::Deduplicate => "deduplicate",
             LockOp::Clear => "clear",
             LockOp::Drop => "drop",
-            LockOp::Rebuild => "rebuild",
+            LockOp::Flush => "flush",
             LockOp::Schema => "change the table of",
             LockOp::Delete | LockOp::DeleteAndDrop => "delete",
         }
@@ -362,7 +362,7 @@ impl LockOp {
             LockOp::Deduplicate => "deduplicate",
             LockOp::Clear => "clear",
             LockOp::Drop => "drop",
-            LockOp::Rebuild => "rebuild",
+            LockOp::Flush => "flush",
             LockOp::Schema => "schema",
             LockOp::Delete => "delete",
             LockOp::DeleteAndDrop => "delete_and_drop",
@@ -379,7 +379,7 @@ impl LockOp {
             "deduplicate" | "dedup" => Some(LockOp::Deduplicate),
             "clear" => Some(LockOp::Clear),
             "drop" => Some(LockOp::Drop),
-            "rebuild" => Some(LockOp::Rebuild),
+            "flush" | "rebuild" => Some(LockOp::Flush),
             "schema" | "verify_schema" | "repartition" | "drop_indices" => Some(LockOp::Schema),
             "delete" => Some(LockOp::Delete),
             "delete_and_drop" => Some(LockOp::DeleteAndDrop),
@@ -389,7 +389,7 @@ impl LockOp {
 }
 
 impl From<Lock> for LockOp {
-    /// The write a lock kind refuses on its own (`all` maps to the widest, a rebuild).
+    /// The write a lock kind refuses on its own (`all` maps to the widest, a flush).
     fn from(lock: Lock) -> Self {
         match lock {
             Lock::Parameters => LockOp::EditParameters,
@@ -397,7 +397,7 @@ impl From<Lock> for LockOp {
             Lock::Clear => LockOp::Clear,
             Lock::Drop => LockOp::Drop,
             Lock::Delete => LockOp::Delete,
-            Lock::All => LockOp::Rebuild,
+            Lock::All => LockOp::Flush,
         }
     }
 }

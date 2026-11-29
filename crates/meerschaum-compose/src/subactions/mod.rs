@@ -113,6 +113,9 @@ pub struct ComposeArgs {
     pub debug: bool,
     /// `--allow-protected` (forwarded to the commands and jobs compose runs).
     pub allow_protected: bool,
+    /// `--fail-on-flush` / `--fail-on-rebuild` (exit non-zero from `explain` on planned clearing
+    /// flushes or `flush_pending` nodes).
+    pub fail_on_flush: bool,
     /// The console width for `explain`.
     pub width: Option<usize>,
     /// `--standalone`: ignore the file's `parent:` and run it on its own.
@@ -209,6 +212,10 @@ pub struct ExplainPipe {
     pub instance: String,
     /// The registration status (`✅ Up-to-date`, ...).
     pub status: String,
+    /// Whether the pipe is temporary (`temporary: true`).
+    pub temporary: bool,
+    /// Whether the pipe's instance was unreachable while explaining.
+    pub instance_unreachable: bool,
     /// The parameters in the compose file.
     pub local: Map,
     /// The registered parameters, when they differ.

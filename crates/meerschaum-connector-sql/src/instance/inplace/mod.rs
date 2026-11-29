@@ -1140,11 +1140,10 @@ impl SqlConnector {
             session_id: meerschaum_core::users::generate_password(3)
                 .unwrap_or_else(|_| "000".into()),
         };
-        let (alter_cols_queries, new_dtypes) = self.alter_columns_queries_for(&sp, &input);
-        let altered = !alter_cols_queries.is_empty();
-        if altered {
-            let _ = self.exec_queries(&alter_cols_queries, false, true).await;
-        }
+        let (altered, new_dtypes) = match Box::pin(self.execute_alter_columns(&sp, &input)).await {
+            Ok(outcome) => outcome,
+            Err(e) => fail!(e),
+        };
         let mut updated = pipe.clone();
         let new_dtypes_set = new_dtypes.is_some() || !add_cols_queries.is_empty();
         if let Some(explicit) = new_dtypes {

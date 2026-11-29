@@ -41,10 +41,10 @@ from meerschaum.utils.typing import Any, Callable, Dict, Optional
 #: The envelope keys every event has. The other keys depend on `event`.
 EVENT_KEYS = ('event', 'run_id', 'seq', 'ts', 'pipe_ref')
 
-#: Every event name the engine emits.
+#: Every event name the engine emits (including legacy `'node_rebuild_pending'`).
 EVENT_NAMES = (
     'run_started', 'node_planned', 'node_started', 'chunk_started', 'chunk_finished',
-    'node_finished', 'node_failed', 'node_skipped', 'node_rebuild_pending',
+    'node_finished', 'node_failed', 'node_skipped', 'node_flush_pending', 'node_rebuild_pending',
     'watermark_advanced', 'stream_flushed', 'children_triggered', 'stream_restarted',
     'run_finished',
 )

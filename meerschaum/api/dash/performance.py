@@ -490,7 +490,8 @@ ENGINE_LIMIT = 20_000
 ENGINE_ROWS = 10
 #: Node statuses in the Nodes table, in plain words.
 NODE_STATUS_LABELS = {
-    'failed': 'Failed', 'upstream_failed': 'Parent failed', 'rebuild_pending': 'Rebuild needs approval',
+    'failed': 'Failed', 'upstream_failed': 'Parent failed',
+    'flush_pending': 'Flush needs approval', 'rebuild_pending': 'Flush needs approval',
     'pending': 'Not run', 'succeeded': 'Succeeded', 'skipped': 'Skipped', 'locked': 'Locked',
     'observed': 'Observed',
 }

@@ -197,6 +197,13 @@ impl Drop for ComposeInstance {
     }
 }
 
+/// Whether `keys` resolves to a SQLite/GeoPackage file that does not yet exist on disk
+/// (`compose explain` must never create absent database files).
+pub(crate) fn is_absent_sqlite_instance(config: &Config, keys: &str) -> bool {
+    let (typ, label) = split_keys(keys);
+    typ == "sql" && sqlite_file(config, &label).is_some_and(|(_, path)| !path.exists())
+}
+
 /// The SQLite-family connector `label` resolves to in `config` and its database file, or `None`
 /// for any other flavor, an in-memory database or attributes that do not resolve (the session
 /// reports those when it builds the connector).
