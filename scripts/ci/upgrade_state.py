@@ -10,7 +10,7 @@ COMMAND = ['show', 'version']
 
 
 def previous_release(changelog, version):
-    versions = re.findall(r'^## (\d+\.\d+\.\d+)$', changelog.read_text(), re.MULTILINE)
+    versions = re.findall(r'^#{2,3} (\d+\.\d+\.\d+)$', changelog.read_text(), re.MULTILINE)
     return next(v for v in versions if tuple(map(int, v.split('.'))) < version)
 
 
