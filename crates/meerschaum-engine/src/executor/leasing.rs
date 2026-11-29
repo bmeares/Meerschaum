@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::node::PipeRef;
@@ -217,6 +217,34 @@ impl LeaseSource for NoLeases {
 /// Pending acquisitions and held leases of this process not handed back yet.
 static HELD_LEASES: AtomicUsize = AtomicUsize::new(0);
 
+/// Pipe references currently leased by this process (for nested worker callbacks on the same pipe).
+static HELD_PIPE_REFS: LazyLock<Mutex<HashMap<PipeRef, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn record_held_pipe(pipe_ref: &PipeRef) {
+    let mut map = HELD_PIPE_REFS.lock().unwrap_or_else(|e| e.into_inner());
+    *map.entry(pipe_ref.clone()).or_insert(0) += 1;
+}
+
+fn release_held_pipe(pipe_ref: &PipeRef) {
+    let mut map = HELD_PIPE_REFS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(count) = map.get_mut(pipe_ref) {
+        if *count <= 1 {
+            map.remove(pipe_ref);
+        } else {
+            *count -= 1;
+        }
+    }
+}
+
+/// Whether this process currently holds an active lease on `pipe_ref`.
+pub(crate) fn process_holds_lease(pipe_ref: &PipeRef) -> bool {
+    HELD_PIPE_REFS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(pipe_ref)
+}
+
 /// Wait (up to `timeout`) until every lease a node attempt of this process took has been handed
 /// back to its instance.
 ///
@@ -239,6 +267,7 @@ pub(crate) struct LeaseHold<L: LeaseSource> {
     pipe_ref: PipeRef,
     holder: String,
     armed: bool,
+    tracked_pipe: bool,
 }
 
 impl<L: LeaseSource> LeaseHold<L> {
@@ -250,6 +279,7 @@ impl<L: LeaseSource> LeaseHold<L> {
             pipe_ref,
             holder,
             armed: true,
+            tracked_pipe: false,
         }
     }
 
@@ -268,7 +298,11 @@ impl<L: LeaseSource> LeaseHold<L> {
         tokio::spawn(async move {
             let acquired = hold.leases.acquire(&hold.pipe_ref, &hold.holder, ttl).await;
             let result = match acquired {
-                Ok(true) => Ok(Some(hold)),
+                Ok(true) => {
+                    record_held_pipe(&hold.pipe_ref);
+                    hold.tracked_pipe = true;
+                    Ok(Some(hold))
+                }
                 Ok(false) => {
                     hold.disarm();
                     Ok(None)
@@ -290,6 +324,9 @@ impl<L: LeaseSource> LeaseHold<L> {
 
     /// The attempt handed the lease back itself.
     pub(super) fn disarm(&mut self) {
+        if std::mem::replace(&mut self.tracked_pipe, false) {
+            release_held_pipe(&self.pipe_ref);
+        }
         if std::mem::replace(&mut self.armed, false) {
             HELD_LEASES.fetch_sub(1, Ordering::SeqCst);
         }
@@ -297,10 +334,15 @@ impl<L: LeaseSource> LeaseHold<L> {
 }
 
 /// Uncounts a lease when dropped (the release task finished, or never got to run).
-struct Uncount;
+struct Uncount {
+    tracked_pipe: Option<PipeRef>,
+}
 
 impl Drop for Uncount {
     fn drop(&mut self) {
+        if let Some(pipe_ref) = self.tracked_pipe.take() {
+            release_held_pipe(&pipe_ref);
+        }
         HELD_LEASES.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -310,9 +352,11 @@ impl<L: LeaseSource> Drop for LeaseHold<L> {
         if !self.armed {
             return;
         }
+        let tracked_pipe =
+            std::mem::replace(&mut self.tracked_pipe, false).then(|| self.pipe_ref.clone());
         // The count moves to the release task (or ends here when there is no runtime to run it:
         // it is shutting down, and the TTL expires the lease).
-        let uncount = Uncount;
+        let uncount = Uncount { tracked_pipe };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };

@@ -174,6 +174,9 @@ pub(in crate::native) fn record_definition_hash_best_effort(
     inst: &Instance,
     pipe: &Pipe,
 ) {
+    if meerschaum_core::team_scope::sandbox::is_native_api() {
+        return;
+    }
     let inst_keys = pipe.instance_keys();
     let registry = Arc::new(StaticRegistry::new().with_instance(inst_keys, inst.conn()));
     let state = InstanceState::new(registry, inst_keys);

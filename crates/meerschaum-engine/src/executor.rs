@@ -48,10 +48,10 @@ mod leasing;
 mod pipelining;
 
 pub use fake::{FakeExecutor, FakeStep};
-pub(crate) use leasing::LeaseHold;
 pub use leasing::{
     LeaseError, LeaseSource, MemoryLeases, NoLeases, drain_lease_releases, with_pipe_lease,
 };
+pub(crate) use leasing::{LeaseHold, process_holds_lease};
 pub use pipelining::ChunkProgress;
 use pipelining::PipelinedView;
 

@@ -40,7 +40,7 @@ use crate::queries::table::{
 use crate::queries::templates::has_update_query;
 use crate::queries::update::{UpdateQueriesArgs, get_update_queries};
 
-use super::data::{PipeState, columns_map, resolve_role_dtypes};
+use super::data::{PipeState, columns_map};
 use super::values::{
     ColumnEncoding, csv_row, encode_copy_field, encode_json_cell, encode_param,
     numeric_precision_scale,

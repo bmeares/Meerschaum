@@ -72,7 +72,7 @@ def test_geometry_insert_update_srid(flavor, dtype):
 
 @pytest.mark.parametrize('flavor', [f for f in get_flavors() if f in ('postgis', 'timescaledb_ha')])
 def test_geography_second_sync_matches_v4(flavor):
-    """Keep v4's geography-to-TEXT conversion and the per-row SRIDs it leaves behind."""
+    """Explicitly declared geography dtypes stay GEOGRAPHY across syncs without widening to TEXT."""
     frames = _frames()
     conn = conns[flavor]
     pipe = mrsm.Pipe(
@@ -86,8 +86,9 @@ def test_geography_second_sync_matches_v4(flavor):
         table = sql_item_name(pipe.target, conn.flavor, schema=conn.get_pipe_schema(pipe))
         stored = conn.read(f'SELECT id, ST_SRID(geom) AS srid FROM {table} ORDER BY id')
         assert stored['id'].tolist() == [1, 2, 3]
-        # The untouched geography value retains EWKB; the update and append use plain WKB.
-        assert stored['srid'].tolist() == [0, 4326, 0]
+        assert stored['srid'].tolist() == [4326, 4326, 4326]
+        cols_types = conn.get_pipe_columns_types(pipe)
+        assert 'GEOGRAPHY' in cols_types['geom'].upper(), cols_types
     finally:
         pipe.delete()
 

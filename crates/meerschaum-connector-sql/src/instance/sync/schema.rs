@@ -1027,11 +1027,13 @@ impl SqlConnector {
                         "UPDATE {target_name}\nSET {tmp} = CAST({} AS {typ})",
                         q(col)
                     ));
-                    queries.push(format!("ALTER TABLE {target_name}\nDROP COLUMN {}", q(col)));
+                    queries.push(format!("UPDATE {target_name}\nSET {} = NULL", q(col)));
                     queries.push(format!(
-                        "ALTER TABLE {target_name}\nRENAME COLUMN {tmp} TO {}",
+                        "ALTER TABLE {target_name}\nMODIFY {} {typ}",
                         q(col)
                     ));
+                    queries.push(format!("UPDATE {target_name}\nSET {} = {tmp}", q(col)));
+                    queries.push(format!("ALTER TABLE {target_name}\nDROP COLUMN {tmp}"));
                 }
             }
             return AlterColumnsPlan {
@@ -1162,17 +1164,33 @@ pub(in crate::instance) struct AlterColumnsPlan {
 }
 
 /// Resolve user-configured `parameters["dtypes"]` (including role-keyed entries through `columns`)
-/// for columns already present in `db_cols_types`, excluding auto-detected `new_special_cols`.
+/// for columns already present in `db_cols_types`, excluding auto-detected `new_special_cols` and
+/// synthesized `Pipe::dtypes()` defaults (such as implicit `datetime`/`primary` roles).
 fn explicit_declared_dtypes(
     sp: &SqlPipe,
     db_cols_types: &IndexMap<String, String>,
     new_special_cols: &IndexMap<String, String>,
 ) -> IndexMap<String, String> {
+    let Some(raw_dtypes) = sp.pipe().param("dtypes").and_then(Value::as_map) else {
+        return IndexMap::new();
+    };
+    let columns = columns_map(sp);
     let mut out = IndexMap::new();
-    for (column, dtype) in resolve_role_dtypes(sp, db_cols_types) {
-        if column.is_empty() || dtype.is_empty() || dtype == "None" {
+    for (key, value) in raw_dtypes {
+        if key.is_empty() || !value.truthy() {
             continue;
         }
+        let dtype = match value {
+            Value::Str(s) => meerschaum_core::dtypes::resolve_alias(s).to_string(),
+            other => meerschaum_core::pyfmt::py_str(other),
+        };
+        if dtype.is_empty() || dtype == "None" {
+            continue;
+        }
+        let column = match columns.get(key) {
+            Some(role_col) if !db_cols_types.contains_key(key) => role_col.clone(),
+            _ => key.clone(),
+        };
         if !db_cols_types.contains_key(&column)
             || new_special_cols
                 .get(&column)
@@ -1202,7 +1220,8 @@ fn explicit_dtype_matches(
     }
     let actual_class = crate::queries::schema::classify(flavor, raw_db_type);
     let target_class = crate::queries::schema::classify(flavor, target_sql_type);
-    actual_class == target_class
+    crate::queries::schema::compare(flavor, declared_dtype, &target_class, &actual_class)
+        == crate::queries::schema::Verdict::Same
 }
 
 /// The `USING` expression for an explicit PostgreSQL-family `ALTER COLUMN ... TYPE`.
@@ -1526,14 +1545,14 @@ mod explicit_alter_tests {
             plan.queries[0]
         );
 
-        // Oracle: temp column add + UPDATE CAST + DROP + RENAME (requires `oracle` driver feature)
+        // Oracle: temp column add + UPDATE CAST + NULL + MODIFY + restore + DROP tmp
         #[cfg(feature = "oracle")]
         {
             let oracle = offline_conn(Flavor::Oracle);
             let sp = oracle.sql_pipe(&pipe).unwrap();
             let plan = oracle.alter_columns_plan(&sp, &input, None);
             assert!(plan.queries.iter().any(|q| q.contains("CAST(v AS INT)")));
-            assert!(plan.queries.iter().any(|q| q.contains("RENAME COLUMN")));
+            assert!(plan.queries.iter().any(|q| q.contains("MODIFY")));
         }
 
         // SQLite: rebuild with CAST and preserved indexes

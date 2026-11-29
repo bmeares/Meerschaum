@@ -371,7 +371,7 @@ impl Engine {
         input: Option<PipeInput>,
         args: &SyncArgs,
     ) -> SyncResult {
-        if pipe.temporary {
+        if pipe.temporary || self.plan_authority.is_some() {
             return self.sync_pipe_unleased(pipe, input, args).await;
         }
         match self
