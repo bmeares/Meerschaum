@@ -136,8 +136,11 @@ def plan_action_cell(node: Dict[str, Any], viewer: Any = None) -> Any:
 def build_flush_sysargs(pipe: Any, mode: str, run_id: str) -> List[str]:
     """
     Build `POST /execute` arguments for a flush-pending action:
-    - `'flush'`: `sync pipes ... --yes --run-id <run_id>`
-    - `'accept'`: `sync pipes ... --skip-flush --run-id <run_id>`
+    - `'flush'`: `sync pipes ... --parents=0 --yes --run-id <run_id>`
+    - `'accept'`: `sync pipes ... --parents=0 --skip-flush --run-id <run_id>`
+
+    `--parents=0` routes the single pipe through the Syncing Engine planner without pulling in
+    upstream parents or downstream children, so `FlushPending` is flushed or dismissed cleanly.
     """
     if mode not in ('flush', 'accept'):
         raise ValueError(f"Unknown flush action '{mode}'.")
@@ -148,6 +151,7 @@ def build_flush_sysargs(pipe: Any, mode: str, run_id: str) -> List[str]:
         '-c', str(pipe.connector_keys),
         '-m', str(pipe.metric_key),
         '-l', (str(location) if location not in (None, '') else 'None'),
+        '--parents=0',
         ('--yes' if mode == 'flush' else '--skip-flush'),
         '--run-id', str(run_id),
     ]
@@ -221,7 +225,7 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
                         for key in ('name', 'registry', 'id', 'revision')
                     }
                 }
-                if definition and definition.get('name') == pipeline
+                if isinstance(definition, dict) and definition.get('name') == pipeline
                 else {}
             ),
         }

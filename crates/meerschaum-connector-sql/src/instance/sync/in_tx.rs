@@ -8,7 +8,6 @@
 use indexmap::IndexMap;
 use meerschaum_connector::{ConnectorError, ConnectorResult, DataQuery, SyncOptions};
 use meerschaum_core::dtypes::are_dtypes_equal;
-use meerschaum_core::value::apply_patch_maps;
 use meerschaum_core::{Map, Pipe, SyncResult, Value};
 use meerschaum_kernel::Frame;
 use meerschaum_kernel::diff::{
@@ -194,12 +193,7 @@ impl SqlConnector {
         }
 
         let mut pipe = pipe.clone();
-        if pipe.raw_parameters().is_empty() {
-            pipe.set_parameters(registered_params);
-        } else {
-            let merged = apply_patch_maps(&registered_params, pipe.raw_parameters());
-            pipe.set_parameters(merged);
-        }
+        pipe.set_parameters(registered_params);
         let sp = self.sql_pipe(&pipe)?;
         let mut state = self.pipe_state_in_tx(tx, &sp).await?;
 
@@ -1414,6 +1408,51 @@ mod tests {
             let rows = frame_docs(&seen);
             assert_eq!(kv_str(rows[0].get("status")).as_deref(), Some("sent"));
             assert_eq!(kv_str(rows[1].get("status")).as_deref(), Some("pending"));
+
+            // Tampered client-side parameters (`static: false`, redirected `target`) must be
+            // ignored in favor of the authoritative registered parameters.
+            let tampered_params: Map = serde_json::from_value(serde_json::json!({
+                "columns": {"id": "id"},
+                "dtypes": {"id": "int", "device": "string", "status": "string"},
+                "upsert": true,
+                "static": false,
+                "target": "hijacked_target",
+            }))
+            .unwrap();
+            let tampered = Pipe::builder("plugin:cmdq", "commands")
+                .instance("sql:local")
+                .parameters(tampered_params)
+                .build()
+                .unwrap();
+            let third = conn
+                .sync_pipe_in_tx(
+                    &mut tx,
+                    &tampered,
+                    docs(serde_json::json!([
+                        {"id": 1, "device": "d1", "status": "verified", "sneaky_col": "nope"}
+                    ])),
+                    &SyncOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert!(third.success, "{}", third.message);
+            assert!(
+                !conn
+                    .table_exists_in_tx(&mut tx, "hijacked_target", None)
+                    .await
+                    .unwrap()
+            );
+            let after_tamper = conn
+                .get_pipe_data_in_tx(&mut tx, &pipe, &DataQuery::default())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!after_tamper.contains("sneaky_col"));
+            let after_rows = frame_docs(&after_tamper);
+            assert_eq!(
+                kv_str(after_rows[0].get("status")).as_deref(),
+                Some("verified")
+            );
             tx.commit().await.unwrap();
         }
 

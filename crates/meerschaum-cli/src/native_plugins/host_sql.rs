@@ -23,11 +23,14 @@ use super::host::{
 
 const MAX_OPEN_TRANSACTIONS: usize = 16;
 const MAX_LOCK_KEY_BYTES: usize = 1024;
+const MAX_TX_TOUCHED_TARGETS: usize = 256;
+const MAX_TX_QUERIES: usize = 1024;
 
 pub(super) struct OpenTx {
     connector_keys: String,
     sql: Arc<SqlConnector>,
     tx: Option<SqlTransaction>,
+    read_only: bool,
     wrote_queries: Vec<String>,
     touched_targets: Vec<String>,
 }
@@ -48,12 +51,10 @@ impl TxRegistry {
         self.open.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
-    fn insert(&self, tx: OpenTx) -> HostResult<u64> {
+    fn insert(&self, tx: OpenTx) -> Result<u64, Box<OpenTx>> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if open.len() >= MAX_OPEN_TRANSACTIONS {
-            return Err(host_error(format!(
-                "Too many open SQL transactions (limit {MAX_OPEN_TRANSACTIONS})."
-            )));
+            return Err(Box::new(tx));
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         open.insert(id, Arc::new(tokio::sync::Mutex::new(tx)));
@@ -197,7 +198,7 @@ impl PluginHost {
 
         let access = self
             .api_access_any(
-                &["sql:read", "pipes:read", "pipes:write"],
+                &["sql:read", "pipes:read", "pipes:write", "actions:execute"],
                 "start a SQL transaction",
             )
             .await?;
@@ -206,6 +207,15 @@ impl PluginHost {
             meerschaum_server::access::guard::check_connector_teams(&api.state, access, keys)
                 .map_err(|e| host_error(e.detail_text()))?;
         }
+        let has_write_scope = access
+            .as_ref()
+            .is_none_or(|a| a.has("pipes:write") || a.has("actions:execute"));
+        if !has_write_scope && lock_key.is_some() {
+            return Err(host_error(
+                "The caller may not acquire a transaction advisory lock: that needs the \
+                 `pipes:write` or `actions:execute` scope.",
+            ));
+        }
 
         let sql = self.env()?.sql(keys).map_err(host_error)?;
         if self.txs.len() >= MAX_OPEN_TRANSACTIONS {
@@ -213,21 +223,35 @@ impl PluginHost {
                 "Too many open SQL transactions (limit {MAX_OPEN_TRANSACTIONS})."
             )));
         }
-        let mut tx = if let Err(refused) =
+        let (mut tx, read_only) = if !has_write_scope {
+            (
+                sql.driver()
+                    .begin_read_only()
+                    .await
+                    .map_err(|e| host_error(e.to_string()))?,
+                true,
+            )
+        } else if let Err(refused) =
             meerschaum_connector::check_protected(&*sql, "start a write SQL transaction")
         {
             if lock_key.is_some() {
                 return Err(host_error(refused));
             }
-            sql.driver()
-                .begin_read_only()
-                .await
-                .map_err(|e| host_error(e.to_string()))?
+            (
+                sql.driver()
+                    .begin_read_only()
+                    .await
+                    .map_err(|e| host_error(e.to_string()))?,
+                true,
+            )
         } else {
-            sql.driver()
-                .begin_write()
-                .await
-                .map_err(|e| host_error(e.to_string()))?
+            (
+                sql.driver()
+                    .begin_write()
+                    .await
+                    .map_err(|e| host_error(e.to_string()))?,
+                false,
+            )
         };
 
         if let Some(key) = lock_key
@@ -241,11 +265,19 @@ impl PluginHost {
             connector_keys: keys.to_string(),
             sql,
             tx: Some(tx),
+            read_only,
             wrote_queries: Vec::new(),
             touched_targets: Vec::new(),
         }) {
             Ok(id) => id,
-            Err(err) => return Err(err),
+            Err(mut open_tx) => {
+                if let Some(tx) = open_tx.tx.take() {
+                    let _ = tx.rollback().await;
+                }
+                return Err(host_error(format!(
+                    "Too many open SQL transactions (limit {MAX_OPEN_TRANSACTIONS})."
+                )));
+            }
         };
         Ok(HostReply::json(json!({"tx_id": tx_id})))
     }
@@ -285,6 +317,16 @@ impl PluginHost {
 
         if let Err(refused) = meerschaum_connector::check_protected(&*open.sql, "execute SQL") {
             return Ok(HostReply::json(tuple_json(&SuccessTuple::fail(refused))));
+        }
+        if open.read_only {
+            return Err(host_error(
+                "Cannot execute write statements inside a read-only SQL transaction.",
+            ));
+        }
+        if open.wrote_queries.len() >= MAX_TX_QUERIES {
+            return Err(host_error(format!(
+                "Too many write statements in one SQL transaction (limit {MAX_TX_QUERIES})."
+            )));
         }
         open.sql.note_raw_statement(&rewritten, false);
         let tx = open
@@ -347,6 +389,11 @@ impl PluginHost {
         if let Some(refused) = Self::protected(&*instance, &pipe, "sync") {
             return Ok(refused);
         }
+        if open.read_only {
+            return Err(host_error(
+                "Cannot sync pipes inside a read-only SQL transaction.",
+            ));
+        }
         let replace = call.arg("replace").as_bool() == Some(true);
         if self.api.is_some()
             && let Some(error) = meerschaum_server::access::guard::lock_conflict(
@@ -370,6 +417,14 @@ impl PluginHost {
             ..Default::default()
         };
         let target = pipe.target(None).ok();
+        if let Some(ref target) = target
+            && !open.touched_targets.contains(target)
+            && open.touched_targets.len() >= MAX_TX_TOUCHED_TARGETS
+        {
+            return Err(host_error(format!(
+                "Too many distinct pipe targets modified in one SQL transaction (limit {MAX_TX_TOUCHED_TARGETS})."
+            )));
+        }
         let sql = open.sql.clone();
         let tx = open
             .tx
@@ -959,6 +1014,47 @@ mod tests {
         assert!(locked_err.to_string().contains("locked"), "{locked_err}");
         let _ = host
             .host_call(&r, &call(m::TX_ROLLBACK, json!({"tx_id": tx2_id})), None)
+            .unwrap();
+
+        // A read-only caller (`pipes:read` / `sql:read` without `pipes:write` or
+        // `actions:execute`) is refused `lock_key` and opened read-only.
+        let ro_host = PluginHost::api(
+            HostEnv::new(
+                session.clone(),
+                host.env().unwrap().config,
+                Arc::new(NativePlugins::empty()),
+                Some("sql:local".into()),
+            ),
+            state.clone(),
+            vec!["pipes:read".into(), "sql:read".into()],
+            host.api.as_ref().unwrap().principal.clone(),
+        );
+        let ro_lock_err = ro_host
+            .host_call(
+                &r,
+                &call(
+                    m::TX_BEGIN,
+                    json!({"connector_keys": "sql:local", "lock_key": "q:ro"}),
+                ),
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            ro_lock_err.to_string().contains("pipes:write"),
+            "{ro_lock_err}"
+        );
+        let ro_tx = ro_host
+            .host_call(
+                &r,
+                &call(m::TX_BEGIN, json!({"connector_keys": "sql:local"})),
+                None,
+            )
+            .unwrap();
+        let ro_tx_id = ro_tx.value["tx_id"].as_u64().unwrap();
+        let ro_entry = ro_host.txs.get(ro_tx_id).unwrap();
+        assert!(rt.block_on(async { ro_entry.lock().await.read_only }));
+        let _ = ro_host
+            .host_call(&r, &call(m::TX_ROLLBACK, json!({"tx_id": ro_tx_id})), None)
             .unwrap();
         session.shutdown();
     }

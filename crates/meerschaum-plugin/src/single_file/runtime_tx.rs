@@ -66,7 +66,21 @@ impl Transaction {
     }
     /// Sync rows into a registered `pipe` on this active transaction.
     pub fn sync_pipe(&self, pipe: &Pipe<'_>, data: impl sdk::FetchOutput) -> Result<SuccessTuple> {
-        host_tuple(self.pipe_call(pipe, "tx_sync_pipe", json!({}), data.into_frame()?)?)
+        self.sync_pipe_with(pipe, data, None)
+    }
+    /// [`sync_pipe`](Transaction::sync_pipe) restricted to incoming rows matching `params`
+    /// without deleting unmatched stored rows.
+    pub fn sync_pipe_with(
+        &self,
+        pipe: &Pipe<'_>,
+        data: impl sdk::FetchOutput,
+        params: Option<&Value>,
+    ) -> Result<SuccessTuple> {
+        let args = match params {
+            Some(params) => json!({"params": params}),
+            None => json!({}),
+        };
+        host_tuple(self.pipe_call(pipe, "tx_sync_pipe", args, data.into_frame()?)?)
     }
     /// Replace rows of a registered `pipe` in `[begin, end)` (matching `params`) with `data` on
     /// this active transaction.

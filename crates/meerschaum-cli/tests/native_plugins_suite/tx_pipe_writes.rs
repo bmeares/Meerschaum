@@ -181,8 +181,14 @@ fn write_target(request: &RouteRequest) -> Result<(u16, Value)> {
     let pipe_instance = body["pipe_instance"].as_str().unwrap_or(tx_instance);
     let metric = body["metric"].as_str().unwrap_or("queue");
     let rows = body["rows"].as_array().cloned().unwrap_or_default();
+    let parameters = body
+        .get("parameters")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
 
-    // Build pipe metadata directly so we can also probe pipes that `host::pipe` would refuse.
+    // Build pipe metadata directly so we can also probe pipes that `host::pipe` would refuse
+    // or pass tampered client-side parameters.
     let fabricated = meerschaum_plugin::Request {
         method: "api_route".into(),
         connector_type: String::new(),
@@ -194,7 +200,7 @@ fn write_target(request: &RouteRequest) -> Result<(u16, Value)> {
                 "metric_key": metric,
                 "instance_keys": pipe_instance,
             },
-            "parameters": {},
+            "parameters": parameters,
             "temporary": false,
         }}),
         kwargs: Value::Null,
@@ -209,6 +215,68 @@ fn write_target(request: &RouteRequest) -> Result<(u16, Value)> {
     });
     Ok(match res {
         Ok(message) => (200, json!({"message": message})),
+        Err(err) => (403, json!({"detail": err.to_string()})),
+    })
+}
+
+/// Non-replace `params`-filtered write (`tx.sync_pipe_with`).
+#[api_route(
+    POST,
+    "/cmdq/sync-scoped",
+    scopes = ["cmdq:poll"],
+    host_scopes = ["pipes:read", "pipes:write"]
+)]
+fn sync_scoped(request: &RouteRequest) -> Result<(u16, Value)> {
+    let body: Value = request.json()?;
+    let instance = body["instance"].as_str().unwrap_or("sql:local");
+    let device = body["device"].as_str().unwrap_or("dev-1");
+    let rows = body["rows"].as_array().cloned().unwrap_or_default();
+    let pipe = match host::pipe("plugin:cmdq", "windowed", None, Some(instance)) {
+        Ok(pipe) => pipe,
+        Err(err) => return Ok((403, json!({"detail": err.to_string()}))),
+    };
+    let res = host::transaction(instance, Some(&format!("scoped:{device}")), |tx| {
+        let synced = tx.sync_pipe_with(&pipe, rows, Some(&json!({"device": device})))?;
+        if !synced.success {
+            return Err(Error::Message(synced.message));
+        }
+        Ok(synced.message)
+    });
+    Ok(match res {
+        Ok(message) => (200, json!({"message": message})),
+        Err(err) => (403, json!({"detail": err.to_string()})),
+    })
+}
+
+/// Read-only scoped route probing advisory locks and write refusal inside `host::transaction`.
+#[api_route(
+    POST,
+    "/cmdq/readonly-tx",
+    scopes = ["cmdq:poll"],
+    host_scopes = ["pipes:read"]
+)]
+fn readonly_tx(request: &RouteRequest) -> Result<(u16, Value)> {
+    let body: Value = request.json()?;
+    let instance = body["instance"].as_str().unwrap_or("sql:local");
+    let lock_key = body["lock_key"].as_str();
+    let attempt_write = body["attempt_write"].as_bool().unwrap_or(false);
+    let queue = host::pipe("plugin:cmdq", "queue", None, Some(instance))?;
+    let res = host::transaction(instance, lock_key, |tx| {
+        if attempt_write {
+            let synced = tx.sync_pipe(
+                &queue,
+                vec![json!({"id": 99, "device": "dev-1", "status": "hacked", "worker": "ro"})],
+            )?;
+            if !synced.success {
+                return Err(Error::Message(synced.message));
+            }
+            return Ok(json!({"wrote": true}));
+        }
+        let rows = tx.get_pipe_data(&queue, None, None, None)?;
+        Ok(json!({"count": rows.len()}))
+    });
+    Ok(match res {
+        Ok(val) => (200, val),
         Err(err) => (403, json!({"detail": err.to_string()})),
     })
 }
@@ -852,7 +920,74 @@ fn run_two_worker_scenario(home: &Home, instance: &str, config: Value) {
         "{admin_refused}"
     );
 
-    // 5. Row-scoped `tx.replace_pipe` with `params` + rollback + lock enforcement.
+    // 5. Read-only caller under `--secure` is refused `lock_key` and write operations, while
+    //    un-locked read-only transactions still read permitted pipes.
+    let (status, ro_lock) = post_json(
+        w1.port,
+        "/cmdq/readonly-tx",
+        &device_auth,
+        json!({"instance": instance, "lock_key": "cmdq:dev-1", "attempt_write": false}),
+    );
+    assert_eq!(
+        status, 403,
+        "read-only caller must be refused advisory lock_key: {ro_lock}"
+    );
+    assert!(
+        ro_lock["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("pipes:write"),
+        "{ro_lock}"
+    );
+    let (status, ro_write) = post_json(
+        w1.port,
+        "/cmdq/readonly-tx",
+        &device_auth,
+        json!({"instance": instance, "attempt_write": true}),
+    );
+    assert_eq!(
+        status, 403,
+        "read-only caller must be refused tx pipe writes: {ro_write}"
+    );
+    let (status, ro_read) = post_json(
+        w1.port,
+        "/cmdq/readonly-tx",
+        &device_auth,
+        json!({"instance": instance, "attempt_write": false}),
+    );
+    assert_eq!(status, 200, "read-only tx read should succeed: {ro_read}");
+    assert_eq!(ro_read["count"], json!(2), "{ro_read}");
+
+    // 6. Tampered client-side parameters (`static: false`, `target: "hijacked_target"`) on the
+    //    Pipe handle cannot bypass the registered pipe's `static: true` or target table.
+    let (status, tamper_res) = post_json(
+        w1.port,
+        "/cmdq/write-target",
+        &device_auth,
+        json!({
+            "tx_instance": instance,
+            "pipe_instance": instance,
+            "metric": "queue",
+            "parameters": {"static": false, "target": "hijacked_target"},
+            "rows": [{"id": 1, "device": "dev-1", "status": "sent", "worker": "w1", "tampered_col": "nope"}]
+        }),
+    );
+    assert_eq!(status, 200, "{tamper_res}");
+    let (status, q_after_tamper) = get_json(
+        w2.port,
+        &format!("/cmdq/rows/queue?instance={instance}"),
+        &device_auth,
+    );
+    assert_eq!(status, 200, "{q_after_tamper}");
+    for row in q_after_tamper["rows"].as_array().unwrap() {
+        assert!(
+            row.get("tampered_col").is_none(),
+            "tampered static:false must not add columns: {row}"
+        );
+    }
+
+    // 7. Row-scoped `tx.sync_pipe_with` (non-replace) and `tx.replace_pipe` with `params` +
+    //    rollback + lock enforcement.
     let (status, seeded_w) = post_json(
         w1.port,
         &format!("/pipes/plugin:cmdq/windowed/None/data?instance_keys={instance}"),
@@ -863,6 +998,32 @@ fn run_two_worker_scenario(home: &Home, instance: &str, config: Value) {
         ]),
     );
     assert_eq!(status, 200, "seed windowed: {seeded_w}");
+
+    // Non-replace `tx.sync_pipe_with` filters incoming rows by `params` without deleting dev-2.
+    let (status, scoped_ok) = post_json(
+        w1.port,
+        "/cmdq/sync-scoped",
+        &device_auth,
+        json!({
+            "instance": instance,
+            "device": "dev-1",
+            "rows": [
+                {"ts": "2025-01-01T00:00:00+00:00", "id": 1, "device": "dev-1", "status": "scoped"},
+                {"ts": "2025-01-01T00:00:00+00:00", "id": 2, "device": "dev-2", "status": "should-ignore"}
+            ]
+        }),
+    );
+    assert_eq!(status, 200, "{scoped_ok}");
+    let (status, w_scoped) = get_json(
+        w2.port,
+        &format!("/cmdq/rows/windowed?instance={instance}"),
+        &device_auth,
+    );
+    assert_eq!(status, 200, "{w_scoped}");
+    let scoped_rows = w_scoped["rows"].as_array().unwrap();
+    assert_eq!(scoped_rows.len(), 2, "{w_scoped}");
+    assert_eq!(scoped_rows[0]["status"], "scoped", "{w_scoped}");
+    assert_eq!(scoped_rows[1]["status"], "keep", "{w_scoped}");
 
     // Rolled-back replace leaves dev-1 untouched.
     let (status, rep_rb) = post_json(
@@ -887,7 +1048,7 @@ fn run_two_worker_scenario(home: &Home, instance: &str, config: Value) {
     assert_eq!(status, 200, "{w_rows}");
     let rows_arr = w_rows["rows"].as_array().unwrap();
     assert_eq!(rows_arr.len(), 2, "{w_rows}");
-    assert_eq!(rows_arr[0]["status"], "old", "{w_rows}");
+    assert_eq!(rows_arr[0]["status"], "scoped", "{w_rows}");
 
     // Committed replace with params={"device":"dev-1"} replaces only dev-1, leaving dev-2 intact.
     let (status, rep_ok) = post_json(

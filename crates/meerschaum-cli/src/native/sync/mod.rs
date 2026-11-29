@@ -523,7 +523,11 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
     let session = session(rt);
     let sync_args = SyncArgs::from_args(args);
     if method == LapMethod::Sync
-        && (flag(args, "parents") || flag(args, "children") || args.contains_key("resume"))
+        && (flag(args, "parents")
+            || flag(args, "children")
+            || explicit_zero_depth(args)
+            || flag(args, "skip_flush")
+            || args.contains_key("resume"))
     {
         prepare_live(rt, args);
     }
@@ -551,7 +555,11 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
         let mut summary_extra = String::new();
         let (inst, pipes) = super::pipes::selected_pipes(rt, args)?;
         let graph_run = method == LapMethod::Sync
-            && (flag(args, "parents") || flag(args, "children") || args.contains_key("resume"));
+            && (flag(args, "parents")
+                || flag(args, "children")
+                || explicit_zero_depth(args)
+                || flag(args, "skip_flush")
+                || args.contains_key("resume"));
         let engine_results = if method == LapMethod::Sync {
             let traversal = flag(args, "parents") || flag(args, "children");
             // The graph build reads every registration: cover the silence before the first line.
@@ -770,6 +778,11 @@ pub fn sync_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     sync_pipes_with(args, rt, method)
 }
 
+fn explicit_zero_depth(args: &ArgsMap) -> bool {
+    matches!(args.get("parents"), Some(crate::value::PyValue::Int(0)))
+        || matches!(args.get("children"), Some(crate::value::PyValue::Int(0)))
+}
+
 pub(crate) fn depth(args: &ArgsMap, key: &str) -> Option<meerschaum_engine::Depth> {
     match args.get(key) {
         Some(crate::value::PyValue::Int(n)) if *n > 0 => Some(meerschaum_engine::Depth::N(
@@ -786,13 +799,15 @@ pub(in crate::native) fn run_options(
     pipes: &[SelectedPipe],
     sync_args: &SyncArgs,
 ) -> meerschaum_engine::RunOptions {
+    let graph = explicit_zero_depth(args) || flag(args, "skip_flush");
     let selection = meerschaum_engine::Selection::refs(
         pipes
             .iter()
             .map(|p| meerschaum_engine::PipeRef::from_pipe(&p.pipe)),
     )
     .with_parents(depth(args, "parents"))
-    .with_children(depth(args, "children"));
+    .with_children(depth(args, "children"))
+    .with_graph(graph);
     let resume = args
         .get("resume")
         .and_then(|v| v.as_str())
@@ -806,7 +821,8 @@ pub(in crate::native) fn run_options(
         "children",
     ]
     .iter()
-    .any(|key| args.get(*key).is_some_and(|v| v.is_truthy()));
+    .any(|key| args.get(*key).is_some_and(|v| v.is_truthy()))
+        || explicit_zero_depth(args);
     meerschaum_engine::RunOptions {
         selection: if resume.is_some() && !explicit_selection {
             None

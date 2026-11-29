@@ -273,25 +273,25 @@ print('JSON:' + json.dumps({
     flush_call, accept_call = out['calls']
 
     assert flush_call['user'] == 'alice'
-    assert flush_call['args'][:10] == [
+    assert flush_call['args'][:11] == [
         'sync', 'pipes', '-i', 'sql:apihosttest', '-c', 'sql:apihosttest',
-        '-m', 'cb_loc', '-l', 'west',
+        '-m', 'cb_loc', '-l', 'west', '--parents=0',
     ]
-    assert flush_call['args'][10] == '--yes'
-    assert flush_call['args'][11] == '--run-id'
-    assert '-flush-' in flush_call['args'][12]
-    assert flush_call['metadata']['run_id'] == flush_call['args'][12]
+    assert flush_call['args'][11] == '--yes'
+    assert flush_call['args'][12] == '--run-id'
+    assert '-flush-' in flush_call['args'][13]
+    assert flush_call['metadata']['run_id'] == flush_call['args'][13]
     assert flush_call['metadata']['pipeline']['name'] == 'daily'
 
     assert accept_call['user'] == 'alice'
-    assert accept_call['args'][:10] == [
+    assert accept_call['args'][:11] == [
         'sync', 'pipes', '-i', 'sql:apihosttest', '-c', 'sql:apihosttest',
-        '-m', 'cb_noloc', '-l', 'None',
+        '-m', 'cb_noloc', '-l', 'None', '--parents=0',
     ]
-    assert accept_call['args'][10] == '--skip-flush'
-    assert accept_call['args'][11] == '--run-id'
-    assert '-accept-' in accept_call['args'][12]
-    assert accept_call['metadata']['run_id'] == accept_call['args'][12]
+    assert accept_call['args'][11] == '--skip-flush'
+    assert accept_call['args'][12] == '--run-id'
+    assert '-accept-' in accept_call['args'][13]
+    assert accept_call['metadata']['run_id'] == accept_call['args'][13]
 
     prop_keys = [key for key, _ in out['props']]
     assert 'pipeline-node-run' in prop_keys

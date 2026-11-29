@@ -422,7 +422,7 @@ flavor_tests!(
             "{}: swapped table should retain its indexes",
             c.flavor
         );
-        if c.is_sqlite() || c.is_pg() {
+        if c.is_sqlite() || c.is_pg() || c.is_mysql() || c.is_mssql() {
             let mut after_index_names: Vec<String> = indices
                 .values()
                 .flatten()

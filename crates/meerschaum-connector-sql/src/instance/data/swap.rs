@@ -115,6 +115,25 @@ fn canonical_index_name(
     (canonical != old_idx).then_some(canonical)
 }
 
+/// Build a MySQL / MariaDB `ALTER TABLE <live> RENAME INDEX <old> TO <new>` statement.
+fn mysql_rename_index_sql(live_q: &str, old_idx: &str, new_idx: &str, flavor: Flavor) -> String {
+    let old_idx_q = sql_item_name(old_idx, flavor, None);
+    let new_idx_q = sql_item_name(new_idx, flavor, None);
+    format!("ALTER TABLE {live_q} RENAME INDEX {old_idx_q} TO {new_idx_q}")
+}
+
+/// Build an MSSQL `EXEC sp_rename N'<live>.<old>', N'<new>', N'INDEX'` statement.
+fn mssql_rename_index_sql(live_q: &str, old_idx: &str, new_idx: &str) -> String {
+    let esc = |s: &str| s.replace('\'', "''");
+    let old_idx_q = sql_item_name(old_idx, Flavor::Mssql, None);
+    let old_full = format!("{live_q}.{old_idx_q}");
+    format!(
+        "EXEC sp_rename N'{}', N'{}', N'INDEX'",
+        esc(&old_full),
+        esc(new_idx),
+    )
+}
+
 /// Read one SQL identifier (quoted `"..."`, `` `...` ``, `[...]`, or bare token) starting at or
 /// after `start`, returning `(unquoted_ident, end_byte_offset)`.
 fn next_sql_ident(sql: &str, start: usize) -> Option<(String, usize)> {
@@ -1009,6 +1028,49 @@ impl SqlConnector {
             }
         }
 
+        // Best-effort post-swap reconciliation: rename shadow-prefixed indexes on `<live>` back to
+        // their canonical `<live>` names when the target name is not already taken.
+        let schema_clause = match schema.filter(|s| !s.is_empty()) {
+            Some(s) => format!("TABLE_SCHEMA = '{}'", s.replace('\'', "''")),
+            None => "TABLE_SCHEMA = DATABASE()".to_string(),
+        };
+        let live_esc = truncate_item_name(&live_sp.target, flavor).replace('\'', "''");
+        let idx_query = format!(
+            "SELECT DISTINCT INDEX_NAME AS indexname FROM information_schema.STATISTICS \
+             WHERE {schema_clause} AND TABLE_NAME = '{live_esc}' AND INDEX_NAME <> 'PRIMARY'"
+        );
+        if let Ok(idx_df) = self.driver().read_frame(&idx_query).await {
+            let names: Vec<String> = frame_docs(&idx_df)
+                .into_iter()
+                .filter_map(|doc| kv_str(doc.get("indexname")))
+                .collect();
+            let mut existing: std::collections::HashSet<String> =
+                names.iter().map(|n| n.to_ascii_lowercase()).collect();
+            for old_idx in names {
+                let Some(new_idx) =
+                    canonical_index_name(&old_idx, &shadow_sp.target, &live_sp.target, flavor)
+                else {
+                    continue;
+                };
+                if existing.contains(&new_idx.to_ascii_lowercase()) {
+                    continue;
+                }
+                let rename_idx = mysql_rename_index_sql(&live_q, &old_idx, &new_idx, flavor);
+                self.log(&rename_idx);
+                self.note_catalog_statement(&rename_idx);
+                if let Err(e) = self.driver().exec(&rename_idx).await {
+                    tracing::debug!(
+                        "Could not rename shadow index '{}' to '{}' on {}: {e}",
+                        old_idx,
+                        new_idx,
+                        live_sp.pipe()
+                    );
+                } else {
+                    existing.insert(new_idx.to_ascii_lowercase());
+                }
+            }
+        }
+
         Ok(ShadowSwapOutcome::Swapped)
     }
 
@@ -1166,6 +1228,50 @@ impl SqlConnector {
         }
 
         tx.commit().await.map_err(be)?;
+
+        // Best-effort post-swap reconciliation: rename shadow-prefixed indexes on `<live>` back to
+        // their canonical `<live>` names when the target name is not already taken.
+        let schema_name = schema.filter(|s| !s.is_empty()).unwrap_or("dbo");
+        let idx_query = format!(
+            "SELECT i.name AS indexname \
+             FROM sys.indexes i \
+             INNER JOIN sys.tables t ON i.object_id = t.object_id \
+             INNER JOIN sys.schemas s ON t.schema_id = s.schema_id \
+             WHERE s.name = N'{}' AND t.name = N'{}' AND i.name IS NOT NULL AND i.type IN (1, 2)",
+            esc(schema_name),
+            esc(&live_raw),
+        );
+        if let Ok(idx_df) = self.driver().read_frame(&idx_query).await {
+            let names: Vec<String> = frame_docs(&idx_df)
+                .into_iter()
+                .filter_map(|doc| kv_str(doc.get("indexname")))
+                .collect();
+            let mut existing: std::collections::HashSet<String> =
+                names.iter().map(|n| n.to_ascii_lowercase()).collect();
+            for old_idx in names {
+                let Some(new_idx) =
+                    canonical_index_name(&old_idx, &shadow_sp.target, &live_sp.target, flavor)
+                else {
+                    continue;
+                };
+                if existing.contains(&new_idx.to_ascii_lowercase()) {
+                    continue;
+                }
+                let rename_idx = mssql_rename_index_sql(&live_q, &old_idx, &new_idx);
+                self.log(&rename_idx);
+                if let Err(e) = self.driver().exec(&rename_idx).await {
+                    tracing::debug!(
+                        "Could not rename shadow index '{}' to '{}' on {}: {e}",
+                        old_idx,
+                        new_idx,
+                        live_sp.pipe()
+                    );
+                } else {
+                    existing.insert(new_idx.to_ascii_lowercase());
+                }
+            }
+        }
+
         Ok(ShadowSwapOutcome::Swapped)
     }
 
@@ -1374,6 +1480,19 @@ mod tests {
             )
             .as_deref(),
             Some(r#"CREATE UNIQUE INDEX "IX_orders_unique" ON "orders" (COALESCE("id", -1), "ts")"#)
+        );
+        assert_eq!(
+            mysql_rename_index_sql(
+                "`db`.`orders`",
+                "IX__mf_sw01_orders_ts",
+                "IX_orders_ts",
+                Flavor::Mysql,
+            ),
+            "ALTER TABLE `db`.`orders` RENAME INDEX `IX__mf_sw01_orders_ts` TO `IX_orders_ts`"
+        );
+        assert_eq!(
+            mssql_rename_index_sql("[dbo].[orders]", "IX__mf_sw01_orders_ts", "IX_orders_ts"),
+            "EXEC sp_rename N'[dbo].[orders].[IX__mf_sw01_orders_ts]', N'IX_orders_ts', N'INDEX'"
         );
     }
 }

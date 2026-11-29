@@ -954,8 +954,23 @@ impl Transaction {
     /// multiple writes commit or roll back atomically and observe uncommitted changes from earlier
     /// operations on the same handle.
     pub fn sync_pipe(&self, pipe: &Pipe<'_>, data: impl sdk::FetchOutput) -> Result<SuccessTuple> {
+        self.sync_pipe_with(pipe, data, None)
+    }
+
+    /// [`sync_pipe`](Transaction::sync_pipe) restricted to incoming rows matching `params`
+    /// (`{"col": value}` or `{"col": [a, b]}`), without deleting unmatched stored rows.
+    pub fn sync_pipe_with(
+        &self,
+        pipe: &Pipe<'_>,
+        data: impl sdk::FetchOutput,
+        params: Option<&Value>,
+    ) -> Result<SuccessTuple> {
         let data = data.into_frame()?;
-        let (value, _) = self.pipe_call(pipe, method::TX_SYNC_PIPE, json!({}), data.as_ref())?;
+        let args = match params {
+            Some(params) => json!({"params": params}),
+            None => json!({}),
+        };
+        let (value, _) = self.pipe_call(pipe, method::TX_SYNC_PIPE, args, data.as_ref())?;
         tuple(value)
     }
 

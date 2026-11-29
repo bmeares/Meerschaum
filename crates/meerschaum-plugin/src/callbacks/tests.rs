@@ -483,6 +483,12 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
             let _ = tx.get_pipe_data(&pipe, None, None, Some(&json!({"id": 1})))?;
             let synced = tx.sync_pipe(&pipe, vec![json!({"id": 1})])?;
             assert!(synced.success);
+            let scoped = tx.sync_pipe_with(
+                &pipe,
+                vec![json!({"id": 1})],
+                Some(&json!({"device": "d1"})),
+            )?;
+            assert!(scoped.success);
             let replaced = tx.replace_pipe(
                 &pipe,
                 vec![json!({"id": 2})],
@@ -532,6 +538,7 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
             "tx_get_pipe_data",
             "tx_sync_pipe",
             "tx_sync_pipe",
+            "tx_sync_pipe",
             "tx_commit",
             "tx_begin",
             "tx_exec_sql",
@@ -544,10 +551,12 @@ fn v5_1_host_calls_round_trip_sql_params_root_dir_pipe_id_and_transactions() {
     assert_eq!(calls[7].arg("lock_key"), &json!("cmdq:c1"));
     assert_eq!(calls[10].arg("params"), &json!({"id": 1}));
     assert_eq!(calls[11].arg("tx_id"), &json!(1));
-    assert_eq!(calls[12].arg("replace"), &json!(true));
     assert_eq!(calls[12].arg("params"), &json!({"device": "d1"}));
-    assert_eq!(calls[14].arg("lock_key"), &Value::Null);
-    assert_eq!(calls[17].arg("lock_key"), &json!("cmdq:c2"));
+    assert_eq!(calls[12].arg("replace"), &Value::Null);
+    assert_eq!(calls[13].arg("replace"), &json!(true));
+    assert_eq!(calls[13].arg("params"), &json!({"device": "d1"}));
+    assert_eq!(calls[15].arg("lock_key"), &Value::Null);
+    assert_eq!(calls[18].arg("lock_key"), &json!("cmdq:c2"));
 }
 
 #[test]

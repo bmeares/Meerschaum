@@ -16,6 +16,34 @@ pub(crate) struct ApiAccess {
     pub(super) principal: Option<meerschaum_server::auth::Principal>,
 }
 
+/// Keys identifying the pipe whose per-pipe lease is already held by the enclosing engine
+/// operation, so `pipe.sync(...)` from inside a plugin callback does not self-contend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LeasedPipeKeys {
+    connector_keys: String,
+    metric_key: String,
+    location_key: Option<String>,
+    instance_keys: String,
+}
+
+impl LeasedPipeKeys {
+    fn from_pipe(pipe: &Pipe) -> Self {
+        Self {
+            connector_keys: pipe.connector_keys().to_owned(),
+            metric_key: pipe.metric_key().to_owned(),
+            location_key: pipe.location_key().map(str::to_owned),
+            instance_keys: pipe.instance_keys().to_owned(),
+        }
+    }
+
+    fn matches(&self, pipe: &Pipe) -> bool {
+        self.connector_keys == pipe.connector_keys()
+            && self.metric_key == pipe.metric_key()
+            && self.location_key.as_deref() == pipe.location_key()
+            && self.instance_keys == pipe.instance_keys()
+    }
+}
+
 /// Serves a native plugin's host calls (`meerschaum_plugin::HostServices`) in one context: an
 /// engine run (fetch, sync, hooks, streams), an action, or an API call.
 #[derive(Clone)]
@@ -32,7 +60,7 @@ pub(crate) struct PluginHost {
     pub(super) txs: super::host_sql::TxRegistry,
     /// Pipe whose per-pipe lease is already held by the enclosing engine sync/hook, so
     /// `pipe.sync(...)` from inside the plugin does not contend with its own outer lease.
-    pub(super) leased_pipe: Option<(String, String, Option<String>, String)>,
+    pub(super) leased_pipe: Option<LeasedPipeKeys>,
 }
 
 pub(super) type HostResult<T> = meerschaum_plugin::Result<T>;
@@ -119,24 +147,14 @@ impl PluginHost {
 
     /// Mark `pipe` as already leased by the enclosing engine operation.
     pub(super) fn with_leased_pipe(mut self, pipe: &Pipe) -> PluginHost {
-        self.leased_pipe = Some((
-            pipe.connector_keys().to_owned(),
-            pipe.metric_key().to_owned(),
-            pipe.location_key().map(str::to_owned),
-            pipe.instance_keys().to_owned(),
-        ));
+        self.leased_pipe = Some(LeasedPipeKeys::from_pipe(pipe));
         self
     }
 
     fn holds_lease_for(&self, pipe: &Pipe) -> bool {
         self.leased_pipe
             .as_ref()
-            .is_some_and(|(ck, mk, lk, instance)| {
-                ck == pipe.connector_keys()
-                    && mk == pipe.metric_key()
-                    && lk.as_deref() == pipe.location_key()
-                    && instance == pipe.instance_keys()
-            })
+            .is_some_and(|keys| keys.matches(pipe))
     }
 
     /// Host calls with the full trust of a local process (an action, MCP over stdio).
