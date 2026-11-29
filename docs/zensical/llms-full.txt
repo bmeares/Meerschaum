@@ -1631,8 +1631,8 @@ See [`columns`](#columns) for the available index roles and [dtypes](/reference/
 
 | Parameter | Purpose | Section |
 |---|---|---|
-| `upsert` | Update existing rows in place via a unique index | [`upsert`](#upsert) |
-| `upsert_changed_only` | Skip the update of rows an upsert would leave unchanged (PostgreSQL family) | [`upsert_changed_only`](#upsert_changed_only) |
+| `upsert` | Update existing rows in place via a unique index; supports `upsert: { changed_only: true }` | [`upsert`](#upsert) |
+| `upsert_changed_only` | Compatibility alias for `upsert: { changed_only: true }` (PostgreSQL family) | [`upsert_changed_only`](#upsert_changed_only) |
 | `autoincrement` | Add an auto-incrementing integer primary key | [`autoincrement`](#autoincrement) |
 | `autotime` | Auto-populate a `datetime` timestamp on insert | [`autotime`](#autotime) |
 | `static` | Never alter the schema (no new columns) | [`static`](#static) |
@@ -2274,14 +2274,46 @@ tags:
 
 ## `upsert`
 
-Setting `upsert` to `true` enables high-performance syncs by combining inserts and updates into a single transaction.
+Setting `upsert` to `true` (or to a mapping such as `{changed_only: true}`) enables high-performance syncs by combining inserts and updates into a single transaction.
 
 Upserts rely on unique constraints on indices and as such should be used in situations where a table's schema is fixed. Rows whose index columns are `NULL` upsert in place too (see [`null_indices`](#null_indices)). To replace a whole window of rows instead of upserting into it, see [Replacing a window](/reference/pipes/syncing/#replacing-a-window).
 
-On PostgreSQL-family instances, [`upsert_changed_only`](#upsert_changed_only) skips the rewrite of rows whose values did not change.
+On PostgreSQL-family instances (PostgreSQL, PostGIS, TimescaleDB, Citus), pass the nested mapping `upsert: { changed_only: true }` to skip rewriting rows whose values have not changed (`WHERE ... IS DISTINCT FROM ...`). A mapping implies `enabled: true` unless `enabled: false` is set.
+
+=== "Python"
+
+    ```python
+    import meerschaum as mrsm
+
+    pipe = mrsm.Pipe(
+        'sql:source', 'readings',
+        instance = 'sql:local',
+        columns = {'datetime': 'ts', 'id': 'sensor_id'},
+        upsert = {'changed_only': True},
+        parameters = {'fetch': {'backtrack_minutes': 1440}},
+    )
+    ```
+
+=== "YAML"
+
+    ```yaml
+    upsert:
+      changed_only: true
+    fetch:
+      backtrack_minutes: 1440
+    ```
+
+This avoids dead tuples and vacuum churn on frequent in-place SQL syncs with large backtrack windows. Other flavors ignore `changed_only` (MySQL/MariaDB already skip identical rows). The sync count (`Upserted N rows.`) reports only inserted and changed rows (a no-op sync reports `0` and succeeds).
 
 !!! warning
     Ensure your instance connector supports upserts before enabling `upsert` (e.g. `SQLConnector`).
+
+    With `changed_only: true`, unchanged rows are not rewritten, so `UPDATE` triggers and logical replication streams will not fire for them.
+
+??? note "Comparison rules & TimescaleDB details (`changed_only`)"
+    - Numbers compare by value (`1.50 == 1.5`), `NULL` equals `NULL`, `jsonb` compares by value, `json` compares by text, and PostGIS geometry includes SRID.
+    - Rows with `NULL` keys ([`null_indices`](#null_indices)) follow the same change check.
+    - Skipped rows are still row-locked during `ON CONFLICT`; on TimescaleDB, compressed chunks still decompress to check keys.
 
 ??? example
 
@@ -2310,45 +2342,7 @@ On PostgreSQL-family instances, [`upsert_changed_only`](#upsert_changed_only) sk
 
 ## `upsert_changed_only`
 
-Set `upsert_changed_only: true` (default `false`) alongside [`upsert: true`](#upsert) on PostgreSQL-family instances (PostgreSQL, PostGIS, TimescaleDB, Citus) to skip rewriting rows whose values have not changed (`WHERE ... IS DISTINCT FROM ...`).
-
-This avoids dead tuples and vacuum churn on frequent in-place SQL syncs with large backtrack windows. Other flavors ignore it (MySQL/MariaDB already skip identical rows).
-
-=== "Python"
-
-    ```python
-    import meerschaum as mrsm
-
-    pipe = mrsm.Pipe(
-        'sql:source', 'readings',
-        instance = 'sql:local',
-        columns = {'datetime': 'ts', 'id': 'sensor_id'},
-        parameters = {
-            'upsert': True,
-            'upsert_changed_only': True,
-            'fetch': {'backtrack_minutes': 1440},
-        },
-    )
-    ```
-
-=== "YAML"
-
-    ```yaml
-    upsert: true
-    upsert_changed_only: true
-    fetch:
-      backtrack_minutes: 1440
-    ```
-
-The sync count (`Upserted N rows.`) reports only inserted and changed rows (a no-op sync reports `0` and succeeds).
-
-!!! warning "Opt-in behavior"
-    Because unchanged rows are not rewritten, `UPDATE` triggers and logical replication streams will not fire for them.
-
-??? note "Comparison rules & TimescaleDB details"
-    - Numbers compare by value (`1.50 == 1.5`), `NULL` equals `NULL`, `jsonb` compares by value, `json` compares by text, and PostGIS geometry includes SRID.
-    - Rows with `NULL` keys ([`null_indices`](#null_indices)) follow the same change check.
-    - Skipped rows are still row-locked during `ON CONFLICT`; on TimescaleDB, compressed chunks still decompress to check keys.
+Compatibility alias for the preferred nested form [`upsert: { changed_only: true }`](#upsert). Setting `upsert_changed_only: true` alongside `upsert: true` has the same effect on PostgreSQL-family instances. When `upsert` is a mapping, `upsert.changed_only` (and `upsert.enabled: false`) takes precedence over `upsert_changed_only`.
 
 ---------------
 
@@ -6703,12 +6697,12 @@ mrsm stack up -d
 Meerschaum spins up a dedicated container, isolated bridge network, and private volumes (`/meerschaum` and `/var/lib/meerschaum/factory`). Grant changes apply live; image, limit, or network changes need `mrsm stack up -d`.
 
 !!! tip "Override the executor image"
-    Stack team executors default to `bmeares/meerschaum:5.1.7-full`, matching the main API release. To pin a custom image, set `executor.image` in `stack.yaml`.
+    Stack team executors default to `bmeares/meerschaum:5.2.0-full`, matching the main API release. To pin a custom image, set `executor.image` in `stack.yaml`.
 
     ```yaml
     # mrsm edit config stack
     executor:
-      image: registry.example/meerschaum-executor:5.1.7
+      image: registry.example/meerschaum-executor:5.2.0
     ```
 
 ## Choose a deployment
@@ -7229,7 +7223,7 @@ See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 ## Connectors, Pipelines & Plugins
 
 - **Connectors (`/dash/connectors`):** Lists visible connectors with passwords masked (`••••••`). Admins can inspect settings and click **Test connection**.
-- **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)).
+- **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)). Nodes waiting for flush approval expose **Flush** (`--yes`) and **Accept definition** (`--skip-flush`) actions in the pipe inspector and Plan dialog, gated by `pipes:write`, pipe edit rights, and pipe locks.
 - **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, and install/uninstall as tracked runs.
 
 <img src="/assets/screenshots/web-console-plugins.png" alt="Plugins page">
@@ -11682,7 +11676,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-meerschaum-plugin = { version = "5.1.7", default-features = false }
+meerschaum-plugin = { version = "5.2.0", default-features = false }
 
 [profile.release]
 panic = "unwind"
@@ -13929,7 +13923,57 @@ Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
 
-## 5.1.7
+## 5.2.0
+
+Safer definition changes by default, opt-in atomic shadow-table flushes, Compose deploy preflight, per-pipe sync leases, and transactional pipe writes for Rust plugins.
+
+### Before upgrading from 5.1.x
+
+- **Definition changes no longer trigger automatic destructive flushes.** When a pipe's SQL query or key columns change without an explicit `flush` policy, the Syncing Engine now syncs forward incrementally, logs a warning, and advances the stored definition hash. Opt in per pipe with `flush: { mode: clear }` (or `upsert`) or globally via `system.engine.flush.auto: true`.
+- **Canonical `flush` vocabulary.** Engine plans, events, locks, and JSON payloads now report `flush` and `flush_pending` (with `rebuild*` aliases still accepted on parameters, config keys, CLI flags, and deserialization).
+- **Declared `dtypes` alter in place.** Changing a column's type in `pipe.dtypes` alters that column directly to the target SQL type and fails cleanly on uncastable rows instead of silently widening to `TEXT`.
+
+### Highlights
+
+- **Non-destructive definition changes & opt-in `flush` policy.**  
+  Configure per-pipe flush behavior with nested `flush` parameters (`mode: clear | upsert`, `swap: true | false`) or globally under `system.engine.flush`. Legacy `rebuild_mode` and `system.engine.auto_rebuild` remain accepted aliases. See [Parameters](../reference/pipes/parameters.md#flush) and [Pipelines](../reference/pipelines/index.md).
+
+  ```yaml
+  parameters:
+    flush:
+      mode: clear
+      swap: true
+  ```
+
+- **Atomic shadow-table flush & swap.**  
+  Clearing flushes and unbounded `mrsm flush pipes` build into a shadow table (`_mf_...`) and swap it into place atomically on PostgreSQL, PostGIS, TimescaleDB, SQLite, MySQL, MariaDB, DuckDB, and non-partitioned MSSQL—preserving live reads while building and dropping the shadow on failure. Set `flush: { swap: false }` to clear in place when views or foreign keys depend on the table.
+
+- **Consent guardrails for background jobs & interactive resolution.**  
+  Background jobs, daemons, and non-TTY sessions can no longer clear unconfigured pipes even when invoked with `--force` / `--yes`. Interactive terminal syncs prompt to flush (`y`), keep pending (`n`), or accept the new definition (`a`), while `--skip-flush`, `mrsm verify pipes`, and bounded `--begin`/`--end` syncs dismiss `flush_pending` cleanly.
+
+- **Compose & pipeline deploy preflight.**  
+  `mrsm compose explain` plans proposed pipe definitions read-only and highlights definition changes and pending flushes. Pass `--fail-on-flush` (`--fail-on-rebuild`) to `compose explain`, `plan pipes`, or `plan pipelines` in CI to fail on destructive flushes or unresolved `flush_pending` nodes. See [Compose](../reference/compose.md).
+
+  ```bash
+  mrsm compose explain --fail-on-flush
+  mrsm plan pipelines daily -i sql:local --fail-on-flush
+  ```
+
+- **Web Console quick-actions for pending flushes.**  
+  On **Pipelines**, nodes in `flush_pending` expose **Flush** and **Accept definition** actions in the node inspector and Plan modal, gated on pipe write permissions and locks. See [Web Console](../reference/api-instance/web-console.md).
+
+- **Permission-scoped pipe writes inside native Rust plugin transactions.**  
+  Compiled and single-file Rust plugins can now call `tx.sync_pipe`, `tx.sync_pipe_with`, and `tx.read_pipe` inside `host::transaction(...)` on PostgreSQL and SQLite—enforcing pipe permissions, team scopes, protected connectors, and locks while keeping raw SQL writes denied under `--secure`. See [Advanced Rust Plugins](../reference/plugins/rust-plugins/advanced.md).
+
+- **Nested `upsert` configuration & per-pipe sync leases.**  
+  Configure `upsert: { changed_only: true }` (keeping `upsert_changed_only` as an alias; `Pipe.upsert` returns `bool` in Python). Unbounded `mrsm flush pipes`, `Engine::sync_pipe`, and bare Python `Pipe.sync()` now acquire the same per-pipe lease as pipeline runs to prevent concurrent write races. See [Parameters](../reference/pipes/parameters.md#upsert) and [Access and Locks](../reference/pipes/access-and-locks.md).
+
+## 5.1.x Releases
+
+<details markdown="1">
+<summary>Read 5.1.0 – 5.1.7 release notes</summary>
+
+### 5.1.7
 
 - **Install packaged Rust plugins without Cargo.**  
   `mrsm install plugin` downloads a matching prebuilt library when the plugin publisher provides one. Other targets use the source archive. See [publishing a Cargo plugin](https://meerschaum.io/reference/plugins/rust-plugins/advanced/#install-from-a-plugin-repository).
@@ -13939,7 +13983,7 @@ Source: https://meerschaum.io/changelog/v5/
 
   In a clean Linux x86-64 release build of MicroMeerschaum with six Cargo jobs and dependencies already downloaded, opting in cut build time from 6m 04s to 2m 11s. The plugin library shrank from 44.8 MiB to 15.5 MiB.
 
-## 5.1.6
+### 5.1.6
 
 - **Reduce WAL from PostgreSQL syncs.**  
   Frame updates and upserts of up to 1,024 rows use bound arrays. Larger patches use a transaction-local staging table that PostgreSQL removes after the merge. SQL-to-SQL merges use unlogged staging within their transaction on PostgreSQL, PostGIS, and TimescaleDB.
@@ -13965,9 +14009,9 @@ Source: https://meerschaum.io/changelog/v5/
 - **Report incomplete job deletions.**  
   `delete jobs` removes named, retired job directories, reports missing names, and cleans up the installed link for a scoped systemd unit.
 
-## 5.1.5
+### 5.1.5
 
-### Before upgrading
+#### Before upgrading
 
 - **Preview five-field cron schedules.**  
   Use 5.1.5 to check upcoming runs before rolling it out. A job can now run on a date that earlier versions skipped. Both plain and zoned schedules are affected. A quarterly 03:00 UTC job started on November 24 after 03:00 now runs on January 1, then April 1. Earlier versions skipped January.
@@ -13976,7 +14020,7 @@ Source: https://meerschaum.io/changelog/v5/
   mrsm show schedule '0 3 1 1,4,7,10 *' 4
   ```
 
-### Fixes
+#### Fixes
 
 - **Keep elevation on PostGIS updates.**  
   PostGIS table inspection preserves Z, M, and ZM dimensions on `geometry` and `geography` columns. Ordinary SQL-to-SQL sync updates an existing aggregated 3D target when only elevation changes under normal dtype enforcement.
@@ -13999,12 +14043,12 @@ Source: https://meerschaum.io/changelog/v5/
 - **Expand release checks.**  
   Release checks now cover an isolated team member registering, using, and revoking a scoped token with a live Valkey cache. They also verify existing 3D rows and persisted data across version upgrades.
 
-## 5.1.4
+### 5.1.4
 
 - **Register and manage tokens from isolated teams.**  
   Isolated team members can [list and manage their tokens](../reference/api-instance/tokens.md#web-ui) in the Web Console. **Register** saves the token to the API server's store and shows its credentials in the result dialog.
 
-## 5.1.3
+### 5.1.3
 
 Patch release making untagged (**Everyone**) pipes and saved Pipelines on team-reserved instances usable by the reserved teams with no backfill.
 
@@ -14026,17 +14070,17 @@ Patch release making untagged (**Everyone**) pipes and saved Pipelines on team-r
 - **Clearer console views.**  
   The **Access** dialog lists which teams **Everyone** covers on a reserved instance, **My teams** includes those untagged pipes, and the **Team** switcher matches what isolated members see.
 
-## 5.1.2
+### 5.1.2
 
 Maintenance release: leaner Docker images that share layers, stricter non-admin SQL checks, faster API reads on large SQL instances, and console, web terminal, and sync fixes.
 
-### Before upgrading from 5.1.1
+#### Before upgrading from 5.1.1
 
 - **Non-admin SQL checks are stricter.** Non-admin queries and pipe definitions over the API or MCP are now refused if *any* SQL dialect would parse them as multi-statement or mutating (such as `;` inside `$$...$$`, or a write keyword after `#` or space-less `--`). Admins and local `mrsm` commands are unaffected.
 - **Docker images always run as `1000:1000`.** Release images no longer inherit the build host's UID/GID.
 - **Standalone SQL `port` values must be integers.** Values like `abc`, `true`, or `5432.0` are refused instead of silently falling back to a default port. If you set a `uri`, Meerschaum uses the URI's port.
 
-### Highlights & Fixes
+#### Highlights & Fixes
 
 - **Leaner Docker images with shared layers.**  
   `full`, `rust-full`, `slim`, and `rust` now share common layers (`mrsm`, the Python wheel, and the Rust compiler snapshot) and keep OS layers stable across patch releases, so `docker pull` downloads only what changed.
@@ -14071,16 +14115,16 @@ Maintenance release: leaner Docker images that share layers, stricter non-admin 
 - **Switched to released `sqlx 0.9.1` & contributor cleanups.**  
   Dropped the temporary `sqlx` git patch in `Cargo.toml`, consolidated Rust integration tests from 411 binaries down to 45 suites, split oversize Rust modules, and added `scripts/check_architecture.py`, `GLOSSARY.md`, `CODING_STANDARDS.md`, and `docs/adr/`.
 
-## 5.1.1
+### 5.1.1
 
 Maintenance release with console UX improvements, credential handling fixes in `stack.yaml`, and Docker stack / isolated-team fixes.
 
-### Before upgrading from 5.1.0
+#### Before upgrading from 5.1.0
 
 - **Docker stacks:** run `mrsm stack up -d` after upgrading so `api` mounts the public executor directory at `/run/meerschaum/executors/desired` instead of `/meerschaum/executors/desired`. Any root-owned `/meerschaum/executors` placeholder left by 5.1.0 is automatically moved aside to `.executors.root-owned-<n>`.
 - **Clean up expanded `stack.yaml` secrets:** if an earlier `mrsm edit config stack` or `write_config()` expanded credentials into `stack.yaml`, replace them with `MRSM{...}` references (e.g. `MRSM{!meerschaum:connectors:sql:main}` or `<DOLLAR>POSTGRES_PASSWORD`).
 
-### Highlights & Fixes
+#### Highlights & Fixes
 
 - **Team switcher in the web console.**  
   Administrators and multi-team members now have a **Team** dropdown next to **Instance** to view the console as a specific team (or `Everyone`). Instances, pipes, connectors, plugins, and jobs narrow to that team's view without ever escalating permissions; Actions and the web terminal pause until returning to **All teams**.
@@ -14109,17 +14153,17 @@ Maintenance release with console UX improvements, credential handling fixes in `
 - **Propagate Compose `profiles` to `grafana_readonly`.**  
   `grafana_readonly` inherits `profiles` from `db` and `grafana` (with `required: false` on `grafana`'s dependency when profiles differ), and `mrsm doctor` treats a completed exit-0 `grafana_readonly` container as healthy.
 
-## 5.1.0
+### 5.1.0
 
 Security release introducing isolated team execution, read-only Grafana and file-based stack secrets, native Rust plugin SQL/transaction helpers, and immutable sync strategies. See [Teams on One Instance](../reference/api-instance/teams.md) and [Team Execution Environments](../reference/team-executors.md).
 
-### Before upgrading from 5.0.x
+#### Before upgrading from 5.0.x
 
 - Upgrade the CLI, API host, and Python `meerschaum` package in Team worker interpreters together (5.1.0+ required). On a 5.0.x `--user` install, upgrade with `python3 -m pip install --user --upgrade meerschaum`.
 - Review `stack:grafana:readonly_schemas` if dashboards read schemas outside `sql:main`'s owner, then run `mrsm stack up -d` to apply the read-only Grafana role, Valkey password, and secret files.
 - Isolated Team commands/terminals require Linux 6.12+ (Landlock ABI 6) and TCP connectors (Unix sockets are denied).
 
-### Highlights
+#### Highlights
 
 - **Isolated teams, per-team databases, and Grafana orgs.**  
   Create isolated teams with their own PostgreSQL database/schema, roles, connectors, plugin allowlists, and auto-provisioned Grafana orgs via the console or `mrsm bootstrap teams`.
@@ -14166,7 +14210,7 @@ Security release introducing isolated team execution, read-only Grafana and file
 - **Connect an agent from the Tokens page.**  
   The Tokens page generates copy-pasteable MCP configuration for Claude Code, Claude Desktop, Codex, OpenCode, and other clients with the new token's API key filled in.
 
-### Fixes & Improvements
+#### Fixes & Improvements
 
 - **PostgreSQL / SQL sync fixes.**  
   Added [`upsert_changed_only`](../reference/pipes/parameters.md#upsert_changed_only) to skip rewriting unchanged rows; fixed PostgreSQL array/enum/extension upserts, in-place syncs without PostGIS, NULL-safe comparisons for non-numeric types, and in-place partitioned/hypertable upserts.
@@ -14178,6 +14222,8 @@ Security release introducing isolated team execution, read-only Grafana and file
   Restored interactive `attach job` prompts, in-process `retry_connect()` without leaking passwords in process args, clearer `test_connection(warn=True)` errors, and empty `jobs: {}` in Compose.
 - **Helper subprocess sanitization.**  
   Editors, SQL clients, `pip`/`uv`, `cargo`, and `systemctl` no longer inherit `MRSM_CONFIG`, `MRSM_PATCH`, or `MRSM_<TYPE>_<LABEL>` secrets.
+
+</details>
 
 ## 5.0.x Releases
 
