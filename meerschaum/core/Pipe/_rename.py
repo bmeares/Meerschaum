@@ -73,6 +73,7 @@ def rename(
     instance_keys: Optional[Union[str, Any]] = None,
     dry_run: bool = False,
     return_report: bool = False,
+    clear_location: bool = False,
     debug: bool = False,
 ) -> Union[SuccessTuple, Dict[str, Any]]:
     """
@@ -89,8 +90,9 @@ def rename(
         Replacement metric key (`None` keeps the current value).
 
     location_key: Optional[str], default None
-        Replacement location key. `None` keeps the current location key;
-        `""` or `"None"` clears the location key to `None`.
+        Replacement location key. `None` keeps the current location key
+        (unless `clear_location=True`); `""` or `"None"` clears the location key
+        to `None`.
 
     target: Optional[str], default None
         Replacement physical target table name. When `None`, the current target
@@ -108,6 +110,9 @@ def rename(
         If `True`, return the structured `RenamePipeReport` dictionary instead of
         a `SuccessTuple`.
 
+    clear_location: bool, default False
+        If `True`, clear `location_key` to `None` explicitly.
+
     debug: bool, default False
         Verbosity toggle.
 
@@ -117,17 +122,25 @@ def rename(
     """
     from meerschaum import _core
     from meerschaum.connectors import get_connector_plugin
+    from meerschaum.utils.debug import dprint
     from meerschaum.utils.venv import Venv
     from ._live_parameters import Attrs, new_raw_root
 
     new_ck = str(connector_keys) if connector_keys is not None else self.connector_keys
     new_mk = str(metric_key) if metric_key is not None else self.metric_key
 
-    clear_location = False
-    if location_key is None:
-        new_lk: Optional[str] = self.location_key
+    effective_clear_location = bool(clear_location)
+    if effective_clear_location:
+        if location_key is not None and str(location_key) not in ('', 'None', '[None]', 'null'):
+            msg = "Cannot pass both a non-empty `location_key` and `clear_location=True`."
+            if return_report:
+                return _refusal_report(self, msg, dry_run, new_ck, new_mk, None, target)
+            return False, msg
+        new_lk: Optional[str] = None
+    elif location_key is None:
+        new_lk = self.location_key
     elif str(location_key) in ('', 'None', '[None]', 'null'):
-        clear_location = True
+        effective_clear_location = True
         new_lk = None
     else:
         new_lk = str(location_key)
@@ -157,8 +170,8 @@ def rename(
                 self,
                 connector_keys=connector_keys,
                 metric_key=metric_key,
-                location_key=None if clear_location else location_key,
-                clear_location=clear_location,
+                location_key=None if effective_clear_location else location_key,
+                clear_location=effective_clear_location,
                 target=target,
                 dry_run=dry_run,
                 debug=debug,
@@ -228,8 +241,9 @@ def rename(
                     self._attributes['parameters'] = fresh_params
                 if fresh_attrs.get('pipe_id') is not None:
                     self._attributes['pipe_id'] = fresh_attrs['pipe_id']
-        except Exception:
-            pass
+        except (RuntimeError, OSError, ValueError, KeyError, AttributeError) as exc:
+            if debug:
+                dprint(f"Failed to refresh attributes after rename for {self}: {exc}")
 
         self._invalidate_cache(hard=True, debug=debug)
 

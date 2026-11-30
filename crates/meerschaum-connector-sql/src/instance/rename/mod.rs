@@ -84,41 +84,38 @@ pub type RenameCommitHook<'a> = Box<
         + 'a,
 >;
 
-fn refusal_report(
-    message: impl Into<String>,
-    dry_run: bool,
-    pipe_id: Option<String>,
-    old_ref: String,
-    new_ref: String,
-    old_target: String,
-    new_target: String,
-) -> RenamePipeReport {
-    RenamePipeReport {
-        success: false,
-        message: message.into(),
-        dry_run,
-        pipe_id,
-        old_ref,
-        new_ref,
-        old_target,
-        new_target,
-        ddl: Vec::new(),
-        state_tables: Vec::new(),
-        references: Vec::new(),
-    }
+/// Pre-validated inputs passed into [`SqlConnector::rename_pipe_in_tx`].
+struct ResolvedRename<'a> {
+    support: RenameSupport,
+    pipe: &'a Pipe,
+    request: &'a RenamePipeRequest,
+    instance_keys: &'a str,
+    old_ref: &'a str,
+    new_ck: &'a str,
+    new_mk: &'a str,
+    new_lk: Option<&'a str>,
+    new_ref: &'a str,
+    old_lease_key: &'a str,
+    new_lease_key: &'a str,
 }
 
-fn normalize_location(current: Option<&str>, requested: &Option<Option<String>>) -> Option<String> {
-    match requested {
-        None => current.map(str::to_string),
-        Some(None) => None,
-        Some(Some(raw)) => {
-            if raw.is_empty() || matches!(raw.as_str(), "None" | "[None]" | "null") {
-                None
-            } else {
-                Some(raw.clone())
-            }
-        }
+impl ResolvedRename<'_> {
+    fn refused(
+        &self,
+        message: impl Into<String>,
+        pipe_id: Option<String>,
+        old_target: &str,
+        new_target: &str,
+    ) -> RenamePipeReport {
+        RenamePipeReport::refused(
+            message,
+            self.request.dry_run,
+            pipe_id,
+            self.old_ref,
+            self.new_ref,
+            old_target,
+            new_target,
+        )
     }
 }
 
@@ -226,7 +223,7 @@ impl SqlConnector {
             .as_deref()
             .unwrap_or(pipe.metric_key())
             .to_string();
-        let new_lk = normalize_location(pipe.location_key(), &request.location_key);
+        let new_lk = request.normalize_location(pipe.location_key());
 
         let fallback_old_target = self.sql_pipe(pipe).map(|sp| sp.target).unwrap_or_default();
         let candidate_new_ref = format!(
@@ -242,7 +239,7 @@ impl SqlConnector {
             .unwrap_or_else(|| fallback_old_target.clone());
 
         if pipe.temporary {
-            return Ok(refusal_report(
+            return Ok(RenamePipeReport::refused(
                 format!("Temporary pipe {pipe} cannot be renamed."),
                 request.dry_run,
                 None,
@@ -253,7 +250,7 @@ impl SqlConnector {
             ));
         }
         if pipe.connector_keys() == INTERNAL_CONNECTOR_KEYS {
-            return Ok(refusal_report(
+            return Ok(RenamePipeReport::refused(
                 format!("Internal '{INTERNAL_CONNECTOR_KEYS}' pipe {pipe} cannot be renamed."),
                 request.dry_run,
                 None,
@@ -264,7 +261,7 @@ impl SqlConnector {
             ));
         }
         if new_ck.trim().is_empty() || new_mk.trim().is_empty() {
-            return Ok(refusal_report(
+            return Ok(RenamePipeReport::refused(
                 "Destination connector_keys and metric_key must be non-empty.",
                 request.dry_run,
                 None,
@@ -275,7 +272,7 @@ impl SqlConnector {
             ));
         }
         if new_ck == INTERNAL_CONNECTOR_KEYS {
-            return Ok(refusal_report(
+            return Ok(RenamePipeReport::refused(
                 format!(
                     "Cannot rename {pipe} to internal '{INTERNAL_CONNECTOR_KEYS}' connector keys."
                 ),
@@ -288,10 +285,10 @@ impl SqlConnector {
             ));
         }
         if let Some(target) = &request.target
-            && target.trim().is_empty()
+            && let Err(reason) = RenamePipeRequest::validate_target(target)
         {
-            return Ok(refusal_report(
-                "Destination target table name cannot be empty.",
+            return Ok(RenamePipeReport::refused(
+                reason,
                 request.dry_run,
                 None,
                 old_ref,
@@ -301,7 +298,7 @@ impl SqlConnector {
             ));
         }
         if let Some(refused) = self.protected_refusal(pipe, "rename") {
-            return Ok(refusal_report(
+            return Ok(RenamePipeReport::refused(
                 refused.message,
                 request.dry_run,
                 None,
@@ -320,7 +317,7 @@ impl SqlConnector {
         {
             Ok(p) => p,
             Err(err) => {
-                return Ok(refusal_report(
+                return Ok(RenamePipeReport::refused(
                     format!("Invalid destination pipe keys: {err}"),
                     request.dry_run,
                     None,
@@ -371,23 +368,20 @@ impl SqlConnector {
             }
         }
 
-        let outcome = self
-            .rename_pipe_in_tx(
-                &mut tx,
-                support,
-                pipe,
-                request,
-                &instance_keys,
-                &old_ref,
-                &new_ck,
-                &new_mk,
-                new_lk.as_deref(),
-                &new_ref,
-                &old_lease_key,
-                &new_lease_key,
-                before_commit,
-            )
-            .await;
+        let plan = ResolvedRename {
+            support,
+            pipe,
+            request,
+            instance_keys: &instance_keys,
+            old_ref: &old_ref,
+            new_ck: &new_ck,
+            new_mk: &new_mk,
+            new_lk: new_lk.as_deref(),
+            new_ref: &new_ref,
+            old_lease_key: &old_lease_key,
+            new_lease_key: &new_lease_key,
+        };
+        let outcome = self.rename_pipe_in_tx(&mut tx, &plan, before_commit).await;
 
         match outcome {
             Ok((report, should_commit, old_target, new_target)) => {
@@ -412,23 +406,25 @@ impl SqlConnector {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn rename_pipe_in_tx(
         &self,
         tx: &mut SqlTransaction,
-        support: RenameSupport,
-        pipe: &Pipe,
-        request: &RenamePipeRequest,
-        instance_keys: &str,
-        old_ref: &str,
-        new_ck: &str,
-        new_mk: &str,
-        new_lk: Option<&str>,
-        new_ref: &str,
-        old_lease_key: &str,
-        new_lease_key: &str,
+        plan: &ResolvedRename<'_>,
         before_commit: Option<RenameCommitHook<'_>>,
     ) -> ConnectorResult<(RenamePipeReport, bool, String, String)> {
+        let ResolvedRename {
+            support,
+            pipe,
+            request,
+            instance_keys,
+            old_ref,
+            new_ck,
+            new_mk,
+            new_lk,
+            new_ref,
+            old_lease_key,
+            new_lease_key,
+        } = *plan;
         let flavor = self.flavor;
         let p = |n| placeholder(flavor, n);
         let fallback_old_target = self.sql_pipe(pipe).map(|sp| sp.target).unwrap_or_default();
@@ -441,14 +437,11 @@ impl SqlConnector {
         //    destination key collision, destination target collision, and reference scanning).
         if !tx_table_exists(tx, flavor, "mrsm_pipes", self.instance_schema()).await? {
             return Ok((
-                refusal_report(
+                plan.refused(
                     format!("{pipe} is not registered."),
-                    request.dry_run,
                     None,
-                    old_ref.into(),
-                    new_ref.into(),
-                    fallback_old_target.clone(),
-                    fallback_new_target.clone(),
+                    &fallback_old_target,
+                    &fallback_new_target,
                 ),
                 false,
                 fallback_old_target,
@@ -457,9 +450,19 @@ impl SqlConnector {
         }
 
         let pipes_table = self.instance_table_name("mrsm_pipes");
-        let all_pipes_sql = format!(
-            "SELECT pipe_id, connector_keys, metric_key, location_key, parameters FROM {pipes_table}"
-        );
+        // On MySQL/MariaDB, `UNIQUE (connector_keys, metric_key, location_key)` does not prevent
+        // duplicate `location_key IS NULL` rows; locking `mrsm_pipes` in deterministic PK order
+        // serializes concurrent renames inside the InnoDB transaction.
+        let all_pipes_sql = if matches!(flavor, Flavor::Mysql | Flavor::Mariadb) && !request.dry_run
+        {
+            format!(
+                "SELECT pipe_id, connector_keys, metric_key, location_key, parameters FROM {pipes_table} ORDER BY pipe_id FOR UPDATE"
+            )
+        } else {
+            format!(
+                "SELECT pipe_id, connector_keys, metric_key, location_key, parameters FROM {pipes_table}"
+            )
+        };
         let all_pipes_df = tx.read_frame(&all_pipes_sql).await.map_err(be)?;
         let all_rows: Vec<RegisteredPipeRow> = frame_docs(&all_pipes_df)
             .into_iter()
@@ -480,14 +483,11 @@ impl SqlConnector {
                 && row.location_key.as_deref() == pipe.location_key()
         }) else {
             return Ok((
-                refusal_report(
+                plan.refused(
                     format!("{pipe} is not registered."),
-                    request.dry_run,
                     None,
-                    old_ref.into(),
-                    new_ref.into(),
-                    fallback_old_target.clone(),
-                    fallback_new_target.clone(),
+                    &fallback_old_target,
+                    &fallback_new_target,
                 ),
                 false,
                 fallback_old_target,
@@ -518,14 +518,11 @@ impl SqlConnector {
         ] {
             if let Some(refusal) = meerschaum_core::access::lock_refusal(pipe, &locks, op) {
                 return Ok((
-                    refusal_report(
+                    plan.refused(
                         refusal,
-                        request.dry_run,
                         Some(pipe_id_str),
-                        old_ref.into(),
-                        new_ref.into(),
-                        old_target.clone(),
-                        fallback_new_target.clone(),
+                        &old_target,
+                        &fallback_new_target,
                     ),
                     false,
                     old_target,
@@ -570,15 +567,7 @@ impl SqlConnector {
             meerschaum_connector::Connector::pipe_target_refusal(self, &dest_pipe)
         {
             return Ok((
-                refusal_report(
-                    refusal,
-                    request.dry_run,
-                    Some(pipe_id_str),
-                    old_ref.into(),
-                    new_ref.into(),
-                    old_target.clone(),
-                    new_target.clone(),
-                ),
+                plan.refused(refusal, Some(pipe_id_str), &old_target, &new_target),
                 false,
                 old_target,
                 new_target,
@@ -593,14 +582,11 @@ impl SqlConnector {
         // 4. Refuse no-op rename.
         if !keys_changed && !target_changed {
             return Ok((
-                refusal_report(
+                plan.refused(
                     format!("No keys or target would change when renaming {pipe}."),
-                    request.dry_run,
                     Some(pipe_id_str),
-                    old_ref.into(),
-                    new_ref.into(),
-                    old_target.clone(),
-                    new_target.clone(),
+                    &old_target,
+                    &new_target,
                 ),
                 false,
                 old_target,
@@ -614,15 +600,7 @@ impl SqlConnector {
             && target_changed
         {
             return Ok((
-                refusal_report(
-                    ddl_reason,
-                    request.dry_run,
-                    Some(pipe_id_str),
-                    old_ref.into(),
-                    new_ref.into(),
-                    old_target.clone(),
-                    new_target.clone(),
-                ),
+                plan.refused(ddl_reason, Some(pipe_id_str), &old_target, &new_target),
                 false,
                 old_target,
                 new_target,
@@ -639,14 +617,11 @@ impl SqlConnector {
             })
         {
             return Ok((
-                refusal_report(
+                plan.refused(
                     format!("Destination pipe {dest_pipe} is already registered."),
-                    request.dry_run,
                     Some(pipe_id_str),
-                    old_ref.into(),
-                    new_ref.into(),
-                    old_target.clone(),
-                    new_target.clone(),
+                    &old_target,
+                    &new_target,
                 ),
                 false,
                 old_target,
@@ -656,18 +631,30 @@ impl SqlConnector {
 
         // 7. Refuse if `target` is given and another registered pipe OR physical table uses it.
         if target_changed {
+            if let Err(reason) = RenamePipeRequest::validate_target(&old_target)
+                .and_then(|()| RenamePipeRequest::validate_target(&new_target))
+                .and_then(|()| {
+                    pipe_schema
+                        .as_deref()
+                        .map_or(Ok(()), RenamePipeRequest::validate_target)
+                })
+            {
+                return Ok((
+                    plan.refused(reason, Some(pipe_id_str), &old_target, &new_target),
+                    false,
+                    old_target,
+                    new_target,
+                ));
+            }
             if tx_table_exists(tx, flavor, &new_target, pipe_schema.as_deref()).await? {
                 return Ok((
-                    refusal_report(
+                    plan.refused(
                         format!(
                             "Cannot rename target table to '{new_target}': table already exists."
                         ),
-                        request.dry_run,
                         Some(pipe_id_str),
-                        old_ref.into(),
-                        new_ref.into(),
-                        old_target.clone(),
-                        new_target.clone(),
+                        &old_target,
+                        &new_target,
                     ),
                     false,
                     old_target,
@@ -691,16 +678,13 @@ impl SqlConnector {
                     && self.get_pipe_schema(&other_sp) == pipe_schema
                 {
                     return Ok((
-                        refusal_report(
+                        plan.refused(
                             format!(
                                 "Cannot rename target table to '{new_target}': already claimed by {other_pipe}."
                             ),
-                            request.dry_run,
                             Some(pipe_id_str),
-                            old_ref.into(),
-                            new_ref.into(),
-                            old_target.clone(),
-                            new_target.clone(),
+                            &old_target,
+                            &new_target,
                         ),
                         false,
                         old_target,
@@ -740,16 +724,13 @@ impl SqlConnector {
                 .map_err(be)?;
             if live_df.height() > 0 {
                 return Ok((
-                    refusal_report(
+                    plan.refused(
                         format!(
                             "Cannot rename {pipe}: a live lease is currently held on the source or destination pipe."
                         ),
-                        request.dry_run,
                         Some(pipe_id_str),
-                        old_ref.into(),
-                        new_ref.into(),
-                        old_target.clone(),
-                        new_target.clone(),
+                        &old_target,
+                        &new_target,
                     ),
                     false,
                     old_target,
@@ -781,16 +762,13 @@ impl SqlConnector {
                         || targets_contain_ref(doc.get("targets"), new_ref)
                     {
                         return Ok((
-                            refusal_report(
+                            plan.refused(
                                 format!(
                                     "Cannot rename {pipe}: unfinished engine run '{run_id}' references this pipe."
                                 ),
-                                request.dry_run,
                                 Some(pipe_id_str),
-                                old_ref.into(),
-                                new_ref.into(),
-                                old_target.clone(),
-                                new_target.clone(),
+                                &old_target,
+                                &new_target,
                             ),
                             false,
                             old_target,
@@ -831,16 +809,13 @@ impl SqlConnector {
                         || (status == "pending" && (!runs_table_exists || in_unfinished_run)));
                 if in_unfinished_run || active_node {
                     return Ok((
-                        refusal_report(
+                        plan.refused(
                             format!(
                                 "Cannot rename {pipe}: unfinished engine run '{run_id}' references this pipe."
                             ),
-                            request.dry_run,
                             Some(pipe_id_str),
-                            old_ref.into(),
-                            new_ref.into(),
-                            old_target.clone(),
-                            new_target.clone(),
+                            &old_target,
+                            &new_target,
                         ),
                         false,
                         old_target,
@@ -861,7 +836,7 @@ impl SqlConnector {
         let mut old_alias_exists = false;
         if engine_state_exists && let Some((_, _, quoted)) = &engine_state_tbl {
             let state_df = tx
-                .read_frame(&format!("SELECT pipe_ref FROM {quoted}"))
+                .read_frame(&format!("SELECT pipe_ref, definition_hash FROM {quoted}"))
                 .await
                 .map_err(be)?;
             let remote_prefix = format!("{old_ref}{REMOTE_STATE_SEPARATOR}");
@@ -883,7 +858,16 @@ impl SqlConnector {
                 } else if keys_changed && key == new_ref {
                     dest_state_conflict = true;
                 } else if key == new_alias_key {
-                    reverse_alias_exists = true;
+                    // Only remove `{new_ref}|alias` when reversing THIS pipe's own previous
+                    // rename; never clobber another pipe's alias when reusing its old key.
+                    let owns_alias = kv_str(doc.get("definition_hash"))
+                        .and_then(|raw| RenameAlias::from_json(&raw))
+                        .is_some_and(|alias| {
+                            alias.pipe_id.as_deref() == Some(pipe_id_str.as_str())
+                        });
+                    if owns_alias {
+                        reverse_alias_exists = true;
+                    }
                 } else if key == old_alias_key {
                     old_alias_exists = true;
                 }
@@ -891,17 +875,14 @@ impl SqlConnector {
             if !remote_instances.is_empty() {
                 remote_instances.sort();
                 return Ok((
-                    refusal_report(
+                    plan.refused(
                         format!(
                             "Cannot rename {pipe}: cross-instance remote engine state exists on instance(s): {}.",
                             remote_instances.join(", ")
                         ),
-                        request.dry_run,
                         Some(pipe_id_str),
-                        old_ref.into(),
-                        new_ref.into(),
-                        old_target.clone(),
-                        new_target.clone(),
+                        &old_target,
+                        &new_target,
                     ),
                     false,
                     old_target,
@@ -910,16 +891,13 @@ impl SqlConnector {
             }
             if dest_state_conflict {
                 return Ok((
-                    refusal_report(
+                    plan.refused(
                         format!(
                             "Cannot rename {pipe}: destination ref '{new_ref}' already has an entry in mrsm_engine_state."
                         ),
-                        request.dry_run,
                         Some(pipe_id_str),
-                        old_ref.into(),
-                        new_ref.into(),
-                        old_target.clone(),
-                        new_target.clone(),
+                        &old_target,
+                        &new_target,
                     ),
                     false,
                     old_target,
@@ -934,7 +912,7 @@ impl SqlConnector {
             rows: 1,
         }];
 
-        if engine_state_exists {
+        if keys_changed && engine_state_exists {
             // Operational row(s) moved plus alias marker recorded when keys change.
             state_tables.push(RenameStateTableCount {
                 table: "mrsm_engine_state".into(),
@@ -1003,17 +981,14 @@ impl SqlConnector {
             for pair in &moved_pairs {
                 if existing_pairs.contains(pair) {
                     return Ok((
-                        refusal_report(
+                        plan.refused(
                             format!(
                                 "Cannot rename {pipe}: destination cursor ({} -> {}) already exists in mrsm_engine_cursors.",
                                 pair.0, pair.1
                             ),
-                            request.dry_run,
                             Some(pipe_id_str),
-                            old_ref.into(),
-                            new_ref.into(),
-                            old_target.clone(),
-                            new_target.clone(),
+                            &old_target,
+                            &new_target,
                         ),
                         false,
                         old_target,
@@ -1045,16 +1020,13 @@ impl SqlConnector {
             .await?;
             if conflict > 0 {
                 return Ok((
-                    refusal_report(
+                    plan.refused(
                         format!(
                             "Cannot rename {pipe}: destination ref '{new_ref}' already exists in mrsm_engine_sync_status."
                         ),
-                        request.dry_run,
                         Some(pipe_id_str),
-                        old_ref.into(),
-                        new_ref.into(),
-                        old_target.clone(),
-                        new_target.clone(),
+                        &old_target,
+                        &new_target,
                     ),
                     false,
                     old_target,

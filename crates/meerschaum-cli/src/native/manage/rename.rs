@@ -88,19 +88,7 @@ fn emit_report(rt: &mut Runtime<'_>, report: &RenamePipeReport, nopretty: bool) 
 }
 
 fn error_report(dry_run: bool, message: impl Into<String>) -> RenamePipeReport {
-    RenamePipeReport {
-        success: false,
-        message: message.into(),
-        dry_run,
-        pipe_id: None,
-        old_ref: String::new(),
-        new_ref: String::new(),
-        old_target: String::new(),
-        new_target: String::new(),
-        ddl: Vec::new(),
-        state_tables: Vec::new(),
-        references: Vec::new(),
-    }
+    RenamePipeReport::refused(message, dry_run, None, "", "", "", "")
 }
 
 /// `rename pipe` / `rename pipes`.
@@ -130,14 +118,7 @@ pub fn rename_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let location_key = match args.get("to_location") {
         None => None,
         Some(PyValue::None) => Some(None),
-        Some(v) => {
-            let raw = v.py_str();
-            if raw.is_empty() || matches!(raw.as_str(), "None" | "[None]" | "null") {
-                Some(None)
-            } else {
-                Some(Some(raw))
-            }
-        }
+        Some(v) => Some(RenamePipeRequest::normalize_location_value(&v.py_str())),
     };
 
     let inst = match get_instance(args, rt) {
@@ -207,26 +188,22 @@ pub fn rename_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let sess = session(rt);
     let report = match sess.block_on(inst.conn().rename_pipe(&sp.pipe, &request)) {
         Ok(report) => report,
-        Err(err) => RenamePipeReport {
-            success: false,
-            message: err.to_string(),
-            dry_run,
-            pipe_id: sp.id.as_ref().map(ToString::to_string),
-            old_ref: sp.pipe.pipe_ref(),
-            new_ref: String::new(),
-            old_target: sp
+        Err(err) => {
+            let old_target = sp
                 .pipe
                 .target(None)
-                .unwrap_or_else(|_| sp.pipe.target_legacy()),
-            new_target: request.target.unwrap_or_else(|| {
-                sp.pipe
-                    .target(None)
-                    .unwrap_or_else(|_| sp.pipe.target_legacy())
-            }),
-            ddl: Vec::new(),
-            state_tables: Vec::new(),
-            references: Vec::new(),
-        },
+                .unwrap_or_else(|_| sp.pipe.target_legacy());
+            let new_target = request.target.unwrap_or_else(|| old_target.clone());
+            RenamePipeReport::refused(
+                err.to_string(),
+                dry_run,
+                sp.id.as_ref().map(ToString::to_string),
+                sp.pipe.pipe_ref(),
+                "",
+                old_target,
+                new_target,
+            )
+        }
     };
 
     Ok(emit_report(rt, &report, nopretty))

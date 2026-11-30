@@ -10,6 +10,9 @@ use meerschaum_core::pipe::{PipeDefaults, pipe_from_string, pipe_from_value};
 use meerschaum_core::template::{referenced_pipes, referenced_pipes_in_parameters};
 use meerschaum_core::{Map, Pipe, Value};
 
+/// Maximum recursion depth when scanning nested parameter values for pipe references.
+const MAX_REF_SCAN_DEPTH: usize = 64;
+
 /// One row read from `mrsm_pipes` inside the rename transaction.
 #[derive(Debug, Clone)]
 pub(super) struct RegisteredPipeRow {
@@ -97,7 +100,7 @@ fn scan_pipe_parameters(
         ("references", "references"),
     ] {
         if let Some(value) = params.get(key)
-            && value_references_pipe(value, Some(other_pipe), old_pipe, old_ref, defaults)
+            && value_references_pipe(value, Some(other_pipe), old_pipe, old_ref, defaults, 0)
         {
             fields.insert(label.into());
         }
@@ -112,7 +115,7 @@ fn scan_pipe_parameters(
 
     if let Some(sql_val) = params.get("sql")
         && value_mentions_sql_or_template(
-            sql_val, other_pipe, old_pipe, old_ref, old_target, defaults,
+            sql_val, other_pipe, old_pipe, old_ref, old_target, defaults, 0,
         )
     {
         fields.insert("sql".into());
@@ -120,7 +123,7 @@ fn scan_pipe_parameters(
 
     if let Some(fetch_val) = params.get("fetch")
         && value_mentions_sql_or_template(
-            fetch_val, other_pipe, old_pipe, old_ref, old_target, defaults,
+            fetch_val, other_pipe, old_pipe, old_ref, old_target, defaults, 0,
         )
     {
         fields.insert("fetch".into());
@@ -139,7 +142,7 @@ fn scan_pipeline_definition(
     let mut fields: BTreeSet<String> = BTreeSet::new();
     for field in ["targets", "parents", "children"] {
         if let Some(value) = definition.get(field)
-            && value_references_pipe(value, None, old_pipe, old_ref, defaults)
+            && value_references_pipe(value, None, old_pipe, old_ref, defaults, 0)
         {
             fields.insert(field.into());
         }
@@ -189,12 +192,16 @@ fn value_references_pipe(
     old_pipe: &Pipe,
     old_ref: &str,
     defaults: &PipeDefaults,
+    depth: usize,
 ) -> bool {
+    if depth >= MAX_REF_SCAN_DEPTH {
+        return false;
+    }
     match value {
         Value::Str(s) => str_references_pipe(s, parent, old_pipe, old_ref, defaults),
-        Value::List(items) => items
-            .iter()
-            .any(|item| value_references_pipe(item, parent, old_pipe, old_ref, defaults)),
+        Value::List(items) => items.iter().any(|item| {
+            value_references_pipe(item, parent, old_pipe, old_ref, defaults, depth + 1)
+        }),
         Value::Map(map) => {
             if let Ok(Some(parsed)) = pipe_from_value(value, parent, defaults)
                 && pipes_same_identity(&parsed, old_pipe)
@@ -204,7 +211,7 @@ fn value_references_pipe(
             // Also check map keys and nested values (e.g. saved Pipeline `parents`/`children` maps).
             map.iter().any(|(k, v)| {
                 str_references_pipe(k, parent, old_pipe, old_ref, defaults)
-                    || value_references_pipe(v, parent, old_pipe, old_ref, defaults)
+                    || value_references_pipe(v, parent, old_pipe, old_ref, defaults, depth + 1)
             })
         }
         _ => false,
@@ -218,7 +225,11 @@ fn value_mentions_sql_or_template(
     old_ref: &str,
     old_target: &str,
     defaults: &PipeDefaults,
+    depth: usize,
 ) -> bool {
+    if depth >= MAX_REF_SCAN_DEPTH {
+        return false;
+    }
     match value {
         Value::Str(s) => {
             if s.contains(old_ref) {
@@ -234,11 +245,25 @@ fn value_mentions_sql_or_template(
         }
         Value::List(items) => items.iter().any(|item| {
             value_mentions_sql_or_template(
-                item, other_pipe, old_pipe, old_ref, old_target, defaults,
+                item,
+                other_pipe,
+                old_pipe,
+                old_ref,
+                old_target,
+                defaults,
+                depth + 1,
             )
         }),
         Value::Map(map) => map.values().any(|v| {
-            value_mentions_sql_or_template(v, other_pipe, old_pipe, old_ref, old_target, defaults)
+            value_mentions_sql_or_template(
+                v,
+                other_pipe,
+                old_pipe,
+                old_ref,
+                old_target,
+                defaults,
+                depth + 1,
+            )
         }),
         _ => false,
     }
@@ -347,6 +372,45 @@ mod tests {
         assert!(!sql_text_mentions_identifier(
             "SELECT * FROM orders_archive WHERE note = 'orders' -- orders",
             "orders"
+        ));
+    }
+
+    #[test]
+    fn reference_scanners_enforce_recursion_depth_cap() {
+        let old_pipe = Pipe::builder("plugin:src", "orders")
+            .instance("sql:main")
+            .build()
+            .unwrap();
+        let other_pipe = Pipe::builder("plugin:src", "child")
+            .instance("sql:main")
+            .build()
+            .unwrap();
+        let old_ref = old_pipe.pipe_ref();
+        let defaults = PipeDefaults::default();
+
+        // Nest deeper than MAX_REF_SCAN_DEPTH: must terminate cleanly and return false.
+        let mut deep_ref = Value::Str(old_ref.clone());
+        let mut deep_sql = Value::Str("SELECT * FROM orders".into());
+        for _ in 0..(MAX_REF_SCAN_DEPTH + 10) {
+            deep_ref = Value::List(vec![deep_ref]);
+            deep_sql = Value::List(vec![deep_sql]);
+        }
+        assert!(!value_references_pipe(
+            &deep_ref,
+            Some(&other_pipe),
+            &old_pipe,
+            &old_ref,
+            &defaults,
+            0,
+        ));
+        assert!(!value_mentions_sql_or_template(
+            &deep_sql,
+            &other_pipe,
+            &old_pipe,
+            &old_ref,
+            "orders",
+            &defaults,
+            0,
         ));
     }
 }

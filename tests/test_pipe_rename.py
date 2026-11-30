@@ -160,6 +160,21 @@ def test_pipe_rename_location_clearing_and_same_instance_enforcement(tmp_path: p
     assert pipe.location_key is None
     assert pipe.get_rowcount() == 1
 
+    # Set location_key, reject conflicting clear_location=True + non-empty location_key,
+    # then clear explicitly with clear_location=True.
+    ok, msg = pipe.rename(location_key='zone_2')
+    assert ok, msg
+    assert pipe.location_key == 'zone_2'
+
+    conflict_ok, conflict_msg = pipe.rename(location_key='zone_3', clear_location=True)
+    assert conflict_ok is False, conflict_msg
+    assert pipe.location_key == 'zone_2'
+
+    ok, msg = pipe.rename(clear_location=True)
+    assert ok, msg
+    assert pipe.location_key is None
+    assert pipe.get_rowcount() == 1
+
     # Direct connector.rename_pipe façade returns structured report dict.
     direct = conn.rename_pipe(pipe, metric_key='loc_metric_v3', dry_run=True)
     assert isinstance(direct, dict)

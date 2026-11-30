@@ -2818,7 +2818,7 @@ success, msg = pipe.rename(
 |---|---|
 | `--to-connector` / `connector_keys` | Replacement connector keys (`None` keeps current). |
 | `--to-metric` / `metric_key` | Replacement metric key (`None` keeps current). |
-| `--to-location` / `location_key` | Replacement location key; omit/`None` keeps current, `None` (CLI) or `""` / `"None"` clears to `None`. |
+| `--to-location` / `location_key` | Replacement location key; omit/`None` keeps current, `None` (CLI) or `""` / `"None"` / `clear_location=True` (Python) clears to `None`. |
 | `--target` / `target` | Rename physical table via `ALTER TABLE ... RENAME TO ...`; omit to keep existing table (pinning `parameters.target` when unset). |
 | `--dry` / `--dry-run` / `dry_run=True` | Validate preconditions and preview DDL, state counts, and remaining references without committing. |
 | `--allow-protected` | Allow renaming on a connector marked `protected: true`. |

@@ -328,3 +328,253 @@ async fn renamed_pipe_retains_runs_nodes_events_and_metrics_without_leaking_to_r
         .unwrap();
     assert_eq!(metrics_after_delete.summary.syncs, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renamed_pipe_isolates_nodeless_runs_and_events_from_reused_old_keys() {
+    let env = env("rename_hist_nodeless").await;
+    let pipe_1 = env
+        .register(
+            "orders_iso",
+            &json!({
+                "fetch": {"definition": "SELECT 1 AS id"},
+                "columns": {"id": "id"},
+            }),
+        )
+        .await;
+    let ref_a = pipe_1.pipe_ref();
+
+    // 1. Run Pipe 1 normally so engine tables exist and a real run/node/event/metric is persisted.
+    let run_1 = env
+        .engine()
+        .run(RunOptions {
+            selection: Some(Selection::refs([PipeRef::from_pipe(&pipe_1)]).with_graph(true)),
+            ..Default::default()
+        })
+        .await;
+    assert!(run_1.success, "{}", run_1.message);
+    let run_1_id = run_1.record.as_ref().unwrap().run.run_id.clone();
+    sync_metrics::flush(Duration::from_secs(4)).await;
+
+    // Also seed a node-less run (zero rows in `mrsm_engine_nodes`) and an event-only row
+    // targeting Pipe 1 (`ref_a`).
+    let runs_tbl = env
+        .conn
+        .engine_state_pipe(INSTANCE, "engine_runs")
+        .unwrap()
+        .target(None)
+        .unwrap();
+    let events_tbl = env
+        .conn
+        .engine_state_pipe(INSTANCE, "engine_events")
+        .unwrap()
+        .target(None)
+        .unwrap();
+    let nodeless_id = "nodeless-run-pipe1";
+    let targets_json = serde_json::json!([ref_a]).to_string();
+    env.exec(&format!(
+        "INSERT INTO \"{runs_tbl}\" \
+         (run_id, started, finished, success, message, targets, workers, num_nodes, resumed_from, holder, selection) \
+         VALUES ('{nodeless_id}', '2025-01-01T00:00:00Z', '2025-01-01T00:00:01Z', 1, 'ok', '{targets_json}', 1, 0, NULL, 'test', NULL)"
+    ))
+    .await;
+    env.exec(&format!(
+        "INSERT INTO \"{events_tbl}\" (ts, run_id, seq, pipe_ref, event, payload) \
+         VALUES ('2025-01-01T00:00:00Z', '{nodeless_id}', 1, '{ref_a}', 'node_skipped', '{{}}')"
+    ))
+    .await;
+
+    // 2. Rename Pipe 1: A -> B.
+    let report = InstanceConnector::rename_pipe(
+        env.conn.as_ref(),
+        &pipe_1,
+        &RenamePipeRequest {
+            metric_key: Some("orders_iso_b".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(report.success, "{}", report.message);
+    let ref_b = report.new_ref.clone();
+
+    // 3. Register brand-new Pipe 2 at A (do not run Pipe 2 yet).
+    let pipe_2 = env
+        .register(
+            "orders_iso",
+            &json!({
+                "fetch": {"definition": "SELECT 99 AS id"},
+                "columns": {"id": "id"},
+            }),
+        )
+        .await;
+    assert_eq!(pipe_2.pipe_ref(), ref_a);
+
+    let reader = EngineReader::new(env.registry.clone(), env.config());
+
+    // Pipe 2 must see ZERO of Pipe 1's runs (neither normal nor node-less), events, or metrics.
+    let pipe2_runs = reader
+        .runs(&RunFilter {
+            pipe: Some(ref_a.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        pipe2_runs.is_empty(),
+        "Pipe 2 at reused key A must see ZERO of Pipe 1's runs (including node-less): {pipe2_runs:?}"
+    );
+
+    let nodeless_detail = reader.run_detail(nodeless_id).await.unwrap().unwrap();
+    assert_eq!(
+        nodeless_detail.summary.run.targets,
+        vec![PipeRef::from_string(ref_b.clone())],
+        "node-less run targets must attribute to renamed Pipe 1 (B), never Pipe 2 (A)"
+    );
+    let nodeless_events = reader.events_after(nodeless_id, None).await.unwrap();
+    assert_eq!(nodeless_events.len(), 1);
+    assert_eq!(
+        nodeless_events[0].pipe_ref.as_ref().map(PipeRef::as_str),
+        Some(ref_b.as_str()),
+        "event-only pipe_ref must resolve to renamed Pipe 1 (B), never Pipe 2 (A)"
+    );
+
+    let run1_events = reader.events_after(&run_1_id, None).await.unwrap();
+    assert!(
+        run1_events
+            .iter()
+            .filter_map(|e| e.pipe_ref.as_ref())
+            .all(|r| r.as_str() == ref_b),
+        "Pipe 1 events must all resolve to B, never A: {run1_events:?}"
+    );
+
+    let pipe2_metrics = env
+        .conn
+        .get_engine_metrics(&MetricsQuery {
+            pipe_ref: Some(ref_a.clone()),
+            visible_refs: Some(vec![ref_a.clone()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(pipe2_metrics.summary.syncs, 0, "{pipe2_metrics:?}");
+
+    // Pipe 1 (now B) retains BOTH its normal run AND its node-less run.
+    let pipe1_runs = reader
+        .runs(&RunFilter {
+            pipe: Some(ref_b.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let pipe1_run_ids: std::collections::BTreeSet<&str> =
+        pipe1_runs.iter().map(|r| r.run.run_id.as_str()).collect();
+    assert!(
+        pipe1_run_ids.contains(run_1_id.as_str()) && pipe1_run_ids.contains(nodeless_id),
+        "renamed Pipe 1 (B) should retain both runs: {pipe1_run_ids:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleted_pipe_history_never_attaches_to_newly_registered_pipe_at_same_keys() {
+    let env = env("rename_hist_deleted").await;
+    let pipe_1 = env
+        .register(
+            "ephemeral_m",
+            &json!({
+                "fetch": {"definition": "SELECT 1 AS id"},
+                "columns": {"id": "id"},
+            }),
+        )
+        .await;
+    let ref_a = pipe_1.pipe_ref();
+
+    // Register a second pipe so SQLite's non-AUTOINCREMENT rowid does not reuse pipe_1's pipe_id
+    // after deletion (matching PostgreSQL's monotonic sequence behavior).
+    let _bystander = env
+        .register("bystander_m", &json!({"columns": {"id": "id"}}))
+        .await;
+    let id_1 = env.conn.get_pipe_id(&pipe_1).await.unwrap().unwrap();
+
+    // 1. Run Pipe 1 so runs, nodes, events, and metrics are persisted.
+    let run_1 = env
+        .engine()
+        .run(RunOptions {
+            selection: Some(Selection::refs([PipeRef::from_pipe(&pipe_1)]).with_graph(true)),
+            ..Default::default()
+        })
+        .await;
+    assert!(run_1.success, "{}", run_1.message);
+    let run_1_id = run_1.record.as_ref().unwrap().run.run_id.clone();
+    sync_metrics::flush(Duration::from_secs(4)).await;
+
+    // 2. Delete Pipe 1 and register a brand-new Pipe 2 at the same keys `A`.
+    assert!(env.conn.delete_pipe(&pipe_1).await.success);
+    let pipe_2 = env
+        .register(
+            "ephemeral_m",
+            &json!({
+                "fetch": {"definition": "SELECT 2 AS id"},
+                "columns": {"id": "id"},
+            }),
+        )
+        .await;
+    assert_eq!(pipe_2.pipe_ref(), ref_a);
+    let id_2 = env.conn.get_pipe_id(&pipe_2).await.unwrap().unwrap();
+    assert_ne!(
+        id_2, id_1,
+        "replacement Pipe 2 must have a distinct pipe_id"
+    );
+
+    let reader = EngineReader::new(env.registry.clone(), env.config());
+
+    // 3. Pipe 2 sees ZERO of deleted Pipe 1's runs, events, run targets, or metrics.
+    let runs_for_pipe2 = reader
+        .runs(&RunFilter {
+            pipe: Some(ref_a.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        runs_for_pipe2.is_empty(),
+        "Pipe 2 must see ZERO runs from deleted Pipe 1: {runs_for_pipe2:?}"
+    );
+
+    let gens = reader
+        .run_generations(std::slice::from_ref(&run_1_id))
+        .await
+        .unwrap();
+    assert_eq!(gens.get(&run_1_id), Some(&false), "{gens:?}");
+
+    let detail = reader.run_detail(&run_1_id).await.unwrap().unwrap();
+    assert!(
+        !detail
+            .summary
+            .run
+            .targets
+            .iter()
+            .any(|t| t.as_str() == ref_a),
+        "deleted Pipe 1's run.targets must not resolve to new Pipe 2: {:?}",
+        detail.summary.run.targets
+    );
+
+    let events = reader.events_after(&run_1_id, None).await.unwrap();
+    assert!(
+        !events
+            .iter()
+            .filter_map(|e| e.pipe_ref.as_ref())
+            .any(|r| r.as_str() == ref_a),
+        "deleted Pipe 1's events must not attribute to new Pipe 2: {events:?}"
+    );
+
+    let metrics = env
+        .conn
+        .get_engine_metrics(&MetricsQuery {
+            pipe_ref: Some(ref_a.clone()),
+            visible_refs: Some(vec![ref_a.clone()]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(metrics.summary.syncs, 0, "{metrics:?}");
+}

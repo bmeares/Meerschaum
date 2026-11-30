@@ -1297,16 +1297,27 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
     .await;
     assert_eq!(policy_before, 1);
 
-    // Also populate operational ledger row to verify TimescaleDB engine_ledger migration!
+    // Also populate operational ledger rows (including a 30-day-old row) and explicitly compress
+    // `mrsm_engine_ledger` chunks before renaming to verify TimescaleDB compressed ledger updates!
     let now = DateTimeValue::utc(Utc::now().naive_utc());
+    let old_ts = DateTimeValue::utc((Utc::now() - chrono::Duration::days(30)).naive_utc());
     write_engine_rows(
         &c,
         "engine_ledger",
         vec![
             [
-                ("created".into(), KValue::Datetime(now)),
+                ("created".into(), KValue::Datetime(old_ts)),
                 ("pipe_ref".into(), KValue::Str(pipe.pipe_ref())),
                 ("seq".into(), KValue::Int(1)),
+                ("begin".into(), KValue::Null),
+                ("end".into(), KValue::Null),
+            ]
+            .into_iter()
+            .collect(),
+            [
+                ("created".into(), KValue::Datetime(now)),
+                ("pipe_ref".into(), KValue::Str(pipe.pipe_ref())),
+                ("seq".into(), KValue::Int(2)),
                 ("begin".into(), KValue::Null),
                 ("end".into(), KValue::Null),
             ]
@@ -1316,6 +1327,41 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
     )
     .await;
 
+    let ledger_pipe = c
+        .conn
+        .engine_state_pipe(&c.conn.keys(), "engine_ledger")
+        .expect("engine_ledger pipe");
+    let ledger_sp = c.conn.sql_pipe(&ledger_pipe).unwrap();
+    let ledger_schema = c
+        .conn
+        .get_pipe_schema(&ledger_sp)
+        .unwrap_or_else(|| schema.to_string());
+    let ledger_table = ledger_sp.target.clone();
+    // Explicitly compress `mrsm_engine_ledger` chunks so at least one chunk is compressed before rename.
+    let compress_ledger_sql = format!(
+        "SELECT compress_chunk(format('%I.%I', chunk_schema, chunk_name)::regclass) \
+         FROM timescaledb_information.chunks \
+         WHERE hypertable_schema = '{ledger_schema}' AND hypertable_name = '{ledger_table}' \
+           AND NOT is_compressed"
+    );
+    let _ = c
+        .conn
+        .driver()
+        .read_frame(&compress_ledger_sql)
+        .await
+        .unwrap();
+    let ledger_compressed_before = query_i64(format!(
+        "SELECT COUNT(*) FROM timescaledb_information.chunks \
+         WHERE hypertable_schema = '{ledger_schema}' AND hypertable_name = '{ledger_table}' \
+           AND is_compressed"
+    ))
+    .await;
+    assert!(
+        ledger_compressed_before >= 1,
+        "expected at least one compressed mrsm_engine_ledger chunk before rename, got {ledger_compressed_before}"
+    );
+
+    let old_pipe_ref = pipe.pipe_ref();
     let report = c
         .conn
         .rename_pipe(
@@ -1327,9 +1373,29 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
             },
         )
         .await
-        .expect("TimescaleDB compressed hypertable rename must succeed");
+        .expect("TimescaleDB compressed hypertable + compressed ledger rename must succeed");
     assert!(report.success, "{}", report.message);
     assert_eq!(report.ddl.len(), 1);
+
+    // Confirm BOTH compressed and uncompressed `mrsm_engine_ledger` rows moved cleanly to new_ref.
+    let ledger_after = read_engine_rows(&c, "engine_ledger").await;
+    let moved_ledger: Vec<_> = ledger_after
+        .iter()
+        .filter(|d| d.get("pipe_ref") == Some(&KValue::Str(report.new_ref.clone())))
+        .collect();
+    let stale_ledger: Vec<_> = ledger_after
+        .iter()
+        .filter(|d| d.get("pipe_ref") == Some(&KValue::Str(old_pipe_ref.clone())))
+        .collect();
+    assert_eq!(
+        moved_ledger.len(),
+        2,
+        "expected both ledger rows moved to new_ref: {ledger_after:?}"
+    );
+    assert!(
+        stale_ledger.is_empty(),
+        "stale old_ref ledger rows remained: {stale_ledger:?}"
+    );
 
     let oid_after = query_i64(format!(
         "SELECT c.oid::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -1382,4 +1448,190 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
     assert_eq!(c.rowcount(&loaded, DataQuery::default()).await, Some(20));
 
     c.delete(&loaded).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_refuses_hostile_target_identifier_without_mutation() {
+    let c = ctx("sqlite", "rename_sqli").await.unwrap();
+    let pipe = c.pipe("plugin:src", "safe_orders", None, upsert_params());
+    ok(c.conn.register_pipe(&pipe).await);
+    let old_id = c.conn.get_pipe_id(&pipe).await.unwrap().unwrap();
+    ok(c.sync(&pipe, sample_rows(&[1, 2], 1)).await);
+    let old_target = c.conn.sql_pipe(&pipe).unwrap().target;
+
+    for hostile in [
+        "evil\"; DROP TABLE mrsm_pipes; --",
+        "public.other_table",
+        "bad'name",
+        "bad`name",
+        "bad[name]",
+        "bad;name",
+        "bad\nname",
+        "bad\0name",
+        "   ",
+    ] {
+        let report = c
+            .conn
+            .rename_pipe(
+                &pipe,
+                &RenamePipeRequest {
+                    target: Some(hostile.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !report.success,
+            "hostile target {hostile:?} must be refused, got: {report:?}"
+        );
+        assert!(report.ddl.is_empty());
+    }
+
+    // Confirm mrsm_pipes, pipe registration, target table, and rows are completely untouched.
+    assert_eq!(c.conn.get_pipe_id(&pipe).await.unwrap(), Some(old_id));
+    assert!(c.conn.table_exists(&old_target, None).await);
+    assert_eq!(c.rowcount(&pipe, DataQuery::default()).await, Some(2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_onto_another_pipes_old_key_preserves_original_alias() {
+    let c = ctx("sqlite", "rename_alias_preserve").await.unwrap();
+    let pipe_1 = c.pipe("plugin:src", "key_a", None, upsert_params());
+    let pipe_2 = c.pipe("plugin:src", "key_c", None, upsert_params());
+    ok(c.conn.register_pipe(&pipe_1).await);
+    ok(c.conn.register_pipe(&pipe_2).await);
+    let id_1 = c.conn.get_pipe_id(&pipe_1).await.unwrap().unwrap();
+    let id_2 = c.conn.get_pipe_id(&pipe_2).await.unwrap().unwrap();
+    let ref_a = pipe_1.pipe_ref();
+    let ref_c = pipe_2.pipe_ref();
+    let now = DateTimeValue::utc(Utc::now().naive_utc());
+
+    write_engine_rows(
+        &c,
+        "engine_state",
+        vec![
+            [
+                ("pipe_ref".into(), KValue::Str(ref_a.clone())),
+                ("definition_hash".into(), KValue::Str("v3:pipe1".into())),
+                ("updated".into(), KValue::Datetime(now.clone())),
+            ]
+            .into_iter()
+            .collect(),
+            [
+                ("pipe_ref".into(), KValue::Str(ref_c.clone())),
+                ("definition_hash".into(), KValue::Str("v3:pipe2".into())),
+                ("updated".into(), KValue::Datetime(now)),
+            ]
+            .into_iter()
+            .collect(),
+        ],
+    )
+    .await;
+
+    // 1. Rename Pipe 1: A -> B (records `A|alias -> B` owned by pipe_id 1).
+    let r1 = c
+        .conn
+        .rename_pipe(
+            &pipe_1,
+            &RenamePipeRequest {
+                metric_key: Some("key_b".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(r1.success, "{}", r1.message);
+    let ref_b = r1.new_ref.clone();
+
+    // 2. Rename Pipe 2: C -> A (must NOT delete Pipe 1's `A|alias -> B`!).
+    let r2 = c
+        .conn
+        .rename_pipe(
+            &pipe_2,
+            &RenamePipeRequest {
+                metric_key: Some("key_a".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(r2.success, "{}", r2.message);
+    assert_eq!(r2.new_ref, ref_a);
+
+    let state_rows = read_engine_rows(&c, "engine_state").await;
+    let aliases = parse_rename_aliases(&state_rows);
+    let alias_a = aliases
+        .get(&ref_a)
+        .expect("Pipe 1's A|alias -> B must be preserved when Pipe 2 renames C -> A");
+    assert_eq!(alias_a.to, ref_b);
+    assert_eq!(alias_a.pipe_id.as_deref(), Some(id_1.to_string().as_str()));
+
+    let alias_c = aliases
+        .get(&ref_c)
+        .expect("Pipe 2's C|alias -> A should also be recorded");
+    assert_eq!(alias_c.to, ref_a);
+    assert_eq!(alias_c.pipe_id.as_deref(), Some(id_2.to_string().as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_target_only_omits_untouched_engine_state_from_state_tables() {
+    let c = ctx("sqlite", "rename_target_only").await.unwrap();
+    let pipe = c.pipe("plugin:src", "target_only_m", None, upsert_params());
+    ok(c.conn.register_pipe(&pipe).await);
+    ok(c.sync(&pipe, sample_rows(&[1, 2], 1)).await);
+    let pipe_ref = pipe.pipe_ref();
+    let old_target = c.conn.sql_pipe(&pipe).unwrap().target;
+    let new_target = format!("{}_target_only_v2", c.prefix);
+    let now = DateTimeValue::utc(Utc::now().naive_utc());
+
+    write_engine_rows(
+        &c,
+        "engine_state",
+        vec![
+            [
+                ("pipe_ref".into(), KValue::Str(pipe_ref.clone())),
+                ("definition_hash".into(), KValue::Str("v3:untouched".into())),
+                ("updated".into(), KValue::Datetime(now)),
+            ]
+            .into_iter()
+            .collect(),
+        ],
+    )
+    .await;
+
+    let report = c
+        .conn
+        .rename_pipe(
+            &pipe,
+            &RenamePipeRequest {
+                target: Some(new_target.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(report.success, "{}", report.message);
+    assert_eq!(report.old_ref, pipe_ref);
+    assert_eq!(report.new_ref, pipe_ref);
+    assert_eq!(report.old_target, old_target);
+    assert_eq!(report.new_target, new_target);
+    assert_eq!(report.ddl.len(), 1);
+    assert_eq!(
+        report
+            .state_tables
+            .iter()
+            .map(|t| (t.table.as_str(), t.rows))
+            .collect::<Vec<_>>(),
+        vec![("mrsm_pipes", 1)],
+        "target-only rename must not list untouched mrsm_engine_state: {:?}",
+        report.state_tables
+    );
+    assert!(!c.conn.table_exists(&old_target, None).await);
+    assert!(c.conn.table_exists(&new_target, None).await);
+
+    // mrsm_engine_state remains completely untouched with no alias marker written.
+    let state_rows = read_engine_rows(&c, "engine_state").await;
+    assert_eq!(state_rows.len(), 1);
+    assert_eq!(state_rows[0].get("pipe_ref"), Some(&KValue::Str(pipe_ref)));
 }

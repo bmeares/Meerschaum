@@ -41,6 +41,65 @@ pub struct RenamePipeRequest {
     pub dry_run: bool,
 }
 
+impl RenamePipeRequest {
+    /// Normalize a single raw location-key string (`""`, `"None"`, `"[None]"`, `"null"` -> `None`).
+    pub fn normalize_location_value(raw: &str) -> Option<String> {
+        if raw.is_empty() || matches!(raw, "None" | "[None]" | "null") {
+            None
+        } else {
+            Some(raw.to_string())
+        }
+    }
+
+    /// Resolve the destination `location_key` given the pipe's current `location_key` and
+    /// `self.location_key` (`None` keeps current; `Some(None)` or a sentinel string clears it).
+    pub fn normalize_location(&self, current: Option<&str>) -> Option<String> {
+        match &self.location_key {
+            None => current.map(str::to_string),
+            Some(None) => None,
+            Some(Some(raw)) => Self::normalize_location_value(raw),
+        }
+    }
+
+    /// Strictly validate an unqualified SQL table target name before using it in rename DDL.
+    ///
+    /// Rejects empty/whitespace-only names, leading/trailing whitespace, NUL bytes and other
+    /// control characters, quoting/bracketing delimiters (`"`, `'`, `` ` ``, `[`, `]`),
+    /// semicolons (`;`), schema separators (`.`), backslashes (`\`), and SQL comment tokens
+    /// (`--`, `/*`, `*/`), while allowing ordinary table names (letters, digits, underscores,
+    /// hyphens, etc.).
+    pub fn validate_target(target: &str) -> Result<(), String> {
+        if target.trim().is_empty() {
+            return Err("Destination target table name cannot be empty.".into());
+        }
+        if target != target.trim() {
+            return Err(format!(
+                "Invalid target table name '{target}': leading or trailing whitespace is not allowed."
+            ));
+        }
+        if target.chars().any(char::is_control) {
+            return Err(
+                "Invalid target table name: control characters (including NUL and newlines) are not allowed."
+                    .into(),
+            );
+        }
+        if let Some(bad) = target
+            .chars()
+            .find(|c| matches!(c, '"' | '\'' | '`' | '[' | ']' | ';' | '.' | '\\'))
+        {
+            return Err(format!(
+                "Invalid target table name '{target}': character '{bad}' is not allowed in an unqualified table name."
+            ));
+        }
+        if target.contains("--") || target.contains("/*") || target.contains("*/") {
+            return Err(format!(
+                "Invalid target table name '{target}': SQL comment sequences are not allowed."
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Affected row count for one internal metadata or Syncing Engine state table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RenameStateTableCount {
@@ -89,6 +148,34 @@ pub struct RenamePipeReport {
     pub references: Vec<RenameReference>,
 }
 
+impl RenamePipeReport {
+    /// Construct a refused (`success: false`) rename report with empty `ddl`, `state_tables`,
+    /// and `references`.
+    pub fn refused(
+        message: impl Into<String>,
+        dry_run: bool,
+        pipe_id: Option<String>,
+        old_ref: impl Into<String>,
+        new_ref: impl Into<String>,
+        old_target: impl Into<String>,
+        new_target: impl Into<String>,
+    ) -> Self {
+        Self {
+            success: false,
+            message: message.into(),
+            dry_run,
+            pipe_id,
+            old_ref: old_ref.into(),
+            new_ref: new_ref.into(),
+            old_target: old_target.into(),
+            new_target: new_target.into(),
+            ddl: Vec::new(),
+            state_tables: Vec::new(),
+            references: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +210,79 @@ mod tests {
             serde_json::from_str(r#"{"location_key":"us_east","target":"new_tbl"}"#).expect("set");
         assert_eq!(set.location_key, Some(Some("us_east".into())));
         assert_eq!(set.target.as_deref(), Some("new_tbl"));
+
+        assert_eq!(
+            keep.normalize_location(Some("west")),
+            Some("west".to_string())
+        );
+        assert_eq!(clear.normalize_location(Some("west")), None);
+        assert_eq!(
+            set.normalize_location(Some("west")),
+            Some("us_east".to_string())
+        );
+        for sentinel in ["", "None", "[None]", "null"] {
+            let req = RenamePipeRequest {
+                location_key: Some(Some(sentinel.into())),
+                ..Default::default()
+            };
+            assert_eq!(req.normalize_location(Some("west")), None, "{sentinel:?}");
+        }
+    }
+
+    #[test]
+    fn validate_target_allows_valid_names_and_rejects_sqli_or_control_chars() {
+        for valid in [
+            "orders_v2",
+            "my-orders-2026",
+            "_custom_tbl_1",
+            "Sales2026",
+            "sensor readings",
+        ] {
+            assert!(
+                RenamePipeRequest::validate_target(valid).is_ok(),
+                "expected valid target '{valid}'"
+            );
+        }
+        for invalid in [
+            "",
+            "   ",
+            " leading",
+            "trailing ",
+            "evil\"; DROP TABLE mrsm_pipes; --",
+            "a'b",
+            "a`b",
+            "a[b]",
+            "a;b",
+            "public.orders",
+            "a\\b",
+            "a--b",
+            "a/*b*/",
+            "a\nb",
+            "a\rb",
+            "a\0b",
+        ] {
+            assert!(
+                RenamePipeRequest::validate_target(invalid).is_err(),
+                "expected invalid target '{invalid:?}'"
+            );
+        }
+
+        let report = RenamePipeReport::refused(
+            "bad target",
+            true,
+            Some("7".into()),
+            "sql:m|p:s|a|None",
+            "sql:m|p:s|b|None",
+            "old_tbl",
+            "new_tbl",
+        );
+        assert!(!report.success);
+        assert!(report.dry_run);
+        assert_eq!(report.message, "bad target");
+        assert_eq!(report.pipe_id.as_deref(), Some("7"));
+        assert!(report.ddl.is_empty());
+        assert!(report.state_tables.is_empty());
+        assert!(report.references.is_empty());
     }
 
     struct UnsupportedInstance;

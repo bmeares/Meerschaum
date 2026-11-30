@@ -58,6 +58,10 @@ struct SqlApp {
 }
 
 async fn sql_app(no_auth: bool) -> SqlApp {
+    sql_app_with(no_auth, |_| {}).await
+}
+
+async fn sql_app_with(no_auth: bool, configure: impl FnOnce(&mut ServerConfig)) -> SqlApp {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!(
         "sqlite:///{}",
@@ -68,6 +72,7 @@ async fn sql_app(no_auth: bool) -> SqlApp {
     cfg.no_auth = no_auth;
     cfg.no_webterm = true;
     cfg.no_dash = true;
+    configure(&mut cfg);
     let instance: Arc<dyn InstanceConnector> = conn.clone();
     let state = AppState::builder(cfg, instance)
         .secret(SECRET.to_vec())
@@ -120,7 +125,12 @@ async fn http_rename_enforces_auth_acls_and_filters_hidden_references() {
         "alice",
         "pass",
         None,
-        &["pipes:read", "pipes:write", "pipes:delete"],
+        &[
+            "pipes:read",
+            "pipes:write",
+            "pipes:register",
+            "pipes:delete",
+        ],
     )
     .await;
     seed_user(
@@ -449,4 +459,352 @@ async fn api_connector_rename_pipe_round_trip_and_cache_invalidation() {
     assert_eq!(new_rc, 2);
 
     task.abort();
+}
+
+#[tokio::test]
+async fn http_rename_implicit_target_pinning_not_falsely_rejected_by_hidden_target() {
+    let s = sql_app(false).await;
+    seed_user(
+        &s.conn,
+        "alice",
+        "pass",
+        None,
+        &[
+            "pipes:read",
+            "pipes:write",
+            "pipes:register",
+            "pipes:delete",
+        ],
+    )
+    .await;
+    seed_user(
+        &s.conn,
+        "bob",
+        "pass",
+        None,
+        &["pipes:read", "pipes:write", "pipes:delete"],
+    )
+    .await;
+
+    let mut team_a = Team::new("Alpha");
+    team_a.members.insert("alice".into(), TeamRole::Manager);
+    assert!(s.conn.register_team(&mut team_a).await.success);
+    let mut team_b = Team::new("Beta");
+    team_b.members.insert("bob".into(), TeamRole::Manager);
+    assert!(s.conn.register_team(&mut team_b).await.success);
+
+    // Alice owns `plugin:src / alpha_m` with NO explicit target (implicit table: `plugin_src_alpha_m`).
+    let mut alice_params = Value::from_json_str(r#"{"columns": {"datetime": "ts", "id": "id"}}"#)
+        .unwrap()
+        .to_map();
+    let alice_access = PipeAccess {
+        owner: Some("alice".into()),
+        team: Some("Alpha".into()),
+        visibility: Visibility::Team,
+        ..Default::default()
+    };
+    alice_params =
+        meerschaum_core::access::parameters_with_access(&alice_params, Some(&alice_access));
+    let alice_pipe = Pipe::builder("plugin:src", "alpha_m")
+        .instance(&s.conn.keys())
+        .parameters(alice_params)
+        .build()
+        .unwrap();
+    assert!(s.conn.register_pipe(&alice_pipe).await.success);
+    assert!(
+        s.conn
+            .sync_pipe(&alice_pipe, sample_frame(), &SyncOptions::default())
+            .await
+            .success
+    );
+
+    // Bob has a private pipe in team Beta claiming explicit target `plugin_src_beta_m` (the
+    // default target name that `plugin:src / beta_m` WOULD compute if not pinned!).
+    let mut bob_params = Value::from_json_str(r#"{"target": "plugin_src_beta_m"}"#)
+        .unwrap()
+        .to_map();
+    let bob_access = PipeAccess {
+        owner: Some("bob".into()),
+        team: Some("Beta".into()),
+        visibility: Visibility::Private,
+        ..Default::default()
+    };
+    bob_params = meerschaum_core::access::parameters_with_access(&bob_params, Some(&bob_access));
+    let bob_pipe = Pipe::builder("plugin:other", "secret_m")
+        .instance(&s.conn.keys())
+        .parameters(bob_params)
+        .build()
+        .unwrap();
+    assert!(s.conn.register_pipe(&bob_pipe).await.success);
+
+    let alice_tok = login(&s.app, "alice", "pass", None).await;
+
+    // 1. Metadata-only rename omitting `target` pins `plugin_src_alpha_m` before `check_pipe_target`
+    //    and MUST succeed rather than colliding with Bob's hidden `plugin_src_beta_m`.
+    let r = send(
+        &s.app,
+        req(
+            "POST",
+            "/pipes/plugin:src/alpha_m/rename",
+            Some(&alice_tok),
+            body(json!({
+                "metric_key": "beta_m",
+                "dry_run": false
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let report: RenamePipeReport = serde_json::from_value(r.json()).unwrap();
+    assert!(report.success, "{report:?}");
+    assert_eq!(report.old_target, "plugin_src_alpha_m");
+    assert_eq!(report.new_target, "plugin_src_alpha_m");
+
+    // 2. Explicitly targeting Bob's hidden table MUST still be refused with 403.
+    let r_hidden = send(
+        &s.app,
+        req(
+            "POST",
+            "/pipes/plugin:src/beta_m/rename",
+            Some(&alice_tok),
+            body(json!({
+                "target": "plugin_src_beta_m",
+                "dry_run": true
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        r_hidden.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        r_hidden.text()
+    );
+}
+
+#[tokio::test]
+async fn http_rename_enforces_team_connector_reservation_and_sql_guard_on_connector_change() {
+    let s = sql_app_with(false, |cfg| {
+        cfg.connectors = Value::from_json_str(
+            r#"{
+                "sql": {
+                    "secure": {
+                        "flavor": "sqlite",
+                        "database": "/tmp/never-opened-rename-secure.db",
+                        "teams": ["Alpha"]
+                    }
+                }
+            }"#,
+        )
+        .unwrap()
+        .to_map();
+    })
+    .await;
+
+    seed_user(
+        &s.conn,
+        "alice",
+        "pass",
+        None,
+        &[
+            "pipes:read",
+            "pipes:write",
+            "pipes:register",
+            "pipes:delete",
+        ],
+    )
+    .await;
+    seed_user(
+        &s.conn,
+        "alice_sql",
+        "pass",
+        None,
+        &[
+            "pipes:read",
+            "pipes:write",
+            "pipes:delete",
+            "pipes:define_sql",
+        ],
+    )
+    .await;
+    seed_user(
+        &s.conn,
+        "bob",
+        "pass",
+        None,
+        &["pipes:read", "pipes:write", "pipes:delete"],
+    )
+    .await;
+
+    let mut team_a = Team::new("Alpha");
+    team_a.members.insert("alice".into(), TeamRole::Manager);
+    team_a.members.insert("alice_sql".into(), TeamRole::Manager);
+    assert!(s.conn.register_team(&mut team_a).await.success);
+    let mut team_b = Team::new("Beta");
+    team_b.members.insert("bob".into(), TeamRole::Manager);
+    assert!(s.conn.register_team(&mut team_b).await.success);
+
+    // Bob owns a private pipe whose target is `bob_secret_tbl`.
+    let mut bob_params = Value::from_json_str(r#"{"target": "bob_secret_tbl"}"#)
+        .unwrap()
+        .to_map();
+    let bob_access = PipeAccess {
+        owner: Some("bob".into()),
+        team: Some("Beta".into()),
+        visibility: Visibility::Private,
+        ..Default::default()
+    };
+    bob_params = meerschaum_core::access::parameters_with_access(&bob_params, Some(&bob_access));
+    let bob_pipe = Pipe::builder("plugin:src", "bob_secret")
+        .instance(&s.conn.keys())
+        .parameters(bob_params)
+        .build()
+        .unwrap();
+    assert!(s.conn.register_pipe(&bob_pipe).await.success);
+
+    // Everyone pipe owned by alice (`team: None`), carrying a SQL fetch definition.
+    let mut everyone_params =
+        Value::from_json_str(r#"{"fetch": {"definition": "SELECT * FROM bob_secret_tbl"}}"#)
+            .unwrap()
+            .to_map();
+    let everyone_access = PipeAccess {
+        owner: Some("alice".into()),
+        team: None,
+        visibility: Visibility::Everyone,
+        ..Default::default()
+    };
+    everyone_params =
+        meerschaum_core::access::parameters_with_access(&everyone_params, Some(&everyone_access));
+    let everyone_pipe = Pipe::builder("plugin:src", "everyone_m")
+        .instance(&s.conn.keys())
+        .parameters(everyone_params)
+        .build()
+        .unwrap();
+    assert!(s.conn.register_pipe(&everyone_pipe).await.success);
+
+    // Team-Alpha pipe owned by alice_sql, carrying a SQL definition targeting Bob's hidden table.
+    let mut alpha_sql_params =
+        Value::from_json_str(r#"{"fetch": {"definition": "SELECT * FROM bob_secret_tbl"}}"#)
+            .unwrap()
+            .to_map();
+    let alpha_sql_access = PipeAccess {
+        owner: Some("alice_sql".into()),
+        team: Some("Alpha".into()),
+        visibility: Visibility::Team,
+        ..Default::default()
+    };
+    alpha_sql_params =
+        meerschaum_core::access::parameters_with_access(&alpha_sql_params, Some(&alpha_sql_access));
+    let alpha_sql_pipe = Pipe::builder("plugin:src", "alpha_sql_m")
+        .instance(&s.conn.keys())
+        .parameters(alpha_sql_params)
+        .build()
+        .unwrap();
+    assert!(s.conn.register_pipe(&alpha_sql_pipe).await.success);
+
+    let alice_tok = login(&s.app, "alice", "pass", None).await;
+    let alice_sql_tok = login(&s.app, "alice_sql", "pass", None).await;
+
+    // 1. Renaming an Everyone pipe onto team-reserved `sql:secure` -> 403.
+    let r_team = send(
+        &s.app,
+        req(
+            "POST",
+            "/pipes/plugin:src/everyone_m/rename",
+            Some(&alice_tok),
+            body(json!({
+                "connector_keys": "sql:secure",
+                "dry_run": false
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(r_team.status, StatusCode::FORBIDDEN, "{}", r_team.text());
+
+    // 2. Renaming a pipe with `fetch.definition` onto `sql:rename_srv` without `pipes:define_sql` -> 403.
+    let r_scope = send(
+        &s.app,
+        req(
+            "POST",
+            "/pipes/plugin:src/everyone_m/rename",
+            Some(&alice_tok),
+            body(json!({
+                "connector_keys": s.conn.keys(),
+                "dry_run": false
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(r_scope.status, StatusCode::FORBIDDEN, "{}", r_scope.text());
+    assert!(
+        r_scope.text().contains("pipes:define_sql"),
+        "expected pipes:define_sql refusal: {}",
+        r_scope.text()
+    );
+
+    // 3. Even WITH `pipes:define_sql`, renaming onto `sql:rename_srv` when definition reads Bob's
+    //    hidden table -> 403 from sql_guard.
+    let r_guard = send(
+        &s.app,
+        req(
+            "POST",
+            "/pipes/plugin:src/alpha_sql_m/rename",
+            Some(&alice_sql_tok),
+            body(json!({
+                "connector_keys": s.conn.keys(),
+                "dry_run": false
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(r_guard.status, StatusCode::FORBIDDEN, "{}", r_guard.text());
+
+    // Confirm neither pipe was moved.
+    assert!(s.conn.get_pipe_id(&everyone_pipe).await.unwrap().is_some());
+    assert!(s.conn.get_pipe_id(&alpha_sql_pipe).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn http_rename_rejects_hostile_target_identifier_with_400() {
+    let s = sql_app(true).await;
+    let params = Value::from_json_str(r#"{"columns": {"datetime": "ts", "id": "id"}}"#)
+        .unwrap()
+        .to_map();
+    let pipe = Pipe::builder("plugin:src", "safe_m")
+        .instance(&s.conn.keys())
+        .parameters(params)
+        .build()
+        .unwrap();
+    assert!(s.conn.register_pipe(&pipe).await.success);
+    assert!(
+        s.conn
+            .sync_pipe(&pipe, sample_frame(), &SyncOptions::default())
+            .await
+            .success
+    );
+
+    let r = send(
+        &s.app,
+        req(
+            "POST",
+            "/pipes/plugin:src/safe_m/rename",
+            None,
+            body(json!({
+                "target": "evil\"; DROP TABLE mrsm_pipes; --",
+                "dry_run": false
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+
+    // Confirm nothing was modified and mrsm_pipes is intact.
+    assert!(s.conn.get_pipe_id(&pipe).await.unwrap().is_some());
+    assert_eq!(
+        s.conn
+            .get_pipe_rowcount(&pipe, &DataQuery::default())
+            .await
+            .unwrap(),
+        Some(2)
+    );
 }

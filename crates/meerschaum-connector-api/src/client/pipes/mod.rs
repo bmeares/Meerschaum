@@ -599,17 +599,7 @@ impl APIConnector {
             .as_deref()
             .unwrap_or(pipe.connector_keys());
         let new_mk = request.metric_key.as_deref().unwrap_or(pipe.metric_key());
-        let new_lk = match &request.location_key {
-            None => pipe.location_key().map(str::to_string),
-            Some(None) => None,
-            Some(Some(raw)) => {
-                if raw.is_empty() || matches!(raw.as_str(), "None" | "[None]" | "null") {
-                    None
-                } else {
-                    Some(raw.clone())
-                }
-            }
-        };
+        let new_lk = request.normalize_location(pipe.location_key());
         let new_client_ref = format!(
             "{}|{}|{}|{}",
             pipe.instance_keys(),
@@ -624,19 +614,15 @@ impl APIConnector {
             .unwrap_or_else(|| fallback_old_target.clone());
 
         if let Some(refused) = meerschaum_connector::protected_refusal(self, pipe, "rename") {
-            return Ok(RenamePipeReport {
-                success: false,
-                message: refused.message,
-                dry_run: request.dry_run,
-                pipe_id: pipe.registration_id(),
+            return Ok(RenamePipeReport::refused(
+                refused.message,
+                request.dry_run,
+                pipe.registration_id(),
                 old_ref,
-                new_ref: new_client_ref,
-                old_target: fallback_old_target,
-                new_target: fallback_new_target,
-                ddl: Vec::new(),
-                state_tables: Vec::new(),
-                references: Vec::new(),
-            });
+                new_client_ref,
+                fallback_old_target,
+                fallback_new_target,
+            ));
         }
 
         let r_url = Self::pipe_r_url(pipe) + "/rename";
@@ -690,19 +676,15 @@ impl APIConnector {
         {
             report
         } else {
-            RenamePipeReport {
-                success: false,
-                message: extract_detail(&response),
-                dry_run: request.dry_run,
-                pipe_id: pipe.registration_id(),
-                old_ref: old_ref.clone(),
-                new_ref: new_client_ref.clone(),
-                old_target: fallback_old_target,
-                new_target: fallback_new_target,
-                ddl: Vec::new(),
-                state_tables: Vec::new(),
-                references: Vec::new(),
-            }
+            RenamePipeReport::refused(
+                extract_detail(&response),
+                request.dry_run,
+                pipe.registration_id(),
+                old_ref.clone(),
+                new_client_ref.clone(),
+                fallback_old_target,
+                fallback_new_target,
+            )
         };
 
         if report.success

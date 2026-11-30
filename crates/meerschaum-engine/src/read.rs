@@ -956,6 +956,7 @@ struct HistoryAttribution {
     instance_keys: String,
     live_by_registration: HashMap<String, PipeRef>,
     live_registrations: HashMap<String, String>,
+    live_pipe_ids: HashMap<String, String>,
     aliases: HashMap<String, meerschaum_connector::pipe_ops::RenameAlias>,
 }
 
@@ -966,6 +967,7 @@ impl HistoryAttribution {
         use meerschaum_connector::sync_metrics::registration_stamp;
 
         let mut live_registrations = HashMap::new();
+        let mut live_pipe_ids = HashMap::new();
         let mut by_reg_opt: HashMap<String, Option<PipeRef>> = HashMap::new();
         let mut aliases = HashMap::new();
 
@@ -986,7 +988,8 @@ impl HistoryAttribution {
                             .unwrap_or_default(),
                         _ => Map::new(),
                     };
-                    let stamp = registration_stamp(&identity.to_string(), &parameters);
+                    let id_str = identity.to_string();
+                    let stamp = registration_stamp(&id_str, &parameters);
                     let live_ref = PipeRef::new(
                         instance_keys,
                         &entry.connector_keys,
@@ -994,6 +997,7 @@ impl HistoryAttribution {
                         entry.location_key.as_deref(),
                     );
                     live_registrations.insert(live_ref.as_str().to_string(), stamp.clone());
+                    live_pipe_ids.insert(live_ref.as_str().to_string(), id_str);
                     by_reg_opt
                         .entry(stamp)
                         .and_modify(|slot| *slot = None)
@@ -1012,6 +1016,7 @@ impl HistoryAttribution {
             instance_keys: instance_keys.to_string(),
             live_by_registration,
             live_registrations,
+            live_pipe_ids,
             aliases,
         }
     }
@@ -1042,33 +1047,52 @@ impl HistoryAttribution {
 
     /// Resolve a target or event `PipeRef` using the run's node registration evidence when
     /// available, falling back to verified rename aliases.
-    fn resolve_ref_with_nodes(&self, reference: &PipeRef, nodes: &[NodeRow]) -> PipeRef {
+    ///
+    /// Returns `None` when node evidence shows the Pipe was deleted or replaced, or when a
+    /// rename alias for `reference` belongs to another Pipe whose destination is no longer live,
+    /// so a newly-registered Pipe occupying `reference` never inherits old history.
+    fn resolve_ref_with_nodes(&self, reference: &PipeRef, nodes: &[NodeRow]) -> Option<PipeRef> {
         if reference.instance_keys() != self.instance_keys {
-            return reference.clone();
+            return Some(reference.clone());
         }
         if let Some(node) = nodes
             .iter()
             .find(|n| &n.pipe_ref == reference || n.registration_ref.as_ref() == Some(reference))
         {
-            return self
-                .resolve_node(&node.pipe_ref, node.registration_id.as_deref())
-                .unwrap_or_else(|| reference.clone());
-        }
-        if self.live_registrations.contains_key(reference.as_str()) {
-            return reference.clone();
+            return self.resolve_node(&node.pipe_ref, node.registration_id.as_deref());
         }
         if let Some((target, alias)) =
             meerschaum_connector::pipe_ops::resolve_rename_alias(reference.as_str(), &self.aliases)
         {
-            if let Some(reg_id) = alias.registration_id.as_deref() {
-                if let Some(live_ref) = self.live_by_registration.get(reg_id) {
-                    return live_ref.clone();
+            let same_live_occupant = alias
+                .pipe_id
+                .as_deref()
+                .zip(
+                    self.live_pipe_ids
+                        .get(reference.as_str())
+                        .map(String::as_str),
+                )
+                .is_some_and(|(a, b)| a == b)
+                || alias
+                    .registration_id
+                    .as_deref()
+                    .zip(
+                        self.live_registrations
+                            .get(reference.as_str())
+                            .map(String::as_str),
+                    )
+                    .is_some_and(|(a, b)| a == b);
+            if !same_live_occupant {
+                if let Some(reg_id) = alias.registration_id.as_deref() {
+                    return self.live_by_registration.get(reg_id).cloned();
                 }
-            } else if self.live_registrations.contains_key(target) {
-                return PipeRef::from_string(target.to_string());
+                return self
+                    .live_registrations
+                    .contains_key(target)
+                    .then(|| PipeRef::from_string(target.to_string()));
             }
         }
-        reference.clone()
+        Some(reference.clone())
     }
 }
 
@@ -1396,8 +1420,8 @@ impl EngineReader {
                         })
                     } else {
                         run.targets.iter().any(|target| {
-                            let resolved = attr.resolve_ref_with_nodes(target, &rows);
-                            matches(&resolved)
+                            attr.resolve_ref_with_nodes(target, &rows)
+                                .is_some_and(|resolved| matches(&resolved))
                         })
                     }
                 } else {
@@ -1457,7 +1481,7 @@ impl EngineReader {
         run.targets = run
             .targets
             .iter()
-            .map(|target| attribution.resolve_ref_with_nodes(target, &original_nodes))
+            .filter_map(|target| attribution.resolve_ref_with_nodes(target, &original_nodes))
             .collect();
         let mut bars = Vec::with_capacity(nodes.len());
         for n in nodes.iter_mut() {
@@ -1518,8 +1542,8 @@ impl EngineReader {
                 .remove(run_id)
                 .unwrap_or_default();
             for row in &mut rows {
-                if let Some(pipe_ref) = &mut row.pipe_ref {
-                    *pipe_ref = attribution.resolve_ref_with_nodes(pipe_ref, &run_nodes);
+                if let Some(pipe_ref) = &row.pipe_ref {
+                    row.pipe_ref = attribution.resolve_ref_with_nodes(pipe_ref, &run_nodes);
                 }
             }
         }

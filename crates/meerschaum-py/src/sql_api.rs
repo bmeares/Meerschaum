@@ -551,15 +551,7 @@ impl PySqlConnector {
         let loc = if clear_location {
             Some(None)
         } else {
-            match location_key {
-                None => None,
-                Some(raw)
-                    if raw.is_empty() || matches!(raw.as_str(), "None" | "[None]" | "null") =>
-                {
-                    Some(None)
-                }
-                Some(raw) => Some(Some(raw)),
-            }
+            location_key.map(|raw| RenamePipeRequest::normalize_location_value(&raw))
         };
         let req = RenamePipeRequest {
             connector_keys,

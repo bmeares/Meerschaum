@@ -173,23 +173,6 @@ pub(super) async fn rename_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body)
     rename_pipe_inner(ctx, ck, mk, lk, body).await
 }
 
-fn destination_location(
-    current: Option<&str>,
-    requested: &Option<Option<String>>,
-) -> Option<String> {
-    match requested {
-        None => current.map(str::to_string),
-        Some(None) => None,
-        Some(Some(raw)) => {
-            if raw.is_empty() || matches!(raw.as_str(), "None" | "[None]" | "null") {
-                None
-            } else {
-                Some(raw.clone())
-            }
-        }
-    }
-}
-
 async fn rename_pipe_inner(ctx: Ctx, ck: String, mk: String, lk: String, body: Body) -> ApiResult {
     let ik = ctx.instance_keys();
     let raw_body = parse_json_body(&body_bytes(body, ctx.state.config.limits.body).await?)?;
@@ -222,7 +205,7 @@ async fn rename_pipe_inner(ctx: Ctx, ck: String, mk: String, lk: String, body: B
         .as_deref()
         .unwrap_or(h.pipe.metric_key())
         .to_string();
-    let new_lk = destination_location(h.pipe.location_key(), &request.location_key);
+    let new_lk = request.normalize_location(h.pipe.location_key());
 
     if let Some((status, detail)) = meerschaum_connector_api::routes::refuse_mrsm_connector(&new_ck)
     {
@@ -230,38 +213,69 @@ async fn rename_pipe_inner(ctx: Ctx, ck: String, mk: String, lk: String, body: B
     }
     access::guard::check_source_connector(&ctx.state, &access, &new_ck)?;
 
-    if let Some(target) = request.target.as_deref()
-        && meerschaum_connector_api::routes::PROTECTED_TARGETS.contains(&target)
-    {
-        return Err(ApiError::new(
-            409,
-            format!("Cannot rename pipe onto protected table '{target}'."),
-        ));
+    if let Some(target) = request.target.as_deref() {
+        RenamePipeRequest::validate_target(target).map_err(|msg| ApiError::new(400, msg))?;
+        if meerschaum_connector_api::routes::PROTECTED_TARGETS.contains(&target) {
+            return Err(ApiError::new(
+                409,
+                format!("Cannot rename pipe onto protected table '{target}'."),
+            ));
+        }
     }
 
+    let old_target = target(&h.pipe);
     let mut dest_params = h.pipe.raw_parameters().clone();
-    if let Some(target) = &request.target {
-        dest_params.insert("target".into(), Value::Str(target.clone()));
+    match &request.target {
+        Some(explicit) => {
+            dest_params.insert("target".into(), Value::Str(explicit.clone()));
+        }
+        None => {
+            let has_explicit_target = dest_params
+                .get("target")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            if !has_explicit_target {
+                dest_params.insert("target".into(), Value::Str(old_target.clone()));
+            }
+        }
     }
-    if let Ok(dest_pipe) = Pipe::builder(&new_ck, &new_mk)
+
+    let dest_pipe = Pipe::builder(&new_ck, &new_mk)
         .location(new_lk.as_deref())
         .instance(h.pipe.instance_keys())
-        .parameters(dest_params)
+        .parameters(dest_params.clone())
         .build()
-    {
-        let hidden = if access.is_admin() {
-            crate::sql_guard::HiddenTables::default()
-        } else {
-            let index = access::pipe_index(&ctx.state, ik.as_deref()).await?;
-            index.hidden_targets(&ctx.state, &access)
-        };
-        access::guard::check_pipe_target(conn.as_ref(), &dest_pipe, &hidden)?;
-    }
+        .map_err(|e| ApiError::new(400, format!("Invalid destination pipe keys: {e}")))?;
+
+    let pipe_team = meerschaum_core::access::PipeAccess::from_parameters(&dest_params).team;
+    access::guard::check_pipe_connector(&ctx.state, &access, &new_ck, pipe_team.as_deref())?;
+
+    let old_params_for_guard = if new_ck != h.pipe.connector_keys() {
+        None
+    } else {
+        Some(h.pipe.raw_parameters())
+    };
+    access::guard::check_parameters(
+        &ctx.state,
+        &access,
+        &conn,
+        &dest_pipe,
+        old_params_for_guard,
+        &dest_params,
+    )
+    .await?;
+
+    let hidden = if access.is_admin() {
+        crate::sql_guard::HiddenTables::default()
+    } else {
+        let index = access::pipe_index(&ctx.state, ik.as_deref()).await?;
+        index.hidden_targets(&ctx.state, &access)
+    };
+    access::guard::check_pipe_target(conn.as_ref(), &dest_pipe, &hidden)?;
 
     // Check locks upfront so locked pipes receive a structured refusal report.
     for lock in [LockOp::EditParameters, LockOp::Delete] {
         if let Some(e) = access::guard::lock_conflict(&h.pipe, lock) {
-            let old_target = target(&h.pipe);
             let new_target = request.target.clone().unwrap_or_else(|| old_target.clone());
             let new_ref = format!(
                 "{}|{}|{}|{}",
@@ -270,19 +284,15 @@ async fn rename_pipe_inner(ctx: Ctx, ck: String, mk: String, lk: String, body: B
                 new_mk,
                 new_lk.as_deref().unwrap_or("None")
             );
-            let report = RenamePipeReport {
-                success: false,
-                message: e.detail_text(),
-                dry_run: request.dry_run,
-                pipe_id: h.pipe.registration_id(),
-                old_ref: h.pipe.pipe_ref(),
+            let report = RenamePipeReport::refused(
+                e.detail_text(),
+                request.dry_run,
+                h.pipe.registration_id(),
+                h.pipe.pipe_ref(),
                 new_ref,
                 old_target,
                 new_target,
-                ddl: Vec::new(),
-                state_tables: Vec::new(),
-                references: Vec::new(),
-            };
+            );
             let json = serde_json::to_value(&report)
                 .map_err(|err| ApiError::exception("Failed to serialize rename report", err))?;
             return Ok(ok_json(&json));

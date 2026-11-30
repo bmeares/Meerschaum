@@ -128,7 +128,7 @@ F3 keys draw full-screen views with `ratatui` on the same `crossterm` as `reedli
 | `tui/keys.rs` | `shell:keybindings` (default F2 `watch run`, F3 `watch jobs`); the shell runs a bound command through `reedline`'s `ExecuteHostCommand`: it erases the prompt's rows first, then starts a new editor with the typed line (reedline would put a resumed prompt back on its old rows, over short output) |
 
 Adding a view: a `ViewDef` in `VIEWS`, its subaction in `actions.rs` (`CORE_ACTIONS` and
-`V5_ONLY_SUBACTIONS`) and its docstring in `action_docs.rs` (a unit test checks they agree).
+`V5_ONLY_SUBACTIONS`) and its docstring in `action_docs/` (a unit test checks they agree).
 `tests/shell_cli_suite/tui_pty.rs` drives the views and the shell keys in a pseudo-terminal.
 
 ### Waiting feedback (`src/format/progress.rs`)
