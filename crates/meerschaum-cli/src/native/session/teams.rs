@@ -129,7 +129,7 @@ impl Session {
             .collect();
 
         let mut child = Session {
-            rt: self.rt.clone(),
+            rt: Arc::new(super::SessionRuntime::Shared(self.handle())),
             instances: Arc::new(Mutex::new(HashMap::new())),
             registered: Arc::new(Mutex::new(HashSet::new())),
             registered_only: Arc::new(AtomicBool::new(false)),

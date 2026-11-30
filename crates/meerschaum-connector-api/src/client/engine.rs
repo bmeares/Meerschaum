@@ -271,6 +271,86 @@ impl APIConnector {
         self.lease_request(Method::Delete, req).await
     }
 
+    /// `GET /engine/leases?pipe_ref=...&holder=...`: read-only check for a live pipe lease.
+    pub async fn has_live_engine_lease(
+        &self,
+        pipe_ref: &str,
+        holder: Option<&str>,
+    ) -> ConnectorResult<bool> {
+        let mut query = self.engine_options(RequestOptions::default()).query;
+        query.push(("pipe_ref".into(), pipe_ref.into()));
+        if let Some(h) = holder {
+            query.push(("holder".into(), h.into()));
+        }
+        let r = self
+            .make_request(
+                Method::Get,
+                routes::ENGINE_LEASES,
+                RequestOptions {
+                    query,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if matches!(r.status, 404 | 405 | 501) {
+            return Err(ConnectorError::NotImplemented(
+                "Remote API server does not support read-only lease inspection.".into(),
+            ));
+        }
+        let j = r.envelope()?;
+        j.get("live")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| {
+                ConnectorError::Detail(
+                    "Invalid response from GET /engine/leases: missing boolean 'live' field."
+                        .into(),
+                )
+            })
+    }
+
+    /// `POST /engine/runs/{run_id}/finalize`: server-side atomic finalization of a detached run.
+    pub async fn finalize_detached_run_remote(
+        &self,
+        run_id: &str,
+        finished: chrono::DateTime<chrono::Utc>,
+        message: &str,
+    ) -> ConnectorResult<Option<(bool, usize)>> {
+        let path = format!(
+            "{}/{}/finalize",
+            routes::ENGINE_RUNS,
+            meerschaum_core::pyfmt::quote_plus(run_id).replace('+', "%20")
+        );
+        let body = serde_json::json!({
+            "finished": finished.to_rfc3339(),
+            "message": message,
+        })
+        .to_string();
+        let r = self
+            .make_request(
+                Method::Post,
+                &path,
+                RequestOptions {
+                    body: Body::Json(body),
+                    query: self.engine_options(RequestOptions::default()).query,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        if matches!(r.status, 404 | 405 | 501) {
+            return Ok(None);
+        }
+        let j = r.envelope()?;
+        if j.get("handled").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Ok(None);
+        }
+        let updated = j.get("updated").and_then(serde_json::Value::as_bool) == Some(true);
+        let nodes_updated = j
+            .get("nodes_updated")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize;
+        Ok(Some((updated, nodes_updated)))
+    }
+
     async fn engine_pipe_request(
         &self,
         method: Method,

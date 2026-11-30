@@ -91,6 +91,17 @@ impl ValkeyConnector {
             .await
             .map_err(be)
     }
+
+    /// Read-only check for whether a live lease exists on `pipe`.
+    pub async fn has_live_lease(&self, pipe: &Pipe, holder: Option<&str>) -> ConnectorResult<bool> {
+        let key = get_lease_key(&pipe.pipe_ref());
+        let current = self.backend.get(&key).await.map_err(be)?;
+        Ok(match (current, holder) {
+            (Some(owner), Some(expected)) => owner == expected,
+            (Some(_), None) => true,
+            (None, _) => false,
+        })
+    }
 }
 
 #[async_trait]
@@ -263,6 +274,14 @@ impl InstanceConnector for ValkeyConnector {
 
     async fn release_pipe_lease(&self, pipe: &Pipe, holder: &str) -> ConnectorResult<bool> {
         self.release_lease(pipe, holder).await
+    }
+
+    async fn has_live_pipe_lease(
+        &self,
+        pipe: &Pipe,
+        holder: Option<&str>,
+    ) -> ConnectorResult<bool> {
+        self.has_live_lease(pipe, holder).await
     }
 
     fn get_users_pipe(&self) -> Pipe {

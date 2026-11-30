@@ -790,6 +790,25 @@ impl EngineBackend for InstanceEngine {
         }
     }
 
+    async fn has_live_lease(
+        &self,
+        pipe_ref: &str,
+        holder: Option<&str>,
+    ) -> Result<bool, EngineStoreError> {
+        let Some(pipe) = pipe_from_ref(pipe_ref) else {
+            return Err(EngineStoreError::Failed(format!(
+                "Invalid pipe_ref '{pipe_ref}'."
+            )));
+        };
+        match self.conn.has_live_pipe_lease(&pipe, holder).await {
+            Ok(live) => Ok(live),
+            Err(ConnectorError::NotImplemented(_)) => {
+                self.local_leases.has_live_lease(pipe_ref, holder).await
+            }
+            Err(e) => Err(EngineStoreError::Failed(e.to_string())),
+        }
+    }
+
     async fn read_pipe(
         &self,
         metric: &str,

@@ -606,6 +606,25 @@ impl InstanceConnector for SqlConnector {
         SqlConnector::release_pipe_lease(self, pipe, holder).await
     }
 
+    async fn has_live_pipe_lease(
+        &self,
+        pipe: &Pipe,
+        holder: Option<&str>,
+    ) -> ConnectorResult<bool> {
+        SqlConnector::has_live_pipe_lease(self, pipe, holder).await
+    }
+
+    async fn finalize_detached_engine_run(
+        &self,
+        instance_keys: &str,
+        run_id: &str,
+        finished: chrono::DateTime<chrono::Utc>,
+        message: &str,
+    ) -> ConnectorResult<Option<(bool, usize)>> {
+        SqlConnector::finalize_detached_engine_run(self, instance_keys, run_id, finished, message)
+            .await
+    }
+
     async fn engine_state_pipe(
         &self,
         instance_keys: &str,

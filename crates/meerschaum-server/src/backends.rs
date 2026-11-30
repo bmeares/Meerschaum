@@ -778,6 +778,15 @@ pub trait EngineBackend: Send + Sync {
     async fn acquire_lease(&self, pipe_ref: &str, holder: &str, ttl: Duration) -> bool;
     /// `DELETE /engine/leases`.
     async fn release_lease(&self, pipe_ref: &str, holder: &str) -> bool;
+    /// `GET /engine/leases`: read-only check for a live lease on `pipe_ref`.
+    async fn has_live_lease(
+        &self,
+        pipe_ref: &str,
+        holder: Option<&str>,
+    ) -> Result<bool, EngineStoreError> {
+        let _ = (pipe_ref, holder);
+        Err(EngineStoreError::Unavailable)
+    }
 
     /// `POST /engine/pipes/{metric}/read`: rows of an engine state pipe (`None`: none).
     /// The default (no instance behind the store) is [`EngineStoreError::Unavailable`].
@@ -1026,6 +1035,19 @@ impl EngineBackend for MemoryEngine {
             }
             _ => false,
         }
+    }
+
+    async fn has_live_lease(
+        &self,
+        pipe_ref: &str,
+        holder: Option<&str>,
+    ) -> Result<bool, EngineStoreError> {
+        let data = self.lock();
+        let now = Instant::now();
+        Ok(match data.leases.get(pipe_ref) {
+            Some((h, expires)) if *expires > now => holder.is_none_or(|expected| h == expected),
+            _ => false,
+        })
     }
 }
 

@@ -160,6 +160,117 @@ fn targets_contain_ref(raw: Option<&meerschaum_kernel::value::Value>, target_ref
     }
 }
 
+/// Metadata for an open (`finished IS NULL`) row in `mrsm_engine_runs`, used to produce an
+/// actionable refusal message when a blocking run's owner is provably dead or detached.
+struct UnfinishedRunMeta {
+    holder: Option<String>,
+    started: Option<chrono::DateTime<Utc>>,
+}
+
+fn kv_utc(raw: Option<&meerschaum_kernel::value::Value>) -> Option<chrono::DateTime<Utc>> {
+    match raw? {
+        meerschaum_kernel::value::Value::Datetime(d) => Some(
+            chrono::DateTime::<Utc>::from_naive_utc_and_offset(d.utc, Utc),
+        ),
+        meerschaum_kernel::value::Value::Str(s) => {
+            meerschaum_kernel::value::parse_datetime_value(s)
+                .map(|d| chrono::DateTime::<Utc>::from_naive_utc_and_offset(d.utc, Utc))
+        }
+        _ => None,
+    }
+}
+
+/// Stale threshold (10 minutes) used when classifying a non-local unfinished run in rename
+/// refusal hints (matches `meerschaum_engine::DEFAULT_STALE_AFTER`).
+const DETACHED_RUN_HINT_SECS: i64 = 600;
+
+async fn format_unfinished_run_refusal(
+    connector: &SqlConnector,
+    tx: &mut SqlTransaction,
+    lease_table: Option<&str>,
+    pipe: &Pipe,
+    instance_keys: &str,
+    run_id: &str,
+    meta: Option<&UnfinishedRunMeta>,
+) -> String {
+    use meerschaum_core::holder::{HolderProcess, PidStatus, holder_process, local_pid_status};
+
+    let holder = meta
+        .and_then(|m| m.holder.as_deref())
+        .filter(|h| !h.is_empty());
+
+    if let Some(h) = holder
+        && let HolderProcess::Local(pid) = holder_process(h)
+    {
+        match local_pid_status(pid) {
+            PidStatus::Dead => {
+                return format!(
+                    "Cannot rename {pipe}: detached unfinished engine run '{run_id}' \
+                     (holder '{h}', owner process {pid} is no longer running) references this pipe. \
+                     Finalize it with `mrsm abandon run {run_id} -i {instance_keys}` \
+                     (or preview with `mrsm reconcile runs -i {instance_keys} --dry`), then retry."
+                );
+            }
+            PidStatus::Alive => {
+                return format!(
+                    "Cannot rename {pipe}: active unfinished engine run '{run_id}' \
+                     (holder '{h}', owner process {pid} is still running) references this pipe. \
+                     Wait for it to finish before renaming."
+                );
+            }
+            PidStatus::Unknown => {}
+        }
+    }
+
+    // For non-local or non-process holders, check if the run's admission lease is still live.
+    let mut live_admission = false;
+    if let Some(table) = lease_table
+        && let Ok(admit_key) = pipe_lease_key(
+            connector.schema(),
+            INTERNAL_CONNECTOR_KEYS,
+            "engine_run_admission",
+            Some(run_id),
+        )
+    {
+        let now_sql = connector.lease_clock();
+        let sql = format!(
+            "SELECT pipe_ref FROM {table} WHERE pipe_ref = {} AND expires_us > {now_sql}",
+            placeholder(connector.flavor, 1)
+        );
+        if let Ok(df) = tx.read_frame_with(&sql, &[SqlParam::Text(admit_key)]).await {
+            live_admission = df.height() > 0;
+        }
+    }
+
+    let holder_desc = holder
+        .map(|h| format!(" (holder '{h}')"))
+        .unwrap_or_default();
+    if live_admission {
+        return format!(
+            "Cannot rename {pipe}: active unfinished engine run '{run_id}'{holder_desc} \
+             holds an active run lease and references this pipe. Wait for it to finish before renaming."
+        );
+    }
+
+    let stale = meta
+        .and_then(|m| m.started)
+        .is_some_and(|started| (Utc::now() - started).num_seconds() >= DETACHED_RUN_HINT_SECS);
+    if stale {
+        return format!(
+            "Cannot rename {pipe}: unfinished engine run '{run_id}'{holder_desc} \
+             has no active run admission lease and references this pipe. \
+             Inspect and finalize it if detached with `mrsm reconcile runs -i {instance_keys} --dry` \
+             (or `mrsm abandon run {run_id} -i {instance_keys}`), then retry."
+        );
+    }
+
+    format!(
+        "Cannot rename {pipe}: unfinished engine run '{run_id}'{holder_desc} references this pipe. \
+         Wait for it to finish, or inspect and finalize it if detached with \
+         `mrsm reconcile runs -i {instance_keys} --dry`."
+    )
+}
+
 impl SqlConnector {
     /// Resolve `(raw_table_name, schema, quoted_table_name)` for an engine state metric on this
     /// SQL instance (honoring `_mrsm_internal` and schema namespacing).
@@ -694,7 +805,9 @@ impl SqlConnector {
             }
         }
 
-        // 8. Check `mrsm_pipe_leases` for live leases on old or new key.
+        // 8. Locate `mrsm_pipe_leases` (if present), then check `mrsm_engine_runs` and
+        //    `mrsm_engine_nodes` BEFORE refusing on a live lease so a dead process's lingering
+        //    lease still surfaces the actionable detached-run abandonment hint.
         let mut lease_table_present: Option<String> = None;
         let lease_schemas = [self.internal_schema(), self.schema()];
         for candidate in lease_schemas {
@@ -704,6 +817,100 @@ impl SqlConnector {
                 break;
             }
         }
+
+        // 9. Check `mrsm_engine_runs` and `mrsm_engine_nodes` for unfinished / in-flight runs.
+        let mut unfinished_runs: std::collections::HashMap<String, UnfinishedRunMeta> =
+            std::collections::HashMap::new();
+        let mut runs_table_exists = false;
+        if let Some((raw, schema, quoted)) = self.engine_state_table(instance_keys, "engine_runs")
+            && tx_table_exists(tx, flavor, &raw, schema.as_deref()).await?
+        {
+            runs_table_exists = true;
+            let open_runs_sql = format!(
+                "SELECT run_id, targets, holder, started FROM {quoted} WHERE finished IS NULL"
+            );
+            let open_runs_df = tx.read_frame(&open_runs_sql).await.map_err(be)?;
+            for doc in frame_docs(&open_runs_df) {
+                if let Some(run_id) = kv_str(doc.get("run_id")) {
+                    let meta = UnfinishedRunMeta {
+                        holder: kv_str(doc.get("holder")),
+                        started: kv_utc(doc.get("started")),
+                    };
+                    if targets_contain_ref(doc.get("targets"), old_ref)
+                        || targets_contain_ref(doc.get("targets"), new_ref)
+                    {
+                        let message = format_unfinished_run_refusal(
+                            self,
+                            tx,
+                            lease_table_present.as_deref(),
+                            pipe,
+                            instance_keys,
+                            &run_id,
+                            Some(&meta),
+                        )
+                        .await;
+                        return Ok((
+                            plan.refused(message, Some(pipe_id_str), &old_target, &new_target),
+                            false,
+                            old_target,
+                            new_target,
+                        ));
+                    }
+                    unfinished_runs.insert(run_id, meta);
+                }
+            }
+        }
+        if let Some((raw, schema, quoted)) = self.engine_state_table(instance_keys, "engine_nodes")
+            && tx_table_exists(tx, flavor, &raw, schema.as_deref()).await?
+        {
+            let node_sql = format!(
+                "SELECT run_id, status, finished FROM {quoted} WHERE pipe_ref = {} OR pipe_ref = {}",
+                p(1),
+                p(2)
+            );
+            let node_df = tx
+                .read_frame_with(
+                    &node_sql,
+                    &[
+                        SqlParam::Text(old_ref.into()),
+                        SqlParam::Text(new_ref.into()),
+                    ],
+                )
+                .await
+                .map_err(be)?;
+            for doc in frame_docs(&node_df) {
+                let Some(run_id) = kv_str(doc.get("run_id")) else {
+                    continue;
+                };
+                let status = kv_str(doc.get("status")).unwrap_or_default();
+                let is_finished = doc.get("finished").is_some_and(|v| !v.is_na());
+                let meta = unfinished_runs.get(&run_id);
+                let in_unfinished_run = meta.is_some();
+                let active_node = !is_finished
+                    && (status == "running"
+                        || (status == "pending" && (!runs_table_exists || in_unfinished_run)));
+                if in_unfinished_run || active_node {
+                    let message = format_unfinished_run_refusal(
+                        self,
+                        tx,
+                        lease_table_present.as_deref(),
+                        pipe,
+                        instance_keys,
+                        &run_id,
+                        meta,
+                    )
+                    .await;
+                    return Ok((
+                        plan.refused(message, Some(pipe_id_str), &old_target, &new_target),
+                        false,
+                        old_target,
+                        new_target,
+                    ));
+                }
+            }
+        }
+
+        // Check `mrsm_pipe_leases` for live leases on old or new key (e.g., bare `sync_pipe`).
         let mut expired_lease_rows = 0usize;
         if let Some(lease_table) = &lease_table_present {
             let now_sql = self.lease_clock();
@@ -743,86 +950,6 @@ impl SqlConnector {
             );
             expired_lease_rows =
                 tx_count(tx, &count_sql, &[SqlParam::Text(old_lease_key.into())]).await?;
-        }
-
-        // 9. Check `mrsm_engine_runs` and `mrsm_engine_nodes` for unfinished / in-flight runs.
-        let mut unfinished_run_ids: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        let mut runs_table_exists = false;
-        if let Some((raw, schema, quoted)) = self.engine_state_table(instance_keys, "engine_runs")
-            && tx_table_exists(tx, flavor, &raw, schema.as_deref()).await?
-        {
-            runs_table_exists = true;
-            let open_runs_sql =
-                format!("SELECT run_id, targets FROM {quoted} WHERE finished IS NULL");
-            let open_runs_df = tx.read_frame(&open_runs_sql).await.map_err(be)?;
-            for doc in frame_docs(&open_runs_df) {
-                if let Some(run_id) = kv_str(doc.get("run_id")) {
-                    if targets_contain_ref(doc.get("targets"), old_ref)
-                        || targets_contain_ref(doc.get("targets"), new_ref)
-                    {
-                        return Ok((
-                            plan.refused(
-                                format!(
-                                    "Cannot rename {pipe}: unfinished engine run '{run_id}' references this pipe."
-                                ),
-                                Some(pipe_id_str),
-                                &old_target,
-                                &new_target,
-                            ),
-                            false,
-                            old_target,
-                            new_target,
-                        ));
-                    }
-                    unfinished_run_ids.insert(run_id);
-                }
-            }
-        }
-        if let Some((raw, schema, quoted)) = self.engine_state_table(instance_keys, "engine_nodes")
-            && tx_table_exists(tx, flavor, &raw, schema.as_deref()).await?
-        {
-            let node_sql = format!(
-                "SELECT run_id, status, finished FROM {quoted} WHERE pipe_ref = {} OR pipe_ref = {}",
-                p(1),
-                p(2)
-            );
-            let node_df = tx
-                .read_frame_with(
-                    &node_sql,
-                    &[
-                        SqlParam::Text(old_ref.into()),
-                        SqlParam::Text(new_ref.into()),
-                    ],
-                )
-                .await
-                .map_err(be)?;
-            for doc in frame_docs(&node_df) {
-                let Some(run_id) = kv_str(doc.get("run_id")) else {
-                    continue;
-                };
-                let status = kv_str(doc.get("status")).unwrap_or_default();
-                let is_finished = doc.get("finished").is_some_and(|v| !v.is_na());
-                let in_unfinished_run = unfinished_run_ids.contains(&run_id);
-                let active_node = !is_finished
-                    && (status == "running"
-                        || (status == "pending" && (!runs_table_exists || in_unfinished_run)));
-                if in_unfinished_run || active_node {
-                    return Ok((
-                        plan.refused(
-                            format!(
-                                "Cannot rename {pipe}: unfinished engine run '{run_id}' references this pipe."
-                            ),
-                            Some(pipe_id_str),
-                            &old_target,
-                            &new_target,
-                        ),
-                        false,
-                        old_target,
-                        new_target,
-                    ));
-                }
-            }
         }
 
         // 10. Check `mrsm_engine_state` for cross-instance remote-state markers and collisions.

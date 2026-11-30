@@ -323,7 +323,7 @@ impl<L: LeaseSource> LeaseHold<L> {
     }
 
     /// The attempt handed the lease back itself.
-    pub(super) fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         if std::mem::replace(&mut self.tracked_pipe, false) {
             release_held_pipe(&self.pipe_ref);
         }

@@ -19,6 +19,58 @@ pub enum HolderProcess {
     NotAProcess,
 }
 
+/// Result of probing whether a PID exists on the current host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PidStatus {
+    /// The process exists on this host (either this process or signal-0 succeeded / returned EPERM).
+    Alive,
+    /// The OS confirmed no process with this PID exists (`ESRCH`).
+    Dead,
+    /// Liveness cannot be determined on this platform or for this PID value.
+    Unknown,
+}
+
+/// Probe whether `pid` exists on the current host without sending a terminating signal.
+pub fn local_pid_status(pid: u32) -> PidStatus {
+    if pid == 0 {
+        return PidStatus::Unknown;
+    }
+    if pid == std::process::id() {
+        return PidStatus::Alive;
+    }
+    #[cfg(unix)]
+    {
+        let Ok(raw) = i32::try_from(pid) else {
+            return PidStatus::Unknown;
+        };
+        if raw <= 0 {
+            return PidStatus::Unknown;
+        }
+        match rustix::process::Pid::from_raw(raw) {
+            Some(pid) => match rustix::process::test_kill_process(pid) {
+                Ok(()) | Err(rustix::io::Errno::PERM) => PidStatus::Alive,
+                Err(rustix::io::Errno::SRCH) => PidStatus::Dead,
+                Err(_) => PidStatus::Unknown,
+            },
+            None => PidStatus::Unknown,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        PidStatus::Unknown
+    }
+}
+
+/// Whether `holder` names a process of this host whose PID is provably dead (`ESRCH`).
+/// Any other holder (a job name, another host, an unknown host, a live PID, or an unsupported
+/// platform) returns `false`.
+pub fn holder_local_gone(holder: &str) -> bool {
+    matches!(
+        holder_process(holder),
+        HolderProcess::Local(pid) if local_pid_status(pid) == PidStatus::Dead
+    )
+}
+
 /// This host's name as holders record it (no `:` or whitespace), `None` when it is unknown.
 pub fn host_name() -> Option<&'static str> {
     static HOST: OnceLock<Option<String>> = OnceLock::new();
@@ -111,6 +163,9 @@ mod tests {
     #[test]
     fn this_process_is_local() {
         let holder = process_holder();
+        assert_eq!(local_pid_status(std::process::id()), PidStatus::Alive);
+        assert_eq!(local_pid_status(0), PidStatus::Unknown);
+        assert!(!holder_local_gone(&holder));
         if host_name().is_some() {
             assert_eq!(
                 holder_process(&holder),

@@ -54,6 +54,7 @@ pub mod node;
 pub mod plan;
 pub mod python;
 pub mod read;
+pub mod reconcile;
 pub mod registry;
 pub mod runs;
 pub mod schedule;
@@ -90,6 +91,10 @@ pub use read::{
     EngineReader, FreshnessHealth, GanttBar, HealthQuery, HealthRun, NameActivity, NodeIssue,
     NodeView, PipeFreshness, PipelineView, RunActivity, RunBucket, RunDetail, RunFilter, RunHealth,
     RunStatus, RunSummary,
+};
+pub use reconcile::{
+    ADMISSION_LEASE_METRIC, DEFAULT_STALE_AFTER, ReconcileAction, ReconcileOptions,
+    ReconcileReport, ReconcileRunOutcome, RunLiveness, assess_run_liveness, reconcile_runs,
 };
 pub use registry::{
     ConnectorRegister, ConnectorRegisterHook, ConnectorRegistry, PluginSync, StaticRegistry,

@@ -54,6 +54,18 @@ pub fn docstring(function: &str) -> Option<&'static str> {
         "_rename_pipes" => {
             "Atomically rename one registered Pipe's keys (`--to-connector`, `--to-metric`, `--to-location`) and optionally its physical target table (`--target`) on the same Instance, keeping `pipe_id`, stored rows, and operational Syncing Engine state intact. Use `--dry` or `--dry-run` to preview DDL, state-table counts, and remaining references without writing anything; `--to-location None` or `--to-location \"\"` clears the location key to `None`; `--nopretty` emits a single JSON report."
         }
+        "reconcile" => {
+            "Inspect unfinished Syncing Engine runs and finalize those whose owning process is provably gone.\n\nSubactions:\n    - runs (`mrsm reconcile runs`)"
+        }
+        "_reconcile_runs" => {
+            "Inspect unfinished engine runs (or specific run IDs) on the selected instance and mark provably detached runs as failed/abandoned with a finish timestamp and reason. Refuses live runs and runs whose liveness cannot be proven. Use `--dry` (or `--dry-run`) to preview changes without writing; `--nopretty` emits JSON."
+        }
+        "abandon" => {
+            "Finalize one or more detached Syncing Engine runs whose owning process is provably gone.\n\nSubactions:\n    - runs (`mrsm abandon run <run_id>`)"
+        }
+        "_abandon_runs" => {
+            "Finalize named detached engine run(s) (`mrsm abandon run <run_id> [...]`) with a finish timestamp and reason only after proving the owning process is gone (same host with dead PID, or no live leases and stale activity). Refuses live or unprovable runs. Use `--dry` (or `--dry-run`) to preview changes without writing; `--nopretty` emits JSON."
+        }
         "_sync_pipeline" => "Run a registered Pipeline (alias of sync pipelines).",
         "_analyze_pipes" => {
             r##"

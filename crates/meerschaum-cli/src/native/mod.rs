@@ -47,6 +47,7 @@ pub mod pipelines;
 pub mod pipes;
 pub mod plugin_admin;
 pub mod plugin_files;
+pub mod reconcile_runs;
 pub mod remote_jobs;
 pub mod residual;
 pub mod rich_json;
@@ -180,6 +181,8 @@ pub fn run(function: &str, args: &ArgsMap, rt: &mut Runtime<'_>) -> Option<Actio
         "doctor" => doctor::doctor(args, rt),
         "_show_graph" => engine_views::show_graph(args, rt),
         "_show_runs" => engine_views::show_runs(args, rt),
+        "_reconcile_runs" => reconcile_runs::reconcile_runs(args, rt),
+        "_abandon_runs" => reconcile_runs::abandon_runs(args, rt),
         "_verify_pipes" => sync::sync_pipes_with(args, rt, sync::LapMethod::Verify),
         "_verify_rowcounts" => {
             let mut a = args.clone();

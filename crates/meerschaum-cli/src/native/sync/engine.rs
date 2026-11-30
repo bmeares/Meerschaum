@@ -249,8 +249,8 @@ pub fn registry_with(
         config_ref,
         python.clone(),
     );
-    // Native plugins' host calls reuse the session's connectors.
-    registry.set_session(session.clone());
+    // Native plugins' host calls reuse the session's connectors without owning the Tokio runtime.
+    registry.set_session(session.shared());
     // v4 syncs a pipe in place when its source is its instance; here, the pipes whose
     // source and instance are the home instance.
     let exposed: Arc<dyn meerschaum_engine::ConnectorRegistry> = if inplace_enabled {
@@ -307,7 +307,7 @@ pub fn build(
         native,
         config,
     } = registry(rt.config(), session, inst, pipes, inplace)?;
-    let output = session.clone();
+    let output = session.shared();
     let reporter: meerschaum_engine::python::HookReporter =
         Arc::new(move |result| output.report_hook_result(result));
     python.set_hook_reporter(reporter.clone());

@@ -4,6 +4,24 @@
 
 ## Meerschaum 5
 
+### 5.2.2
+
+Supported finalization of detached Syncing Engine runs (`mrsm reconcile runs` / `mrsm abandon run <id>`), clearer detached-run hints on Pipe rename refusal, and a fix for the Tokio runtime teardown panic and run-finalization path ([#293](https://github.com/bmeares/Meerschaum/issues/293)).
+
+- **Finalize provably detached engine runs (`mrsm reconcile runs` and `mrsm abandon run <id>`).**  
+  Inspect unfinished engine runs (`finished IS NULL`) and mark provably detached runs failed/abandoned with a finish timestamp and reason—only after proving the owning process is gone (same host with a dead PID, or no active run-admission/pipe leases plus stale activity). Live and unprovable runs are always refused. Supports `--dry` / `--dry-run` previews, `--nopretty` JSON output, dead-holder pipe lease cleanup, compressed TimescaleDB engine hypertable chunks, and `api:` instances (`GET /engine/leases`, `POST /engine/runs/{run_id}/finalize`).
+
+  ```bash
+  mrsm reconcile runs -i sql:main --dry
+  mrsm abandon run <run_id> -i sql:main
+  ```
+
+- **Actionable detached-run hints when `rename pipe` refuses.**  
+  When an unfinished run blocks `mrsm rename pipe` or `pipe.rename(...)`, the refusal now distinguishes an active run from a provably detached run and prints the exact `mrsm abandon run` / `mrsm reconcile runs --dry` command to resolve it.
+
+- **Prevent Tokio runtime teardown panics and harden run finalization.**  
+  Shared registry/hook/callback handles now borrow the runtime handle (`Session::shared()`) instead of owning the Tokio `Runtime`, `RunAdmission` explicitly aborts its heartbeat and releases/disarms its lease on return, `Session::shutdown()` drains in-flight lease releases before pool teardown, continuous loops join cleanly before exit, and `record_finished_run` retries transient write errors with a header-only fallback so finished runs are not left with `finished IS NULL`.
+
 ### 5.2.1
 
 Atomic single-transaction Pipe rename ([#290](https://github.com/bmeares/Meerschaum/issues/290)) and fail-closed `--fail-on-flush` deploy preflight across Compose and Syncing Engine plans, plus structured JSON coverage output for `mrsm compose explain --nopretty` ([#289](https://github.com/bmeares/Meerschaum/issues/289)).

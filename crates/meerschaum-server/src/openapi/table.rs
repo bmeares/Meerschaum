@@ -1252,6 +1252,18 @@ pub fn operations() -> Vec<Operation> {
             READ,
         ),
         (
+            "post",
+            "/engine/runs/{run_id}/finalize",
+            "Finalize Detached Engine Run",
+            vec![
+                ("run_id", "path", true, "string"),
+                ("instance_keys", "query", false, "null|string"),
+            ],
+            true,
+            "Atomically finalize an unfinished detached engine run (unrestricted instance access).",
+            WRITE,
+        ),
+        (
             "get",
             "/engine/runs/{run_id}/events/stream",
             "Stream Engine Run Events",
@@ -1273,6 +1285,19 @@ pub fn operations() -> Vec<Operation> {
             true,
             "Append a batch of run events.",
             WRITE,
+        ),
+        (
+            "get",
+            "/engine/leases",
+            "Check Engine Lease",
+            vec![
+                ("pipe_ref", "query", true, "string"),
+                ("holder", "query", false, "null|string"),
+                ("instance_keys", "query", false, "null|string"),
+            ],
+            false,
+            "Read-only check for whether a live lease exists on a pipe.",
+            READ,
         ),
         (
             "post",

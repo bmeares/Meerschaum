@@ -405,6 +405,25 @@ impl InstanceConnector for APIConnector {
         .await
     }
 
+    async fn has_live_pipe_lease(
+        &self,
+        pipe: &Pipe,
+        holder: Option<&str>,
+    ) -> ConnectorResult<bool> {
+        self.has_live_engine_lease(&pipe.pipe_ref(), holder).await
+    }
+
+    async fn finalize_detached_engine_run(
+        &self,
+        _instance_keys: &str,
+        run_id: &str,
+        finished: chrono::DateTime<chrono::Utc>,
+        message: &str,
+    ) -> ConnectorResult<Option<(bool, usize)>> {
+        self.finalize_detached_run_remote(run_id, finished, message)
+            .await
+    }
+
     // The sync status lives on the server's instance (`client/sync_status.rs`).
     async fn record_sync_status(
         &self,

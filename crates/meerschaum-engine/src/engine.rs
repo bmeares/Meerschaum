@@ -27,6 +27,7 @@ use meerschaum_kernel::enforce::PipeInput;
 use tokio::sync::broadcast;
 
 mod accepted_bare;
+mod admission;
 mod config;
 mod options;
 mod outcomes;
@@ -34,8 +35,8 @@ mod triggers;
 
 use crate::events::{Event, EventKind, EventRow, EventSink};
 use crate::executor::{
-    ExecuteContext, ExecutorOptions, LeaseError, LeaseHold, LeaseSource, Priority, execute,
-    execute_deferred, record_finished_run, with_pipe_lease,
+    ExecuteContext, ExecutorOptions, LeaseError, Priority, execute, execute_deferred,
+    record_finished_run, with_pipe_lease,
 };
 use crate::graph::{Graph, GraphOptions};
 use crate::instance_state::InstanceState;
@@ -51,6 +52,7 @@ use crate::selection::{Pipeline, Selection, Subgraph, Targets};
 use crate::state::{StateSource, StateWriter};
 use crate::stream::{SinkOptions, StopToken, StreamConfig, SuperviseOptions, run_sink, supervise};
 use crate::sync::{SyncArgs, SyncEnv};
+use admission::RunAdmission;
 
 pub use config::{EngineConfig, EventGranularity};
 pub use options::{ConfirmFn, FlushDecision, LoopOptions, RunOptions};
@@ -180,17 +182,6 @@ impl Drop for ProcessEventSinkRegistration {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(id, _)| *id != self.id);
-    }
-}
-
-/// Own a run-id admission lease until the run finishes or is cancelled.
-struct RunAdmission {
-    _lease: LeaseHold<InstanceLeases>,
-    heartbeat: tokio::task::JoinHandle<()>,
-}
-impl Drop for RunAdmission {
-    fn drop(&mut self) {
-        self.heartbeat.abort();
     }
 }
 
@@ -652,90 +643,36 @@ impl Engine {
         let t0 = Instant::now();
         // A caller-supplied id is an immutable execution identity, never an upsert key.
         // Serialize admission across processes before checking persisted history.
-        let _admission = if let Some(run_id) = opts.run_id.as_ref() {
-            if run_id.is_empty()
-                || run_id.len() > 200
-                || !run_id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-            {
-                return RunResult::failed("Invalid run id.", t0.elapsed());
-            }
-            let key = PipeRef::new(
+        let admission = if let Some(run_id) = opts.run_id.as_ref() {
+            match RunAdmission::acquire(
+                self.leases.clone(),
+                self.state.as_ref(),
+                self.plan_authority.as_ref(),
                 &self.config.home_instance,
-                "mrsm",
-                "engine_run_admission",
-                Some(run_id),
-            );
-            let holder = crate::runs::new_run_id();
-            let ttl = Duration::from_secs(300);
-            let lease =
-                match LeaseHold::acquire(self.leases.clone(), key.clone(), holder.clone(), ttl)
-                    .await
-                {
-                    Ok(Some(lease)) => lease,
-                    Ok(None) => {
-                        return RunResult::failed(
-                            format!("Run id '{run_id}' is already in use."),
-                            t0.elapsed(),
-                        );
-                    }
-                    Err(e) => {
-                        return RunResult::failed(
-                            format!("Cannot reserve run id '{run_id}': {e}"),
-                            t0.elapsed(),
-                        );
-                    }
-                };
-            let confirmed = match &self.plan_authority {
-                Some(authority) => {
-                    authority
-                        .confirms_unused_run_id(&self.config.home_instance, run_id)
-                        .await
-                }
-                None => Ok(false),
-            };
-            let occupied = match confirmed {
-                Ok(true) => Ok(false),
-                Ok(false) => self
-                    .state
-                    .load_run(run_id)
-                    .await
-                    .map(|record| record.is_some())
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error),
-            };
-            match occupied {
-                Ok(false) => {}
-                Ok(true) => {
-                    return RunResult::failed(
-                        format!("Run id '{run_id}' already exists; choose a new run id."),
-                        t0.elapsed(),
-                    );
-                }
-                Err(e) => {
-                    return RunResult::failed(
-                        format!("Cannot check run id '{run_id}': {e}"),
-                        t0.elapsed(),
-                    );
-                }
+                &self.config.holder,
+                run_id,
+            )
+            .await
+            {
+                Ok(admission) => Some(admission),
+                Err(message) => return RunResult::failed(message, t0.elapsed()),
             }
-            let leases = self.leases.clone();
-            let heartbeat = tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                    if !leases.renew(&key, &holder, ttl).await.unwrap_or(false) {
-                        break;
-                    }
-                }
-            });
-            Some(RunAdmission {
-                _lease: lease,
-                heartbeat,
-            })
         } else {
             None
         };
+        let result = self.run_inner_admitted(opts, on_lap, t0).await;
+        if let Some(admission) = admission {
+            admission.release().await;
+        }
+        result
+    }
+
+    async fn run_inner_admitted(
+        &self,
+        opts: RunOptions,
+        on_lap: Option<Arc<dyn Fn(LapEvent) + Send + Sync>>,
+        t0: Instant,
+    ) -> RunResult {
         let (graph, sub, selection) = match self.resolve(&opts).await {
             Ok(x) => x,
             Err(e) => return RunResult::failed(e, t0.elapsed()),

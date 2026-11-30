@@ -803,6 +803,8 @@ pub const NON_ADMIN_REFUSED: &[(&str, &[&str])] = &[
     ),
     ("compose", &[""]),
     ("rename", &["", "pipes"]),
+    ("reconcile", &["", "runs"]),
+    ("abandon", &["", "runs"]),
 ];
 
 /// `show` / `pipes` as the lists compare them ([`normalize`]): lower case, no `-` or `_`,
