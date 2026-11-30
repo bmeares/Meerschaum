@@ -12,7 +12,8 @@ use crate::models::{LeaseRequest, TokenModel};
 use crate::pipe_ops::Doc;
 use crate::traits::{
     ColumnIndexInfo, Connector, ConnectorError, ConnectorResult, DataQuery, DateBound,
-    InstanceConnector, PipeId, PipesKeys, PipesKeysQuery, PluginRecord, SyncOptions, async_trait,
+    InstanceConnector, PipeId, PipesKeys, PipesKeysQuery, PluginRecord, RenamePipeReport,
+    RenamePipeRequest, SyncOptions, async_trait,
 };
 
 use super::APIConnector;
@@ -235,6 +236,14 @@ impl InstanceConnector for APIConnector {
     async fn delete_pipe(&self, pipe: &Pipe) -> SuccessTuple {
         let res = APIConnector::delete_pipe(self, pipe).await;
         crate::pipe_ops::forget_engine_state_after(self, None, pipe, res).await
+    }
+
+    async fn rename_pipe(
+        &self,
+        pipe: &Pipe,
+        request: &RenamePipeRequest,
+    ) -> ConnectorResult<RenamePipeReport> {
+        APIConnector::rename_pipe(self, pipe, request).await
     }
 
     async fn fetch_pipes_keys(&self, query: &PipesKeysQuery) -> ConnectorResult<PipesKeys> {

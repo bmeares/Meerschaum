@@ -174,6 +174,7 @@ pub fn run(function: &str, args: &ArgsMap, rt: &mut Runtime<'_>) -> Option<Actio
         "_unlock_pipes" => access::unlock_pipes(args, rt),
         "_index_pipes" => manage::index_pipes(args, rt),
         "_copy_pipes" => manage::copy_pipes(args, rt),
+        "_rename_pipes" => manage::rename_pipes(args, rt),
         "_sync_pipes" => sync::sync_pipes(args, rt),
         "_plan_pipes" => engine_views::plan_pipes(args, rt),
         "doctor" => doctor::doctor(args, rt),

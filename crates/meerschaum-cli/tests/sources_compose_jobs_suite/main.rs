@@ -20,6 +20,7 @@ mod job_startup_gate;
 mod listen_custom_connector;
 #[cfg(unix)]
 mod local_job_history;
+mod pipe_rename_cli;
 mod pipeline_jobs;
 mod pipelines;
 mod pipelines_api;

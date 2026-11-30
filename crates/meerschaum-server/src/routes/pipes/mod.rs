@@ -10,7 +10,10 @@ use axum::response::IntoResponse;
 use axum::routing::{delete, get, patch, post};
 use chrono::TimeDelta;
 use meerschaum_connector::replace::WindowBound;
-use meerschaum_connector::{DataQuery, DateBound, InstanceConnector, PipesKeys, PipesKeysQuery};
+use meerschaum_connector::{
+    ConnectorError, DataQuery, DateBound, InstanceConnector, PipesKeys, PipesKeysQuery,
+    RenamePipeReport, RenamePipeRequest,
+};
 use meerschaum_core::pipe::chunk::ChunkIntervalArg;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 use meerschaum_kernel::serialize::GeometryFormat;
@@ -46,7 +49,7 @@ use maintenance::{
     analyze_pipe, clear_pipe, compress_pipe, decompress_pipe, delete_pipe_cache, drop_pipe,
     partition_pipe, vacuum_pipe,
 };
-use registration::{delete_pipe, edit_pipe, register_pipe};
+use registration::{delete_pipe, edit_pipe, register_pipe, rename_pipe, rename_pipe_no_location};
 use schema::{
     get_pipe_columns_indices, get_pipe_columns_types, get_pipe_index_names, get_pipe_size,
 };
@@ -57,8 +60,10 @@ use sync::{get_sync_time, sync_pipe};
 const PIPES_READ: &[&str] = &["pipes:read"];
 const PIPES_WRITE: &[&str] = &["pipes:write"];
 const PIPES_DELETE: &[&str] = &["pipes:delete"];
+const PIPES_RENAME: &[&str] = &["pipes:write", "pipes:delete"];
 const PIPES_DROP: &[&str] = &["pipes:drop"];
 
+type Keys2 = Path<(String, String)>;
 type Keys3 = Path<(String, String, String)>;
 
 /// Register the `pipes` route group.
@@ -76,6 +81,11 @@ pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
         .route(&format!("{p}/register"), post(register_pipe))
         .route(&format!("{p}/edit"), patch(edit_pipe))
         .route(&format!("{p}/delete"), delete(delete_pipe))
+        .route(&format!("{p}/rename"), post(rename_pipe))
+        .route(
+            "/pipes/{connector_keys}/{metric_key}/rename",
+            post(rename_pipe_no_location),
+        )
         .route(&format!("{p}/sync_time"), get(get_sync_time))
         .route(&format!("{p}/data"), post(sync_pipe).get(get_pipe_data))
         .route(&format!("{p}/docs"), get(get_pipe_docs))

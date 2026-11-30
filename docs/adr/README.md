@@ -20,3 +20,4 @@ summarize is §3 of [`docs/design/v5.0.0.md`](../design/v5.0.0.md).
 | [0011](0011-instance-reservations-extend-everyone.md) | Instance reservations extend Everyone on reserved instances | 5.1 teams |
 | [0012](0012-typed-cargo-plugin-sdk.md) | Cargo plugins can exchange typed frames without compiling the host | 5.1.7 plugins |
 | [0013](0013-non-destructive-definition-changes-and-flush.md) | Definition changes sync forward by default; flushing is opt-in and atomic | 5.2 engine |
+| [0014](0014-atomic-pipe-rename.md) | Atomic pipe rename is an explicit offline single-instance migration | 5.2.1 pipes |

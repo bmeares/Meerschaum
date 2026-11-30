@@ -46,6 +46,12 @@ pub fn docstring(function: &str) -> Option<&'static str> {
         "_copy_pipelines" => {
             "Copy a definition: copy pipelines NAME NEW_NAME. The new identity refers to the same Pipes; no data is copied."
         }
+        "rename" => {
+            "Atomically rename a registered Pipe's keys and optionally its physical target table on the same Instance.\n\nSubactions:\n    - pipes (`mrsm rename pipe`)"
+        }
+        "_rename_pipes" => {
+            "Atomically rename one registered Pipe's keys (`--to-connector`, `--to-metric`, `--to-location`) and optionally its physical target table (`--target`) on the same Instance, keeping `pipe_id`, stored rows, and operational Syncing Engine state intact. Use `--dry` or `--dry-run` to preview DDL, state-table counts, and remaining references without writing anything; `--to-location None` or `--to-location \"\"` clears the location key to `None`; `--nopretty` emits a single JSON report."
+        }
         "_sync_pipeline" => "Run a registered Pipeline (alias of sync pipelines).",
         "_analyze_pipes" => {
             r##"

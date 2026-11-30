@@ -24,8 +24,10 @@ use meerschaum_core::pyfmt::thousands;
 use meerschaum_core::static_config::separate_negation_values;
 
 mod copy;
+mod rename;
 
 pub use copy::copy_pipes;
+pub use rename::rename_pipes;
 
 /// `Pipe.validate_indices()` (the implementation is `meerschaum_core::Pipe::validate_indices`).
 pub fn validate_indices(pipe: &Pipe) -> SuccessTuple {

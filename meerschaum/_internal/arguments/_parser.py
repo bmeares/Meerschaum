@@ -637,3 +637,15 @@ groups['sync'].add_argument(
         "if any pipe has a planned clearing flush or is `flush_pending`."
     ),
 )
+groups['pipes'].add_argument(
+    '--to-connector', type=str,
+    help="Destination connector keys when renaming a pipe (`mrsm rename pipe`).",
+)
+groups['pipes'].add_argument(
+    '--to-metric', type=str,
+    help="Destination metric key when renaming a pipe (`mrsm rename pipe`).",
+)
+groups['pipes'].add_argument(
+    '--to-location', type=str,
+    help="Destination location key when renaming a pipe (`None` or `\"\"` clears the location to `None`).",
+)

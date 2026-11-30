@@ -11,7 +11,7 @@ use crate::pipe_ops::{self, Doc};
 use crate::routes;
 use crate::traits::{
     ColumnIndexInfo, ConnectorError, ConnectorResult, DataQuery, DateBound, PipeId, PipeKeysEntry,
-    PipesKeys, PipesKeysQuery,
+    PipesKeys, PipesKeysQuery, RenamePipeReport, RenamePipeRequest,
 };
 use crate::wire::QueryValue;
 
@@ -584,6 +584,138 @@ impl APIConnector {
             Ok(data) => tuple_from_json(&response, &data),
             Err(e) => SuccessTuple::fail(e.to_string()),
         }
+    }
+
+    /// `rename_pipe(pipe, request)`: `POST /pipes/{keys}/rename`, invalidating client-side caches
+    /// for both old and new pipe keys on non-dry-run success.
+    pub async fn rename_pipe(
+        &self,
+        pipe: &Pipe,
+        request: &RenamePipeRequest,
+    ) -> ConnectorResult<RenamePipeReport> {
+        let old_ref = pipe.pipe_ref();
+        let new_ck = request
+            .connector_keys
+            .as_deref()
+            .unwrap_or(pipe.connector_keys());
+        let new_mk = request.metric_key.as_deref().unwrap_or(pipe.metric_key());
+        let new_lk = match &request.location_key {
+            None => pipe.location_key().map(str::to_string),
+            Some(None) => None,
+            Some(Some(raw)) => {
+                if raw.is_empty() || matches!(raw.as_str(), "None" | "[None]" | "null") {
+                    None
+                } else {
+                    Some(raw.clone())
+                }
+            }
+        };
+        let new_client_ref = format!(
+            "{}|{}|{}|{}",
+            pipe.instance_keys(),
+            new_ck,
+            new_mk,
+            new_lk.as_deref().unwrap_or("None")
+        );
+        let fallback_old_target = pipe.target(None).unwrap_or_else(|_| pipe.target_legacy());
+        let fallback_new_target = request
+            .target
+            .clone()
+            .unwrap_or_else(|| fallback_old_target.clone());
+
+        if let Some(refused) = meerschaum_connector::protected_refusal(self, pipe, "rename") {
+            return Ok(RenamePipeReport {
+                success: false,
+                message: refused.message,
+                dry_run: request.dry_run,
+                pipe_id: pipe.registration_id(),
+                old_ref,
+                new_ref: new_client_ref,
+                old_target: fallback_old_target,
+                new_target: fallback_new_target,
+                ddl: Vec::new(),
+                state_tables: Vec::new(),
+                references: Vec::new(),
+            });
+        }
+
+        let r_url = Self::pipe_r_url(pipe) + "/rename";
+        let payload = serde_json::to_string(request).map_err(|e| {
+            ConnectorError::Invalid(format!("Failed to serialize rename request: {e}"))
+        })?;
+        let response = self
+            .post(
+                &r_url,
+                RequestOptions {
+                    query: vec![self.instance_query(pipe, "instance_keys")],
+                    body: Body::Json(payload),
+                    ..Default::default()
+                },
+            )
+            .await?;
+
+        let extract_detail = |resp: &ApiResponse| -> String {
+            let text = resp.text();
+            serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|j| {
+                    j.get("detail")
+                        .or_else(|| j.get("message"))
+                        .map(|d| match d {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => crate::models::detail_repr(other),
+                        })
+                })
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(text)
+        };
+
+        if response.status == 501 {
+            return Err(ConnectorError::NotImplemented(extract_detail(&response)));
+        }
+        if response.status >= 500 {
+            return Err(ConnectorError::Http {
+                status: response.status,
+                body: response.text(),
+            });
+        }
+
+        let report: RenamePipeReport = if response.ok() {
+            let value = response.json()?;
+            serde_json::from_value(value).map_err(|e| {
+                ConnectorError::Invalid(format!("Invalid rename pipe report from server: {e}"))
+            })?
+        } else if let Ok(value) = response.json()
+            && let Ok(report) = serde_json::from_value::<RenamePipeReport>(value)
+        {
+            report
+        } else {
+            RenamePipeReport {
+                success: false,
+                message: extract_detail(&response),
+                dry_run: request.dry_run,
+                pipe_id: pipe.registration_id(),
+                old_ref: old_ref.clone(),
+                new_ref: new_client_ref.clone(),
+                old_target: fallback_old_target,
+                new_target: fallback_new_target,
+                ddl: Vec::new(),
+                state_tables: Vec::new(),
+                references: Vec::new(),
+            }
+        };
+
+        if report.success
+            && !report.dry_run
+            && let Ok(mut cache) = self.pipe_cache.lock()
+        {
+            cache.remove(&old_ref);
+            cache.remove(&new_client_ref);
+            cache.remove(&report.old_ref);
+            cache.remove(&report.new_ref);
+        }
+
+        Ok(report)
     }
 
     /// `get_pipe_data(pipe, ...)`: `GET /pipes/{keys}/data`, parsed with `parse_df_datetimes`

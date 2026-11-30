@@ -94,7 +94,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Fail-closed --fail-on-flush deploy preflight across Compose and Syncing Engine plans, plus structured JSON coverage output for mrsm compose explain --nopretty (#289).
+- [v5](https://meerschaum.io/changelog/v5/): Atomic single-transaction Pipe rename (#290) and fail-closed --fail-on-flush deploy preflight across Compose and Syncing Engine plans, plus structured JSON coverage output for mrsm compose explain --n
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.
