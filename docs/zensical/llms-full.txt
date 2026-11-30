@@ -8269,7 +8269,7 @@ Command | Description | Useful Flags
 `compose down` | Take down the syncing jobs. | `-v`: Drop the pipes ("volumes").
 `compose logs` | Follow the jobs' logs. | `--nopretty`: Print the logs files instead of following.
 `compose ps` | Show the running status of background jobs.
-`compose explain` | Print defined pipes, registration status, a read-only engine plan (definition changes, planned flushes, `flush_pending`), and lint findings. Nothing is created, installed or fetched. | `--project`: Limit to one project; `--fail-on-flush`: Exit `1` if any node plans `flush` or `flush_pending`.
+`compose explain` | Print defined pipes, registration status, a read-only engine plan (definition changes, planned flushes, `flush_pending`), and lint findings. Nothing is created, installed or fetched. | `--project`: Limit to one project; `--fail-on-flush`: Fail closed (exit `1`) on flushes or unplannable graphs; `--nopretty`: Emit a single JSON preflight report.
 
 For our example project `awesome-sauce`, let's bring up the syncing jobs:
 
@@ -8315,7 +8315,7 @@ Flag | Description | Example
 `--project` | Limit the command to one project of an [included tree](#multiple-projects-include-and-parent). | `mrsm compose up --project weather`
 `--standalone` | Ignore the file's `parent:` and run it on its own. | `mrsm compose up --standalone`
 `--no-stagger` | Start jobs without the [startup jitter and slots](/reference/background-jobs/). | `mrsm compose up --no-stagger`
-`--fail-on-flush` | Exit `1` from `compose explain` if any node plans `flush` or `flush_pending` (alias `--fail-on-rebuild`). | `mrsm compose explain --fail-on-flush`
+`--fail-on-flush` | Fail closed (exit `1`) from `compose explain` if any node plans `flush` or `flush_pending`, or if any project or tree cannot be safely planned (alias `--fail-on-rebuild`). | `mrsm compose explain --fail-on-flush`
 
 The flags may come before or after the subaction, and `-f <file>.yaml` is accepted as a shorthand for `--file` (a bare `-f` still follows the logs): `mrsm compose --file other.yaml up` and `mrsm compose up -f other.yaml` are the same command.
 
@@ -8495,15 +8495,40 @@ Each included project keeps its own `project_name`, `plugins_dir`, and relative 
 
 ## 🔎 Explaining a project
 
-`mrsm compose explain` prints defined pipes, registration status, parameter diffs, a read-only engine plan against the proposed pipe definitions, and lint findings—completely **read-only** (no directories created, no packages installed, no plugins downloaded):
+`mrsm compose explain` prints defined pipes, registration status, parameter diffs, a read-only engine plan against the proposed pipe definitions, and lint findings—completely **read-only** (no directories or database files created, no packages installed, no plugins downloaded):
 
 ```bash
 mrsm compose explain
 mrsm compose explain --project weather
 mrsm compose explain --fail-on-flush
+mrsm compose explain --nopretty --fail-on-flush
 ```
 
-It reports missing connectors, uninstalled plugins, unresolved `MRSM{...}` symlinks, broken `{{ Pipe() }}` references, unreachable instances, and any pipes with definition changes, planned flushes, or `flush_pending` state. It exits `0` by default; pass `--fail-on-flush` (alias `--fail-on-rebuild`) in CI deploy gates to exit `1` when any node plans `flush` or `flush_pending`. `compose up` and `run` fail fast on missing connectors.
+Plain `compose explain` exits `0` and surfaces lint warnings and `[PREFLIGHT ERROR]` diagnostics in the `Syncing Engine Preflight` banner (clean up-to-date projects print only the explain table). Pass `--fail-on-flush` (alias `--fail-on-rebuild`) in CI deploy gates to **fail closed** (exit `1`) whenever any project in the tree has:
+
+- A planned clearing `flush` or `flush_pending` node (forward-sync definition changes without `flush.mode` still pass).
+- An unplannable graph or instance: dependency cycles, unreachable instances, failed registration or config loads, unreadable engine state (`state_errors` / `upstream_failed`), or eligible pipes missing from the plan.
+- A blocking multi-project tree problem (`include-load-failed` or `duplicate-project-name`).
+
+Every project in an `include:` tree is evaluated without short-circuiting so all flushes and errors appear in one run. Intentionally empty, jobs-only, and all-temporary projects pass with `status: "empty"`; absent local SQLite or GeoPackage files are planned in memory without creating files on disk (still catching dependency cycles).
+
+### Machine-readable output (`--nopretty`)
+
+Pass `--nopretty` to emit a single JSON document to stdout (no tables or info lines mixed in; lint findings are included in `lint`). Combine with `--fail-on-flush` to parse stdout directly and gate on exit code `0` or `1`:
+
+```bash
+mrsm compose explain --nopretty --fail-on-flush | jq '{ok, eligible_count, planned_count, blocking_flush_count, tree_errors}'
+```
+
+<details markdown="1">
+<summary>JSON report fields</summary>
+
+| Scope | Fields |
+|---|---|
+| Top-level | `ok`, `fail_on_flush`, `eligible_count`, `planned_count`, `unplanned_count`, `blocking_flush_count`, `definition_changed_count`, `tree_errors`, `lint`, `projects` |
+| Each item in `projects` | `project`, `default_instance`, `status` (`"planned"`, `"empty"`, or `"failed"`), `eligible_count`, `planned_count`, `unplanned_count`, `temporary_count`, `eligible_pipes`, `planned_pipes`, `unplanned_pipes`, `blocking_flushes`, `definition_changes`, `errors` (`{ project, instance, kind, cause }`), `plan` (Engine `Plan` or `null`) |
+
+</details>
 
 !!! tip "Generate a Compose file from existing pipes"
     Run `mrsm compose init -c <connector> -m <metric> -t <tag> -i <instance>` in an empty folder to scaffold a new `mrsm-compose.yaml` from matching registered pipes.

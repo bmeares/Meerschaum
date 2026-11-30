@@ -597,7 +597,9 @@ fn do_subaction(ctx: &mut Ctx, subaction: &str) -> Result<SuccessTuple, ComposeE
         }
     }
     if selected == "explain" {
-        // The overrides of the projects this run covers (and the tree-wide problems).
+        // The overrides of the projects this run covers (and the tree-wide problems, including
+        // loader warnings such as `include-load-failed`).
+        ctx.out.lint.extend(run.tree.warned.iter().cloned());
         let names: Vec<String> = run
             .selected
             .iter()

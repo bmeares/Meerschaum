@@ -5,7 +5,15 @@
 //! ([`ComposeInstance`]); job discovery uses the native supervisor under the project config.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+mod preflight;
+
+use self::preflight::{
+    ExplainPreflightReport, compose_explain_preflight, preflight_gate_result,
+    render_preflight_banner,
+};
 
 use meerschaum_compose::command::{CommandRunner, MrsmCommand};
 use meerschaum_compose::env::env_dict_to_strings;
@@ -594,173 +602,6 @@ pub fn render_explain(f: &Formatter<'_>, model: &ExplainModel) -> String {
     rendered
 }
 
-/// Run a read-only Syncing Engine plan for each explained project using the Compose file's
-/// proposed pipe definitions against live instance state (without writing to `mrsm_pipes` or
-/// pipe tables).
-fn compose_explain_preflight(
-    host: &Host,
-    output: &ComposeOutput,
-    compose_args: &ComposeArgs,
-) -> Vec<(String, meerschaum_engine::Plan)> {
-    let mut plans = Vec::new();
-    for model in &output.explain_models {
-        let Some(project) = output
-            .projects
-            .iter()
-            .find(|p| p.project_name() == model.project_name)
-        else {
-            continue;
-        };
-        let Ok(pc) = ProjectConfig::new(host, project) else {
-            continue;
-        };
-        let config = pc.registry();
-        let engine_config =
-            meerschaum_engine::EngineConfig::from_config(config, Some(&config.paths().root_dir));
-        let sess = crate::native::Session::new();
-        let mut registry = meerschaum_engine::StaticRegistry::new();
-        let mut records: Vec<meerschaum_engine::PipeRecord> = Vec::new();
-        let mut proposed_refs: Vec<meerschaum_engine::PipeRef> = Vec::new();
-        let mut home_instance: Option<String> = None;
-
-        for explain_inst in &model.instances {
-            let candidate_pipes: Vec<_> = explain_inst
-                .pipes
-                .iter()
-                .filter(|pipe| !pipe.temporary && !pipe.instance_unreachable)
-                .collect();
-            if candidate_pipes.is_empty()
-                || crate::native::compose_instance::is_absent_sqlite_instance(
-                    config,
-                    &explain_inst.keys,
-                )
-            {
-                continue;
-            }
-            let Ok(inst) = sess.instance(&explain_inst.keys, config) else {
-                continue;
-            };
-            if home_instance.is_none() {
-                home_instance = Some(explain_inst.keys.clone());
-            }
-            registry = registry.with_instance(&explain_inst.keys, inst.conn());
-            let one = meerschaum_engine::StaticRegistry::new()
-                .with_instance(&explain_inst.keys, inst.conn());
-            if let Ok(existing) = sess.block_on(meerschaum_engine::engine::fetch_records(
-                &one,
-                &engine_config.defaults,
-                &explain_inst.keys,
-                &meerschaum_connector::PipesKeysQuery::default(),
-            )) {
-                records.extend(existing);
-            }
-            for pipe in candidate_pipes {
-                let mut rec = meerschaum_engine::PipeRecord::new(
-                    &explain_inst.keys,
-                    &pipe.connector,
-                    &pipe.metric,
-                    pipe.location.as_deref(),
-                );
-                rec.parameters = pipe.local.clone();
-                let pref = rec.pipe_ref();
-                if let Some(slot) = records.iter_mut().find(|r| r.pipe_ref() == pref) {
-                    *slot = rec;
-                } else {
-                    records.push(rec);
-                }
-                proposed_refs.push(pref);
-            }
-        }
-
-        if proposed_refs.is_empty() || home_instance.is_none() {
-            sess.shutdown();
-            continue;
-        }
-        let graph_options = meerschaum_engine::GraphOptions {
-            defaults: engine_config.defaults.clone(),
-            implicit_edges: engine_config.implicit_edges,
-            default_backtrack_minutes: engine_config.default_backtrack_minutes as f64,
-        };
-        let graph = meerschaum_engine::Graph::build(records, &graph_options);
-        let selection = meerschaum_engine::Selection::refs(proposed_refs).with_graph(true);
-        let Ok(sub) = meerschaum_engine::Pipeline::new(selection).resolve(&graph) else {
-            sess.shutdown();
-            continue;
-        };
-        let state = meerschaum_engine::InstanceState::new(
-            std::sync::Arc::new(registry),
-            home_instance.as_deref().unwrap_or(&model.default_instance),
-        );
-        state.register_pipes(graph.nodes().map(|node| {
-            (
-                meerschaum_engine::PipeRef::from_pipe(&node.pipe),
-                node.pipe.clone(),
-            )
-        }));
-        let plan_opts = meerschaum_engine::PlanOptions {
-            interactive: false,
-            foreground: false,
-            yes: compose_args.yes || compose_args.force,
-            auto_flush: engine_config.auto_flush,
-            flush_swap: engine_config.flush_swap,
-            skip_flush: false,
-            inclusive_cap: engine_config.inclusive_cap,
-            ..Default::default()
-        };
-        let plan = sess.block_on(meerschaum_engine::plan(&graph, &sub, &state, &plan_opts));
-        sess.shutdown();
-        plans.push((model.project_name.clone(), plan));
-    }
-    plans
-}
-
-/// Render the prominent preflight banner after `compose explain` whenever any proposed pipe has a
-/// planned clearing flush, is `flush_pending`, or has a forward-sync definition change.
-fn render_preflight_banner(
-    f: &Formatter<'_>,
-    plans: &[(String, meerschaum_engine::Plan)],
-    nopretty: bool,
-) -> Option<String> {
-    use meerschaum_engine::Action;
-
-    let mut lines = Vec::new();
-    let multi = plans.len() > 1;
-    for (project_name, plan) in plans {
-        for node in &plan.nodes {
-            let prefix = if multi {
-                format!("[{project_name}] ")
-            } else {
-                String::new()
-            };
-            let label = node.pipe_ref.label();
-            if node.is_blocking_flush() {
-                if node.action == Action::FlushPending {
-                    lines.push(format!("{prefix}[FLUSH PENDING] {label}: {}", node.reason));
-                } else {
-                    lines.push(format!("{prefix}[FLUSH] {label}: {}", node.reason));
-                }
-            } else if node.definition_changed {
-                let detail = if !node.warnings.is_empty() {
-                    node.warnings.join("; ")
-                } else {
-                    "its definition changed: syncing forward with the new definition without resyncing history; existing rows will not be resynced".to_string()
-                };
-                lines.push(format!("{prefix}[DEFINITION CHANGED] {label}: {detail}"));
-            }
-        }
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    let body = lines.join("\n");
-    if nopretty {
-        return Some(format!("\nSyncing Engine Preflight:\n{body}\n"));
-    }
-    let mut panel = Panel::new(Box::new(Text::plain_text(&body)));
-    panel.title = Some(Text::new("Syncing Engine Preflight", "bold yellow"));
-    Some(format!("\n{}", f.console().print(&panel)))
-}
-
 /// What the compose command line says that argparse leaves out: the compose flags and action
 /// words may come in any order (`compose --file F up`), and `-f F` names a file when it is
 /// followed by a YAML path (`-f` alone still follows the logs).
@@ -1008,8 +849,23 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         let mut prompter = HostPrompter { rt: &shared };
         compose_native(&host, &compose_args, &mut runner, &mut prompter)
     };
+    let is_explain = action.first().map(String::as_str) == Some("explain");
+    if is_explain && compose_args.nopretty && output.result.is_ok() {
+        let report = compose_explain_preflight(&host, &output, &compose_args);
+        let serialized = serde_json::to_string(&report)
+            .map_err(|e| ActionError::new("ValueError", e.to_string()))?;
+        rt.print(&format!("{serialized}\n"));
+        let result = output
+            .result
+            .map_err(|e| ActionError::new(e.kind.python_name(), e.message))?;
+        if result.success && fail_on_flush && !report.ok {
+            return Ok(preflight_gate_result(&report));
+        }
+        return Ok(result);
+    }
+
     print_messages(rt, &output.messages.items);
-    let mut preflight_plans = Vec::new();
+    let mut preflight_report: Option<ExplainPreflightReport> = None;
     if !output.explain_models.is_empty() {
         let text = rt.with_formatter(|f| {
             output
@@ -1023,27 +879,48 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         if !text.ends_with('\n') {
             rt.print("\n");
         }
-        preflight_plans = compose_explain_preflight(&host, &output, &compose_args);
-        if let Some(banner) = rt
-            .with_formatter(|f| render_preflight_banner(f, &preflight_plans, compose_args.nopretty))
-        {
+        let report = compose_explain_preflight(&host, &output, &compose_args);
+        if let Some(banner) = rt.with_formatter(|f| render_preflight_banner(f, &report)) {
             rt.print(&banner);
             if !banner.ends_with('\n') {
                 rt.print("\n");
             }
         }
+        preflight_report = Some(report);
     } else if let Some(explain) = &output.explain {
         rt.print(explain);
         if !explain.ends_with('\n') {
             rt.print("\n");
         }
+    } else if is_explain && output.result.is_ok() {
+        let report = compose_explain_preflight(&host, &output, &compose_args);
+        if let Some(banner) = rt.with_formatter(|f| render_preflight_banner(f, &report)) {
+            rt.print(&banner);
+            if !banner.ends_with('\n') {
+                rt.print("\n");
+            }
+        }
+        preflight_report = Some(report);
     }
     // Rust-only: the `explain` lint (v4 has none): warnings to stderr, notes (overrides, what
     // `up` would install) like `info()`.
+    let emitted_warnings: BTreeSet<&str> = output
+        .messages
+        .items
+        .iter()
+        .filter_map(|m| match m {
+            Message::Warn(w) => Some(w.as_str()),
+            Message::Info(_) => None,
+        })
+        .collect();
     for finding in &output.lint {
         match finding.severity {
             Severity::Warning => {
-                let text = rt.with_formatter(|f| f.warn(&finding.to_string()));
+                let rendered = finding.to_string();
+                if emitted_warnings.contains(rendered.as_str()) {
+                    continue;
+                }
+                let text = rt.with_formatter(|f| f.warn(&rendered));
                 rt.eprint(&text);
             }
             Severity::Info => {
@@ -1055,12 +932,12 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let result = output
         .result
         .map_err(|e| ActionError::new(e.kind.python_name(), e.message))?;
-    if result.success && fail_on_flush && !preflight_plans.is_empty() {
-        let refs: Vec<&meerschaum_engine::Plan> = preflight_plans.iter().map(|(_, p)| p).collect();
-        let gate = crate::native::engine_views::fail_on_flush_result(true, &refs);
-        if !gate.success {
-            return Ok(gate);
-        }
+    if result.success
+        && fail_on_flush
+        && let Some(report) = &preflight_report
+        && !report.ok
+    {
+        return Ok(preflight_gate_result(report));
     }
     Ok(result)
 }
