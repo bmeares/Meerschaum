@@ -15,6 +15,7 @@ mod openapi_parity;
 mod physical_target_aliases;
 mod pipe_operation_admission;
 mod pipe_operation_reads;
+mod pipe_rename_api;
 mod plugin_tokens;
 mod registered_pipes_hydration;
 mod registration_lookup;

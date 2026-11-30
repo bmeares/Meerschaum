@@ -273,6 +273,7 @@ mod tests {
             stored_definition_hash: None,
             watermark: None,
             warnings: vec![],
+            state_errors: vec![],
             backtrack: None,
             bounds_text: String::new(),
         }

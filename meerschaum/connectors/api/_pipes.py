@@ -148,6 +148,34 @@ def delete_pipe(
     return self._rust_client().delete_pipe(pipe)
 
 
+def rename_pipe(
+    self,
+    pipe: mrsm.Pipe,
+    connector_keys: Optional[str] = None,
+    metric_key: Optional[str] = None,
+    location_key: Optional[str] = None,
+    clear_location: bool = False,
+    target: Optional[str] = None,
+    dry_run: bool = False,
+    debug: bool = False,
+) -> Dict[str, Any]:
+    """
+    Atomically rename a registered Pipe over the API (`POST /pipes/{keys}/rename`),
+    returning the structured `RenamePipeReport` dictionary.
+    """
+    if pipe is None:
+        raise ValueError("Pipe cannot be None.")
+    return self._rust_client().rename_pipe(
+        pipe,
+        connector_keys=connector_keys,
+        metric_key=metric_key,
+        location_key=location_key,
+        clear_location=clear_location,
+        target=target,
+        dry_run=dry_run,
+    )
+
+
 def get_pipe_data(
     self,
     pipe: mrsm.Pipe,

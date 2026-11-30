@@ -1064,6 +1064,11 @@ pub fn can_see_ref(state: &AppState, access: &Access, index: &PipeIndex, pipe_re
     }
 }
 
+type InstanceRegistrations = (
+    HashMap<String, String>,
+    HashMap<String, meerschaum_connector::pipe_ops::RenameAlias>,
+);
+
 /// Who may see and change the pipes `pipe_ref`s name, across instances, within one request
 /// (each instance's pipes are read once). A pipe on an instance this server does not serve to
 /// the caller is hidden; a pipe that is not registered has the default access.
@@ -1073,7 +1078,7 @@ pub struct RefFilter {
     default_instance: String,
     indexes: HashMap<String, Option<Arc<PipeIndex>>>,
     pipelines: Option<HashMap<String, String>>,
-    registrations: HashMap<String, Option<HashMap<String, String>>>,
+    registrations: HashMap<String, Option<InstanceRegistrations>>,
     run_generations: HashMap<String, bool>,
     strict_generations: bool,
     hidden_seen: bool,

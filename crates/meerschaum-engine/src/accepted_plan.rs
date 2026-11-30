@@ -68,6 +68,7 @@ pub(crate) fn structural_proposal(
             stored_definition_hash: None,
             watermark: None,
             warnings: Vec::new(),
+            state_errors: Vec::new(),
             backtrack: None,
             bounds_text: String::new(),
         });

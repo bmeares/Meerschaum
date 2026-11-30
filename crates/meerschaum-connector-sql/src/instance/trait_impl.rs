@@ -283,6 +283,14 @@ impl InstanceConnector for SqlConnector {
         SqlConnector::delete_pipe(self, pipe).await
     }
 
+    async fn rename_pipe(
+        &self,
+        pipe: &Pipe,
+        request: &meerschaum_connector::RenamePipeRequest,
+    ) -> ConnectorResult<meerschaum_connector::RenamePipeReport> {
+        SqlConnector::rename_pipe(self, pipe, request).await
+    }
+
     async fn fetch_pipes_keys(&self, query: &PipesKeysQuery) -> ConnectorResult<PipesKeys> {
         SqlConnector::fetch_pipes_keys(self, query).await
     }

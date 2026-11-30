@@ -19,6 +19,7 @@ mod instance_leases;
 mod instance_maintenance;
 mod instance_partition;
 mod instance_pipes_keys;
+mod instance_rename;
 mod instance_smoke;
 mod instance_sync;
 mod instance_verify;

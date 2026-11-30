@@ -1434,3 +1434,116 @@ fn job_starts_are_bulk_starts_for_the_startup_gate() {
     assert_eq!(kind(|_| {}).as_deref(), Some("bulk"));
     assert_eq!(kind(|a| a.no_stagger = true).as_deref(), Some("none"));
 }
+
+#[test]
+fn explain_records_unreachable_error_per_instance() {
+    struct PartiallyUnreachableInstance {
+        inner: InMemoryInstance,
+        unreachable_instance: String,
+        error: String,
+    }
+
+    impl meerschaum_compose::ops::InstanceOps for PartiallyUnreachableInstance {
+        fn get_pipes(
+            &mut self,
+            instance_keys: &str,
+            tags: &[String],
+        ) -> Vec<meerschaum_core::pipe::Pipe> {
+            self.inner.get_pipes(instance_keys, tags)
+        }
+
+        fn try_get_pipes(
+            &mut self,
+            instance_keys: &str,
+            tags: &[String],
+        ) -> Result<Vec<meerschaum_core::pipe::Pipe>, String> {
+            if instance_keys == self.unreachable_instance {
+                Err(self.error.clone())
+            } else {
+                self.inner.try_get_pipes(instance_keys, tags)
+            }
+        }
+
+        fn get_parameters(
+            &mut self,
+            pipe: &meerschaum_core::pipe::Pipe,
+        ) -> Option<meerschaum_core::value::Map> {
+            self.inner.get_parameters(pipe)
+        }
+
+        fn get_id(&mut self, pipe: &meerschaum_core::pipe::Pipe) -> Option<i64> {
+            self.inner.get_id(pipe)
+        }
+
+        fn edit_pipe(
+            &mut self,
+            pipe: &meerschaum_core::pipe::Pipe,
+        ) -> meerschaum_core::success::SuccessTuple {
+            self.inner.edit_pipe(pipe)
+        }
+
+        fn delete_pipe(
+            &mut self,
+            pipe: &meerschaum_core::pipe::Pipe,
+        ) -> meerschaum_core::success::SuccessTuple {
+            self.inner.delete_pipe(pipe)
+        }
+    }
+
+    let s = sandbox(&[(
+        "mrsm-compose.yaml",
+        "project_name: mixed\nroot_dir: ./root\npipes:\n  - connector: sql:local\n    metric: ok\n    instance: sql:local\n  - connector: sql:remote\n    metric: down\n    instance: sql:remote\n",
+    )]);
+    let host = s.host("");
+    let args = ComposeArgs {
+        action: vec!["explain".into()],
+        sysargs: vec!["compose".into(), "explain".into()],
+        width: Some(100),
+        ..ComposeArgs::default()
+    };
+    let mut runner = RecordingRunner::default();
+    let mut instance = PartiallyUnreachableInstance {
+        inner: InMemoryInstance::default(),
+        unreachable_instance: "sql:remote".into(),
+        error: "connection refused (port 5432)".into(),
+    };
+    let out = compose(
+        &host,
+        &mut Session::default(),
+        &args,
+        Services {
+            runner: &mut runner,
+            instance: &mut instance,
+            jobs: &mut InMemoryJobs::default(),
+            prompter: &mut NoInput,
+        },
+    );
+    assert!(out.result.unwrap().success);
+    assert_eq!(out.explain_models.len(), 1);
+    let model = &out.explain_models[0];
+    let local = model
+        .instances
+        .iter()
+        .find(|i| i.keys == "sql:local")
+        .expect("sql:local instance present");
+    assert_eq!(local.unreachable_error, None);
+    assert!(!local.pipes[0].instance_unreachable);
+
+    let remote = model
+        .instances
+        .iter()
+        .find(|i| i.keys == "sql:remote")
+        .expect("sql:remote instance present");
+    assert_eq!(
+        remote.unreachable_error.as_deref(),
+        Some("connection refused (port 5432)")
+    );
+    assert!(remote.pipes[0].instance_unreachable);
+    assert!(
+        out.lint
+            .iter()
+            .any(|f| f.code == "unreachable-instance" && f.message.contains("connection refused")),
+        "{:?}",
+        out.lint
+    );
+}

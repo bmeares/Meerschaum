@@ -142,6 +142,58 @@ pub fn reference_keys(reference: &str) -> Option<(&str, &str, Option<&str>)> {
     ))
 }
 
+/// Resolve an immutable history node to the current live `pipe_key` holding its exact
+/// `registration_id` on this exact instance. Without rename aliases, only an exact key match is
+/// accepted so recycled numeric IDs (e.g. SQLite `INTEGER PRIMARY KEY`) never link deleted Pipes'
+/// history to newly registered Pipes.
+pub fn registration_live_key(
+    reference: &str,
+    captured: Option<&str>,
+    instance: &str,
+    current: &HashMap<String, String>,
+) -> Option<String> {
+    if reference.split('|').count() != 4 || reference.split('|').next() != Some(instance) {
+        return None;
+    }
+    let captured = captured.filter(|value| !value.is_empty())?;
+    let (connector, metric, location) = reference_keys(reference)?;
+    let key = pipe_key(connector, metric, location);
+    (current.get(&key).map(String::as_str) == Some(captured)).then_some(key)
+}
+
+/// Resolve an immutable history node to its current live `pipe_key` on this exact instance,
+/// following verified rename-alias chains recorded in `mrsm_engine_state` when the Pipe's keys
+/// changed while keeping the same `registration_id`.
+pub fn registration_live_key_with_aliases(
+    reference: &str,
+    captured: Option<&str>,
+    instance: &str,
+    current: &HashMap<String, String>,
+    aliases: &HashMap<String, crate::pipe_ops::RenameAlias>,
+) -> Option<String> {
+    if let Some(exact) = registration_live_key(reference, captured, instance, current) {
+        return Some(exact);
+    }
+    if reference.split('|').count() != 4 || reference.split('|').next() != Some(instance) {
+        return None;
+    }
+    let captured = captured.filter(|value| !value.is_empty())?;
+    let (target, alias) = crate::pipe_ops::resolve_rename_alias(reference, aliases)?;
+    if target.split('|').count() != 4 || target.split('|').next() != Some(instance) {
+        return None;
+    }
+    if alias
+        .registration_id
+        .as_deref()
+        .is_some_and(|recorded| recorded != captured)
+    {
+        return None;
+    }
+    let (connector, metric, location) = reference_keys(target)?;
+    let target_key = pipe_key(connector, metric, location);
+    (current.get(&target_key).map(String::as_str) == Some(captured)).then_some(target_key)
+}
+
 /// Whether immutable history belongs to a current registration on this exact instance.
 /// Missing legacy evidence and foreign API aliases never establish continuity.
 pub fn registration_matches(
@@ -150,18 +202,18 @@ pub fn registration_matches(
     instance: &str,
     current: &HashMap<String, String>,
 ) -> bool {
-    if reference.split('|').count() != 4 || reference.split('|').next() != Some(instance) {
-        return false;
-    }
-    let Some(captured) = captured.filter(|value| !value.is_empty()) else {
-        return false;
-    };
-    reference_keys(reference).is_some_and(|(connector, metric, location)| {
-        current
-            .get(&pipe_key(connector, metric, location))
-            .map(String::as_str)
-            == Some(captured)
-    })
+    registration_live_key(reference, captured, instance, current).is_some()
+}
+
+/// [`registration_matches`] following verified rename-alias chains in `mrsm_engine_state`.
+pub fn registration_matches_with_aliases(
+    reference: &str,
+    captured: Option<&str>,
+    instance: &str,
+    current: &HashMap<String, String>,
+    aliases: &HashMap<String, crate::pipe_ops::RenameAlias>,
+) -> bool {
+    registration_live_key_with_aliases(reference, captured, instance, current, aliases).is_some()
 }
 
 /// The original registry, or an exact API-local registry proven by the receiving server.

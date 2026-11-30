@@ -27,26 +27,58 @@ fn json(rt: &mut Runtime<'_>, value: &serde_json::Value) {
 }
 
 /// Return a failing `SuccessTuple` when `--fail-on-flush` (or `--fail-on-rebuild`) is set and any
-/// plan contains a destructive clearing flush or a `flush_pending` node (ADR 0013).
+/// plan contains a destructive clearing flush, a `flush_pending` node, or unplannable engine state
+/// (`state_errors` or `Action::UpstreamFailed`) (ADR 0013).
 pub(crate) fn fail_on_flush_result(
     fail_on_flush: bool,
     plans: &[&meerschaum_engine::Plan],
 ) -> SuccessTuple {
-    if !fail_on_flush || !plans.iter().any(|p| p.has_blocking_flush()) {
+    if !fail_on_flush {
         return SuccessTuple::success();
     }
-    let affected: Vec<String> = plans
+    let flushes: Vec<String> = plans
         .iter()
         .flat_map(|plan| plan.nodes.iter())
         .filter(|n| n.is_blocking_flush())
         .map(|n| format!("{} ({})", n.pipe_ref.label(), n.action.name()))
         .collect();
+    let unplannable: Vec<String> = plans
+        .iter()
+        .flat_map(|plan| plan.unplannable_state_nodes())
+        .map(|n| {
+            let causes = n.unplannable_state_reasons().join("; ");
+            format!(
+                "{} ({}, {}): {causes}",
+                n.pipe_ref.label(),
+                n.pipe_ref.instance_keys(),
+                n.action.name()
+            )
+        })
+        .collect();
+    if flushes.is_empty() && unplannable.is_empty() {
+        return SuccessTuple::success();
+    }
+    let mut sections = Vec::new();
+    if !flushes.is_empty() {
+        sections.push(format!(
+            "{} pipe{} require{} a clearing flush or are flush_pending:\n  - {}",
+            flushes.len(),
+            super::plural(flushes.len()),
+            if flushes.len() == 1 { "s" } else { "" },
+            flushes.join("\n  - "),
+        ));
+    }
+    if !unplannable.is_empty() {
+        sections.push(format!(
+            "{} pipe{} could not be safely planned due to unreadable engine state or upstream failures:\n  - {}",
+            unplannable.len(),
+            super::plural(unplannable.len()),
+            unplannable.join("\n  - "),
+        ));
+    }
     SuccessTuple::fail(format!(
-        "Blocked by --fail-on-flush: {} pipe{} require{} a clearing flush or are flush_pending:\n  - {}",
-        affected.len(),
-        super::plural(affected.len()),
-        if affected.len() == 1 { "s" } else { "" },
-        affected.join("\n  - "),
+        "Blocked by --fail-on-flush: {}",
+        sections.join("\n")
     ))
 }
 
@@ -416,4 +448,73 @@ pub fn gantt(record: &RunRecord, columns: usize) -> String {
         );
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerschaum_engine::{Plan, PlannedNode};
+
+    fn node(
+        pipe_ref: &str,
+        action: Action,
+        reason: &str,
+        state_errors: Vec<String>,
+    ) -> PlannedNode {
+        PlannedNode {
+            pipe_ref: PipeRef::from_string(pipe_ref),
+            action,
+            bounds: None,
+            ranges: Vec::new(),
+            chunks: Vec::new(),
+            reason: reason.to_string(),
+            provisional: false,
+            requires_confirmation: false,
+            clear: false,
+            definition_changed: false,
+            consumes: Vec::new(),
+            definition_hash: String::new(),
+            stored_definition_hash: None,
+            watermark: None,
+            warnings: Vec::new(),
+            state_errors,
+            backtrack: None,
+            bounds_text: String::new(),
+        }
+    }
+
+    #[test]
+    fn fail_on_flush_result_blocks_upstream_failed_and_state_errors() {
+        let plan = Plan {
+            nodes: vec![
+                node(
+                    "sql:local|sql:local|child|None",
+                    Action::UpstreamFailed,
+                    "parent instance 'sql:remote' is unreachable",
+                    vec![],
+                ),
+                node(
+                    "sql:local|sql:local|broken_state|None",
+                    Action::Root,
+                    "root sync",
+                    vec!["cannot read its stored definition: table locked".into()],
+                ),
+            ],
+            edges: Vec::new(),
+            flat: false,
+            warnings: Vec::new(),
+        };
+
+        assert!(fail_on_flush_result(false, &[&plan]).success);
+        let gated = fail_on_flush_result(true, &[&plan]);
+        assert!(!gated.success);
+        assert!(
+            gated.message.contains("child")
+                && gated.message.contains("sql:remote")
+                && gated.message.contains("broken_state")
+                && gated.message.contains("table locked"),
+            "{}",
+            gated.message
+        );
+    }
 }

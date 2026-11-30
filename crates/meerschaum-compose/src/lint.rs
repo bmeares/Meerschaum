@@ -102,6 +102,12 @@ impl LintWarning {
             message: message.into(),
         }
     }
+
+    /// Whether this finding is a blocking multi-project tree problem that prevents complete
+    /// evaluation (`include-load-failed` or `duplicate-project-name`).
+    pub fn is_blocking_tree_error(&self) -> bool {
+        matches!(self.code, "include-load-failed" | "duplicate-project-name")
+    }
 }
 
 fn misspelling(key: &str) -> Option<&'static str> {

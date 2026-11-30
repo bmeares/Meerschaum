@@ -182,6 +182,7 @@ class Pipe:
         get_bound_time,
     )
     from ._delete import delete
+    from ._rename import rename
     from ._drop import drop, drop_indices
     from ._compress import compress, decompress
     from ._maintenance import vacuum, analyze, repartition

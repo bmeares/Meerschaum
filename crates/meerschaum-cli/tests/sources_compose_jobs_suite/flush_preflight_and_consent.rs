@@ -1272,3 +1272,5 @@ fn console_flush_and_accept_sysargs_execute_graph_planner_end_to_end() {
         combined(&after_bare_skip)
     );
 }
+
+mod fail_closed;

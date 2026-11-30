@@ -139,6 +139,7 @@ class SQLConnector(InstanceConnector):
         get_create_index_queries,
         get_drop_index_queries,
         delete_pipe,
+        rename_pipe,
         get_pipe_data,
         get_pipe_docs,
         get_pipe_data_query,

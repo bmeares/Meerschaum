@@ -195,6 +195,8 @@ pub struct ExplainModel {
 pub struct ExplainInstance {
     /// The instance keys.
     pub keys: String,
+    /// The reachability error captured while reading registrations from this instance, if any.
+    pub unreachable_error: Option<String>,
     /// The pipes.
     pub pipes: Vec<ExplainPipe>,
 }
@@ -595,7 +597,9 @@ fn do_subaction(ctx: &mut Ctx, subaction: &str) -> Result<SuccessTuple, ComposeE
         }
     }
     if selected == "explain" {
-        // The overrides of the projects this run covers (and the tree-wide problems).
+        // The overrides of the projects this run covers (and the tree-wide problems, including
+        // loader warnings such as `include-load-failed`).
+        ctx.out.lint.extend(run.tree.warned.iter().cloned());
         let names: Vec<String> = run
             .selected
             .iter()

@@ -145,6 +145,7 @@ pub const MAINS: &[(&str, &[(&str, &str)])] = &[
     ("pause", &[("jobs", "_pause_jobs")]),
     ("plan", &[("pipes", "_plan_pipes")]),
     ("prune", &[("venvs", "_prune_venvs")]),
+    ("rename", &[("pipes", "_rename_pipes")]),
     (
         "register",
         &[

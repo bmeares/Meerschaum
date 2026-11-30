@@ -13,7 +13,9 @@
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use meerschaum_connector::{PipesKeys, PipesKeysQuery, SyncOptions};
+use meerschaum_connector::{
+    ConnectorError, PipesKeys, PipesKeysQuery, RenamePipeRequest, SyncOptions,
+};
 use meerschaum_connector_sql::instance::InstanceSettings;
 use meerschaum_connector_sql::instance::data::DataQueryOptions;
 use meerschaum_connector_sql::pipe::ChunkInterval;
@@ -21,11 +23,11 @@ use meerschaum_connector_sql::uri::{ConnectionSpec, ConnectorAttributes, Invalid
 use meerschaum_connector_sql::{Flavor, SqlConnector as RsSqlConnector};
 use meerschaum_core::{Map, Value};
 use meerschaum_kernel::Frame;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple};
 
-use crate::convert::{PyCtx, core_to_py, py_to_core};
+use crate::convert::{PyCtx, core_to_py, json_to_py, py_to_core};
 use crate::pandas_bridge::{
     ColumnMode, IndexSpec, OutSpec, frame_from_py, frame_to_pandas, frame_to_polars,
 };
@@ -520,6 +522,52 @@ impl PySqlConnector {
         let c = self.conn();
         let res = block_on(py, async move { c.delete_pipe(&p).await });
         success_to_py(py, &res)
+    }
+
+    #[pyo3(signature = (
+        pipe,
+        connector_keys=None,
+        metric_key=None,
+        location_key=None,
+        clear_location=false,
+        target=None,
+        dry_run=false,
+        **_kw
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn rename_pipe<'py>(
+        &self,
+        py: Python<'py>,
+        pipe: &Bound<'py, PyAny>,
+        connector_keys: Option<String>,
+        metric_key: Option<String>,
+        location_key: Option<String>,
+        clear_location: bool,
+        target: Option<String>,
+        dry_run: bool,
+        _kw: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let p = core_pipe(pipe, ParamsView::Raw)?;
+        let loc = if clear_location {
+            Some(None)
+        } else {
+            location_key.map(|raw| RenamePipeRequest::normalize_location_value(&raw))
+        };
+        let req = RenamePipeRequest {
+            connector_keys,
+            metric_key,
+            location_key: loc,
+            target,
+            dry_run,
+        };
+        let c = self.conn();
+        let report =
+            block_on(py, async move { c.rename_pipe(&p, &req).await }).map_err(|e| match e {
+                ConnectorError::NotImplemented(msg) => PyNotImplementedError::new_err(msg),
+                other => backend_err(other),
+            })?;
+        let val = serde_json::to_value(&report).map_err(backend_err)?;
+        json_to_py(py, &val)
     }
 
     #[pyo3(signature = (pipe, **_kw))]

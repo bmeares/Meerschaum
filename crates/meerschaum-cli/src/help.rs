@@ -308,6 +308,7 @@ pub const ACTION_GROUPS: &[(&str, &[&str])] = &[
             "delete",
             "deduplicate",
             "flush",
+            "rename",
             "index",
             "partition",
             "compress",

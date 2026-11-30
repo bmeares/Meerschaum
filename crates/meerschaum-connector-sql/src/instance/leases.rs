@@ -14,8 +14,21 @@ use crate::ident::sql_item_name;
 /// is an error (see [`SqlConnector::acquire_pipe_lease`]).
 const LEASE_ATTEMPTS: u32 = 3;
 
+/// Hashed lease key stored in `mrsm_pipe_leases.pipe_ref` for `(schema, ck, mk, lk)`.
+/// Length-delimited JSON avoids ambiguous pipe keys and ignores connector label aliases.
+pub(crate) fn pipe_lease_key(
+    schema: Option<&str>,
+    connector_keys: &str,
+    metric_key: &str,
+    location_key: Option<&str>,
+) -> ConnectorResult<String> {
+    let key =
+        serde_json::to_vec(&(schema, connector_keys, metric_key, location_key)).map_err(be)?;
+    Ok(hex::encode(Sha256::digest(key)))
+}
+
 impl SqlConnector {
-    fn lease_table_for(&self, schema: Option<&str>) -> String {
+    pub(crate) fn lease_table_for(&self, schema: Option<&str>) -> String {
         sql_item_name("mrsm_pipe_leases", self.flavor, schema)
     }
 
@@ -88,7 +101,7 @@ impl SqlConnector {
         }
     }
 
-    fn lease_clock(&self) -> &'static str {
+    pub(crate) fn lease_clock(&self) -> &'static str {
         match self.flavor.driver_family() {
             DriverFamily::Postgres => {
                 "CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000 AS BIGINT)"
@@ -143,15 +156,12 @@ impl SqlConnector {
         self.ensure_leases().await?;
         // Hash holders to keep identity case-sensitive even on case-insensitive collations.
         let holder = hex::encode(Sha256::digest(holder.as_bytes()));
-        // Length-delimited JSON avoids ambiguous pipe keys and ignores connector label aliases.
-        let key = serde_json::to_vec(&(
+        let key = pipe_lease_key(
             self.schema(),
             pipe.connector_keys(),
             pipe.metric_key(),
             pipe.location_key(),
-        ))
-        .map_err(be)?;
-        let key = hex::encode(Sha256::digest(key));
+        )?;
         let ttl = i64::try_from(ttl.as_micros().max(1)).map_err(be)?;
         let p = |n| placeholder(self.flavor, n);
         let table = self.lease_table();
@@ -246,14 +256,12 @@ impl SqlConnector {
         self.ensure_leases().await?;
         // Hash holders to keep identity case-sensitive even on case-insensitive collations.
         let holder = hex::encode(Sha256::digest(holder.as_bytes()));
-        let key = serde_json::to_vec(&(
+        let key = pipe_lease_key(
             self.schema(),
             pipe.connector_keys(),
             pipe.metric_key(),
             pipe.location_key(),
-        ))
-        .map_err(be)?;
-        let key = hex::encode(Sha256::digest(key));
+        )?;
         let sql = format!(
             "DELETE FROM {} WHERE pipe_ref={} AND holder={} AND expires_us > {}",
             self.lease_table(),

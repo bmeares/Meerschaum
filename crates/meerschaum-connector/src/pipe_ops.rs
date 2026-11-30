@@ -652,6 +652,39 @@ pub async fn forget_engine_state<C: InstanceConnector + ?Sized>(
             errors.push(format!("{metric} ({column}): {}", res.message));
         }
     }
+    // Remove any rename aliases targeting this forgotten pipe so a later Pipe created with a
+    // recycled `pipe_id` at the same keys cannot inherit the deleted Pipe's pre-rename history.
+    if let Ok(Some(state_pipe)) = conn
+        .engine_state_pipe(pipe.instance_keys(), "engine_state")
+        .await
+        && conn.pipe_exists(&state_pipe).await.unwrap_or(false)
+    {
+        let aliases = read_rename_aliases(conn, pipe.instance_keys()).await;
+        let stale_keys: Vec<Value> = aliases
+            .keys()
+            .filter(|old_ref| {
+                resolve_rename_alias(old_ref, &aliases)
+                    .is_some_and(|(target, _)| target == pipe_ref)
+            })
+            .map(|old_ref| Value::Str(rename_alias_key(old_ref)))
+            .collect();
+        if !stale_keys.is_empty() {
+            let mut params = Map::new();
+            params.insert("pipe_ref".into(), Value::List(stale_keys));
+            let res = conn
+                .clear_pipe(
+                    &state_pipe,
+                    &DataQuery {
+                        params: Some(params),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            if !res.success {
+                errors.push(format!("engine_state (aliases): {}", res.message));
+            }
+        }
+    }
     if errors.is_empty() {
         SuccessTuple::success()
     } else {
@@ -704,6 +737,12 @@ pub const REMOTE_STATE_HASH_PREFIX: &str = "remote:";
 pub fn remote_state_key(pipe_ref: &str, state_instance: &str) -> String {
     format!("{pipe_ref}{REMOTE_STATE_SEPARATOR}{state_instance}")
 }
+
+mod rename_aliases;
+pub use rename_aliases::{
+    RENAME_ALIAS_SUFFIX, RenameAlias, is_rename_alias_key, parse_rename_aliases,
+    read_rename_aliases, rename_alias_key, rename_alias_source, resolve_rename_alias,
+};
 
 /// The instances other than the pipe's own that hold engine state of `pipe`, from the markers on
 /// its home instance (`conn`). Empty when the instance has no engine state or no markers.

@@ -442,6 +442,33 @@ pub fn operations() -> Vec<Operation> {
         ),
         pipe_op("delete", "/delete", ATTR, "Delete Pipe", &[], None),
         pipe_op(
+            "post",
+            "/rename",
+            ATTR,
+            "Rename Pipe",
+            &[],
+            Some((&[JSON_BODY], false)),
+        )
+        .described(
+            "Atomically rename a registered pipe's keys (and optionally its physical target table) \
+             on the same instance while keeping its registration ID, rows, and operational engine state.",
+            &["pipes:write", "pipes:delete"],
+        ),
+        op(
+            "post",
+            "/pipes/{connector_keys}/{metric_key}/rename",
+            "pipes",
+            &[ATTR],
+            "Rename Pipe Without Location",
+            &[CK, MK, IK],
+            Some((&[JSON_BODY], false)),
+            Never,
+        )
+        .described(
+            "Atomically rename a registered pipe whose location key is `None`.",
+            &["pipes:write", "pipes:delete"],
+        ),
+        pipe_op(
             "get",
             "/sync_time",
             DATA,

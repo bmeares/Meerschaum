@@ -938,6 +938,27 @@ pub static ARGUMENTS: &[ArgSpec] = &[
         "Exit non-zero from `compose explain`, `plan pipes`, or `plan pipelines` if any pipe has a planned clearing flush or is `flush_pending`.",
         G::Sync,
     ),
+    store(
+        "to_connector",
+        &["--to-connector"],
+        T::Str,
+        "Destination connector keys when renaming a pipe (`mrsm rename pipe`).",
+        G::Pipes,
+    ),
+    store(
+        "to_metric",
+        &["--to-metric"],
+        T::Str,
+        "Destination metric key when renaming a pipe (`mrsm rename pipe`).",
+        G::Pipes,
+    ),
+    store(
+        "to_location",
+        &["--to-location"],
+        T::Str,
+        "Destination location key when renaming a pipe (`None` or `\"\"` clears the location to `None`).",
+        G::Pipes,
+    ),
 ];
 
 /// The arguments added since v4.1 (absent from the v4 parser fixture `tests/fixtures/parser.json`).
@@ -950,6 +971,9 @@ pub const V5_ONLY_DESTS: &[&str] = &[
     "control_root",
     "skip_flush",
     "fail_on_flush",
+    "to_connector",
+    "to_metric",
+    "to_location",
 ];
 
 /// Find an argument by `dest`.

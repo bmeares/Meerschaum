@@ -49,7 +49,7 @@ impl ActionDef {
 /// Additive v5 actions, visible in help, action listings and completion. Legacy v4 parity
 /// comparisons exclude these entries; dedicated v5 tests verify their public exposure.
 pub const V5_ONLY_ACTIONS: &[&str] = &[
-    "prune", "plan", "doctor", "backup", "restore", "watch", "help", "lock", "unlock",
+    "prune", "plan", "doctor", "backup", "restore", "watch", "help", "lock", "unlock", "rename",
 ];
 
 /// Additive v5 subactions (`(action, subaction)`), visible like every core subaction.
@@ -93,6 +93,7 @@ pub const V5_ONLY_SUBACTIONS: &[(&str, &str)] = &[
     ("bootstrap", "teams"),
     ("lock", "pipes"),
     ("unlock", "pipes"),
+    ("rename", "pipes"),
 ];
 
 /// Whether `(action, subaction)` is v5-only.
@@ -278,6 +279,7 @@ pub static CORE_ACTIONS: &[ActionDef] = &[
     // Pipe locks.
     action("lock", &[sub("pipes", "_lock_pipes")]),
     action("unlock", &[sub("pipes", "_unlock_pipes")]),
+    action("rename", &[sub("pipes", "_rename_pipes")]),
     action(
         "show",
         &[

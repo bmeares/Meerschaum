@@ -457,6 +457,47 @@ impl AppState {
         Ok(Arc::new(PipeHandle::new(pipe)))
     }
 
+    /// Return any currently cached [`PipeHandle`] entries for specific
+    /// `(connector_keys, metric_key, location_key)` tuples without forcing a catalog fetch.
+    pub async fn cached_pipe_handles(
+        &self,
+        instance_keys: Option<&str>,
+        keys: &[(&str, &str, Option<&str>)],
+    ) -> Vec<Arc<PipeHandle>> {
+        let Ok(conn) = self.get_api_connector(instance_keys) else {
+            return Vec::new();
+        };
+        let key = conn.connector_keys();
+        let guard = self.pipes.lock().await;
+        let Some(dict) = guard.get(&key) else {
+            return Vec::new();
+        };
+        let mut handles = Vec::new();
+        for (ck, mk, lk) in keys {
+            let norm = normalize_location(*lk);
+            if let Some(handle) = dict
+                .get(*ck)
+                .and_then(|m| m.get(*mk))
+                .and_then(|l| l.get(&norm))
+            {
+                handles.push(handle.clone());
+            }
+        }
+        handles
+    }
+
+    /// Invalidate cached [`PipeHandle`] entries for specific `(connector_keys, metric_key, location_key)`
+    /// tuples on `instance_keys` without forcing a catalog fetch (for callers holding a handle).
+    pub async fn invalidate_pipe_handles(
+        &self,
+        instance_keys: Option<&str>,
+        keys: &[(&str, &str, Option<&str>)],
+    ) {
+        for handle in self.cached_pipe_handles(instance_keys, keys).await {
+            handle.invalidate();
+        }
+    }
+
     /// `pipes(instance_keys, refresh)`: the shared pipes dictionary.
     pub async fn pipes(
         &self,

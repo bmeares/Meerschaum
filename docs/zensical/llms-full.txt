@@ -2655,6 +2655,7 @@ Over time a pipe's target table accumulates dead rows, stale planner statistics,
 | [`vacuum pipes`](#vacuuming-and-analyzing) | Reclaim dead-row space | [`Pipe.vacuum()`](https://docs.meerschaum.io/meerschaum.html#Pipe.vacuum) |
 | [`analyze pipes`](#vacuuming-and-analyzing) | Refresh planner statistics | [`Pipe.analyze()`](https://docs.meerschaum.io/meerschaum.html#Pipe.analyze) |
 | [`partition pipes`](#repartitioning) | Rebuild to a new partition width | [`Pipe.repartition()`](https://docs.meerschaum.io/meerschaum.html#Pipe.repartition) |
+| [`rename pipe`](#renaming) | Atomically rename keys and optional target table | `Pipe.rename()` |
 
 !!! note "Instance connector support"
     These operations are backed by instance-connector methods (`get_pipe_size()`, `compress_pipe()`, `vacuum_pipe()`, etc.). The [`SQLConnector`](/reference/connectors/sql-connectors/) implements them per-flavor, and they are wired through `api:` instances. A connector that doesn't support an operation returns an informative failure rather than raising.
@@ -2771,6 +2772,63 @@ mrsm partition pipes -i sql:main -m weather --chunk-minutes 10080
 
 !!! warning "Rebuild cost"
     The non-TimescaleDB rebuild reads the whole table into memory and briefly drops it before re-syncing. Run it during a maintenance window for large tables, and choose a sensible width up front to avoid repartitioning later.
+
+## 🏷️ Renaming
+
+`mrsm rename pipe` (plural alias `rename pipes`) atomically renames one registered pipe's keys—and optionally its physical target table—on the same instance while keeping its `pipe_id`, stored rows, operational Syncing Engine state, and historical run/metric attribution intact.
+
+Preview first with `--dry` (or `--dry-run`) to inspect the planned DDL, affected state-table row counts, and any remaining references in other pipes or saved Pipelines:
+
+```bash
+# Preview the rename and emit JSON for automation scripts.
+mrsm rename pipe -c sql:src -m old_metric -l zone_a -i sql:main \
+    --to-metric new_metric --to-location None --target new_metric_table \
+    --dry --nopretty
+
+# Execute the rename atomically.
+mrsm rename pipe -c sql:src -m old_metric -l zone_a -i sql:main \
+    --to-metric new_metric --to-location None --target new_metric_table
+```
+
+In Python, call `pipe.rename(...)` (also supported over `api:` instances); on a non-dry-run rename, `pipe` updates its keys and parameters in place:
+
+```python
+import meerschaum as mrsm
+
+pipe = mrsm.Pipe('sql:src', 'old_metric', 'zone_a', instance='sql:main')
+
+# Preview as a structured dict without writing anything.
+plan = pipe.rename(
+    metric_key='new_metric',
+    location_key='None',
+    target='new_metric_table',
+    dry_run=True,
+    return_report=True,
+)
+
+# Apply in place (returns a SuccessTuple by default).
+success, msg = pipe.rename(
+    metric_key='new_metric',
+    location_key='None',
+    target='new_metric_table',
+)
+```
+
+| Flag / Argument | Behavior |
+|---|---|
+| `--to-connector` / `connector_keys` | Replacement connector keys (`None` keeps current). |
+| `--to-metric` / `metric_key` | Replacement metric key (`None` keeps current). |
+| `--to-location` / `location_key` | Replacement location key; omit/`None` keeps current, `None` (CLI) or `""` / `"None"` / `clear_location=True` (Python) clears to `None`. |
+| `--target` / `target` | Rename physical table via `ALTER TABLE ... RENAME TO ...`; omit to keep existing table (pinning `parameters.target` when unset). |
+| `--dry` / `--dry-run` / `dry_run=True` | Validate preconditions and preview DDL, state counts, and remaining references without committing. |
+| `--allow-protected` | Allow renaming on a connector marked `protected: true`. |
+| `--nopretty` / `return_report=True` | Emit strictly one valid JSON report (CLI) or return the report `dict` (Python). |
+
+??? note "Flavor support and safety checks"
+    - **Full atomic rename (keys + `--target` DDL in one transaction):** PostgreSQL, TimescaleDB (preserving compressed hypertable OIDs, chunks, indexes, and compression policies), PostGIS, CockroachDB, SQLite, GeoPackage.
+    - **Metadata-only atomic rename (`--target` refused due to auto-committing DDL):** MySQL, MariaDB.
+    - **Unsupported:** MSSQL, DuckDB, Oracle, Citus, Valkey (returns a clear error with no partial fallback).
+    - **Safety preconditions:** Requires selectors matching exactly one registered pipe on the same instance. Refuses if destination keys or target already exist, a live lease or unfinished engine run is active, the pipe is internal (`mrsm:*`) or holds `edit_parameters`/`delete` locks, or cross-instance remote-state markers exist. Other pipes' `parents`, `{{ Pipe() }}` templates, Compose files, and saved Pipelines are reported in `references` rather than rewritten automatically.
 
 ## 🤖 Scheduling Maintenance
 
@@ -6697,12 +6755,12 @@ mrsm stack up -d
 Meerschaum spins up a dedicated container, isolated bridge network, and private volumes (`/meerschaum` and `/var/lib/meerschaum/factory`). Grant changes apply live; image, limit, or network changes need `mrsm stack up -d`.
 
 !!! tip "Override the executor image"
-    Stack team executors default to `bmeares/meerschaum:5.2.0-full`, matching the main API release. To pin a custom image, set `executor.image` in `stack.yaml`.
+    Stack team executors default to `bmeares/meerschaum:5.2.1-full`, matching the main API release. To pin a custom image, set `executor.image` in `stack.yaml`.
 
     ```yaml
     # mrsm edit config stack
     executor:
-      image: registry.example/meerschaum-executor:5.2.0
+      image: registry.example/meerschaum-executor:5.2.1
     ```
 
 ## Choose a deployment
@@ -8269,7 +8327,7 @@ Command | Description | Useful Flags
 `compose down` | Take down the syncing jobs. | `-v`: Drop the pipes ("volumes").
 `compose logs` | Follow the jobs' logs. | `--nopretty`: Print the logs files instead of following.
 `compose ps` | Show the running status of background jobs.
-`compose explain` | Print defined pipes, registration status, a read-only engine plan (definition changes, planned flushes, `flush_pending`), and lint findings. Nothing is created, installed or fetched. | `--project`: Limit to one project; `--fail-on-flush`: Exit `1` if any node plans `flush` or `flush_pending`.
+`compose explain` | Print defined pipes, registration status, a read-only engine plan (definition changes, planned flushes, `flush_pending`), and lint findings. Nothing is created, installed or fetched. | `--project`: Limit to one project; `--fail-on-flush`: Fail closed (exit `1`) on flushes or unplannable graphs; `--nopretty`: Emit a single JSON preflight report.
 
 For our example project `awesome-sauce`, let's bring up the syncing jobs:
 
@@ -8315,7 +8373,7 @@ Flag | Description | Example
 `--project` | Limit the command to one project of an [included tree](#multiple-projects-include-and-parent). | `mrsm compose up --project weather`
 `--standalone` | Ignore the file's `parent:` and run it on its own. | `mrsm compose up --standalone`
 `--no-stagger` | Start jobs without the [startup jitter and slots](/reference/background-jobs/). | `mrsm compose up --no-stagger`
-`--fail-on-flush` | Exit `1` from `compose explain` if any node plans `flush` or `flush_pending` (alias `--fail-on-rebuild`). | `mrsm compose explain --fail-on-flush`
+`--fail-on-flush` | Fail closed (exit `1`) from `compose explain` if any node plans `flush` or `flush_pending`, or if any project or tree cannot be safely planned (alias `--fail-on-rebuild`). | `mrsm compose explain --fail-on-flush`
 
 The flags may come before or after the subaction, and `-f <file>.yaml` is accepted as a shorthand for `--file` (a bare `-f` still follows the logs): `mrsm compose --file other.yaml up` and `mrsm compose up -f other.yaml` are the same command.
 
@@ -8495,15 +8553,40 @@ Each included project keeps its own `project_name`, `plugins_dir`, and relative 
 
 ## 🔎 Explaining a project
 
-`mrsm compose explain` prints defined pipes, registration status, parameter diffs, a read-only engine plan against the proposed pipe definitions, and lint findings—completely **read-only** (no directories created, no packages installed, no plugins downloaded):
+`mrsm compose explain` prints defined pipes, registration status, parameter diffs, a read-only engine plan against the proposed pipe definitions, and lint findings—completely **read-only** (no directories or database files created, no packages installed, no plugins downloaded):
 
 ```bash
 mrsm compose explain
 mrsm compose explain --project weather
 mrsm compose explain --fail-on-flush
+mrsm compose explain --nopretty --fail-on-flush
 ```
 
-It reports missing connectors, uninstalled plugins, unresolved `MRSM{...}` symlinks, broken `{{ Pipe() }}` references, unreachable instances, and any pipes with definition changes, planned flushes, or `flush_pending` state. It exits `0` by default; pass `--fail-on-flush` (alias `--fail-on-rebuild`) in CI deploy gates to exit `1` when any node plans `flush` or `flush_pending`. `compose up` and `run` fail fast on missing connectors.
+Plain `compose explain` exits `0` and surfaces lint warnings and `[PREFLIGHT ERROR]` diagnostics in the `Syncing Engine Preflight` banner (clean up-to-date projects print only the explain table). Pass `--fail-on-flush` (alias `--fail-on-rebuild`) in CI deploy gates to **fail closed** (exit `1`) whenever any project in the tree has:
+
+- A planned clearing `flush` or `flush_pending` node (forward-sync definition changes without `flush.mode` still pass).
+- An unplannable graph or instance: dependency cycles, unreachable instances, failed registration or config loads, unreadable engine state (`state_errors` / `upstream_failed`), or eligible pipes missing from the plan.
+- A blocking multi-project tree problem (`include-load-failed` or `duplicate-project-name`).
+
+Every project in an `include:` tree is evaluated without short-circuiting so all flushes and errors appear in one run. Intentionally empty, jobs-only, and all-temporary projects pass with `status: "empty"`; absent local SQLite or GeoPackage files are planned in memory without creating files on disk (still catching dependency cycles).
+
+### Machine-readable output (`--nopretty`)
+
+Pass `--nopretty` to emit a single JSON document to stdout (no tables or info lines mixed in; lint findings are included in `lint`). Combine with `--fail-on-flush` to parse stdout directly and gate on exit code `0` or `1`:
+
+```bash
+mrsm compose explain --nopretty --fail-on-flush | jq '{ok, eligible_count, planned_count, blocking_flush_count, tree_errors}'
+```
+
+<details markdown="1">
+<summary>JSON report fields</summary>
+
+| Scope | Fields |
+|---|---|
+| Top-level | `ok`, `fail_on_flush`, `eligible_count`, `planned_count`, `unplanned_count`, `blocking_flush_count`, `definition_changed_count`, `tree_errors`, `lint`, `projects` |
+| Each item in `projects` | `project`, `default_instance`, `status` (`"planned"`, `"empty"`, or `"failed"`), `eligible_count`, `planned_count`, `unplanned_count`, `temporary_count`, `eligible_pipes`, `planned_pipes`, `unplanned_pipes`, `blocking_flushes`, `definition_changes`, `errors` (`{ project, instance, kind, cause }`), `plan` (Engine `Plan` or `null`) |
+
+</details>
 
 !!! tip "Generate a Compose file from existing pipes"
     Run `mrsm compose init -c <connector> -m <metric> -t <tag> -i <instance>` in an empty folder to scaffold a new `mrsm-compose.yaml` from matching registered pipes.
@@ -11676,7 +11759,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-meerschaum-plugin = { version = "5.2.0", default-features = false }
+meerschaum-plugin = { version = "5.2.1", default-features = false }
 
 [profile.release]
 panic = "unwind"
@@ -13922,6 +14005,34 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.2.1
+
+Atomic single-transaction Pipe rename ([#290](https://github.com/bmeares/Meerschaum/issues/290)) and fail-closed `--fail-on-flush` deploy preflight across Compose and Syncing Engine plans, plus structured JSON coverage output for `mrsm compose explain --nopretty` ([#289](https://github.com/bmeares/Meerschaum/issues/289)).
+
+- **Atomic single-transaction Pipe rename (`mrsm rename pipe` and `pipe.rename(...)`).**  
+  Rename a registered Pipe's keys (`--to-connector`, `--to-metric`, `--to-location`) and optionally its physical target table (`--target`) in one database transaction while keeping its `pipe_id`, stored rows, operational Syncing Engine state (definition hash, dirty ledger, edge cursors, sync status, sync corrections), and historical run/event/metric attribution intact—preserving compressed TimescaleDB hypertables in place without copying or resyncing. Exposed across SQL instances, `POST /pipes/.../rename` + `APIConnector`, Python `Pipe.rename(...)`, and `mrsm rename pipe` (`rename pipes`) with `--dry` / `--dry-run` previews, remaining-reference scanning, and `--nopretty` JSON output. See [Renaming](../reference/pipes/maintenance.md#renaming).
+
+  ```bash
+  mrsm rename pipe -c sql:src -m old_metric -i sql:main \
+      --to-metric new_metric --target new_metric_table --dry
+  ```
+
+- **Fail closed when Compose preflight cannot plan a project.**  
+  `mrsm compose explain --fail-on-flush` (`--fail-on-rebuild`) now exits non-zero whenever any project with eligible pipes cannot be planned—including dependency cycles, unreachable or unreadable instances, failed registration fetches, unreadable Syncing Engine state, or broken multi-project `include:` trees—naming the project, affected instance, and cause. Plain `compose explain` stays diagnostic-only (exit `0`, surfacing `[PREFLIGHT ERROR]` in the preflight banner), and empty, jobs-only, or temporary-only projects remain valid. See [Compose](../reference/compose.md).
+
+- **Positive pipe coverage and structured `--nopretty` JSON output.**  
+  Every eligible proposed pipe must be positively accounted for in the resulting plan. Pass `--nopretty` to emit a single JSON document with per-project status (`planned`, `empty`, `failed`), eligible/planned/unplanned pipe counts and references, blocking flushes, definition changes, typed preflight errors, tree errors, lint findings, and engine plans.
+
+  ```bash
+  mrsm compose explain --fail-on-flush --nopretty
+  ```
+
+- **Side-effect-free cycle checks on new SQLite/GeoPackage instances.**  
+  Proposed pipes targeting a local SQLite or GeoPackage file that does not exist yet are planned against an empty in-memory state—catching dependency cycles and accounting for every eligible pipe without creating the database file on disk.
+
+- **Fail closed on unreadable engine state in `plan pipes` and `plan pipelines`.**  
+  `PlannedNode` now records engine state-read failures (`definition_hash` / `watermark`), and `--fail-on-flush` fails closed on unreadable state or `upstream_failed` nodes across `compose explain`, `plan pipes`, and `plan pipelines`.
 
 ## 5.2.0
 

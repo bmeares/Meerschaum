@@ -7,6 +7,7 @@ use std::future::Future;
 pub(crate) enum Operation {
     Register,
     Edit(Map),
+    Rename,
     Delete,
     Drop,
     Clear,
@@ -72,6 +73,7 @@ impl Authority {
             Operation::Edit(_) | Operation::Deduplicate | Operation::Maintenance { .. } => {
                 PIPES_WRITE
             }
+            Operation::Rename => PIPES_RENAME,
             Operation::Delete | Operation::Clear => PIPES_DELETE,
             Operation::Drop => PIPES_DROP,
         };
@@ -188,6 +190,13 @@ impl Authority {
                             return Err(error);
                         }
                     }
+                    Operation::Rename => {
+                        for lock in [LockOp::EditParameters, LockOp::Delete] {
+                            if let Some(error) = access::guard::lock_conflict(&canonical, lock) {
+                                return Err(error);
+                            }
+                        }
+                    }
                     Operation::Delete
                     | Operation::Drop
                     | Operation::Clear
@@ -293,6 +302,26 @@ pub(super) async fn run<F: Future<Output = SuccessTuple>>(
     .await
 }
 
+pub(super) async fn run_with<T, F: Future<Output = T>>(
+    ctx: &Ctx,
+    conn: &Arc<dyn InstanceConnector>,
+    pipe: &Pipe,
+    caller: &Access,
+    operation: Operation,
+    future: F,
+) -> Result<T, ApiError> {
+    Box::pin(run_scoped(
+        &ctx.state,
+        conn,
+        pipe,
+        caller,
+        operation,
+        Source::Headers(ctx.headers.clone()),
+        future,
+    ))
+    .await
+}
+
 /// Apply the same native mutation admission to an MCP HTTP request. The original
 /// presented credential remains private and is revalidated after native lock waits.
 pub(crate) async fn run_headers<F: Future<Output = SuccessTuple>>(
@@ -343,7 +372,7 @@ pub(crate) async fn run_registration<F: Future<Output = SuccessTuple>>(
     .await
 }
 
-async fn run_scoped<F: Future<Output = SuccessTuple>>(
+async fn run_scoped<T, F: Future<Output = T>>(
     state: &AppState,
     conn: &Arc<dyn InstanceConnector>,
     pipe: &Pipe,
@@ -351,7 +380,7 @@ async fn run_scoped<F: Future<Output = SuccessTuple>>(
     operation: Operation,
     source: Source,
     future: F,
-) -> Result<SuccessTuple, ApiError> {
+) -> Result<T, ApiError> {
     let expected_id = pipe.registration_id();
     let attributes = conn
         .get_pipe_attributes(pipe)

@@ -29,6 +29,7 @@ pub mod pipes;
 pub mod plugins;
 pub mod reflect;
 pub mod registered_source;
+pub mod rename;
 pub mod retry;
 pub mod schema;
 pub mod sync;

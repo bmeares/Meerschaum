@@ -20,7 +20,8 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use meerschaum_connector::{
-    ConnectorError, DataQuery, DateBound, PipeId, PipesKeys, PipesKeysQuery, SyncOptions,
+    ConnectorError, DataQuery, DateBound, PipeId, PipesKeys, PipesKeysQuery, RenamePipeRequest,
+    SyncOptions,
 };
 use meerschaum_connector_api::APIConnector as RsApiConnector;
 use meerschaum_connector_api::client::{ApiResponse, Body, LogsMonitor, Method, RequestOptions};
@@ -499,6 +500,50 @@ impl PyApiConnector {
         let res = block_on(py, async move { c.delete_pipe(&p).await });
         c2.invalidate_pipe_cache(&p2);
         success_to_py(py, &res)
+    }
+
+    #[pyo3(signature = (
+        pipe,
+        connector_keys=None,
+        metric_key=None,
+        location_key=None,
+        clear_location=false,
+        target=None,
+        dry_run=false,
+        **_kw
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn rename_pipe<'py>(
+        &self,
+        py: Python<'py>,
+        pipe: &Bound<'py, PyAny>,
+        connector_keys: Option<String>,
+        metric_key: Option<String>,
+        location_key: Option<String>,
+        clear_location: bool,
+        target: Option<String>,
+        dry_run: bool,
+        _kw: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let p = raw_pipe(pipe)?;
+        let loc = if clear_location {
+            Some(None)
+        } else {
+            location_key.map(|raw| RenamePipeRequest::normalize_location_value(&raw))
+        };
+        let req = RenamePipeRequest {
+            connector_keys,
+            metric_key,
+            location_key: loc,
+            target,
+            dry_run,
+        };
+        let c = self.conn();
+        let report =
+            block_on(py, async move { c.rename_pipe(&p, &req).await }).map_err(conn_err)?;
+        let val =
+            serde_json::to_value(&report).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_to_py(py, &val)
     }
 
     /// Read only the main server's canonical registered source definition.
