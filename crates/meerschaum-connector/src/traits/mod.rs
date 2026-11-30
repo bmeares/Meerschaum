@@ -33,12 +33,14 @@ use crate::schema::SchemaPlan;
 
 mod arguments;
 mod catalog;
+mod rename;
 
 pub use arguments::{
     CPI_FIRST_POINT, CPI_PRIME, CpiPolynomials, CpiSamples, CpiSeries, DataQuery, DateBound,
     PipeId, SyncOptions,
 };
 pub use catalog::{ColumnIndexInfo, PipeKeysEntry, PipesKeys, PipesKeysQuery, PluginRecord};
+pub use rename::{RenamePipeReport, RenamePipeRequest, RenameReference, RenameStateTableCount};
 
 /// Whether an instance supports building a pipe into a shadow table and atomically swapping it
 /// into place during a clearing flush.
@@ -429,6 +431,20 @@ pub trait InstanceConnector: Connector {
             "`delete_pipe()` is not implemented for instance connectors of type '{}'.",
             self.connector_type()
         ))
+    }
+
+    /// Atomically rename a registered Pipe's keys (and optionally its target table) on the same
+    /// instance, preserving `pipe_id`, stored rows, and operational Syncing Engine state.
+    async fn rename_pipe(
+        &self,
+        pipe: &Pipe,
+        request: &RenamePipeRequest,
+    ) -> ConnectorResult<RenamePipeReport> {
+        let _ = (pipe, request);
+        Err(ConnectorError::NotImplemented(format!(
+            "Atomic pipe rename is not supported for instance connectors of type '{}'.",
+            self.connector_type()
+        )))
     }
 
     /// Return registered pipes' keys according to the provided filters.

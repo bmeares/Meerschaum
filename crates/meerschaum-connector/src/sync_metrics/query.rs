@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, TimeDelta, Utc};
 use meerschaum_core::{Map, Pipe, Value};
 
-use crate::pipe_ops::Doc;
+use crate::pipe_ops::{Doc, RenameAlias, read_rename_aliases, resolve_rename_alias};
 use crate::sync_status::{SyncOutcome, doc_bool, doc_dt, doc_str, doc_u64};
 use crate::{ConnectorError, ConnectorResult, DataQuery, DateBound, InstanceConnector};
 
@@ -14,7 +14,7 @@ use super::registration::{RegistrationSnapshot, registration_snapshot};
 use super::{
     MAX_NODES, MAX_ROWS, MAX_RUNS, MAX_SUMMARY_GROUPS, METRIC, MetricAggregate, MetricBucket,
     MetricSummary, MetricsQuery, MetricsResponse, PipeMetricSummary, PipelineMetricSummary,
-    SyncMetric, pipe_key, reference_keys, registration_matches, retention_days, snapshot_registry,
+    SyncMetric, pipe_key, reference_keys, registration_live_key, retention_days, snapshot_registry,
 };
 
 pub(super) fn query_bounds(
@@ -261,16 +261,16 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     }
     let RegistrationSnapshot {
         stamps: current,
+        by_registration,
         keys: current_keys,
         pipelines: current_pipelines,
     } = registration_snapshot(conn).await?;
     if current.is_empty() {
         return Ok(response);
     }
+    // Filter by `registration_id` rather than `pipe_key` so historical rows captured before a
+    // key rename remain visible under the Pipe's preserved `pipe_id` + ACL stamp.
     let mut params = Map::new();
-    if let Some(key) = &selected_key {
-        params.insert("pipe_key".into(), Value::Str(key.clone()));
-    }
     let allowed_registrations: Vec<Value> = current
         .iter()
         .filter(|(key, _)| {
@@ -346,6 +346,7 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     response.truncated |= runs_capped;
     response.pipelines_truncated |= runs_capped;
     let mut candidate_runs = Vec::new();
+    let mut rename_aliases: Option<HashMap<String, RenameAlias>> = None;
     for run in runs {
         if doc_dt(&run, "started").is_none_or(|started| started >= end) {
             continue;
@@ -383,12 +384,38 @@ pub async fn read<C: InstanceConnector + ?Sized>(
             .flatten()
             .filter_map(serde_json::Value::as_str)
             .collect();
-        if visible.as_ref().is_some_and(|keys| {
-            target_refs
-                .iter()
-                .any(|reference| reference_key(reference).is_none_or(|key| !keys.contains(&key)))
-        }) {
-            continue;
+        if let Some(keys) = visible.as_ref() {
+            let mut hidden_target = false;
+            for reference in &target_refs {
+                if reference_key(reference).is_some_and(|key| keys.contains(&key)) {
+                    continue;
+                }
+                // Check rename aliases lazily so pre-rename target refs still match their live
+                // visible Pipe; the node check below verifies exact `registration_id` continuity.
+                let aliases = match &rename_aliases {
+                    Some(map) => map,
+                    None => {
+                        let loaded = read_rename_aliases(conn, &conn.connector_keys()).await;
+                        rename_aliases.insert(loaded)
+                    }
+                };
+                let resolved_visible =
+                    resolve_rename_alias(reference, aliases).is_some_and(|(target, alias)| {
+                        alias
+                            .registration_id
+                            .as_deref()
+                            .and_then(|reg| by_registration.get(reg))
+                            .is_some_and(|live_key| keys.contains(live_key))
+                            || reference_key(target).is_some_and(|key| keys.contains(&key))
+                    });
+                if !resolved_visible {
+                    hidden_target = true;
+                    break;
+                }
+            }
+            if hidden_target {
+                continue;
+            }
         }
         candidate_runs.push((run, names));
     }
@@ -431,50 +458,43 @@ pub async fn read<C: InstanceConnector + ?Sized>(
         if nodes.len() < doc_u64(&run, "num_nodes") as usize {
             continue;
         }
-        if visible.as_ref().is_some_and(|keys| {
-            nodes.iter().any(|node| {
-                let Some(reference) = node_reference(node) else {
-                    return true;
-                };
-                // A real cross-instance member requires its exact ref in the caller's ceiling.
-                let instance = reference.split('|').next().unwrap_or_default();
-                if instance != conn.connector_keys() {
-                    return query
-                        .visible_refs
-                        .as_ref()
-                        .is_none_or(|refs| !refs.contains(&reference));
-                }
-                reference_key(&reference).is_none_or(|key| !keys.contains(&key))
-            })
-        }) {
-            continue;
-        }
-        if nodes.iter().any(|node| {
+        let mut live_node_keys = Vec::with_capacity(nodes.len());
+        let mut all_valid = true;
+        for node in &nodes {
             let Some(reference) = node_reference(node) else {
-                return true;
+                all_valid = false;
+                break;
             };
             // This snapshot contains registrations only on the selected instance.
             // A foreign numeric ID and ACL hash can coincide with a local registration;
             // an exact visible foreign ref does not prove its current generation.
             // A legacy node lacks the persisted registration segment, so it cannot prove
             // continuity after the Pipe was deleted or its privacy changed.
-            !registration_matches(
+            let Some(live_key) = registration_live_key(
                 &reference,
                 doc_str(node, "registration_id").as_deref(),
                 &conn.connector_keys(),
                 &current,
-            )
-        }) {
+            ) else {
+                all_valid = false;
+                break;
+            };
+            if visible
+                .as_ref()
+                .is_some_and(|keys| !keys.contains(&live_key))
+            {
+                all_valid = false;
+                break;
+            }
+            live_node_keys.push(live_key);
+        }
+        if !all_valid {
             continue;
         }
-        if selected_key.as_ref().is_some_and(|selected| {
-            !nodes.iter().any(|node| {
-                node_reference(node)
-                    .and_then(|reference| reference_key(&reference))
-                    .as_ref()
-                    == Some(selected)
-            })
-        }) {
+        if selected_key
+            .as_ref()
+            .is_some_and(|selected| !live_node_keys.iter().any(|key| key == selected))
+        {
             continue;
         }
         visible_runs.insert(run_id.clone());
@@ -563,15 +583,13 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     }
     // Recheck the ceiling before every aggregation, even if a custom backend ignores params.
     history.retain(|metric| {
+        let Some(live_key) = by_registration.get(&metric.registration_id) else {
+            return false;
+        };
         metric.ts >= begin
             && metric.ts < end
-            && current.get(&metric.pipe_key) == Some(&metric.registration_id)
-            && visible
-                .as_ref()
-                .is_none_or(|keys| keys.contains(&metric.pipe_key))
-            && selected_key
-                .as_ref()
-                .is_none_or(|key| key == &metric.pipe_key)
+            && visible.as_ref().is_none_or(|keys| keys.contains(live_key))
+            && selected_key.as_ref().is_none_or(|key| key == live_key)
             && query.pipeline.as_ref().is_none_or(|_| {
                 metric
                     .run_id
@@ -595,18 +613,18 @@ pub async fn read<C: InstanceConnector + ?Sized>(
             !capped && (query.pipeline.is_none() || !response.pipelines_truncated);
         response.truncated |= capped;
         for group in groups {
+            let Some(live_key) = by_registration.get(&group.registration_id) else {
+                continue;
+            };
             if group.bucket >= buckets
-                || current.get(&group.pipe_key) != Some(&group.registration_id)
                 || visible
                     .as_ref()
-                    .is_some_and(|keys| !keys.contains(&group.pipe_key))
-                || selected_key
-                    .as_ref()
-                    .is_some_and(|key| key != &group.pipe_key)
+                    .is_some_and(|keys| !keys.contains(live_key))
+                || selected_key.as_ref().is_some_and(|key| key != live_key)
             {
                 continue;
             }
-            let Some((connector, metric, location)) = current_keys.get(&group.pipe_key) else {
+            let Some((connector, metric, location)) = current_keys.get(live_key) else {
                 continue;
             };
             response.summary.merge(&group.summary);
@@ -615,7 +633,7 @@ pub async fn read<C: InstanceConnector + ?Sized>(
                 .or_default()
                 .merge(&group.summary);
             pipes
-                .entry(group.pipe_key.clone())
+                .entry(live_key.clone())
                 .or_insert_with(|| PipeMetricSummary {
                     pipe_ref: format!(
                         "{}|{}|{}|{}",
@@ -638,6 +656,14 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     }
     for metric in &mut history {
         metric.instance_keys = conn.connector_keys();
+        if let Some(live_key) = by_registration.get(&metric.registration_id)
+            && let Some((connector, metric_name, location)) = current_keys.get(live_key)
+        {
+            metric.pipe_key = live_key.clone();
+            metric.connector_keys = connector.clone();
+            metric.metric_key = metric_name.clone();
+            metric.location_key = location.clone();
+        }
         metric.pipe_ref = format!(
             "{}|{}|{}|{}",
             metric.instance_keys,

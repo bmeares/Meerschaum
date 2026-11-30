@@ -37,6 +37,7 @@ pub async fn registrations<C: InstanceConnector + ?Sized>(
 
 pub(super) struct RegistrationSnapshot {
     pub(super) stamps: HashMap<String, String>,
+    pub(super) by_registration: HashMap<String, String>,
     pub(super) keys: HashMap<String, (String, String, Option<String>)>,
     pub(super) pipelines: HashMap<String, (String, String)>,
 }
@@ -115,8 +116,20 @@ pub(super) async fn registration_snapshot<C: InstanceConnector + ?Sized>(
             pipelines.insert(name.clone(), (identity.to_string(), conn.connector_keys()));
         }
     }
+    let mut by_registration: HashMap<String, Option<String>> = HashMap::new();
+    for (key, stamp) in &current {
+        by_registration
+            .entry(stamp.clone())
+            .and_modify(|slot| *slot = None)
+            .or_insert_with(|| Some(key.clone()));
+    }
+    let by_registration = by_registration
+        .into_iter()
+        .filter_map(|(stamp, key)| key.map(|key| (stamp, key)))
+        .collect();
     Ok(RegistrationSnapshot {
         stamps: current,
+        by_registration,
         keys: pipe_keys,
         pipelines,
     })
@@ -142,6 +155,35 @@ pub fn reference_keys(reference: &str) -> Option<(&str, &str, Option<&str>)> {
     ))
 }
 
+/// Resolve an immutable history node to the current live `pipe_key` holding its exact
+/// `registration_id` on this exact instance (including across key renames).
+/// Missing legacy evidence, foreign API aliases, and stale/ambiguous stamps return `None`.
+pub fn registration_live_key(
+    reference: &str,
+    captured: Option<&str>,
+    instance: &str,
+    current: &HashMap<String, String>,
+) -> Option<String> {
+    if reference.split('|').count() != 4 || reference.split('|').next() != Some(instance) {
+        return None;
+    }
+    let captured = captured.filter(|value| !value.is_empty())?;
+    let (connector, metric, location) = reference_keys(reference)?;
+    let key = pipe_key(connector, metric, location);
+    if current.get(&key).map(String::as_str) == Some(captured) {
+        return Some(key);
+    }
+    let mut matching = current
+        .iter()
+        .filter(|(_, stamp)| stamp.as_str() == captured);
+    if let Some((live_key, _)) = matching.next()
+        && matching.next().is_none()
+    {
+        return Some(live_key.clone());
+    }
+    None
+}
+
 /// Whether immutable history belongs to a current registration on this exact instance.
 /// Missing legacy evidence and foreign API aliases never establish continuity.
 pub fn registration_matches(
@@ -150,18 +192,7 @@ pub fn registration_matches(
     instance: &str,
     current: &HashMap<String, String>,
 ) -> bool {
-    if reference.split('|').count() != 4 || reference.split('|').next() != Some(instance) {
-        return false;
-    }
-    let Some(captured) = captured.filter(|value| !value.is_empty()) else {
-        return false;
-    };
-    reference_keys(reference).is_some_and(|(connector, metric, location)| {
-        current
-            .get(&pipe_key(connector, metric, location))
-            .map(String::as_str)
-            == Some(captured)
-    })
+    registration_live_key(reference, captured, instance, current).is_some()
 }
 
 /// The original registry, or an exact API-local registry proven by the receiving server.

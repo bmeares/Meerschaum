@@ -18,6 +18,7 @@ mod legacy_flush;
 mod metrics_persistence;
 mod pg_state;
 mod pipe_locks;
+mod pipe_rename_history;
 mod protected_sync;
 mod remote_state_forget;
 mod replace_chunks;

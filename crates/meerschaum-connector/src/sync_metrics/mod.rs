@@ -22,8 +22,8 @@ use query::query_bounds;
 pub use query::read;
 pub use recorder::{flush, has_unwritten, prune, record, without_hook_metrics};
 pub use registration::{
-    observed_registration, pipe_key, reference_keys, registration_matches, registration_stamp,
-    registrations, snapshot_registry, strip_snapshot_proofs,
+    observed_registration, pipe_key, reference_keys, registration_live_key, registration_matches,
+    registration_stamp, registrations, snapshot_registry, strip_snapshot_proofs,
 };
 
 /// The internal history pipe, placed by the instance beside its other engine state.

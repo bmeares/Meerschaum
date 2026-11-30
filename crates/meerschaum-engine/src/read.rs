@@ -952,6 +952,126 @@ fn summarize(run: RunRow, nodes: &[NodeRow]) -> RunSummary {
     }
 }
 
+struct HistoryAttribution {
+    instance_keys: String,
+    live_by_registration: HashMap<String, PipeRef>,
+    live_registrations: HashMap<String, String>,
+    aliases: HashMap<String, meerschaum_connector::pipe_ops::RenameAlias>,
+}
+
+impl HistoryAttribution {
+    async fn load(registry: &Arc<dyn ConnectorRegistry>, instance_keys: &str) -> Self {
+        use meerschaum_connector::pipe_ops::read_rename_aliases;
+        use meerschaum_connector::policy::INTERNAL_CONNECTOR_KEYS;
+        use meerschaum_connector::sync_metrics::registration_stamp;
+
+        let mut live_registrations = HashMap::new();
+        let mut by_reg_opt: HashMap<String, Option<PipeRef>> = HashMap::new();
+        let mut aliases = HashMap::new();
+
+        if let Ok(conn) = registry.instance(instance_keys) {
+            if let Ok(entries) = conn.registered_pipes(&PipesKeysQuery::default()).await {
+                for (identity, entry) in entries {
+                    let Some(identity) = identity else {
+                        continue;
+                    };
+                    if entry.connector_keys == INTERNAL_CONNECTOR_KEYS {
+                        continue;
+                    }
+                    let parameters = match entry.extra {
+                        Some(Value::Map(map)) => map,
+                        Some(Value::Str(text)) => Value::from_json_str(&text)
+                            .ok()
+                            .map(|value| value.to_map())
+                            .unwrap_or_default(),
+                        _ => Map::new(),
+                    };
+                    let stamp = registration_stamp(&identity.to_string(), &parameters);
+                    let live_ref = PipeRef::new(
+                        instance_keys,
+                        &entry.connector_keys,
+                        &entry.metric_key,
+                        entry.location_key.as_deref(),
+                    );
+                    live_registrations.insert(live_ref.as_str().to_string(), stamp.clone());
+                    by_reg_opt
+                        .entry(stamp)
+                        .and_modify(|slot| *slot = None)
+                        .or_insert_with(|| Some(live_ref));
+                }
+            }
+            aliases = read_rename_aliases(conn.as_ref(), instance_keys).await;
+        }
+
+        let live_by_registration = by_reg_opt
+            .into_iter()
+            .filter_map(|(stamp, live_ref)| live_ref.map(|r| (stamp, r)))
+            .collect();
+
+        Self {
+            instance_keys: instance_keys.to_string(),
+            live_by_registration,
+            live_registrations,
+            aliases,
+        }
+    }
+
+    /// Resolve a historical node's `PipeRef` to its current live `PipeRef` across renames.
+    /// Returns `None` when a captured `registration_id` no longer matches any live registration
+    /// (deleted Pipe or changed ACL), so a new Pipe reusing the old keys never inherits history.
+    fn resolve_node(&self, pipe_ref: &PipeRef, registration_id: Option<&str>) -> Option<PipeRef> {
+        if pipe_ref.instance_keys() != self.instance_keys {
+            return Some(pipe_ref.clone());
+        }
+        if let Some(reg_id) = registration_id.filter(|id| !id.is_empty()) {
+            return self.live_by_registration.get(reg_id).cloned();
+        }
+        if let Some((target, alias)) =
+            meerschaum_connector::pipe_ops::resolve_rename_alias(pipe_ref.as_str(), &self.aliases)
+        {
+            if let Some(reg_id) = alias.registration_id.as_deref() {
+                return self.live_by_registration.get(reg_id).cloned();
+            }
+            return self
+                .live_registrations
+                .contains_key(target)
+                .then(|| PipeRef::from_string(target.to_string()));
+        }
+        Some(pipe_ref.clone())
+    }
+
+    /// Resolve a target or event `PipeRef` using the run's node registration evidence when
+    /// available, falling back to verified rename aliases.
+    fn resolve_ref_with_nodes(&self, reference: &PipeRef, nodes: &[NodeRow]) -> PipeRef {
+        if reference.instance_keys() != self.instance_keys {
+            return reference.clone();
+        }
+        if let Some(node) = nodes
+            .iter()
+            .find(|n| &n.pipe_ref == reference || n.registration_ref.as_ref() == Some(reference))
+        {
+            return self
+                .resolve_node(&node.pipe_ref, node.registration_id.as_deref())
+                .unwrap_or_else(|| reference.clone());
+        }
+        if self.live_registrations.contains_key(reference.as_str()) {
+            return reference.clone();
+        }
+        if let Some((target, alias)) =
+            meerschaum_connector::pipe_ops::resolve_rename_alias(reference.as_str(), &self.aliases)
+        {
+            if let Some(reg_id) = alias.registration_id.as_deref() {
+                if let Some(live_ref) = self.live_by_registration.get(reg_id) {
+                    return live_ref.clone();
+                }
+            } else if self.live_registrations.contains_key(target) {
+                return PipeRef::from_string(target.to_string());
+            }
+        }
+        reference.clone()
+    }
+}
+
 impl EngineReader {
     /// A reader over `registry`; runs, nodes and events are read from `config.home_instance`.
     pub fn new(registry: Arc<dyn ConnectorRegistry>, config: EngineConfig) -> EngineReader {
@@ -1131,6 +1251,11 @@ impl EngineReader {
             Some(name) => self.pipeline_identity(name).await,
             None => None,
         };
+        let attribution = if filter.pipe.is_some() {
+            Some(HistoryAttribution::load(&self.registry, &self.config.home_instance).await)
+        } else {
+            None
+        };
         let mut before = None;
         let mut out = Vec::new();
         loop {
@@ -1144,8 +1269,15 @@ impl EngineReader {
             let complete = page.len() < page_size;
             let seen: std::collections::HashSet<String> =
                 page.iter().map(|run| run.run_id.clone()).collect();
-            self.append_summaries(page, filter, pipeline.as_ref(), limit, &mut out)
-                .await?;
+            self.append_summaries(
+                page,
+                filter,
+                pipeline.as_ref(),
+                attribution.as_ref(),
+                limit,
+                &mut out,
+            )
+            .await?;
             if out.len() >= limit || complete {
                 break;
             }
@@ -1158,8 +1290,15 @@ impl EngineReader {
                 .into_iter()
                 .filter(|run| !seen.contains(&run.run_id))
                 .collect();
-            self.append_summaries(ties, filter, pipeline.as_ref(), limit, &mut out)
-                .await?;
+            self.append_summaries(
+                ties,
+                filter,
+                pipeline.as_ref(),
+                attribution.as_ref(),
+                limit,
+                &mut out,
+            )
+            .await?;
             if out.len() >= limit {
                 break;
             }
@@ -1197,6 +1336,7 @@ impl EngineReader {
         runs: Vec<RunRow>,
         filter: &RunFilter,
         pipeline: Option<&(String, String)>,
+        attribution: Option<&HistoryAttribution>,
         limit: usize,
         out: &mut Vec<RunSummary>,
     ) -> Result<(), StateError> {
@@ -1248,9 +1388,23 @@ impl EngineReader {
                         || pipe.label().to_lowercase().contains(&label)
                         || pipe.label_with_instance().to_lowercase().contains(&label)
                 };
-                if !run.targets.iter().any(matches)
-                    && !rows.iter().any(|node| matches(&node.pipe_ref))
-                {
+                let matched = if let Some(attr) = attribution {
+                    if !rows.is_empty() {
+                        rows.iter().any(|node| {
+                            attr.resolve_node(&node.pipe_ref, node.registration_id.as_deref())
+                                .is_some_and(|resolved| matches(&resolved))
+                        })
+                    } else {
+                        run.targets.iter().any(|target| {
+                            let resolved = attr.resolve_ref_with_nodes(target, &rows);
+                            matches(&resolved)
+                        })
+                    }
+                } else {
+                    run.targets.iter().any(matches)
+                        || rows.iter().any(|node| matches(&node.pipe_ref))
+                };
+                if !matched {
                     continue;
                 }
             }
@@ -1267,7 +1421,7 @@ impl EngineReader {
     /// one (same action, else any action), else `system.engine.default_duration_seconds`
     /// (30 s). The run's own node rows get the same value in `planned_duration_seconds`.
     pub async fn run_detail(&self, run_id: &str) -> Result<Option<RunDetail>, StateError> {
-        let Some(RunRecord { run, mut nodes }) = self.state.load_run(run_id).await? else {
+        let Some(RunRecord { mut run, mut nodes }) = self.state.load_run(run_id).await? else {
             return Ok(None);
         };
         nodes.sort_by(|a, b| {
@@ -1297,6 +1451,14 @@ impl EngineReader {
             self.config.ewma_alpha,
             self.config.default_duration,
         );
+        let attribution =
+            HistoryAttribution::load(&self.registry, &self.config.home_instance).await;
+        let original_nodes = nodes.clone();
+        run.targets = run
+            .targets
+            .iter()
+            .map(|target| attribution.resolve_ref_with_nodes(target, &original_nodes))
+            .collect();
         let mut bars = Vec::with_capacity(nodes.len());
         for n in nodes.iter_mut() {
             let planned_start = n
@@ -1310,6 +1472,11 @@ impl EngineReader {
             let planned_end = planned_start
                 .zip(n.planned_duration_seconds)
                 .map(|(p, secs)| p + ChronoDuration::milliseconds((secs * 1000.0).round() as i64));
+            if let Some(resolved) =
+                attribution.resolve_node(&n.pipe_ref, n.registration_id.as_deref())
+            {
+                n.pipe_ref = resolved;
+            }
             bars.push(GanttBar {
                 pipe_ref: n.pipe_ref.clone(),
                 action: n.action,
@@ -1339,6 +1506,22 @@ impl EngineReader {
         let mut rows = self.state.load_events(run_id).await?;
         if let Some(after) = after_seq {
             rows.retain(|r| r.seq > after);
+        }
+        if rows.iter().any(|r| r.pipe_ref.is_some()) {
+            let attribution =
+                HistoryAttribution::load(&self.registry, &self.config.home_instance).await;
+            let run_nodes = self
+                .state
+                .load_nodes_for_runs(&[run_id.to_string()])
+                .await
+                .unwrap_or_default()
+                .remove(run_id)
+                .unwrap_or_default();
+            for row in &mut rows {
+                if let Some(pipe_ref) = &mut row.pipe_ref {
+                    *pipe_ref = attribution.resolve_ref_with_nodes(pipe_ref, &run_nodes);
+                }
+            }
         }
         Ok(rows)
     }

@@ -228,3 +228,219 @@ fn captured_start_preserves_submillisecond_duration_and_cannot_underflow() {
         outcome.finished
     );
 }
+
+#[test]
+fn registration_matches_follows_renamed_pipe_without_leaking_to_new_or_foreign_pipes() {
+    let reg_1 = registration_stamp("1", &Map::new());
+    let reg_2 = registration_stamp("2", &Map::new());
+    let old_key = pipe_key("plugin:src", "old_metric", None);
+    let new_key = pipe_key("plugin:src", "new_metric", Some("loc"));
+
+    // Pipe 1 was renamed from old_metric -> new_metric (keeping pipe_id=1),
+    // and a brand-new Pipe 2 was registered at old_metric.
+    let current =
+        std::collections::HashMap::from([(new_key, reg_1.clone()), (old_key, reg_2.clone())]);
+
+    // Historical node under old ref carrying Pipe 1's registration_id stays valid on same instance.
+    assert!(registration_matches(
+        "sql:main|plugin:src|old_metric|None",
+        Some(&reg_1),
+        "sql:main",
+        &current,
+    ));
+    // Foreign instance alias carrying the same registration_id is still rejected.
+    assert!(!registration_matches(
+        "api:foreign|plugin:src|old_metric|None",
+        Some(&reg_1),
+        "sql:main",
+        &current,
+    ));
+    // Deleted/stale registration_id matching no live registration is rejected.
+    assert!(!registration_matches(
+        "sql:main|plugin:src|old_metric|None",
+        Some(&registration_stamp("99", &Map::new())),
+        "sql:main",
+        &current,
+    ));
+}
+
+#[tokio::test]
+async fn metrics_query_attributes_renamed_history_to_live_pipe_and_never_to_reused_old_keys() {
+    struct RenamedMetricsStore {
+        old_metric: SyncMetric,
+    }
+
+    #[crate::async_trait]
+    impl Connector for RenamedMetricsStore {
+        fn connector_type(&self) -> &str {
+            "synthetic"
+        }
+        fn label(&self) -> &str {
+            "renamed"
+        }
+        async fn test_connection(&self) -> ConnectorResult<bool> {
+            Ok(true)
+        }
+    }
+
+    #[crate::async_trait]
+    impl InstanceConnector for RenamedMetricsStore {
+        async fn registered_pipes(
+            &self,
+            query: &PipesKeysQuery,
+        ) -> ConnectorResult<Vec<(Option<PipeId>, PipeKeysEntry)>> {
+            if !query.connector_keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            // Pipe 1 renamed to new_metric; brand-new Pipe 2 registered under old_metric.
+            Ok(vec![
+                (
+                    Some(PipeId::Int(1)),
+                    PipeKeysEntry {
+                        connector_keys: "plugin:src".into(),
+                        metric_key: "new_metric".into(),
+                        location_key: Some("loc".into()),
+                        extra: Some(Value::Map(Map::new())),
+                    },
+                ),
+                (
+                    Some(PipeId::Int(2)),
+                    PipeKeysEntry {
+                        connector_keys: "plugin:src".into(),
+                        metric_key: "old_metric".into(),
+                        location_key: None,
+                        extra: Some(Value::Map(Map::new())),
+                    },
+                ),
+            ])
+        }
+        async fn read_engine_metric_rows(
+            &self,
+            metric: &str,
+            query: &DataQuery,
+        ) -> ConnectorResult<(Vec<Doc>, bool)> {
+            if metric != METRIC {
+                return Ok((Vec::new(), false));
+            }
+            // Respect query.params filters just like SQL/Valkey backends do!
+            if let Some(params) = &query.params {
+                if let Some(Value::Str(pk)) = params.get("pipe_key")
+                    && pk != &self.old_metric.pipe_key
+                {
+                    return Ok((Vec::new(), false));
+                }
+                if let Some(Value::List(regs)) = params.get("registration_id")
+                    && !regs
+                        .iter()
+                        .any(|v| v.as_str() == Some(self.old_metric.registration_id.as_str()))
+                {
+                    return Ok((Vec::new(), false));
+                }
+            }
+            Ok((vec![self.old_metric.to_doc()], false))
+        }
+        async fn register_pipe(&self, _pipe: &Pipe) -> SuccessTuple {
+            unreachable!()
+        }
+        async fn get_pipe_attributes(&self, _pipe: &Pipe) -> ConnectorResult<Map> {
+            unreachable!()
+        }
+        async fn get_pipe_id(&self, _pipe: &Pipe) -> ConnectorResult<Option<PipeId>> {
+            unreachable!()
+        }
+        async fn fetch_pipes_keys(&self, _query: &PipesKeysQuery) -> ConnectorResult<PipesKeys> {
+            unreachable!()
+        }
+        async fn pipe_exists(&self, _pipe: &Pipe) -> ConnectorResult<bool> {
+            unreachable!()
+        }
+        async fn drop_pipe(&self, _pipe: &Pipe) -> SuccessTuple {
+            unreachable!()
+        }
+        async fn sync_pipe(
+            &self,
+            _pipe: &Pipe,
+            _frame: Frame,
+            _options: &SyncOptions,
+        ) -> SuccessTuple {
+            unreachable!()
+        }
+        async fn get_pipe_data(
+            &self,
+            _pipe: &Pipe,
+            _query: &DataQuery,
+        ) -> ConnectorResult<Option<Frame>> {
+            unreachable!()
+        }
+        async fn get_sync_time(
+            &self,
+            _pipe: &Pipe,
+            _params: Option<&Map>,
+            _newest: bool,
+        ) -> ConnectorResult<Option<DateBound>> {
+            unreachable!()
+        }
+        async fn get_pipe_rowcount(
+            &self,
+            _pipe: &Pipe,
+            _query: &DataQuery,
+        ) -> ConnectorResult<Option<i64>> {
+            unreachable!()
+        }
+        async fn get_pipe_columns_types(
+            &self,
+            _pipe: &Pipe,
+        ) -> ConnectorResult<IndexMap<String, String>> {
+            unreachable!()
+        }
+    }
+
+    let old_pipe = Pipe::builder("plugin:src", "old_metric")
+        .instance("synthetic:renamed")
+        .build()
+        .unwrap();
+    let outcome = SyncOutcome::new(true, "", crate::sync_status::SyncSource::Python, None)
+        .with_counts(5, 0, 0);
+    let mut old_metric = SyncMetric::from_outcome(&old_pipe, &outcome);
+    old_metric.ts -= TimeDelta::seconds(5);
+    old_metric.started = old_metric.ts;
+    old_metric.registration_id = registration_stamp("1", &Map::new());
+    let store = RenamedMetricsStore { old_metric };
+
+    let renamed_ref = "synthetic:renamed|plugin:src|new_metric|loc".to_string();
+    let reused_old_ref = "synthetic:renamed|plugin:src|old_metric|None".to_string();
+
+    // Querying the renamed pipe returns its pre-rename history attributed to its new identity.
+    let renamed = read(
+        &store,
+        &MetricsQuery {
+            pipe_ref: Some(renamed_ref.clone()),
+            visible_refs: Some(vec![renamed_ref.clone()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed.summary.syncs, 1);
+    assert_eq!(renamed.summary.rows, 5);
+    assert_eq!(renamed.pipes.len(), 1);
+    assert_eq!(renamed.pipes[0].pipe_ref, renamed_ref);
+    assert_eq!(renamed.pipes[0].metric_key, "new_metric");
+    assert_eq!(renamed.pipes[0].location_key.as_deref(), Some("loc"));
+    assert_eq!(renamed.history[0].pipe_ref, renamed_ref);
+
+    // Querying the brand-new pipe registered under the old keys returns ZERO old history!
+    let reused = read(
+        &store,
+        &MetricsQuery {
+            pipe_ref: Some(reused_old_ref.clone()),
+            visible_refs: Some(vec![reused_old_ref]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(reused.summary.syncs, 0);
+    assert!(reused.history.is_empty());
+    assert!(reused.pipes.is_empty());
+}
