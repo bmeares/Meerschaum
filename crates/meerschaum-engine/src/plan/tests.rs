@@ -382,3 +382,221 @@ fn integer_parent_without_a_unit_warns() {
         [GraphWarning::AxisUnitInferred { unit, .. }] if unit == "microsecond"
     ));
 }
+
+struct FailingState {
+    inner: MemoryState,
+    fail_definition_hash: Option<(PipeRef, crate::state::StateError)>,
+    fail_watermark: Option<(PipeRef, crate::state::StateError)>,
+}
+
+impl crate::state::StateSource for FailingState {
+    async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, crate::state::StateError> {
+        if let Some((target, err)) = &self.fail_watermark
+            && target == node
+        {
+            return Err(err.clone());
+        }
+        self.inner.watermark(node).await
+    }
+
+    async fn definition_hash(
+        &self,
+        node: &PipeRef,
+    ) -> Result<Option<String>, crate::state::StateError> {
+        if let Some((target, err)) = &self.fail_definition_hash
+            && target == node
+        {
+            return Err(err.clone());
+        }
+        self.inner.definition_hash(node).await
+    }
+
+    async fn cursor(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+        child: &PipeRef,
+    ) -> Result<Option<crate::ledger::EdgeCursor>, crate::state::StateError> {
+        self.inner.cursor(state_instance, parent, child).await
+    }
+
+    async fn ledger_after(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+        after_seq: i64,
+    ) -> Result<Vec<crate::ledger::LedgerEntry>, crate::state::StateError> {
+        self.inner
+            .ledger_after(state_instance, parent, after_seq)
+            .await
+    }
+
+    async fn latest_seq(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+    ) -> Result<Option<i64>, crate::state::StateError> {
+        self.inner.latest_seq(state_instance, parent).await
+    }
+}
+
+#[tokio::test]
+async fn state_read_failures_record_state_errors_and_mark_plan_unplannable() {
+    let graph = Graph::build(
+        vec![rec(
+            "p",
+            r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 1"}"#,
+        )],
+        &GraphOptions::default(),
+    );
+    let sub = Pipeline::new(Selection::refs([r("p")]).with_graph(true))
+        .resolve(&graph)
+        .unwrap();
+
+    // Definition hash read failure populates both warnings and state_errors.
+    let state = FailingState {
+        inner: MemoryState::default(),
+        fail_definition_hash: Some((
+            r("p"),
+            crate::state::StateError::Other("ledger table locked".into()),
+        )),
+        fail_watermark: None,
+    };
+    let p = plan(&graph, &sub, &state, &PlanOptions::default()).await;
+    assert!(p.has_unplannable_state());
+    assert!(!p.has_blocking_flush());
+    let node = p.node(&r("p")).unwrap();
+    assert!(node.has_unplannable_state());
+    assert_eq!(
+        node.state_errors,
+        vec!["cannot read its stored definition: ledger table locked"]
+    );
+    assert!(
+        node.warnings
+            .iter()
+            .any(|w| w.contains("cannot read its stored definition: ledger table locked")),
+        "{:?}",
+        node.warnings
+    );
+    assert_eq!(
+        node.unplannable_state_reasons(),
+        vec!["cannot read its stored definition: ledger table locked"]
+    );
+
+    // Watermark read failure populates both warnings and state_errors.
+    let state = FailingState {
+        inner: MemoryState::default(),
+        fail_definition_hash: None,
+        fail_watermark: Some((
+            r("p"),
+            crate::state::StateError::Unreachable {
+                instance: "sql:main".into(),
+                message: "connection refused".into(),
+            },
+        )),
+    };
+    let p = plan(&graph, &sub, &state, &PlanOptions::default()).await;
+    assert!(p.has_unplannable_state());
+    let node = p.node(&r("p")).unwrap();
+    assert!(node.has_unplannable_state());
+    assert_eq!(
+        node.state_errors,
+        vec!["cannot read its latest data: instance 'sql:main' is unreachable: connection refused"]
+    );
+    assert!(
+        node.warnings
+            .iter()
+            .any(|w| w.contains("cannot read its latest data")),
+        "{:?}",
+        node.warnings
+    );
+    assert_eq!(
+        p.unplannable_state_nodes()
+            .map(|n| n.pipe_ref.clone())
+            .collect::<Vec<_>>(),
+        vec![r("p")]
+    );
+}
+
+#[tokio::test]
+async fn upstream_failed_node_is_unplannable_and_state_errors_serde_is_backwards_compatible() {
+    let parent_ref = PipeRef::new("sql:remote", "sql:remote", "p", None);
+    let child_ref = r("c");
+    let records = vec![
+        PipeRecord::new("sql:remote", "sql:remote", "p", None).with_parameters(
+            Value::from_json_str(r#"{"columns": {"datetime": "ts"}}"#)
+                .unwrap()
+                .to_map(),
+        ),
+        rec(
+            "c",
+            r#"{"columns": {"datetime": "ts"}, "parents": ["Pipe('sql:remote', 'p', instance='sql:remote')"]}"#,
+        ),
+    ];
+    let graph = Graph::build(records, &GraphOptions::default());
+    let sub = Pipeline::new(Selection::refs([child_ref.clone()]).with_parents(Some(Depth::All)))
+        .resolve(&graph)
+        .unwrap();
+    let mut state = MemoryStateData::default();
+    state.unreachable_instances.push("sql:remote".into());
+
+    let p = plan(
+        &graph,
+        &sub,
+        &MemoryState::new(state),
+        &PlanOptions::default(),
+    )
+    .await;
+    assert!(p.has_unplannable_state());
+    assert!(!p.has_blocking_flush());
+
+    let child = p.node(&child_ref).unwrap();
+    assert_eq!(child.action, Action::UpstreamFailed);
+    assert!(child.state_errors.is_empty());
+    assert!(child.has_unplannable_state());
+    let reasons = child.unplannable_state_reasons();
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert!(
+        reasons[0].contains("sql:remote") && reasons[0].contains("unreachable"),
+        "{reasons:?}"
+    );
+    // Parent also fails reading its own definition_hash/watermark on sql:remote.
+    let parent = p.node(&parent_ref).unwrap();
+    assert!(parent.has_unplannable_state());
+    assert_eq!(parent.state_errors.len(), 2, "{:?}", parent.state_errors);
+
+    // Backwards-compatible serde: empty `state_errors` is omitted from JSON, non-empty is emitted.
+    let clean_graph = Graph::build(
+        vec![rec("p", r#"{"columns": {"datetime": "ts"}}"#)],
+        &GraphOptions::default(),
+    );
+    let clean_sub = Pipeline::new(Selection::refs([r("p")]).with_graph(true))
+        .resolve(&clean_graph)
+        .unwrap();
+    let clean_plan = plan(
+        &clean_graph,
+        &clean_sub,
+        &MemoryState::default(),
+        &PlanOptions::default(),
+    )
+    .await;
+    assert!(!clean_plan.has_unplannable_state());
+    let clean_node = clean_plan.node(&r("p")).unwrap();
+    let clean_json = serde_json::to_value(clean_node).unwrap();
+    assert!(
+        clean_json.get("state_errors").is_none(),
+        "empty state_errors should be omitted from JSON: {clean_json}"
+    );
+    let roundtrip: PlannedNode = serde_json::from_value(clean_json).unwrap();
+    assert!(roundtrip.state_errors.is_empty());
+
+    let err_json = serde_json::to_value(parent).unwrap();
+    assert_eq!(
+        err_json
+            .get("state_errors")
+            .and_then(|v| v.as_array())
+            .map(Vec::len),
+        Some(2),
+        "non-empty state_errors should serialize: {err_json}"
+    );
+}

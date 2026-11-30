@@ -224,6 +224,9 @@ pub struct PlannedNode {
     /// Planning warnings for this node.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Engine state-read failures encountered while planning this node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_errors: Vec<String>,
     /// The node's backtrack window in words (`1 day`), for bounds that start at its last sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backtrack: Option<String>,
@@ -252,6 +255,7 @@ impl PlannedNode {
             stored_definition_hash: None,
             watermark: None,
             warnings: Vec::new(),
+            state_errors: Vec::new(),
             backtrack: None,
             bounds_text: String::new(),
         }
@@ -267,6 +271,25 @@ impl PlannedNode {
     /// Whether this node plans a destructive clearing flush or is paused in `flush_pending`.
     pub fn is_blocking_flush(&self) -> bool {
         (self.action == Action::Flush && self.clear) || self.action == Action::FlushPending
+    }
+
+    /// Whether this node's plan could not read required engine state or failed due to an
+    /// upstream error.
+    pub fn has_unplannable_state(&self) -> bool {
+        !self.state_errors.is_empty() || self.action == Action::UpstreamFailed
+    }
+
+    /// Human-readable causes explaining why this node has unplannable state.
+    pub fn unplannable_state_reasons(&self) -> Vec<&str> {
+        let mut reasons: Vec<&str> = self.state_errors.iter().map(String::as_str).collect();
+        if self.action == Action::UpstreamFailed {
+            if !self.reason.is_empty() {
+                reasons.push(self.reason.as_str());
+            } else if reasons.is_empty() {
+                reasons.push("upstream failed");
+            }
+        }
+        reasons
     }
 
     /// The bounds in words (see [`Self::bounds_text`]): every dirty range of a `backfill`,
@@ -466,6 +489,16 @@ impl Plan {
     /// (used by `--fail-on-flush` deploy preflight gates).
     pub fn has_blocking_flush(&self) -> bool {
         self.nodes.iter().any(PlannedNode::is_blocking_flush)
+    }
+
+    /// Whether any node could not read required engine state or failed due to an upstream error.
+    pub fn has_unplannable_state(&self) -> bool {
+        self.nodes.iter().any(PlannedNode::has_unplannable_state)
+    }
+
+    /// Nodes whose plan could not read required engine state or failed due to an upstream error.
+    pub fn unplannable_state_nodes(&self) -> impl Iterator<Item = &PlannedNode> {
+        self.nodes.iter().filter(|n| n.has_unplannable_state())
     }
 
     /// The user confirmed: every pending-confirmation flush runs.
@@ -974,15 +1007,19 @@ pub async fn plan_node<S: StateSource>(
 
     match state.definition_hash(pipe_ref).await {
         Ok(h) => out.stored_definition_hash = h,
-        Err(e) => out
-            .warnings
-            .push(format!("cannot read its stored definition: {e}")),
+        Err(e) => {
+            let message = format!("cannot read its stored definition: {e}");
+            out.warnings.push(message.clone());
+            out.state_errors.push(message);
+        }
     }
     match state.watermark(pipe_ref).await {
         Ok(w) => out.watermark = w,
-        Err(e) => out
-            .warnings
-            .push(format!("cannot read its latest data: {e}")),
+        Err(e) => {
+            let message = format!("cannot read its latest data: {e}");
+            out.warnings.push(message.clone());
+            out.state_errors.push(message);
+        }
     }
     let own_pos = out.watermark.as_ref().and_then(|w| axis.pos(w));
 

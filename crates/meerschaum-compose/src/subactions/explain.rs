@@ -131,6 +131,7 @@ pub(super) fn compose_explain(
         ));
         let mut explained = ExplainInstance {
             keys: inst.clone(),
+            unreachable_error: unreachable.get(inst).cloned(),
             pipes: Vec::new(),
         };
         for (i, ix) in idxs.iter().enumerate() {

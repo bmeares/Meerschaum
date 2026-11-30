@@ -195,6 +195,8 @@ pub struct ExplainModel {
 pub struct ExplainInstance {
     /// The instance keys.
     pub keys: String,
+    /// The reachability error captured while reading registrations from this instance, if any.
+    pub unreachable_error: Option<String>,
     /// The pipes.
     pub pipes: Vec<ExplainPipe>,
 }
