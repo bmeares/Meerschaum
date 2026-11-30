@@ -1,10 +1,12 @@
 //! `mrsm reconcile runs` and `mrsm abandon run <id>`: finalize detached engine runs whose owning
 //! process is provably gone, while refusing live or unprovable runs.
 
+use std::sync::Arc;
+
 use meerschaum_core::SuccessTuple;
 use meerschaum_engine::{
-    DEFAULT_STALE_AFTER, ReconcileAction, ReconcileOptions, ReconcileReport,
-    reconcile_runs as engine_reconcile_runs,
+    DEFAULT_STALE_AFTER, EngineConfig, ReconcileAction, ReconcileOptions, ReconcileReport,
+    StaticRegistry, reconcile_runs as engine_reconcile_runs,
 };
 
 use crate::builtin::ActionResult;
@@ -12,7 +14,6 @@ use crate::dispatch::Runtime;
 use crate::format::progress::Progress;
 use crate::value::ArgsMap;
 
-use super::sync::engine;
 use super::{flag, get_instance, info, plural, session, warn, words};
 
 fn emit_report(
@@ -147,10 +148,29 @@ fn run_reconcile(args: &ArgsMap, rt: &mut Runtime<'_>, require_ids: bool) -> Act
         return Ok(SuccessTuple::fail(msg));
     }
 
-    let inst = get_instance(args, rt)?;
+    let inst = match get_instance(args, rt) {
+        Ok(inst) => inst,
+        Err(err) => {
+            if nopretty {
+                rt.print(&format!(
+                    "{}\n",
+                    serde_json::json!({ "success": false, "message": err.message })
+                ));
+                return Ok(SuccessTuple::fail(err.message));
+            }
+            return Err(err);
+        }
+    };
     let sess = session(rt);
     let progress = Progress::start(rt, args, "Inspecting unfinished engine runs");
-    let bundle = engine::registry(rt.config(), &sess, &inst, &[], false)?;
+    // Scope the registry strictly to the selected target instance so aliased restores
+    // (`-i sql:restore`) and API instances (`-i api:main`) always check and release leases on
+    // `inst` itself, never resolving another configured database from local config.
+    let home = inst.keys();
+    let registry = Arc::new(StaticRegistry::new().with_instance(&home, inst.conn()));
+    let root_dir = rt.config().paths().root_dir;
+    let mut config = EngineConfig::from_config(rt.config(), Some(&root_dir));
+    config.home_instance = home;
     let explicit_ids = !run_ids.is_empty();
     let opts = ReconcileOptions {
         run_ids,
@@ -159,7 +179,7 @@ fn run_reconcile(args: &ArgsMap, rt: &mut Runtime<'_>, require_ids: bool) -> Act
         reason: None,
     };
 
-    let result = sess.block_on(engine_reconcile_runs(bundle.registry, bundle.config, &opts));
+    let result = sess.block_on(engine_reconcile_runs(registry, config, &opts));
     drop(progress);
     match result {
         Ok(report) => Ok(emit_report(rt, &report, nopretty, explicit_ids)),

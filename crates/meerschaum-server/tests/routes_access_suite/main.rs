@@ -5,6 +5,7 @@ mod access_matrix;
 mod anonymous_sdk;
 mod contract;
 mod data_mutation_authority;
+mod engine_reconcile_api;
 mod failed_reads;
 mod graceful_drain;
 mod job_access;

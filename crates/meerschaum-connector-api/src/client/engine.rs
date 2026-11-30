@@ -298,7 +298,14 @@ impl APIConnector {
             ));
         }
         let j = r.envelope()?;
-        Ok(j.get("live").and_then(serde_json::Value::as_bool) == Some(true))
+        j.get("live")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| {
+                ConnectorError::Detail(
+                    "Invalid response from GET /engine/leases: missing boolean 'live' field."
+                        .into(),
+                )
+            })
     }
 
     /// `POST /engine/runs/{run_id}/finalize`: server-side atomic finalization of a detached run.
@@ -308,7 +315,11 @@ impl APIConnector {
         finished: chrono::DateTime<chrono::Utc>,
         message: &str,
     ) -> ConnectorResult<Option<(bool, usize)>> {
-        let path = format!("{}/{}/finalize", routes::ENGINE_RUNS, run_id);
+        let path = format!(
+            "{}/{}/finalize",
+            routes::ENGINE_RUNS,
+            meerschaum_core::pyfmt::quote_plus(run_id).replace('+', "%20")
+        );
         let body = serde_json::json!({
             "finished": finished.to_rfc3339(),
             "message": message,

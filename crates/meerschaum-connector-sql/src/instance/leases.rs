@@ -259,24 +259,28 @@ impl SqlConnector {
         holder: Option<&str>,
     ) -> ConnectorResult<bool> {
         self.ensure_schema().await?;
-        let mut lease_table: Option<String> = None;
+        let mut tables: Vec<String> = Vec::new();
+        let mut seen_schemas: Vec<Option<&str>> = Vec::new();
         for candidate in [self.internal_schema(), self.schema()] {
             let eff = if self.flavor.no_schema() {
                 None
             } else {
                 candidate
             };
+            if seen_schemas.contains(&eff) {
+                continue;
+            }
+            seen_schemas.push(eff);
             let query =
                 crate::queries::table::get_table_exists_query("mrsm_pipe_leases", self.flavor, eff);
             let df = self.driver.read_frame(&query).await.map_err(be)?;
             if df.height() > 0 {
-                lease_table = Some(self.lease_table_for(eff));
-                break;
+                tables.push(self.lease_table_for(eff));
             }
         }
-        let Some(table) = lease_table else {
+        if tables.is_empty() {
             return Ok(false);
-        };
+        }
         let key = pipe_lease_key(
             self.schema(),
             pipe.connector_keys(),
@@ -284,31 +288,48 @@ impl SqlConnector {
             pipe.location_key(),
         )?;
         let now = self.lease_clock();
-        let owner = match holder {
-            Some(h) => {
-                let hashed = hex::encode(Sha256::digest(h.as_bytes()));
-                let sql = format!(
-                    "SELECT holder FROM {table} WHERE pipe_ref={} AND holder={} AND expires_us > {now}",
-                    placeholder(self.flavor, 1),
-                    placeholder(self.flavor, 2)
-                );
-                self.driver
-                    .value_with(&sql, &[SqlParam::Text(key), SqlParam::Text(hashed)])
-                    .await
-                    .map_err(be)?
+        let hashed = holder.map(|h| hex::encode(Sha256::digest(h.as_bytes())));
+        let mut checked_any = false;
+        let mut last_err = None;
+        for table in tables {
+            let res = match &hashed {
+                Some(h) => {
+                    let sql = format!(
+                        "SELECT holder FROM {table} WHERE pipe_ref={} AND holder={} AND expires_us > {now}",
+                        placeholder(self.flavor, 1),
+                        placeholder(self.flavor, 2)
+                    );
+                    self.driver
+                        .value_with(
+                            &sql,
+                            &[SqlParam::Text(key.clone()), SqlParam::Text(h.clone())],
+                        )
+                        .await
+                        .map_err(be)
+                }
+                None => {
+                    let sql = format!(
+                        "SELECT holder FROM {table} WHERE pipe_ref={} AND expires_us > {now}",
+                        placeholder(self.flavor, 1)
+                    );
+                    self.driver
+                        .value_with(&sql, &[SqlParam::Text(key.clone())])
+                        .await
+                        .map_err(be)
+                }
+            };
+            match res {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) => checked_any = true,
+                Err(e) => last_err = Some(e),
             }
-            None => {
-                let sql = format!(
-                    "SELECT holder FROM {table} WHERE pipe_ref={} AND expires_us > {now}",
-                    placeholder(self.flavor, 1)
-                );
-                self.driver
-                    .value_with(&sql, &[SqlParam::Text(key)])
-                    .await
-                    .map_err(be)?
-            }
-        };
-        Ok(owner.is_some())
+        }
+        if let Some(e) = last_err
+            && !checked_any
+        {
+            return Err(e);
+        }
+        Ok(false)
     }
 
     /// Atomically finalize an unfinished engine run row (`WHERE finished IS NULL`) and its

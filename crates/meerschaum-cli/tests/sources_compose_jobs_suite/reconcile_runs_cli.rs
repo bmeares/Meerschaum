@@ -1,4 +1,4 @@
-//! End-to-end CLI tests for `mrsm reconcile runs` and `mrsm abandon run <id>` (#293):
+//! End-to-end CLI tests for `mrsm reconcile runs` and `mrsm abandon run <id>`:
 //! - Live subprocess killed via `SIGKILL` mid-run: live run is refused, killed run is flagged as
 //!   detached in `rename pipe` refusal, `--dry` previews without mutating, `abandon run` finalizes
 //!   the run and releases dead-holder leases, and `rename pipe` then succeeds.
@@ -553,6 +553,233 @@ fn reconcile_runs_refuses_live_lease_and_recent_remote_and_finalizes_stale_remot
     let (_, _, report2) = parse_reconcile_json(&again);
     assert_eq!(report2.runs.len(), 3);
     assert_eq!(report2.would_finalize_count(), 0);
+
+    // Aliased-restore check: open the exact same SQLite DB under a different connector label
+    // (`sql:restore`) while the recorded run carries `sql:prod|...`, verifying reconciliation
+    // checks leases on `sql:restore` itself without needing `sql:prod` configured.
+    let restored_run = "prod-restore-2026-11-25T00-45-36.509816Z-44444444";
+    {
+        let (rt, conn) = sb.connector();
+        let prod_pipe = Pipe::builder("tracks", "sessions")
+            .instance("sql:prod")
+            .build()
+            .unwrap();
+        rt.block_on(write_open_run(
+            conn,
+            "sql:local",
+            restored_run,
+            &prod_pipe,
+            "mrsm:prod-box:12345",
+            Utc::now() - TimeDelta::days(4),
+        ));
+    }
+    let restore_cfg = serde_json::json!({
+        "meerschaum": {
+            "instance": "sql:restore",
+            "connectors": {
+                "sql": {
+                    "restore": {
+                        "flavor": "sqlite",
+                        "database": sb.db_path().to_string_lossy(),
+                    }
+                }
+            }
+        }
+    })
+    .to_string();
+    let restore_out = sb.run_cli_with_config(
+        &[
+            "abandon",
+            "run",
+            restored_run,
+            "-i",
+            "sql:restore",
+            "--nopretty",
+        ],
+        &restore_cfg,
+        &[],
+    );
+    assert!(
+        restore_out.status.success(),
+        "aliased restore abandon failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&restore_out.stdout),
+        String::from_utf8_lossy(&restore_out.stderr)
+    );
+    let (ok, _, restore_report) = parse_reconcile_json(&restore_out);
+    assert!(ok);
+    assert_eq!(restore_report.runs[0].action, ReconcileAction::Finalized);
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_real_pipeline_subprocess_reconciles_and_unblocks_rename() {
+    let sb = Sandbox::new();
+    {
+        let (rt, conn) = sb.connector();
+        let mut pipe = Pipe::builder("sql:local", "slow_sessions")
+            .instance("sql:local")
+            .build()
+            .unwrap();
+        pipe.set_parameters(
+            Value::from_json_str(
+                r#"{
+                    "columns": {"datetime": "dt", "id": "id"},
+                    "dtypes": {"dt": "datetime", "id": "int", "val": "float"},
+                    "fetch": {
+                        "definition": "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 200000000) SELECT '2026-11-20T00:00:00+00:00' AS dt, MAX(x) AS id, 1.0 AS val FROM cnt"
+                    }
+                }"#,
+            )
+            .unwrap()
+            .to_map(),
+        );
+        let reg = rt.block_on(conn.register_pipe(&pipe));
+        assert!(reg.success, "register slow_sessions: {}", reg.message);
+    }
+
+    let reg_pl = sb.run_cli(&[
+        "register",
+        "pipeline",
+        "slow_pl",
+        "-c",
+        "sql:local",
+        "-m",
+        "slow_sessions",
+        "-i",
+        "sql:local",
+        "-y",
+    ]);
+    assert!(reg_pl.status.success(), "register slow_pl failed");
+
+    // Spawn a real `mrsm-cli sync pipelines slow_pl` subprocess so it writes a genuine open run
+    // row, admission lease, and pipe lease.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"));
+    for (key, _) in std::env::vars() {
+        if key.starts_with("MRSM_") || matches!(key.as_str(), "RUST_LOG" | "NO_COLOR" | "TERM") {
+            cmd.env_remove(key);
+        }
+    }
+    let mut child = cmd
+        .current_dir(&sb.root)
+        .env("MRSM_ROOT_DIR", &sb.root)
+        .env("MRSM_PLUGINS_DIR", &sb.plugins)
+        .env("MRSM_CONFIG", sb.config_json())
+        .env("NO_COLOR", "1")
+        .args(["sync", "pipelines", "slow_pl", "-i", "sql:local"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    // Poll until the real subprocess has persisted its open run row in `mrsm_engine_runs`.
+    let mut live_run_id: Option<String> = None;
+    for _ in 0..100 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        let dry = sb.run_cli(&[
+            "reconcile",
+            "runs",
+            "--dry",
+            "-i",
+            "sql:local",
+            "--nopretty",
+        ]);
+        if dry.status.success() {
+            let (_, _, report) = parse_reconcile_json(&dry);
+            if let Some(run) = report.runs.first() {
+                live_run_id = Some(run.run_id.clone());
+                assert_eq!(
+                    run.action,
+                    ReconcileAction::RefusedLive,
+                    "live pipeline subprocess must never be marked finalizable: {run:?}"
+                );
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let run_id = match live_run_id {
+        Some(id) => id,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("real `sync pipelines` subprocess never recorded an open run before exiting");
+        }
+    };
+
+    // Explicit `abandon run` refuses while the real subprocess is alive.
+    let refused = sb.run_cli(&["abandon", "run", &run_id, "-i", "sql:local", "--nopretty"]);
+    assert!(
+        !refused.status.success(),
+        "live pipeline run must be refused"
+    );
+
+    // SIGKILL the real pipeline subprocess mid-run.
+    child.kill().unwrap();
+    let _ = child.wait();
+
+    // Immediately after SIGKILL (before pipe or admission leases expire), `rename pipe` refuses
+    // with the detached-run hint naming `mrsm abandon run <id>`.
+    let rename_blocked = sb.run_cli(&[
+        "rename",
+        "pipe",
+        "-c",
+        "sql:local",
+        "-m",
+        "slow_sessions",
+        "--to-metric",
+        "slow_renamed",
+        "-i",
+        "sql:local",
+        "--nopretty",
+    ]);
+    assert!(!rename_blocked.status.success());
+    let blocked_out = String::from_utf8_lossy(&rename_blocked.stdout);
+    assert!(
+        blocked_out.contains("detached unfinished engine run")
+            && blocked_out.contains(&format!("mrsm abandon run {run_id}")),
+        "expected detached-run hint right after SIGKILL: {blocked_out}"
+    );
+
+    // `abandon run` finalizes the killed run and releases both its admission and pipe leases.
+    let abandoned = sb.run_cli(&["abandon", "run", &run_id, "-i", "sql:local", "--nopretty"]);
+    assert!(
+        abandoned.status.success(),
+        "abandon killed pipeline run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&abandoned.stdout),
+        String::from_utf8_lossy(&abandoned.stderr)
+    );
+    let (ok, _, report) = parse_reconcile_json(&abandoned);
+    assert!(ok);
+    assert_eq!(report.runs[0].action, ReconcileAction::Finalized);
+    assert!(
+        report.runs[0].leases_released >= 1,
+        "expected dead holder leases to be released: {:?}",
+        report.runs[0]
+    );
+
+    // `rename pipe` now proceeds immediately!
+    let rename_ok = sb.run_cli(&[
+        "rename",
+        "pipe",
+        "-c",
+        "sql:local",
+        "-m",
+        "slow_sessions",
+        "--to-metric",
+        "slow_renamed",
+        "-i",
+        "sql:local",
+        "--nopretty",
+    ]);
+    assert!(
+        rename_ok.status.success(),
+        "rename after abandoning real killed pipeline run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&rename_ok.stdout),
+        String::from_utf8_lossy(&rename_ok.stderr)
+    );
 }
 
 #[test]
@@ -762,13 +989,13 @@ fn reconcile_runs_timescaledb_compressed_hypertable_and_rename() {
             )
             .await;
 
-            // Compress the older engine_runs & engine_nodes chunks on TimescaleDB so we prove
-            // `abandon run` handles compressed engine hypertable chunks without ON CONFLICT errors.
+            // Compress the older engine_runs & engine_nodes chunks on TimescaleDB and assert
+            // they are genuinely compressed before running `abandon run`.
             for metric in ["engine_runs", "engine_nodes"] {
                 let p = conn.engine_state_pipe("sql:ts", metric).unwrap();
                 let sp = conn.sql_pipe(&p).unwrap();
                 let tbl = conn.pipe_table_name(&sp);
-                let _ = conn
+                let res = conn
                     .exec_queries(
                         &[format!(
                             "SELECT compress_chunk(c, if_not_compressed => true) \
@@ -778,10 +1005,28 @@ fn reconcile_runs_timescaledb_compressed_hypertable_and_rename() {
                         true,
                     )
                     .await;
+                assert!(
+                    res.iter().all(Option::is_some),
+                    "compress_chunk failed for {tbl}"
+                );
+                let compressed = conn
+                    .read(&format!(
+                        "SELECT COUNT(*) AS n FROM timescaledb_information.chunks \
+                         WHERE hypertable_name = '{}' AND is_compressed = true",
+                        sp.target
+                    ))
+                    .await
+                    .unwrap();
+                let docs = meerschaum_connector::pipe_ops::frame_to_docs(&compressed);
+                let n = match docs.first().and_then(|d| d.get("n")) {
+                    Some(KValue::Int(i)) => *i,
+                    other => panic!("unexpected compressed chunk count for {tbl}: {other:?}"),
+                };
+                assert!(n >= 1, "expected >= 1 compressed chunk for {tbl}, got {n}");
             }
         });
 
-        // 3. Rename refuses with a detached-run hint naming `mrsm abandon run`.
+        // 3. Rename refuses with an actionable hint naming `mrsm abandon run` and `reconcile runs`.
         let blocked = sb.run_cli_with_config(
             &[
                 "rename",
@@ -802,9 +1047,10 @@ fn reconcile_runs_timescaledb_compressed_hypertable_and_rename() {
         assert!(!blocked.status.success());
         let blocked_out = String::from_utf8_lossy(&blocked.stdout);
         assert!(
-            blocked_out.contains("detached unfinished engine run")
-                && blocked_out.contains(&format!("mrsm abandon run {detached_run}")),
-            "expected detached hint: {blocked_out}"
+            blocked_out.contains("unfinished engine run")
+                && blocked_out.contains(&format!("mrsm abandon run {detached_run}"))
+                && blocked_out.contains("mrsm reconcile runs"),
+            "expected actionable reconcile/abandon hint: {blocked_out}"
         );
 
         // 4. `reconcile runs --dry` marks `detached_run` as `would_finalize` and `live_run` as `refused_live`.

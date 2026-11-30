@@ -257,10 +257,10 @@ async fn format_unfinished_run_refusal(
         .is_some_and(|started| (Utc::now() - started).num_seconds() >= DETACHED_RUN_HINT_SECS);
     if stale {
         return format!(
-            "Cannot rename {pipe}: detached unfinished engine run '{run_id}'{holder_desc} \
-             has no active lease and references this pipe. \
-             Finalize it with `mrsm abandon run {run_id} -i {instance_keys}` \
-             (or preview with `mrsm reconcile runs -i {instance_keys} --dry`), then retry."
+            "Cannot rename {pipe}: unfinished engine run '{run_id}'{holder_desc} \
+             has no active run admission lease and references this pipe. \
+             Inspect and finalize it if detached with `mrsm reconcile runs -i {instance_keys} --dry` \
+             (or `mrsm abandon run {run_id} -i {instance_keys}`), then retry."
         );
     }
 
@@ -805,7 +805,9 @@ impl SqlConnector {
             }
         }
 
-        // 8. Check `mrsm_pipe_leases` for live leases on old or new key.
+        // 8. Locate `mrsm_pipe_leases` (if present), then check `mrsm_engine_runs` and
+        //    `mrsm_engine_nodes` BEFORE refusing on a live lease so a dead process's lingering
+        //    lease still surfaces the actionable detached-run abandonment hint.
         let mut lease_table_present: Option<String> = None;
         let lease_schemas = [self.internal_schema(), self.schema()];
         for candidate in lease_schemas {
@@ -814,46 +816,6 @@ impl SqlConnector {
                 lease_table_present = Some(self.lease_table_for(eff));
                 break;
             }
-        }
-        let mut expired_lease_rows = 0usize;
-        if let Some(lease_table) = &lease_table_present {
-            let now_sql = self.lease_clock();
-            let live_sql = format!(
-                "SELECT pipe_ref FROM {lease_table} WHERE (pipe_ref = {} OR pipe_ref = {}) AND expires_us > {now_sql}",
-                p(1),
-                p(2)
-            );
-            let live_df = tx
-                .read_frame_with(
-                    &live_sql,
-                    &[
-                        SqlParam::Text(old_lease_key.into()),
-                        SqlParam::Text(new_lease_key.into()),
-                    ],
-                )
-                .await
-                .map_err(be)?;
-            if live_df.height() > 0 {
-                return Ok((
-                    plan.refused(
-                        format!(
-                            "Cannot rename {pipe}: a live lease is currently held on the source or destination pipe."
-                        ),
-                        Some(pipe_id_str),
-                        &old_target,
-                        &new_target,
-                    ),
-                    false,
-                    old_target,
-                    new_target,
-                ));
-            }
-            let count_sql = format!(
-                "SELECT COUNT(*) FROM {lease_table} WHERE pipe_ref = {}",
-                p(1)
-            );
-            expired_lease_rows =
-                tx_count(tx, &count_sql, &[SqlParam::Text(old_lease_key.into())]).await?;
         }
 
         // 9. Check `mrsm_engine_runs` and `mrsm_engine_nodes` for unfinished / in-flight runs.
@@ -946,6 +908,48 @@ impl SqlConnector {
                     ));
                 }
             }
+        }
+
+        // Check `mrsm_pipe_leases` for live leases on old or new key (e.g., bare `sync_pipe`).
+        let mut expired_lease_rows = 0usize;
+        if let Some(lease_table) = &lease_table_present {
+            let now_sql = self.lease_clock();
+            let live_sql = format!(
+                "SELECT pipe_ref FROM {lease_table} WHERE (pipe_ref = {} OR pipe_ref = {}) AND expires_us > {now_sql}",
+                p(1),
+                p(2)
+            );
+            let live_df = tx
+                .read_frame_with(
+                    &live_sql,
+                    &[
+                        SqlParam::Text(old_lease_key.into()),
+                        SqlParam::Text(new_lease_key.into()),
+                    ],
+                )
+                .await
+                .map_err(be)?;
+            if live_df.height() > 0 {
+                return Ok((
+                    plan.refused(
+                        format!(
+                            "Cannot rename {pipe}: a live lease is currently held on the source or destination pipe."
+                        ),
+                        Some(pipe_id_str),
+                        &old_target,
+                        &new_target,
+                    ),
+                    false,
+                    old_target,
+                    new_target,
+                ));
+            }
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM {lease_table} WHERE pipe_ref = {}",
+                p(1)
+            );
+            expired_lease_rows =
+                tx_count(tx, &count_sql, &[SqlParam::Text(old_lease_key.into())]).await?;
         }
 
         // 10. Check `mrsm_engine_state` for cross-instance remote-state markers and collisions.

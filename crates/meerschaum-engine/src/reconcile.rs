@@ -43,6 +43,22 @@ pub const DEFAULT_STALE_AFTER: Duration = Duration::from_secs(600);
 /// Internal lease metric acquired by [`crate::Engine`] for caller-supplied run IDs.
 pub const ADMISSION_LEASE_METRIC: &str = "engine_run_admission";
 
+/// Deterministic lease holder used by `RunAdmission` (at most 256 bytes so SQL lease columns accept
+/// it) so a dead local process's admission lease can be released cleanly on abandonment.
+pub(crate) fn admission_lease_holder(process_holder: &str, run_id: &str) -> String {
+    let raw = format!("admission:{process_holder}:{run_id}");
+    if raw.len() <= 256 {
+        raw
+    } else {
+        use sha2::{Digest, Sha256};
+        let digest: String = Sha256::digest(raw.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("admission:{digest}")
+    }
+}
+
 /// Options for [`reconcile_runs`].
 #[derive(Debug, Clone)]
 pub struct ReconcileOptions {
@@ -244,11 +260,11 @@ impl ReconcileReport {
     }
 }
 
-fn pipe_from_ref(pipe_ref: &PipeRef) -> Option<Pipe> {
+fn pipe_from_ref_on(pipe_ref: &PipeRef, instance_override: Option<&str>) -> Option<Pipe> {
     let parts = pipe_ref.parts();
     Pipe::builder(parts.connector_keys, parts.metric_key)
         .location(parts.location_key)
-        .instance(parts.instance_keys)
+        .instance(instance_override.unwrap_or(parts.instance_keys))
         .build()
         .ok()
 }
@@ -346,72 +362,89 @@ pub async fn assess_run_liveness(
         .instance(home_instance)
         .map_err(|e| format!("cannot reach instance '{home_instance}': {e}"))?;
 
-    if let Some(admit) = admission_pipe(home_instance, &record.run.run_id) {
-        match home_conn.has_live_pipe_lease(&admit, None).await {
+    let Some(admit) = admission_pipe(home_instance, &record.run.run_id) else {
+        return Ok(RunLiveness::Unprovable {
+            reason: format!(
+                "cannot construct admission lease reference for run '{}'",
+                record.run.run_id
+            ),
+        });
+    };
+    match home_conn.has_live_pipe_lease(&admit, None).await {
+        Ok(true) => {
+            return Ok(RunLiveness::LiveLease {
+                detail: format!(
+                    "run admission lease for '{}' is still active",
+                    record.run.run_id
+                ),
+            });
+        }
+        Ok(false) => {}
+        Err(ConnectorError::NotImplemented(_)) => {
+            return Ok(RunLiveness::Unprovable {
+                reason: format!(
+                    "instance '{home_instance}' does not support lease inspection to verify non-local holder '{holder}'"
+                ),
+            });
+        }
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect run admission lease for '{}': {e}",
+                record.run.run_id
+            ));
+        }
+    }
+
+    let lease_holder = (!holder.is_empty()).then_some(holder.as_str());
+    for pipe_ref in run_pipe_refs(record) {
+        // Resolve against the pipe's recorded instance when explicitly registered in `registry`;
+        // otherwise fall back to `home_conn` so aliased restores (`-i sql:restore`) and API
+        // instances (`-i api:main`, whose rows carry the server's backing label) check leases on
+        // the exact instance being reconciled without touching unrelated configured databases.
+        let (conn, pipe) = match registry.instance(pipe_ref.instance_keys()) {
+            Ok(c) => {
+                let Some(p) = pipe_from_ref_on(&pipe_ref, None) else {
+                    return Ok(RunLiveness::Unprovable {
+                        reason: format!(
+                            "cannot parse pipe reference '{}' to verify leases",
+                            pipe_ref.as_str()
+                        ),
+                    });
+                };
+                (c, p)
+            }
+            Err(_) => {
+                let Some(p) = pipe_from_ref_on(&pipe_ref, Some(home_instance)) else {
+                    return Ok(RunLiveness::Unprovable {
+                        reason: format!(
+                            "cannot parse pipe reference '{}' to verify leases",
+                            pipe_ref.as_str()
+                        ),
+                    });
+                };
+                (home_conn.clone(), p)
+            }
+        };
+        match conn.has_live_pipe_lease(&pipe, lease_holder).await {
             Ok(true) => {
-                return Ok(RunLiveness::LiveLease {
-                    detail: format!(
-                        "run admission lease for '{}' is still active",
-                        record.run.run_id
-                    ),
-                });
+                let detail = match lease_holder {
+                    Some(h) => format!("pipe lease on {} is still held by '{h}'", pipe_ref.label()),
+                    None => format!("pipe lease on {} is still active", pipe_ref.label()),
+                };
+                return Ok(RunLiveness::LiveLease { detail });
             }
             Ok(false) => {}
             Err(ConnectorError::NotImplemented(_)) => {
                 return Ok(RunLiveness::Unprovable {
                     reason: format!(
-                        "instance '{home_instance}' does not support lease inspection to verify non-local holder '{holder}'"
+                        "instance '{}' does not support lease inspection for {}",
+                        pipe_ref.instance_keys(),
+                        pipe_ref.label()
                     ),
                 });
             }
             Err(e) => {
-                return Err(format!(
-                    "cannot inspect run admission lease for '{}': {e}",
-                    record.run.run_id
-                ));
-            }
-        }
-    }
-
-    if !holder.is_empty() {
-        for pipe_ref in run_pipe_refs(record) {
-            let Some(pipe) = pipe_from_ref(&pipe_ref) else {
-                continue;
-            };
-            let conn = match registry.instance(pipe_ref.instance_keys()) {
-                Ok(c) => c,
-                Err(e) => {
-                    return Ok(RunLiveness::Unprovable {
-                        reason: format!(
-                            "cannot reach instance '{}' to check leases for {}: {e}",
-                            pipe_ref.instance_keys(),
-                            pipe_ref.label()
-                        ),
-                    });
-                }
-            };
-            match conn.has_live_pipe_lease(&pipe, Some(holder)).await {
-                Ok(true) => {
-                    return Ok(RunLiveness::LiveLease {
-                        detail: format!(
-                            "pipe lease on {} is still held by '{holder}'",
-                            pipe_ref.label()
-                        ),
-                    });
-                }
-                Ok(false) => {}
-                Err(ConnectorError::NotImplemented(_)) => {
-                    return Ok(RunLiveness::Unprovable {
-                        reason: format!(
-                            "instance '{}' does not support lease inspection for {}",
-                            pipe_ref.instance_keys(),
-                            pipe_ref.label()
-                        ),
-                    });
-                }
-                Err(e) => {
-                    return Err(format!("cannot inspect lease on {}: {e}", pipe_ref.label()));
-                }
+                return Err(format!("cannot inspect lease on {}: {e}", pipe_ref.label()));
             }
         }
     }
@@ -451,12 +484,15 @@ async fn load_unfinished_runs(state: &InstanceState) -> Result<Vec<RunRow>, Stri
     Ok(unfinished)
 }
 
-async fn latest_event_timestamp(reader: &EngineReader, run_id: &str) -> Option<DateTime<Utc>> {
+async fn latest_event_timestamp(
+    reader: &EngineReader,
+    run_id: &str,
+) -> Result<Option<DateTime<Utc>>, String> {
     reader
         .events_after(run_id, None)
         .await
-        .ok()
-        .and_then(|events| events.into_iter().map(|e| e.ts).max())
+        .map(|events| events.into_iter().map(|e| e.ts).max())
+        .map_err(|e| format!("cannot read events for run '{run_id}': {e}"))
 }
 
 async fn release_dead_holder_leases(
@@ -469,18 +505,35 @@ async fn release_dead_holder_leases(
         return 0;
     }
     let mut released = 0usize;
-    if let Ok(home_conn) = registry.instance(home_instance)
+    let home_conn = registry.instance(home_instance).ok();
+    if let Some(conn) = &home_conn
         && let Some(admit) = admission_pipe(home_instance, &record.run.run_id)
-        && matches!(home_conn.release_pipe_lease(&admit, holder).await, Ok(true))
     {
-        released += 1;
+        let admit_holder = admission_lease_holder(holder, &record.run.run_id);
+        if matches!(
+            conn.release_pipe_lease(&admit, &admit_holder).await,
+            Ok(true)
+        ) {
+            released += 1;
+        }
     }
     for pipe_ref in run_pipe_refs(record) {
-        let Some(pipe) = pipe_from_ref(&pipe_ref) else {
-            continue;
-        };
-        let Ok(conn) = registry.instance(pipe_ref.instance_keys()) else {
-            continue;
+        let (conn, pipe) = match registry.instance(pipe_ref.instance_keys()) {
+            Ok(c) => {
+                let Some(p) = pipe_from_ref_on(&pipe_ref, None) else {
+                    continue;
+                };
+                (c, p)
+            }
+            Err(_) => {
+                let Some(c) = home_conn.clone() else {
+                    continue;
+                };
+                let Some(p) = pipe_from_ref_on(&pipe_ref, Some(home_instance)) else {
+                    continue;
+                };
+                (c, p)
+            }
         };
         if matches!(conn.release_pipe_lease(&pipe, holder).await, Ok(true)) {
             released += 1;
@@ -571,7 +624,23 @@ pub async fn reconcile_runs(
             continue;
         }
 
-        let last_event = latest_event_timestamp(&reader, &run_id).await;
+        let last_event = match latest_event_timestamp(&reader, &run_id).await {
+            Ok(ts) => ts,
+            Err(err) => {
+                outcomes.push(ReconcileRunOutcome {
+                    run_id,
+                    holder: record.run.holder.clone(),
+                    started: Some(record.run.started),
+                    action: ReconcileAction::Error,
+                    liveness: None,
+                    finished: None,
+                    nodes_updated: 0,
+                    leases_released: 0,
+                    message: err,
+                });
+                continue;
+            }
+        };
         let liveness = match assess_run_liveness(
             &record,
             last_event,
@@ -734,12 +803,6 @@ pub async fn reconcile_runs(
         instance: home,
         runs: outcomes,
     })
-}
-
-/// Convenience helper for reading an engine run row's holder/targets when an unfinished run blocks
-/// another operation (such as `rename_pipe`).
-pub fn holder_is_local_dead(holder: &str) -> bool {
-    meerschaum_core::holder::holder_local_gone(holder)
 }
 
 #[cfg(test)]

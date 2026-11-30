@@ -649,6 +649,7 @@ impl Engine {
                 self.state.as_ref(),
                 self.plan_authority.as_ref(),
                 &self.config.home_instance,
+                &self.config.holder,
                 run_id,
             )
             .await
