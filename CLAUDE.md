@@ -49,6 +49,12 @@ symlink to this file. Before changing architecture, read `docs/design/v5.0.0.md`
   `MRSM_ROOT_DIR=./test_root` or a fresh directory under `~/.cache/mrsm-<you>/` (not `/tmp`: it is a
   small tmpfs), which must exist, and `MRSM_PLUGINS_DIR=./tests/plugins` (or an empty directory). Delete
   scratch roots by literal path when done.
+- **Tear down everything a task creates when it merges, hands off, or stops.** That covers worktrees,
+  scratch roots, Docker containers and volumes, test API hosts, `systemd-run --user` units and other
+  background processes. First push unfinished changes as a branch or patch. Teardown is done when
+  `git worktree list`, `docker ps -a` and `systemctl --user list-units --all` show nothing from the
+  task, except resources an active owner still uses. Name those resources and their owners in the
+  hand-off. The shared `target/` belongs to no single task; clean it only as the rules below allow.
 - **`PYTHONPATH=$(pwd)` for every Python invocation.** A stale `meerschaum` under `~/.local` shadows the
   working tree; check `meerschaum.__file__` when a result looks impossible.
 - **Check the resolved `sql:main` before mutating anything.** Its default is `localhost:5432`, which
