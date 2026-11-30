@@ -4,6 +4,26 @@
 
 ## Meerschaum 5
 
+### 5.2.1
+
+Fail-closed `--fail-on-flush` deploy preflight across Compose and Syncing Engine plans, plus structured JSON coverage output for `mrsm compose explain --nopretty` ([#289](https://github.com/bmeares/Meerschaum/issues/289)).
+
+- **Fail closed when Compose preflight cannot plan a project.**  
+  `mrsm compose explain --fail-on-flush` (`--fail-on-rebuild`) now exits non-zero whenever any project with eligible pipes cannot be planned—including dependency cycles, unreachable or unreadable instances, failed registration fetches, unreadable Syncing Engine state, or broken multi-project `include:` trees—naming the project, affected instance, and cause. Plain `compose explain` stays diagnostic-only (exit `0`, surfacing `[PREFLIGHT ERROR]` in the preflight banner), and empty, jobs-only, or temporary-only projects remain valid. See [Compose](https://meerschaum.io/reference/compose/).
+
+- **Positive pipe coverage and structured `--nopretty` JSON output.**  
+  Every eligible proposed pipe must be positively accounted for in the resulting plan. Pass `--nopretty` to emit a single JSON document with per-project status (`planned`, `empty`, `failed`), eligible/planned/unplanned pipe counts and references, blocking flushes, definition changes, typed preflight errors, tree errors, lint findings, and engine plans.
+
+  ```bash
+  mrsm compose explain --fail-on-flush --nopretty
+  ```
+
+- **Side-effect-free cycle checks on new SQLite/GeoPackage instances.**  
+  Proposed pipes targeting a local SQLite or GeoPackage file that does not exist yet are planned against an empty in-memory state—catching dependency cycles and accounting for every eligible pipe without creating the database file on disk.
+
+- **Fail closed on unreadable engine state in `plan pipes` and `plan pipelines`.**  
+  `PlannedNode` now records engine state-read failures (`definition_hash` / `watermark`), and `--fail-on-flush` fails closed on unreadable state or `upstream_failed` nodes across `compose explain`, `plan pipes`, and `plan pipelines`.
+
 ### 5.2.0
 
 Safer definition changes by default, opt-in atomic shadow-table flushes, Compose deploy preflight, per-pipe sync leases, and transactional pipe writes for Rust plugins.

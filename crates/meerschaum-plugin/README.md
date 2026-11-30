@@ -10,7 +10,7 @@ A Cargo plugin can use the Arrow SDK without compiling Polars or the host loader
 
 ```toml
 [dependencies]
-meerschaum-plugin = { version = "5.2.0", default-features = false }
+meerschaum-plugin = { version = "5.2.1", default-features = false }
 ```
 
 Both build profiles export the same v1 ABI and support host calls. The default `host`

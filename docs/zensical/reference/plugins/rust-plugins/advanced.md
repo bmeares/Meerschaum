@@ -38,7 +38,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-meerschaum-plugin = { version = "5.2.0", default-features = false }
+meerschaum-plugin = { version = "5.2.1", default-features = false }
 
 [profile.release]
 panic = "unwind"
