@@ -541,10 +541,12 @@ impl CompletionData {
                     .collect();
             }
         }
-        if matches!(action.first().map(String::as_str), Some("show" | "watch"))
-            && action
-                .get(1)
-                .is_some_and(|word| matches!(word.as_str(), "run" | "runs"))
+        if matches!(
+            action.first().map(String::as_str),
+            Some("show" | "watch" | "reconcile" | "abandon")
+        ) && action
+            .get(1)
+            .is_some_and(|word| matches!(word.as_str(), "run" | "runs"))
             && (tokens.len() > 2 || current_action_line.ends_with(char::is_whitespace))
             && !last_space_word(current_action_line).starts_with('-')
             && let Some(runs) = self.runs.as_ref()

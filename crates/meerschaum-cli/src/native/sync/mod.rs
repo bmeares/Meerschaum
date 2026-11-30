@@ -1185,7 +1185,7 @@ pub(super) fn run_continuous(
     let mut events = (heartbeat.is_active() || announce_runs).then(|| engine.subscribe());
     heartbeat.lap_started();
     let (sender, receiver) = mpsc::channel();
-    session.spawn(async move {
+    let loop_task = session.handle().spawn(async move {
         engine
             .run_loop(
                 opts,
@@ -1244,6 +1244,8 @@ pub(super) fn run_continuous(
                     Err(e) => {
                         // The loop must not outlive the command that renders it.
                         stop.stop();
+                        drop(rows);
+                        let _ = session.block_on_uninterruptible(loop_task);
                         return Err(e);
                     }
                 };
@@ -1321,6 +1323,7 @@ pub(super) fn run_continuous(
         }
     }
     drop(rows);
+    let _ = session.block_on_uninterruptible(loop_task);
     Ok(LoopEnd {
         result,
         reload: reloading && !signal.load(std::sync::atomic::Ordering::SeqCst),
@@ -1336,7 +1339,7 @@ pub(crate) fn callbacks(
     crate::builtin::ActionError,
 > {
     use meerschaum_core::config::{Config, ConfigOptions};
-    let session = session(rt);
+    let session = session(rt).shared();
     let original = rt.config();
     let paths = original.paths();
     let mut options = ConfigOptions::from_process();

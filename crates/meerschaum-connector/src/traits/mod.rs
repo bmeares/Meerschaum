@@ -1017,6 +1017,39 @@ pub trait InstanceConnector: Connector {
         )))
     }
 
+    /// Read-only check for whether a non-expired lease exists on `pipe` (for any holder when
+    /// `holder` is `None`, or specifically for `holder` when `Some`).
+    ///
+    /// Used when reconciling detached engine runs without mutating lease state.
+    async fn has_live_pipe_lease(
+        &self,
+        pipe: &Pipe,
+        holder: Option<&str>,
+    ) -> ConnectorResult<bool> {
+        let _ = (pipe, holder);
+        Err(ConnectorError::NotImplemented(format!(
+            "Lease inspection is not implemented for instance connectors of type '{}'.",
+            self.connector_type()
+        )))
+    }
+
+    /// Optional connector-native finalization for a detached engine run (`mrsm_engine_runs` and
+    /// unfinished `mrsm_engine_nodes` rows where `finished IS NULL`), safe even on compressed
+    /// hypertable chunks where `ON CONFLICT` upserts cannot target compressed partitions.
+    ///
+    /// Returns `Ok(Some((run_updated, nodes_updated)))` when handled natively, or `Ok(None)` so
+    /// callers fall back to `StateWriter::record_run`.
+    async fn finalize_detached_engine_run(
+        &self,
+        instance_keys: &str,
+        run_id: &str,
+        finished: chrono::DateTime<chrono::Utc>,
+        message: &str,
+    ) -> ConnectorResult<Option<(bool, usize)>> {
+        let _ = (instance_keys, run_id, finished, message);
+        Ok(None)
+    }
+
     /// The Syncing Engine's state pipe `mrsm:<metric_key>` on this instance (§5.8), keyed under
     /// `instance_keys`; `None` for a metric that is not engine state. The default keeps it
     /// beside the instance's other tables (target `mrsm_<metric_key>`,

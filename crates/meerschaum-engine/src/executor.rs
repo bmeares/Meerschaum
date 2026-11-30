@@ -1604,12 +1604,44 @@ where
 }
 
 pub(crate) async fn record_finished_run<S: StateWriter>(state: &S, record: &mut RunRecord) {
-    if let Err(e) = state.record_run(record).await {
-        // The run happened; only its history is missing. Say so (it used to be silent).
-        tracing::warn!("Cannot record engine run {}: {e}", record.run.run_id);
-        if let Some(message) = record.run.message.as_mut() {
-            message.push_str(&format!("\nwarning: cannot record the run: {e}"));
+    const BACKOFFS_MS: [u64; 2] = [100, 250];
+    let mut last_error = None;
+    for attempt in 0..=BACKOFFS_MS.len() {
+        match state.record_run(record).await {
+            Ok(()) => return,
+            Err(e) => {
+                last_error = Some(e);
+                if let Some(&delay_ms) = BACKOFFS_MS.get(attempt) {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+            }
         }
+    }
+    let Some(e) = last_error else { return };
+
+    // Full node+header write failed: still attempt to persist the finished run header so the run
+    // is never left with `finished IS NULL` (nodes were already persisted incrementally).
+    if !record.nodes.is_empty() {
+        let header_only = RunRecord {
+            run: record.run.clone(),
+            nodes: Vec::new(),
+        };
+        if state.record_run(&header_only).await.is_ok() {
+            tracing::warn!(
+                "Recorded finished run header for {} after node write failure: {e}",
+                record.run.run_id
+            );
+            if let Some(message) = record.run.message.as_mut() {
+                message.push_str(&format!("\nwarning: cannot record final node rows: {e}"));
+            }
+            return;
+        }
+    }
+
+    // The run happened; only its history is missing. Say so (it used to be silent).
+    tracing::warn!("Cannot record engine run {}: {e}", record.run.run_id);
+    if let Some(message) = record.run.message.as_mut() {
+        message.push_str(&format!("\nwarning: cannot record the run: {e}"));
     }
 }
 

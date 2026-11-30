@@ -24,6 +24,7 @@ mod pipe_rename_cli;
 mod pipeline_jobs;
 mod pipelines;
 mod pipelines_api;
+mod reconcile_runs_cli;
 mod schedule;
 mod schedule_resume;
 mod source_fetch_geopackage;

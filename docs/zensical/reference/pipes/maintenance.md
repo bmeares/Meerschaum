@@ -184,7 +184,7 @@ success, msg = pipe.rename(
     - **Full atomic rename (keys + `--target` DDL in one transaction):** PostgreSQL, TimescaleDB (preserving compressed hypertable OIDs, chunks, indexes, and compression policies), PostGIS, CockroachDB, SQLite, GeoPackage.
     - **Metadata-only atomic rename (`--target` refused due to auto-committing DDL):** MySQL, MariaDB.
     - **Unsupported:** MSSQL, DuckDB, Oracle, Citus, Valkey (returns a clear error with no partial fallback).
-    - **Safety preconditions:** Requires selectors matching exactly one registered pipe on the same instance. Refuses if destination keys or target already exist, a live lease or unfinished engine run is active, the pipe is internal (`mrsm:*`) or holds `edit_parameters`/`delete` locks, or cross-instance remote-state markers exist. Other pipes' `parents`, `{{ Pipe() }}` templates, Compose files, and saved Pipelines are reported in `references` rather than rewritten automatically.
+    - **Safety preconditions:** Requires selectors matching exactly one registered pipe on the same instance. Refuses if destination keys or target already exist, a live lease or unfinished engine run is active, the pipe is internal (`mrsm:*`) or holds `edit_parameters`/`delete` locks, or cross-instance remote-state markers exist. If a crashed process left a detached run with no finish timestamp blocking the rename, preview and finalize it first with `mrsm reconcile runs -i <instance> --dry` or `mrsm abandon run <run_id> -i <instance>` (live runs are always refused). Other pipes' `parents`, `{{ Pipe() }}` templates, Compose files, and saved Pipelines are reported in `references` rather than rewritten automatically.
 
 ## 🤖 Scheduling Maintenance
 

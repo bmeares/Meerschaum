@@ -70,13 +70,17 @@ pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
         .route("/engine/state", get(get_state).put(put_state))
         .route("/engine/runs", post(post_runs).get(get_runs))
         .route("/engine/runs/{run_id}", get(get_run))
+        .route("/engine/runs/{run_id}/finalize", post(finalize_run))
         .route("/engine/run-generations", post(run_generations))
         .route(
             "/engine/runs/{run_id}/events/stream",
             get(stream_run_events),
         )
         .route("/engine/events", post(post_events))
-        .route("/engine/leases", post(acquire_lease).delete(release_lease))
+        .route(
+            "/engine/leases",
+            get(check_lease).post(acquire_lease).delete(release_lease),
+        )
         // The bodies are read by `body_json` with `ENGINE_BODY_LIMIT` (raw-body handlers are not
         // covered by `DefaultBodyLimit`).
         .route("/engine/pipes/{metric}/read", post(read_pipe))
@@ -1411,4 +1415,106 @@ async fn release_lease(ctx: Ctx, body: Body) -> ApiResult {
             req.pipe_ref, req.holder
         ),
     )
+}
+
+async fn check_lease(ctx: Ctx) -> ApiResult {
+    let caller = engine_access(&ctx, READ_SCOPES).await?;
+    let selected = ctx.selected_engine(&caller)?;
+    if !selected.unrestricted(&caller) {
+        return Err(ApiError::new(
+            403,
+            "Inspecting pipe leases requires unrestricted instance access.",
+        ));
+    }
+    let Some(pipe_ref) = ctx.query.get("pipe_ref").filter(|s| !s.is_empty()) else {
+        return Err(ApiError::new(
+            400,
+            "Missing required query parameter 'pipe_ref'.",
+        ));
+    };
+    let holder = ctx.query.get("holder").filter(|s| !s.is_empty());
+    let parts: Vec<&str> = pipe_ref.splitn(4, '|').collect();
+    if parts.len() != 4 || parts[1].is_empty() || parts[2].is_empty() {
+        return Err(ApiError::new(
+            400,
+            format!("Invalid pipe_ref '{pipe_ref}'."),
+        ));
+    }
+    let location = match parts[3] {
+        "None" | "[None]" | "null" | "" => None,
+        other => Some(other),
+    };
+    let conn = selected.connector();
+    let pipe = meerschaum_core::Pipe::builder(parts[1], parts[2])
+        .location(location)
+        .instance(&conn.connector_keys())
+        .build()
+        .map_err(|e| ApiError::new(400, e.to_string()))?;
+    let live = conn
+        .has_live_pipe_lease(&pipe, holder)
+        .await
+        .map_err(|e| match e {
+            meerschaum_connector::ConnectorError::NotImplemented(m) => ApiError::new(501, m),
+            other => ApiError::new(500, other.to_string()),
+        })?;
+    let mut fields = JsonMap::new();
+    fields.insert("live".into(), Json::Bool(live));
+    Ok(envelope::ok(
+        if live {
+            "Lease is active."
+        } else {
+            "No active lease."
+        },
+        fields,
+    ))
+}
+
+#[derive(serde::Deserialize)]
+struct FinalizeRunRequest {
+    finished: chrono::DateTime<chrono::Utc>,
+    message: String,
+}
+
+async fn finalize_run(ctx: Ctx, Path(run_id): Path<String>, body: Body) -> ApiResult {
+    let (caller, req): (Access, FinalizeRunRequest) = body_as(&ctx, body).await?;
+    let selected = ctx.selected_engine(&caller)?;
+    if !selected.unrestricted(&caller) {
+        return Err(ApiError::new(
+            403,
+            "Finalizing detached engine runs requires unrestricted instance access.",
+        ));
+    }
+    if !crate::engine_stream::valid_run_id(&run_id) {
+        return Err(ApiError::new(400, format!("Invalid run_id '{run_id}'.")));
+    }
+    let conn = selected.connector();
+    let handled = conn
+        .finalize_detached_engine_run(&conn.connector_keys(), &run_id, req.finished, &req.message)
+        .await
+        .map_err(|e| ApiError::new(500, e.to_string()))?;
+    let mut fields = JsonMap::new();
+    match handled {
+        Some((updated, nodes_updated)) => {
+            fields.insert("handled".into(), Json::Bool(true));
+            fields.insert("updated".into(), Json::Bool(updated));
+            fields.insert("nodes_updated".into(), Json::from(nodes_updated as u64));
+            Ok(envelope::ok(
+                if updated {
+                    format!("Finalized detached run '{run_id}'.")
+                } else {
+                    format!("Run '{run_id}' was already finished or not found.")
+                },
+                fields,
+            ))
+        }
+        None => {
+            fields.insert("handled".into(), Json::Bool(false));
+            fields.insert("updated".into(), Json::Bool(false));
+            fields.insert("nodes_updated".into(), Json::from(0u64));
+            Ok(envelope::ok(
+                "Backend does not support direct detached-run finalization.",
+                fields,
+            ))
+        }
+    }
 }

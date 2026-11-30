@@ -288,16 +288,41 @@ impl Session {
         }
     }
 
-    /// Shut down pooled children before dropping the Tokio runtime.
+    /// A handle-backed clone of this session that shares every cache (`instances`, worker pools,
+    /// manifests, hooks, teams) without owning the [`tokio::runtime::Runtime`].
+    ///
+    /// Pass this into registries, callbacks, hook reporters, and async tasks so a Tokio worker
+    /// thread can never drop the last strong reference to an owned runtime (which panics during
+    /// teardown).
+    pub fn shared(&self) -> Session {
+        Session {
+            rt: Arc::new(SessionRuntime::Shared(self.handle())),
+            instances: self.instances.clone(),
+            registered: self.registered.clone(),
+            registered_only: self.registered_only.clone(),
+            python_worker: self.python_worker.clone(),
+            pool: self.pool.clone(),
+            worker_environment: self.worker_environment.clone(),
+            worker_python: self.worker_python.clone(),
+            hook_results: self.hook_results.clone(),
+            manifests: self.manifests.clone(),
+            source_compiler: self.source_compiler.clone(),
+            teams: self.teams.clone(),
+            team: self.team.clone(),
+        }
+    }
+
+    /// Drain async lease releases and shut down pooled children before dropping the Tokio runtime.
     pub fn shutdown(&self) {
+        self.block_on_uninterruptible(meerschaum_engine::drain_lease_releases(LEASE_DRAIN_TIMEOUT));
         let pool = self.pool.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(pool) = pool {
-            self.block_on(pool.shutdown());
+            self.block_on_uninterruptible(pool.shutdown());
         }
         if self.team.is_none()
             && let Some(pools) = self.teams.pools.get().cloned()
         {
-            self.block_on(pools.shutdown());
+            self.block_on_uninterruptible(pools.shutdown());
         }
     }
 
@@ -541,5 +566,25 @@ mod registration_tests {
             inst.conn().pipe_exists(&pipe).await
         });
         assert!(matches!(exists, Ok(false)));
+    }
+
+    #[test]
+    fn shared_session_in_worker_task_never_panics_on_teardown() {
+        let session = Session::new();
+        let shared = session.shared();
+        assert!(matches!(shared.rt.as_ref(), SessionRuntime::Shared(_)));
+        // Spawn a background task holding `shared` that sleeps briefly while the main thread
+        // calls `shutdown()` and drops the owned `Session` (and its Tokio `Runtime`). If the
+        // worker task held `SessionRuntime::Owned`, dropping it inside the Tokio worker thread
+        // would panic with "Cannot drop a runtime in a context where blocking is not allowed".
+        let (tx, rx) = std::sync::mpsc::channel();
+        session.spawn(async move {
+            let _held = shared;
+            let _ = tx.send(());
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        });
+        rx.recv().unwrap();
+        session.shutdown();
+        drop(session);
     }
 }

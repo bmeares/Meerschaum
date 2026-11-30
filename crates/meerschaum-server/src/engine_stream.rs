@@ -738,31 +738,7 @@ pub const RUN_CLOSED: &str = "run_closed";
 /// this host's name). Any other holder (a job name, another host, a release candidate's
 /// `mrsm:<pid>` whose host is unknown), or a platform without the check, is presumed alive.
 fn holder_gone(holder: &str) -> bool {
-    let meerschaum_core::holder::HolderProcess::Local(pid) =
-        meerschaum_core::holder::holder_process(holder)
-    else {
-        return false;
-    };
-    let Ok(pid) = i32::try_from(pid) else {
-        return false;
-    };
-    if pid <= 0 || pid as u32 == std::process::id() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        match rustix::process::Pid::from_raw(pid) {
-            Some(pid) => matches!(
-                rustix::process::test_kill_process(pid),
-                Err(rustix::io::Errno::SRCH)
-            ),
-            None => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    meerschaum_core::holder::holder_local_gone(holder)
 }
 
 #[cfg(test)]

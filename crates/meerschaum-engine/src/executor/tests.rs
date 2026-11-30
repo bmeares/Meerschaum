@@ -1002,3 +1002,113 @@ async fn an_advancing_child_does_not_warn() {
     let (_, record) = h.run(sel, ExecutorOptions::default()).await;
     assert!(!record.run.message.unwrap().contains("verify pipes"));
 }
+
+struct FlakyRunState {
+    fail_full_attempts: std::sync::atomic::AtomicUsize,
+    fail_when_nodes_nonempty: bool,
+    recorded: Mutex<Vec<RunRecord>>,
+}
+
+impl StateWriter for FlakyRunState {
+    async fn put_cursor(&self, _: &str, _: crate::ledger::EdgeCursor) -> Result<(), StateError> {
+        Ok(())
+    }
+    async fn put_definition_hash(&self, _: &PipeRef, _: &str) -> Result<(), StateError> {
+        Ok(())
+    }
+    async fn append_ledger(
+        &self,
+        _: &str,
+        _: &PipeRef,
+        _: Vec<(Option<Bound>, Option<Bound>)>,
+    ) -> Result<Vec<crate::ledger::LedgerEntry>, StateError> {
+        Ok(Vec::new())
+    }
+    async fn prune_ledger(&self, _: &str, _: &PipeRef, _: i64) -> Result<usize, StateError> {
+        Ok(0)
+    }
+    async fn record_run(&self, run: &RunRecord) -> Result<(), StateError> {
+        if self.fail_when_nodes_nonempty && !run.nodes.is_empty() {
+            return Err(StateError::Other("simulated node write failure".into()));
+        }
+        let remaining = self.fail_full_attempts.load(Ordering::SeqCst);
+        if remaining > 0 {
+            self.fail_full_attempts.fetch_sub(1, Ordering::SeqCst);
+            return Err(StateError::Other("transient database busy".into()));
+        }
+        self.recorded.lock().unwrap().push(run.clone());
+        Ok(())
+    }
+}
+
+fn finished_sample_record(run_id: &str) -> RunRecord {
+    let pipe_ref = r("raw");
+    let now = Utc::now();
+    RunRecord {
+        run: RunRow {
+            run_id: run_id.to_string(),
+            started: now,
+            finished: Some(now),
+            success: Some(true),
+            message: Some("1 synced".into()),
+            targets: vec![pipe_ref.clone()],
+            workers: 1,
+            num_nodes: 1,
+            resumed_from: None,
+            holder: "mrsm:test:1".into(),
+            selection: None,
+        },
+        nodes: vec![NodeRow::new(run_id, &pipe_ref, Action::Root, "root")],
+    }
+}
+
+#[tokio::test]
+async fn record_finished_run_retries_transient_failures() {
+    let state = FlakyRunState {
+        fail_full_attempts: std::sync::atomic::AtomicUsize::new(2),
+        fail_when_nodes_nonempty: false,
+        recorded: Mutex::new(Vec::new()),
+    };
+    let mut record = finished_sample_record("retry-ok");
+    record_finished_run(&state, &mut record).await;
+    let recorded = state.recorded.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].run.run_id, "retry-ok");
+    assert!(recorded[0].run.finished.is_some());
+    assert!(
+        !record
+            .run
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("warning:"),
+        "{:?}",
+        record.run.message
+    );
+}
+
+#[tokio::test]
+async fn record_finished_run_falls_back_to_header_when_nodes_write_fails() {
+    let state = FlakyRunState {
+        fail_full_attempts: std::sync::atomic::AtomicUsize::new(0),
+        fail_when_nodes_nonempty: true,
+        recorded: Mutex::new(Vec::new()),
+    };
+    let mut record = finished_sample_record("header-fallback");
+    record_finished_run(&state, &mut record).await;
+    let recorded = state.recorded.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].run.run_id, "header-fallback");
+    assert!(recorded[0].run.finished.is_some());
+    assert!(recorded[0].nodes.is_empty());
+    assert!(
+        record
+            .run
+            .message
+            .as_deref()
+            .unwrap_or("")
+            .contains("cannot record final node rows"),
+        "{:?}",
+        record.run.message
+    );
+}

@@ -111,7 +111,7 @@ impl HostEnv {
             self.config.clone(),
             Arc::new(SessionRegistry(self.clone())),
         );
-        registry.set_session(self.session.clone());
+        registry.set_session(self.session.shared());
         (*registry).clone()
     }
 
