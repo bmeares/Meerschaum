@@ -297,17 +297,17 @@ impl Tree {
     /// left untouched while the run reports success). `explain` lists both as findings instead.
     pub fn blocking_problems(&self) -> Option<String> {
         let mut lines: Vec<String> = Vec::new();
-        for f in &self.findings {
-            if f.code == "duplicate-project-name" {
-                lines.push(f.message.clone());
+        for f in self.findings.iter().chain(&self.warned) {
+            if !f.is_blocking_tree_error() {
+                continue;
             }
-        }
-        for f in &self.warned {
             if f.code == "include-load-failed" {
                 lines.push(format!(
                     "{} Its jobs were not touched; fix the file and run the command again.",
                     f.message
                 ));
+            } else {
+                lines.push(f.message.clone());
             }
         }
         if lines.is_empty() {

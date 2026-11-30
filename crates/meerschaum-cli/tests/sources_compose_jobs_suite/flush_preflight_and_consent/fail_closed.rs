@@ -709,6 +709,22 @@ pipes:
     };
     let before = snapshot_ok();
 
+    // 0. Plain `compose explain` (without `--fail-on-flush`) on a clean up-to-date project
+    //    prints the explain table and omits the `Syncing Engine Preflight` banner (preserving
+    //    v4 stdout parity).
+    let clean_plain = sb.run(&["compose", "explain", "--file", "projects/ok.yaml"]);
+    let clean_plain_text = combined(&clean_plain);
+    assert!(clean_plain.status.success(), "{clean_plain_text}");
+    assert!(
+        clean_plain_text.contains("Up-to-date"),
+        "expected clean up-to-date table in plain compose explain:\n{clean_plain_text}"
+    );
+    assert!(
+        !clean_plain_text.contains("Syncing Engine Preflight"),
+        "clean up-to-date plain compose explain must omit Syncing Engine Preflight banner:\n{clean_plain_text}"
+    );
+    assert_eq!(snapshot_ok(), before);
+
     // 1. Multi-project tree: valid `proj_ok` + cyclic `proj_cycle` + unreachable `proj_down`.
     std::fs::write(
         proj_dir.join("cycle.yaml"),
@@ -1041,5 +1057,73 @@ pipes:
         clear_json["projects"][0]["definition_changes"],
         serde_json::json!(["sql:local|sql:local|ok_metric|None"])
     );
+    assert_eq!(snapshot_ok(), before);
+
+    // 5. `compose explain --nopretty` when `compose_native` errors in a later project of a
+    //    multi-project tree (after an earlier project succeeded into `explain_models`):
+    //    must emit strictly one valid JSON document with `ok: false`, record `compose-error`
+    //    without a spurious `project-model-mismatch`, never leak Rich tables or info lines
+    //    to stdout, and exit non-zero.
+    std::fs::write(
+        proj_dir.join("malformed_pipe.yaml"),
+        r#"project_name: proj_malformed
+pipes:
+  - connector: sql:local
+    metric: broken_metric
+    bogus_pipe_kw: 123
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &root_compose,
+        format!(
+            r#"project_name: tree_root
+include:
+  - projects/ok.yaml
+  - projects/malformed_pipe.yaml
+config:
+  meerschaum:
+    instance: sql:local
+    connectors:
+      sql:
+        local:
+          flavor: sqlite
+          database: "{db}"
+"#
+        ),
+    )
+    .unwrap();
+    for args in [
+        &["compose", "explain", "--nopretty"][..],
+        &["compose", "explain", "--nopretty", "--fail-on-flush"][..],
+    ] {
+        let malformed_out = sb.run(args);
+        assert!(
+            !malformed_out.status.success(),
+            "expected non-zero exit for {args:?} on malformed pipe definition:\n{}",
+            combined(&malformed_out)
+        );
+        let malformed_json = parse_nopretty_json(&malformed_out);
+        assert_eq!(malformed_json["ok"], false, "{malformed_json}");
+        let tree_errors = malformed_json["tree_errors"].as_array().unwrap();
+        assert!(
+            tree_errors.iter().any(|e| e["code"] == "compose-error"),
+            "expected compose-error in tree_errors: {malformed_json}"
+        );
+        assert!(
+            !tree_errors
+                .iter()
+                .any(|e| e["code"] == "project-model-mismatch"),
+            "must not emit spurious project-model-mismatch on compose_native error: {malformed_json}"
+        );
+        assert!(
+            malformed_json["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["project"] == "proj_ok" && p["status"] == "planned"),
+            "already-explained project should still appear in projects: {malformed_json}"
+        );
+    }
     assert_eq!(snapshot_ok(), before);
 }

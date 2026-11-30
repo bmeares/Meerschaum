@@ -850,7 +850,7 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         compose_native(&host, &compose_args, &mut runner, &mut prompter)
     };
     let is_explain = action.first().map(String::as_str) == Some("explain");
-    if is_explain && compose_args.nopretty && output.result.is_ok() {
+    if is_explain && compose_args.nopretty {
         let report = compose_explain_preflight(&host, &output, &compose_args);
         let serialized = serde_json::to_string(&report)
             .map_err(|e| ActionError::new("ValueError", e.to_string()))?;
@@ -865,7 +865,6 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     }
 
     print_messages(rt, &output.messages.items);
-    let mut preflight_report: Option<ExplainPreflightReport> = None;
     if !output.explain_models.is_empty() {
         let text = rt.with_formatter(|f| {
             output
@@ -879,20 +878,15 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         if !text.ends_with('\n') {
             rt.print("\n");
         }
-        let report = compose_explain_preflight(&host, &output, &compose_args);
-        if let Some(banner) = rt.with_formatter(|f| render_preflight_banner(f, &report)) {
-            rt.print(&banner);
-            if !banner.ends_with('\n') {
-                rt.print("\n");
-            }
-        }
-        preflight_report = Some(report);
     } else if let Some(explain) = &output.explain {
         rt.print(explain);
         if !explain.ends_with('\n') {
             rt.print("\n");
         }
-    } else if is_explain && output.result.is_ok() {
+    }
+    let should_preflight = !output.explain_models.is_empty()
+        || (output.explain.is_none() && is_explain && output.result.is_ok());
+    let preflight_report: Option<ExplainPreflightReport> = should_preflight.then(|| {
         let report = compose_explain_preflight(&host, &output, &compose_args);
         if let Some(banner) = rt.with_formatter(|f| render_preflight_banner(f, &report)) {
             rt.print(&banner);
@@ -900,8 +894,8 @@ pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
                 rt.print("\n");
             }
         }
-        preflight_report = Some(report);
-    }
+        report
+    });
     // Rust-only: the `explain` lint (v4 has none): warnings to stderr, notes (overrides, what
     // `up` would install) like `info()`.
     let emitted_warnings: BTreeSet<&str> = output

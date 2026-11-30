@@ -36,13 +36,11 @@ impl ProjectPreflightStatus {
 /// Typed failure kind recorded during `compose explain` preflight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 enum PreflightErrorKind {
     ConfigError,
     UnreachableInstance,
     RegistryError,
     DependencyCycle,
-    GraphError,
     StateReadError,
     MissingCoverage,
 }
@@ -54,7 +52,6 @@ impl PreflightErrorKind {
             Self::UnreachableInstance => "unreachable_instance",
             Self::RegistryError => "registry_error",
             Self::DependencyCycle => "dependency_cycle",
-            Self::GraphError => "graph_error",
             Self::StateReadError => "state_read_error",
             Self::MissingCoverage => "missing_coverage",
         }
@@ -79,6 +76,20 @@ struct PreflightLintFinding {
     message: String,
 }
 
+impl PreflightLintFinding {
+    fn from_warning(f: &meerschaum_compose::lint::LintWarning) -> Self {
+        Self {
+            code: f.code.to_string(),
+            severity: match f.severity {
+                Severity::Warning => "warning",
+                Severity::Info => "info",
+            },
+            location: f.location.clone(),
+            message: f.message.clone(),
+        }
+    }
+}
+
 /// Coverage, findings, and Syncing Engine plan for a single explained Compose project.
 #[derive(Debug, Clone, Serialize)]
 struct ProjectPreflight {
@@ -96,6 +107,34 @@ struct ProjectPreflight {
     definition_changes: Vec<meerschaum_engine::PipeRef>,
     errors: Vec<PreflightError>,
     plan: Option<meerschaum_engine::Plan>,
+}
+
+impl ProjectPreflight {
+    fn failed(
+        project: String,
+        default_instance: String,
+        temporary_count: usize,
+        eligible_pipes: Vec<meerschaum_engine::PipeRef>,
+        errors: Vec<PreflightError>,
+    ) -> Self {
+        let eligible_count = eligible_pipes.len();
+        Self {
+            project,
+            default_instance,
+            status: ProjectPreflightStatus::Failed,
+            eligible_count,
+            planned_count: 0,
+            unplanned_count: eligible_count,
+            temporary_count,
+            eligible_pipes: eligible_pipes.clone(),
+            planned_pipes: Vec::new(),
+            unplanned_pipes: eligible_pipes,
+            blocking_flushes: Vec::new(),
+            definition_changes: Vec::new(),
+            errors,
+            plan: None,
+        }
+    }
 }
 
 /// Top-level structured preflight report emitted by `compose explain --nopretty` and enforced by
@@ -293,27 +332,19 @@ fn preflight_one_project(
     let pc = match ProjectConfig::new(host, project) {
         Ok(pc) => pc,
         Err(err) => {
-            return ProjectPreflight {
+            let error = PreflightError {
                 project: project_name.clone(),
-                default_instance: default_instance.clone(),
-                status: ProjectPreflightStatus::Failed,
-                eligible_count,
-                planned_count: 0,
-                unplanned_count: eligible_count,
-                temporary_count,
-                eligible_pipes: eligible_pipes.clone(),
-                planned_pipes: Vec::new(),
-                unplanned_pipes: eligible_pipes,
-                blocking_flushes: Vec::new(),
-                definition_changes: Vec::new(),
-                errors: vec![PreflightError {
-                    project: project_name,
-                    instance: default_instance,
-                    kind: PreflightErrorKind::ConfigError,
-                    cause: err.message,
-                }],
-                plan: None,
+                instance: default_instance.clone(),
+                kind: PreflightErrorKind::ConfigError,
+                cause: err.message,
             };
+            return ProjectPreflight::failed(
+                project_name,
+                default_instance,
+                temporary_count,
+                eligible_pipes,
+                vec![error],
+            );
         }
     };
 
@@ -416,22 +447,13 @@ fn preflight_one_project(
 
     if plannable_refs.is_empty() {
         sess.shutdown();
-        return ProjectPreflight {
-            project: project_name,
+        return ProjectPreflight::failed(
+            project_name,
             default_instance,
-            status: ProjectPreflightStatus::Failed,
-            eligible_count,
-            planned_count: 0,
-            unplanned_count: eligible_count,
             temporary_count,
-            eligible_pipes: eligible_pipes.clone(),
-            planned_pipes: Vec::new(),
-            unplanned_pipes: eligible_pipes,
-            blocking_flushes: Vec::new(),
-            definition_changes: Vec::new(),
+            eligible_pipes,
             errors,
-            plan: None,
-        };
+        );
     }
 
     let graph_options = meerschaum_engine::GraphOptions {
@@ -458,22 +480,13 @@ fn preflight_one_project(
                 cause,
             });
             sess.shutdown();
-            return ProjectPreflight {
-                project: project_name,
+            return ProjectPreflight::failed(
+                project_name,
                 default_instance,
-                status: ProjectPreflightStatus::Failed,
-                eligible_count,
-                planned_count: 0,
-                unplanned_count: eligible_count,
                 temporary_count,
-                eligible_pipes: eligible_pipes.clone(),
-                planned_pipes: Vec::new(),
-                unplanned_pipes: eligible_pipes,
-                blocking_flushes: Vec::new(),
-                definition_changes: Vec::new(),
+                eligible_pipes,
                 errors,
-                plan: None,
-            };
+            );
         }
     };
 
@@ -588,27 +601,22 @@ pub(super) fn compose_explain_preflight(
     let lint: Vec<PreflightLintFinding> = output
         .lint
         .iter()
-        .map(|f| PreflightLintFinding {
-            code: f.code.to_string(),
-            severity: match f.severity {
-                Severity::Warning => "warning",
-                Severity::Info => "info",
-            },
-            location: f.location.clone(),
-            message: f.message.clone(),
-        })
+        .map(PreflightLintFinding::from_warning)
         .collect();
-    let mut tree_errors: Vec<PreflightLintFinding> = lint
+    let mut tree_errors: Vec<PreflightLintFinding> = output
+        .lint
         .iter()
-        .filter(|f| {
-            matches!(
-                f.code.as_str(),
-                "include-load-failed" | "duplicate-project-name"
-            )
-        })
-        .cloned()
+        .filter(|f| f.is_blocking_tree_error())
+        .map(PreflightLintFinding::from_warning)
         .collect();
-    if output.projects.len() != output.explain_models.len() {
+    if let Err(err) = &output.result {
+        tree_errors.push(PreflightLintFinding {
+            code: "compose-error".to_string(),
+            severity: "warning",
+            location: "compose".to_string(),
+            message: err.message.clone(),
+        });
+    } else if output.projects.len() != output.explain_models.len() {
         tree_errors.push(PreflightLintFinding {
             code: "project-model-mismatch".to_string(),
             severity: "warning",
