@@ -14,7 +14,8 @@ use super::registration::{RegistrationSnapshot, registration_snapshot};
 use super::{
     MAX_NODES, MAX_ROWS, MAX_RUNS, MAX_SUMMARY_GROUPS, METRIC, MetricAggregate, MetricBucket,
     MetricSummary, MetricsQuery, MetricsResponse, PipeMetricSummary, PipelineMetricSummary,
-    SyncMetric, pipe_key, reference_keys, registration_live_key, retention_days, snapshot_registry,
+    SyncMetric, pipe_key, reference_keys, registration_live_key,
+    registration_live_key_with_aliases, retention_days, snapshot_registry,
 };
 
 pub(super) fn query_bounds(
@@ -261,15 +262,14 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     }
     let RegistrationSnapshot {
         stamps: current,
-        by_registration,
         keys: current_keys,
         pipelines: current_pipelines,
     } = registration_snapshot(conn).await?;
     if current.is_empty() {
         return Ok(response);
     }
-    // Filter by `registration_id` rather than `pipe_key` so historical rows captured before a
-    // key rename remain visible under the Pipe's preserved `pipe_id` + ACL stamp.
+    let instance_keys = conn.connector_keys();
+    let mut rename_aliases: Option<HashMap<String, RenameAlias>> = None;
     let mut params = Map::new();
     let allowed_registrations: Vec<Value> = current
         .iter()
@@ -346,7 +346,6 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     response.truncated |= runs_capped;
     response.pipelines_truncated |= runs_capped;
     let mut candidate_runs = Vec::new();
-    let mut rename_aliases: Option<HashMap<String, RenameAlias>> = None;
     for run in runs {
         if doc_dt(&run, "started").is_none_or(|started| started >= end) {
             continue;
@@ -390,23 +389,24 @@ pub async fn read<C: InstanceConnector + ?Sized>(
                 if reference_key(reference).is_some_and(|key| keys.contains(&key)) {
                     continue;
                 }
-                // Check rename aliases lazily so pre-rename target refs still match their live
-                // visible Pipe; the node check below verifies exact `registration_id` continuity.
+                // Check recorded rename aliases lazily so pre-rename target refs still match their
+                // live visible Pipe; the node check below verifies exact `registration_id`
+                // continuity.
                 let aliases = match &rename_aliases {
                     Some(map) => map,
                     None => {
-                        let loaded = read_rename_aliases(conn, &conn.connector_keys()).await;
+                        let loaded = read_rename_aliases(conn, &instance_keys).await;
                         rename_aliases.insert(loaded)
                     }
                 };
                 let resolved_visible =
                     resolve_rename_alias(reference, aliases).is_some_and(|(target, alias)| {
-                        alias
-                            .registration_id
-                            .as_deref()
-                            .and_then(|reg| by_registration.get(reg))
-                            .is_some_and(|live_key| keys.contains(live_key))
-                            || reference_key(target).is_some_and(|key| keys.contains(&key))
+                        reference_key(target).is_some_and(|target_key| {
+                            keys.contains(&target_key)
+                                && alias.registration_id.as_deref().is_none_or(|reg| {
+                                    current.get(&target_key).map(String::as_str) == Some(reg)
+                                })
+                        })
                     });
                 if !resolved_visible {
                     hidden_target = true;
@@ -470,12 +470,32 @@ pub async fn read<C: InstanceConnector + ?Sized>(
             // an exact visible foreign ref does not prove its current generation.
             // A legacy node lacks the persisted registration segment, so it cannot prove
             // continuity after the Pipe was deleted or its privacy changed.
-            let Some(live_key) = registration_live_key(
+            let captured = doc_str(node, "registration_id");
+            let live_key = match registration_live_key(
                 &reference,
-                doc_str(node, "registration_id").as_deref(),
-                &conn.connector_keys(),
+                captured.as_deref(),
+                &instance_keys,
                 &current,
-            ) else {
+            ) {
+                Some(exact) => Some(exact),
+                None => {
+                    let aliases = match &rename_aliases {
+                        Some(map) => map,
+                        None => {
+                            let loaded = read_rename_aliases(conn, &instance_keys).await;
+                            rename_aliases.insert(loaded)
+                        }
+                    };
+                    registration_live_key_with_aliases(
+                        &reference,
+                        captured.as_deref(),
+                        &instance_keys,
+                        &current,
+                        aliases,
+                    )
+                }
+            };
+            let Some(live_key) = live_key else {
                 all_valid = false;
                 break;
             };
@@ -581,15 +601,69 @@ pub async fn read<C: InstanceConnector + ?Sized>(
         response.truncated |= capped;
         response.history_truncated |= capped;
     }
+    let aggregates = if query.pipeline.is_some() {
+        read_summary_groups(conn, &params, &allowed_registrations, begin, end, width).await?
+    } else {
+        window_aggregates
+    };
+    let needs_aliases = history.iter().any(|metric| {
+        current.get(&metric.pipe_key).map(String::as_str) != Some(metric.registration_id.as_str())
+    }) || aggregates.as_ref().is_some_and(|(groups, _)| {
+        groups.iter().any(|group| {
+            current.get(&group.pipe_key).map(String::as_str) != Some(group.registration_id.as_str())
+        })
+    });
+    let mut alias_live_key_for: HashMap<(String, String), String> = HashMap::new();
+    if needs_aliases {
+        let aliases = match &rename_aliases {
+            Some(map) => map,
+            None => {
+                let loaded = read_rename_aliases(conn, &instance_keys).await;
+                rename_aliases.insert(loaded)
+            }
+        };
+        for old_ref in aliases.keys() {
+            let Some((target_ref, alias)) = resolve_rename_alias(old_ref, aliases) else {
+                continue;
+            };
+            if target_ref.split('|').next() != Some(instance_keys.as_str()) {
+                continue;
+            }
+            let (Some(old_key), Some(live_key)) =
+                (reference_key(old_ref), reference_key(target_ref))
+            else {
+                continue;
+            };
+            let Some(live_stamp) = current.get(&live_key) else {
+                continue;
+            };
+            if alias
+                .registration_id
+                .as_deref()
+                .is_some_and(|recorded| recorded != live_stamp.as_str())
+            {
+                continue;
+            }
+            alias_live_key_for.insert((old_key, live_stamp.clone()), live_key);
+        }
+    }
+    let resolve_live_key = |stored_key: &str, registration_id: &str| -> Option<String> {
+        if current.get(stored_key).map(String::as_str) == Some(registration_id) {
+            return Some(stored_key.to_string());
+        }
+        alias_live_key_for
+            .get(&(stored_key.to_string(), registration_id.to_string()))
+            .cloned()
+    };
     // Recheck the ceiling before every aggregation, even if a custom backend ignores params.
     history.retain(|metric| {
-        let Some(live_key) = by_registration.get(&metric.registration_id) else {
+        let Some(live_key) = resolve_live_key(&metric.pipe_key, &metric.registration_id) else {
             return false;
         };
         metric.ts >= begin
             && metric.ts < end
-            && visible.as_ref().is_none_or(|keys| keys.contains(live_key))
-            && selected_key.as_ref().is_none_or(|key| key == live_key)
+            && visible.as_ref().is_none_or(|keys| keys.contains(&live_key))
+            && selected_key.as_ref().is_none_or(|key| key == &live_key)
             && query.pipeline.as_ref().is_none_or(|_| {
                 metric
                     .run_id
@@ -603,28 +677,23 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     history.truncate(limit);
     let mut series: BTreeMap<i64, MetricSummary> = BTreeMap::new();
     let mut pipes: BTreeMap<String, PipeMetricSummary> = BTreeMap::new();
-    let aggregates = if query.pipeline.is_some() {
-        read_summary_groups(conn, &params, &allowed_registrations, begin, end, width).await?
-    } else {
-        window_aggregates
-    };
     if let Some((groups, capped)) = &aggregates {
         response.summary_complete =
             !capped && (query.pipeline.is_none() || !response.pipelines_truncated);
         response.truncated |= capped;
         for group in groups {
-            let Some(live_key) = by_registration.get(&group.registration_id) else {
+            let Some(live_key) = resolve_live_key(&group.pipe_key, &group.registration_id) else {
                 continue;
             };
             if group.bucket >= buckets
                 || visible
                     .as_ref()
-                    .is_some_and(|keys| !keys.contains(live_key))
-                || selected_key.as_ref().is_some_and(|key| key != live_key)
+                    .is_some_and(|keys| !keys.contains(&live_key))
+                || selected_key.as_ref().is_some_and(|key| key != &live_key)
             {
                 continue;
             }
-            let Some((connector, metric, location)) = current_keys.get(live_key) else {
+            let Some((connector, metric, location)) = current_keys.get(&live_key) else {
                 continue;
             };
             response.summary.merge(&group.summary);
@@ -656,8 +725,8 @@ pub async fn read<C: InstanceConnector + ?Sized>(
     }
     for metric in &mut history {
         metric.instance_keys = conn.connector_keys();
-        if let Some(live_key) = by_registration.get(&metric.registration_id)
-            && let Some((connector, metric_name, location)) = current_keys.get(live_key)
+        if let Some(live_key) = resolve_live_key(&metric.pipe_key, &metric.registration_id)
+            && let Some((connector, metric_name, location)) = current_keys.get(&live_key)
         {
             metric.pipe_key = live_key.clone();
             metric.connector_keys = connector.clone();

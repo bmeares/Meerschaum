@@ -50,7 +50,17 @@ impl RefFilter {
         };
         if !self.registrations.contains_key(instance) {
             let current = match self.registry_connector(instance) {
-                Ok(conn) => sync_metrics::registrations(conn.as_ref()).await.ok(),
+                Ok(conn) => match sync_metrics::registrations(conn.as_ref()).await.ok() {
+                    Some(stamps) => {
+                        let aliases = meerschaum_connector::pipe_ops::read_rename_aliases(
+                            conn.as_ref(),
+                            instance,
+                        )
+                        .await;
+                        Some((stamps, aliases))
+                    }
+                    None => None,
+                },
                 _ => None,
             };
             self.registrations.insert(instance.to_string(), current);
@@ -58,12 +68,13 @@ impl RefFilter {
         self.registrations
             .get(instance)
             .and_then(Option::as_ref)
-            .is_some_and(|current| {
-                sync_metrics::registration_matches(
+            .is_some_and(|(current, aliases)| {
+                sync_metrics::registration_matches_with_aliases(
                     &identity.reference,
                     identity.captured.as_deref(),
                     instance,
                     current,
+                    aliases,
                 )
             })
     }
