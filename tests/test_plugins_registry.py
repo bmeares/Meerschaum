@@ -171,3 +171,115 @@ def test_plugin_import_error_is_surfaced(tmp_path):
             assert 'kaboom' in str(plugin.import_error)
     finally:
         plugins._plugins_import_errors.pop('broken_import', None)
+
+
+def _make_unimported_plugin(tmp_path, monkeypatch, name: str, source: str):
+    """Write a plugin file in an isolated plugins dir without importing it."""
+    import meerschaum.config._paths as paths
+    from meerschaum.core.Plugin import Plugin
+
+    plugins_dir = tmp_path / 'plugins'
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    plugin_file = plugins_dir / f'{name}.py'
+    plugin_file.write_text(source, encoding='utf-8')
+    monkeypatch.setattr(paths, 'PLUGINS_DIR_PATHS', [plugins_dir])
+    monkeypatch.setitem(paths.paths, 'PLUGINS_RESOURCES_PATH', str(plugins_dir))
+    plugin = Plugin(name)
+    assert plugin.__dict__.get('_module', None) is None
+    return plugin
+
+
+def test_plugin_get_dependencies_preserves_specifiers_extras_and_brackets(tmp_path, monkeypatch):
+    """Module-less `get_dependencies()` preserves `==`, `>=`, extras, and nested brackets."""
+    source = (
+        '"""\n'
+        "Example docstring mentioning required = ['not-a-dep==0.0']\n"
+        '"""\n'
+        'from typing import List, Optional\n'
+        "required_other = ['wrong==0.1']\n"
+        "def helper():\n"
+        "    required = ['local-only==0.2']\n"
+        "    return required\n"
+        "required: Optional[List[str]] = [\n"
+        "    'esptool==4.12.0',\n"
+        "    'pyserial>=3.5,<4.0',  # comment with ] and =\n"
+        "    'pkg[extra]==1.0',\n"
+        "    'nested[a[b]]>=2.0',\n"
+        "    'plugin:helper@api:mrsm',\n"
+        "]\n"
+        "raise RuntimeError('module must not be imported')\n"
+    )
+    plugin = _make_unimported_plugin(tmp_path, monkeypatch, 'pinned_deps', source)
+
+    deps = plugin.get_dependencies()
+
+    assert deps == [
+        'esptool==4.12.0',
+        'pyserial>=3.5,<4.0',
+        'pkg[extra]==1.0',
+        'nested[a[b]]>=2.0',
+        'plugin:helper@api:mrsm',
+    ]
+    assert plugin.get_required_packages() == [
+        'esptool==4.12.0',
+        'pyserial>=3.5,<4.0',
+        'pkg[extra]==1.0',
+        'nested[a[b]]>=2.0',
+    ]
+    assert plugin.__dict__.get('_module', None) is None
+    assert '_required' not in plugin.__dict__
+
+
+def test_plugin_get_dependencies_on_first_line(tmp_path, monkeypatch):
+    """Module-less `get_dependencies()` parses `required` on line 1 without a leading newline."""
+    source = "required = ['esptool==4.12.0', 'pyserial==3.5']\n"
+    plugin = _make_unimported_plugin(tmp_path, monkeypatch, 'first_line_deps', source)
+
+    assert plugin.get_dependencies() == ['esptool==4.12.0', 'pyserial==3.5']
+
+
+def test_plugin_get_dependencies_handles_missing_tuple_and_dynamic(tmp_path, monkeypatch):
+    """Module-less `get_dependencies()` handles tuples, missing `required`, and dynamic expressions."""
+    import importlib
+
+    plugin_mod = importlib.import_module('meerschaum.core.Plugin._Plugin')
+
+    warnings_seen = []
+    monkeypatch.setattr(plugin_mod, 'warn', lambda msg, **kw: warnings_seen.append(str(msg)))
+
+    simple_plugin = _make_unimported_plugin(
+        tmp_path,
+        monkeypatch,
+        'simple_pins',
+        "__version__ = '0.0.1'\nrequired = ['esptool==4.12.0', 'pyserial>=3.5']\n",
+    )
+    assert simple_plugin.get_dependencies() == ['esptool==4.12.0', 'pyserial>=3.5']
+    assert warnings_seen == []
+
+    tuple_plugin = _make_unimported_plugin(
+        tmp_path, monkeypatch, 'tuple_deps', "required = ('a==1.0', 'b[x]>=2.0')\n"
+    )
+    assert tuple_plugin.get_dependencies() == ['a==1.0', 'b[x]>=2.0']
+    assert warnings_seen == []
+
+    none_plugin = _make_unimported_plugin(
+        tmp_path, monkeypatch, 'none_deps', "required = None\n"
+    )
+    assert none_plugin.get_dependencies() == []
+    assert warnings_seen == []
+
+    no_req_plugin = _make_unimported_plugin(
+        tmp_path, monkeypatch, 'no_req', "def f(required=True):\n    return ['not-a-dep']\n"
+    )
+    assert no_req_plugin.get_dependencies() == []
+    assert warnings_seen == []
+
+    dyn_plugin = _make_unimported_plugin(
+        tmp_path,
+        monkeypatch,
+        'dyn_deps',
+        "BASE = ['a==1.0']\nrequired = BASE + ['b==2.0']\n",
+    )
+    assert dyn_plugin.get_dependencies() == []
+    assert len(warnings_seen) == 1
+    assert 'dyn_deps' in warnings_seen[0]

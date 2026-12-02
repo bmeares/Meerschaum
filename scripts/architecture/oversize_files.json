@@ -23,7 +23,7 @@
  "meerschaum/core/Pipe/_attributes.py": 1347,
  "meerschaum/core/Pipe/_sync.py": 1182,
  "meerschaum/core/Pipeline/__init__.py": 1654,
- "meerschaum/core/Plugin/_Plugin.py": 1147,
+ "meerschaum/core/Plugin/_Plugin.py": 1144,
  "meerschaum/plugins/__init__.py": 1802,
  "meerschaum/utils/dataframe.py": 1560,
  "meerschaum/utils/dtypes/__init__.py": 1247,

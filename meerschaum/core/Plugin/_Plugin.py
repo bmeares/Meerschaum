@@ -810,58 +810,7 @@ class Plugin:
             if 'required' not in text:
                 return []
 
-            ### This has some limitations:
-            ### It relies on `required` being manually declared.
-            ### We lose the ability to dynamically alter the `required` list,
-            ### which is why we've kept the module-reliant method below.
-            import ast, re
-            ### NOTE: This technically would break 
-            ### if `required` was the very first line of the file.
-            req_start_match = re.search(r'\nrequired(:\s*)?.*=', text)
-            if not req_start_match:
-                return []
-            req_start = req_start_match.start()
-            equals_sign = req_start + text[req_start:].find('=')
-
-            ### Dependencies may have brackets within the strings, so push back the index.
-            first_opening_brace = equals_sign + 1 + text[equals_sign:].find('[')
-            if first_opening_brace == -1:
-                return []
-
-            next_closing_brace = equals_sign + 1 + text[equals_sign:].find(']')
-            if next_closing_brace == -1:
-                return []
-
-            start_ix = first_opening_brace + 1
-            end_ix = next_closing_brace
-
-            num_braces = 0
-            while True:
-                if '[' not in text[start_ix:end_ix]:
-                    break
-                num_braces += 1
-                start_ix = end_ix
-                end_ix += text[end_ix + 1:].find(']') + 1
-
-            req_end = end_ix + 1
-            req_text = (
-                text[(first_opening_brace-1):req_end]
-                .lstrip()
-                .replace('=', '', 1)
-                .lstrip()
-                .rstrip()
-            )
-            try:
-                required = ast.literal_eval(req_text)
-            except Exception as e:
-                warn(
-                    f"Unable to determine requirements for plugin '{self.name}' "
-                    + "without importing the module.\n"
-                    + "    This may be due to dynamically setting the global `required` list.\n"
-                    + f"    {e}"
-                )
-                return []
-            return required
+            return self._parse_static_dependencies(text)
 
         import inspect
         self.activate_venv(dependencies=False, debug=debug)
@@ -873,6 +822,54 @@ class Plugin:
         self._required = required
         self.deactivate_venv(dependencies=False, debug=debug)
         return required
+
+    def _parse_static_dependencies(self, text: str) -> List[str]:
+        """Parse a top-level literal `required` assignment without importing the plugin."""
+        import ast
+
+        def _warn_dynamic(detail: Any) -> List[str]:
+            warn(
+                f"Unable to determine requirements for plugin '{self.name}' "
+                "without importing the module.\n"
+                "    This may be due to dynamically setting the global `required` list.\n"
+                f"    {detail}"
+            )
+            return []
+
+        try:
+            tree = ast.parse(text.lstrip('\ufeff'))
+        except SyntaxError as e:
+            return _warn_dynamic(e)
+
+        value_node = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == 'required' for t in node.targets
+            ):
+                value_node = node.value
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == 'required'
+                and node.value is not None
+            ):
+                value_node = node.value
+
+        if value_node is None:
+            return []
+
+        try:
+            required = ast.literal_eval(value_node)
+        except Exception as e:
+            return _warn_dynamic(e)
+
+        if required is None:
+            return []
+        if isinstance(required, list):
+            return required
+        if isinstance(required, (tuple, set)):
+            return list(required)
+        return _warn_dynamic(f"Expected a list for `required`, got {type(required).__name__}.")
 
 
     def get_required_plugins(self, debug: bool=False) -> List[mrsm.plugins.Plugin]:

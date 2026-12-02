@@ -187,89 +187,208 @@ pub fn split_repo(name: &str, separator: &str) -> Result<(String, Option<String>
 /// The `required` list declared in a plugin's source text, for plugins whose import fails (the
 /// manifest has nothing for them).
 ///
-/// v4's `Plugin.get_dependencies()` reads the source text this way for every action that does
-/// not import the plugin. It finds `\nrequired[: annotation] = [` and reads the bracketed list
-/// with `ast.literal_eval`. PARITY (deliberate repair): v4 also deletes the first `=` inside
-/// the list text (`'pandas>=2.0'` becomes `'pandas>2.0'`; `Plugin.get_dependencies`
-/// `.replace('=', '', 1)`) and ends the list at the first `]` even inside a string or comment.
-/// Here the list is delimited by a string- and comment-aware bracket match and evaluated as
-/// written.
+/// Mirrors `Plugin.get_dependencies()`'s module-less AST parse: scans top-level statements
+/// (skipping comments, strings/docstrings, and indented blocks) for the last module-level
+/// `required[: annotation] = <expr>` assignment and evaluates `<expr>` with `literal_eval`.
+///
+/// PARITY (deliberate repair): v4's regex + `.replace('=', '', 1)` deleted the first `=` inside
+/// the list (`'pandas>=2.0'` became `'pandas>2.0'`), missed line 1, matched `required_other =`,
+/// and truncated at `]` inside strings or comments.
 pub fn static_required(text: &str) -> Result<Vec<String>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if !text.contains("required") {
         return Ok(Vec::new());
     }
-    let re = regex::Regex::new(r"\nrequired(:\s*)?.*=").expect("required pattern");
-    let Some(found) = re.find(text) else {
+    let Some(rhs) = find_top_level_required_rhs(text)? else {
         return Ok(Vec::new());
     };
-    // v4 reads from the first `=` after the match start (the pattern's own `.*=` is greedy).
-    let Some(equals) = text[found.start()..].find('=') else {
-        return Ok(Vec::new());
-    };
-    let after = &text[found.start() + equals + 1..];
-    let Some(open) = after.find('[') else {
-        return Ok(Vec::new());
-    };
-    let list = &after[open..];
-    let Some(end) = matching_bracket(list) else {
-        return Err("'[' was never closed".to_string());
-    };
-    match crate::pyliteral::literal_eval(&list[..=end]) {
-        Ok(crate::value::PyValue::List(items)) => {
+    match crate::pyliteral::literal_eval(rhs.trim()) {
+        Ok(crate::value::PyValue::List(items) | crate::value::PyValue::Tuple(items)) => {
             Ok(items.iter().map(crate::value::PyValue::py_str).collect())
         }
+        Ok(crate::value::PyValue::None) => Ok(Vec::new()),
         Ok(_) | Err(_) => Err("malformed node or string".to_string()),
     }
 }
 
-/// The index of the `]` closing the `[` that starts `text`, skipping strings and comments.
-fn matching_bracket(text: &str) -> Option<usize> {
+fn is_py_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+fn skip_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_string(text: &str, start: usize) -> usize {
     let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
+    let quote = bytes[start];
+    let triple = bytes[start..].starts_with(&[quote, quote, quote]);
+    let mut i = start + if triple { 3 } else { 1 };
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 1;
+            if i < bytes.len() {
+                i += text[i..].chars().next().map_or(0, char::len_utf8);
+            }
+            continue;
+        }
+        if triple {
+            if bytes[i..].starts_with(&[quote, quote, quote]) {
+                return i + 3;
+            }
+        } else if bytes[i] == quote {
+            return i + 1;
+        } else if bytes[i] == b'\n' {
+            return i;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn skip_hws_and_continuations(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() {
         match bytes[i] {
-            b'[' => depth += 1,
-            b']' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'\\' if bytes.get(i + 1) == Some(&b'\n') => i += 2,
+            b'\\' if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') => {
+                i += 3;
+            }
+            _ => break,
+        }
+    }
+    i
+}
+
+/// Find the RHS expression slice of the last top-level `required[: annotation] = <expr>`
+/// assignment, skipping docstrings, comments, and indented blocks.
+fn find_top_level_required_rhs(text: &str) -> Result<Option<&str>, String> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut at_line_start = true;
+    let mut last_rhs: Option<&str> = None;
+
+    while i < bytes.len() {
+        if at_line_start && depth == 0 {
+            at_line_start = false;
+            if bytes[i..].starts_with(b"required")
+                && !bytes
+                    .get(i + "required".len())
+                    .copied()
+                    .is_some_and(is_py_ident_byte)
+            {
+                let mut j = skip_hws_and_continuations(bytes, i + "required".len());
+                if bytes.get(j) == Some(&b':') {
+                    j += 1;
+                    let mut ann_depth = 0usize;
+                    while j < bytes.len() {
+                        match bytes[j] {
+                            b'\'' | b'"' => {
+                                j = skip_string(text, j);
+                                continue;
+                            }
+                            b'#' => {
+                                j = skip_comment(bytes, j);
+                                continue;
+                            }
+                            b'\\' if bytes.get(j + 1) == Some(&b'\n') => {
+                                j += 2;
+                                continue;
+                            }
+                            b'\\'
+                                if bytes.get(j + 1) == Some(&b'\r')
+                                    && bytes.get(j + 2) == Some(&b'\n') =>
+                            {
+                                j += 3;
+                                continue;
+                            }
+                            b'(' | b'[' | b'{' => ann_depth += 1,
+                            b')' | b']' | b'}' => ann_depth = ann_depth.saturating_sub(1),
+                            b'\n' if ann_depth == 0 => break,
+                            b'=' if ann_depth == 0
+                                && bytes.get(j + 1) != Some(&b'=')
+                                && bytes.get(j.saturating_sub(1)) != Some(&b':') =>
+                            {
+                                break;
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
                 }
+                if bytes.get(j) == Some(&b'=') && bytes.get(j + 1) != Some(&b'=') {
+                    let rhs_start = skip_hws_and_continuations(bytes, j + 1);
+                    let mut k = rhs_start;
+                    let mut expr_depth = 0usize;
+                    let mut first_opener: Option<u8> = None;
+                    while k < bytes.len() {
+                        match bytes[k] {
+                            b'\'' | b'"' => {
+                                k = skip_string(text, k);
+                                continue;
+                            }
+                            b'#' => {
+                                k = skip_comment(bytes, k);
+                                continue;
+                            }
+                            b'\\' if bytes.get(k + 1) == Some(&b'\n') => {
+                                k += 2;
+                                continue;
+                            }
+                            b'\\'
+                                if bytes.get(k + 1) == Some(&b'\r')
+                                    && bytes.get(k + 2) == Some(&b'\n') =>
+                            {
+                                k += 3;
+                                continue;
+                            }
+                            b @ (b'(' | b'[' | b'{') => {
+                                if first_opener.is_none() && expr_depth == 0 {
+                                    first_opener = Some(b);
+                                }
+                                expr_depth += 1;
+                            }
+                            b')' | b']' | b'}' => {
+                                expr_depth = expr_depth.saturating_sub(1);
+                            }
+                            b'\n' | b';' if expr_depth == 0 => break,
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    if expr_depth > 0 {
+                        let opener = first_opener.unwrap_or(b'[') as char;
+                        return Err(format!("'{opener}' was never closed"));
+                    }
+                    last_rhs = Some(&text[rhs_start..k]);
+                    i = k;
+                    continue;
+                }
+            }
+        }
+
+        match bytes[i] {
+            b'\'' | b'"' => {
+                i = skip_string(text, i);
+                continue;
             }
             b'#' => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
+                i = skip_comment(bytes, i);
                 continue;
             }
-            quote @ (b'\'' | b'"') => {
-                let triple = bytes[i..].starts_with(&[quote, quote, quote]);
-                i += if triple { 3 } else { 1 };
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if triple {
-                        if bytes[i..].starts_with(&[quote, quote, quote]) {
-                            i += 3;
-                            break;
-                        }
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else if bytes[i] == b'\n' {
-                        break;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'\n' => at_line_start = true,
             _ => {}
         }
         i += 1;
     }
-    None
+
+    Ok(last_rhs)
 }
 
 /// `__version__ = '...'` from a plugin's source (`Plugin._install`'s scan): the first line
@@ -674,14 +793,44 @@ mod tests {
             static_required(text).unwrap(),
             vec!["pandas>=2.0", "x==1", "plugin:foo@api:bar"]
         );
-        let annotated = "import os\nrequired: list = [\n    'a==1',   # a comment ]\n    'b[extra]',\n]\ndef setup(): pass\n";
+        let first_line = "required = ['esptool==4.12.0', 'pyserial>=3.5', 'pkg[extra]==1.0', 'nested[a[b]]>=2.0']\n";
+        assert_eq!(
+            static_required(first_line).unwrap(),
+            vec![
+                "esptool==4.12.0",
+                "pyserial>=3.5",
+                "pkg[extra]==1.0",
+                "nested[a[b]]>=2.0"
+            ]
+        );
+        let annotated = concat!(
+            "\"\"\"\n",
+            "required = ['docstring-fake==0.0']\n",
+            "\"\"\"\n",
+            "import os\n",
+            "required_other = ['wrong==0.1']\n",
+            "def helper():\n",
+            "    required = ['local==0.2']\n",
+            "required: Optional[List[str]] = [\n",
+            "    'a==1',   # a comment ]\n",
+            "    'b[extra]>=2.0',\n",
+            "    'c[x[y]]==3.0',\n",
+            "]\n",
+            "def setup(): pass\n",
+        );
         assert_eq!(
             static_required(annotated).unwrap(),
-            vec!["a==1", "b[extra]"]
+            vec!["a==1", "b[extra]>=2.0", "c[x[y]]==3.0"]
+        );
+        assert_eq!(
+            static_required("required = ('a==1.0', 'b[x]>=2.0')\n").unwrap(),
+            vec!["a==1.0", "b[x]>=2.0"]
         );
         assert!(static_required("x = 1\n").unwrap().is_empty());
+        assert!(static_required("required = None\n").unwrap().is_empty());
         assert!(static_required("\nrequired = []\n").unwrap().is_empty());
         assert!(static_required("\nrequired = ['a'\n").is_err());
+        assert!(static_required("required = get_deps()\nx = ['not-required']\n").is_err());
     }
 
     #[test]
