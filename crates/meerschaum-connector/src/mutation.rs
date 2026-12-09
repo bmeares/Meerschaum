@@ -106,18 +106,10 @@ pub trait MutationCheck: Send + Sync {
     }
 
     /// Whether the original request is an ordinary full administrator operation.
-    /// Backend compatibility for this request does not grant an execution credential or
-    /// a restricted caller the administrator's native write paths.
+    /// It never decides whether a caller may write: every scoped write is rechecked
+    /// against the original authority. Only administrator-authority change detection
+    /// reads it.
     fn direct_administrator(&self) -> bool {
-        false
-    }
-
-    /// Whether the original request is the caller's own HTTP request (a user's session or
-    /// API key, administrator or not): not an execution credential, a callback grant, a
-    /// native alias or a native batch. A driver may then write in an ordinary transaction
-    /// that rechecks this authority before each statement and again at commit, as it does
-    /// for [`direct_administrator`](MutationCheck::direct_administrator).
-    fn direct_caller(&self) -> bool {
         false
     }
 
@@ -142,12 +134,6 @@ pub fn current() -> Option<Arc<dyn MutationCheck>> {
         return None;
     }
     CHECK.try_with(Arc::clone).ok()
-}
-
-/// Whether `check` admits an ordinary rechecked transaction: a direct administrator's request
-/// or the caller's own request ([`MutationCheck::direct_caller`]).
-pub fn direct(check: &dyn MutationCheck) -> bool {
-    check.direct_administrator() || check.direct_caller()
 }
 
 /// Native drivers may expose a lock-backed read snapshot only to the trusted check itself.

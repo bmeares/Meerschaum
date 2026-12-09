@@ -326,13 +326,11 @@ pub struct SqlDriver {
     /// One lazy writer slot for scoped SQLite transactions. Canonical authorization reads
     /// retain the ordinary pool, including on installations with only one read slot.
     scoped_sqlite_pool: Option<sqlx::SqlitePool>,
-    /// A separate slot lets an administrator's late recheck read the canonical
-    /// catalog even when its normal PostgreSQL pool has only one connection.
-    admin_postgres_pool: Option<sqlx::PgPool>,
-    /// Writer slots for a restricted caller's own rechecked transactions (as many as the
-    /// normal pool), separate from the administrator's slot and from the readers its
-    /// rechecks use.
-    direct_postgres_pool: Option<sqlx::PgPool>,
+    /// The writer pool of scoped PostgreSQL-family transactions (every caller of an API
+    /// mutation, not only administrators). It is separate from the ordinary pool so a
+    /// write never holds the connection its own late recheck needs to read the canonical
+    /// catalog, even when the ordinary pool has only one connection.
+    scoped_postgres_pool: Option<sqlx::PgPool>,
     /// Dedicated read-only source pool with one-row native prefetch.
     snapshot_sqlite_pool: Option<sqlx::SqlitePool>,
     /// The fail-fast gate of the first connection (network flavors only; see [`connect`]).
@@ -641,19 +639,14 @@ impl SqlDriver {
             ),
             _ => None,
         };
-        let admin_postgres_pool = match &pool {
-            Pool::Postgres(readers) => Some(
-                ping_idle_connections(sqlx::postgres::PgPoolOptions::new().max_connections(1))
-                    .acquire_timeout(readers.options().get_acquire_timeout())
-                    .connect_lazy_with((*readers.connect_options()).clone()),
-            ),
-            _ => None,
-        };
-        let direct_postgres_pool = match &pool {
+        let scoped_postgres_pool = match &pool {
+            // As many writers as readers: scoped writes are every non-administrator's
+            // API mutation and data sync, so one slot would serialize them all.
             Pool::Postgres(readers) => Some(
                 ping_idle_connections(
                     sqlx::postgres::PgPoolOptions::new()
-                        .max_connections(readers.options().get_max_connections().max(1)),
+                        .max_connections(readers.options().get_max_connections().max(1))
+                        .min_connections(0),
                 )
                 .acquire_timeout(readers.options().get_acquire_timeout())
                 .connect_lazy_with((*readers.connect_options()).clone()),
@@ -670,8 +663,7 @@ impl SqlDriver {
             flavor: spec.flavor,
             pool,
             scoped_sqlite_pool,
-            admin_postgres_pool,
-            direct_postgres_pool,
+            scoped_postgres_pool,
             snapshot_sqlite_pool,
             gate: networked.then(|| {
                 std::sync::Arc::new(ConnectGate {
@@ -935,7 +927,7 @@ impl SqlDriver {
 
     fn scoped_write_unavailable(&self) -> crate::SqlError {
         crate::SqlError::InvalidArgument(format!(
-            "Authorized native writes after database lock acquisition are not yet supported for '{}'.",
+            "Authorized native writes after database lock acquisition are not yet supported for '{}' instances; use a PostgreSQL-family or SQLite instance, or an administrator account.",
             self.flavor.as_str()
         ))
     }
@@ -951,19 +943,12 @@ impl SqlDriver {
         &self,
         check: std::sync::Arc<dyn meerschaum_connector::mutation::MutationCheck>,
     ) -> Result<SqlTransaction> {
-        let postgres_pool = if check.direct_administrator() {
-            self.admin_postgres_pool.as_ref()
-        } else if check.direct_caller() {
-            self.direct_postgres_pool.as_ref()
-        } else {
-            None
-        };
-        if let Some(pool) = postgres_pool {
+        if let Some(pool) = &self.scoped_postgres_pool {
             self.ready().await?;
-            // A direct request's native transaction checks the original authority before
-            // each statement and again at commit, while its SQL locks are held. Delegated
-            // calls (execution credentials, callbacks, native batches) still use the
-            // explicit backend adapters.
+            // The native transaction checks the original authority before writing and
+            // again after the statements (at commit), while their row and table locks
+            // are held, so a write that waited on a lock is rechecked after the wait.
+            // The rechecks read the canonical catalog on the ordinary pool.
             let mut transaction = SqlTransaction {
                 authorization_pin: None,
                 authorization_read: None,
@@ -1373,11 +1358,8 @@ impl SqlDriver {
                 self.flavor.as_str()
             )));
         }
-        if meerschaum_connector::mutation::current()
-            .is_some_and(|check| !meerschaum_connector::mutation::direct(check.as_ref()))
-        {
-            return Err(self.scoped_write_unavailable());
-        }
+        // Under a mutation scope `begin_write` opens the scoped transaction: the original
+        // authority is checked before the COPY and again at commit.
         meerschaum_core::dprint!(
             "{}\n({} bytes)",
             meerschaum_core::debug::redact_sql(copy_sql),
@@ -1537,10 +1519,7 @@ impl SqlDriver {
         if let Some(pool) = &self.scoped_sqlite_pool {
             pool.close().await;
         }
-        if let Some(pool) = &self.admin_postgres_pool {
-            pool.close().await;
-        }
-        if let Some(pool) = &self.direct_postgres_pool {
+        if let Some(pool) = &self.scoped_postgres_pool {
             pool.close().await;
         }
         match &self.pool {

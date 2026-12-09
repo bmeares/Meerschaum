@@ -247,9 +247,8 @@ async fn native_rollback_failure_is_reported_without_relabeling_it_as_authorizat
     driver.close().await;
 }
 
-/// A caller's own request on PostgreSQL, allowed for its first `allowed` checks.
+/// A scoped caller on PostgreSQL, allowed for its first `allowed` checks.
 struct PostgresCaller {
-    direct: bool,
     allowed: usize,
     checks: AtomicUsize,
     rolled_back: AtomicUsize,
@@ -257,9 +256,6 @@ struct PostgresCaller {
 
 #[meerschaum_connector::async_trait]
 impl meerschaum_connector::mutation::MutationCheck for PostgresCaller {
-    fn direct_caller(&self) -> bool {
-        self.direct
-    }
     fn rollback_completed(&self, succeeded: bool) {
         if succeeded {
             self.rolled_back.fetch_add(1, Ordering::SeqCst);
@@ -274,9 +270,8 @@ impl meerschaum_connector::mutation::MutationCheck for PostgresCaller {
     }
 }
 
-fn postgres_caller(direct: bool, allowed: usize) -> Arc<PostgresCaller> {
+fn postgres_caller(allowed: usize) -> Arc<PostgresCaller> {
     Arc::new(PostgresCaller {
-        direct,
         allowed,
         checks: AtomicUsize::new(0),
         rolled_back: AtomicUsize::new(0),
@@ -284,15 +279,15 @@ fn postgres_caller(direct: bool, allowed: usize) -> Arc<PostgresCaller> {
 }
 
 #[tokio::test]
-async fn postgres_direct_caller_writes_are_rechecked_and_delegated_writes_stay_refused() {
+async fn postgres_scoped_writes_are_rechecked_at_commit() {
     let Ok(uri) = std::env::var("MRSM_TEST_PG_URI") else {
         eprintln!("Skipping postgresql: set MRSM_TEST_PG_URI.");
         return;
     };
-    let spec = ConnectionSpec::from_uri(&uri, Some("scoped_direct"), None).unwrap();
+    let spec = ConnectionSpec::from_uri(&uri, Some("scoped_recheck"), None).unwrap();
     let driver = SqlDriver::connect(&spec).await.unwrap();
     let table = format!(
-        "_mrsm_rs_test_direct_{}",
+        "_mrsm_rs_test_recheck_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     );
     driver
@@ -306,17 +301,8 @@ async fn postgres_direct_caller_writes_are_rechecked_and_delegated_writes_stay_r
         let driver = writer;
         let insert = |id: i64| format!("INSERT INTO \"{target}\" VALUES ({id})");
         let count = format!("SELECT COUNT(*) FROM \"{target}\"");
-        // Delegated callers (no direct request) keep the explicit adapters only.
-        let delegated = postgres_caller(false, usize::MAX);
-        let error =
-            meerschaum_connector::mutation::scope(delegated.clone(), driver.exec(&insert(1)))
-                .await
-                .unwrap_err();
-        assert!(error.to_string().contains("not yet supported"), "{error}");
-        assert_eq!(delegated.checks.load(Ordering::SeqCst), 0);
-
-        // A direct caller writes, checked before the statement and again at commit.
-        let allowed = postgres_caller(true, usize::MAX);
+        // A scoped write is checked before the statement and again at commit.
+        let allowed = postgres_caller(usize::MAX);
         let written =
             meerschaum_connector::mutation::scope(allowed.clone(), driver.exec(&insert(1)))
                 .await
@@ -328,7 +314,7 @@ async fn postgres_direct_caller_writes_are_rechecked_and_delegated_writes_stay_r
         );
 
         // Revoked after its statement ran: the commit-time recheck rolls it back.
-        let revoked = postgres_caller(true, 2);
+        let revoked = postgres_caller(2);
         let error = meerschaum_connector::mutation::scope(revoked.clone(), driver.exec(&insert(2)))
             .await
             .unwrap_err();

@@ -1,7 +1,7 @@
 //! A member of an isolated team syncing through the API (`mrsm sync pipes -i api:repo`) into the
 //! team's default instance: the pipe's registration, its data and the engine state the member's
 //! engine writes back after each run. On PostgreSQL (a team database is always PostgreSQL) these
-//! writes run in the caller's own rechecked transaction.
+//! writes run in a scoped transaction that rechecks the caller's authority.
 
 use super::*;
 use meerschaum_connector_sql::SqlConnector;
