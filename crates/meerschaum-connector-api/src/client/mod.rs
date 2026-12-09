@@ -363,6 +363,19 @@ impl APIConnector {
         self.attr("instance_keys")
     }
 
+    /// Whether this connector signs in: a username and password, client credentials or an API
+    /// key (anything else makes anonymous requests).
+    pub fn has_credentials(&self) -> bool {
+        let set = |key: &str| {
+            self.attributes
+                .get(key)
+                .is_some_and(|v| v.truthy() && !attr_str(v).is_empty())
+        };
+        (set("username") && set("password"))
+            || (set("client_id") && set("client_secret"))
+            || set("api_key")
+    }
+
     /// `login_scheme`: `password` (with a username), `client_credentials` (with a client ID),
     /// `api_key`, else `password`.
     pub fn login_scheme(&self) -> &'static str {

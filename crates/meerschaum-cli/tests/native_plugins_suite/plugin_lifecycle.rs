@@ -681,6 +681,132 @@ fn install_plugins_reports_a_missing_archive_and_an_unreachable_repository() {
     );
 }
 
+/// The line added after a `404` from a repository whose connector carries credentials.
+fn not_granted_hint(name: &str) -> String {
+    format!(
+        "Plugin '{name}' may not exist on 'api:loop' or may not be granted to your team; a team administrator can grant it."
+    )
+}
+
+#[test]
+fn install_plugins_explains_a_404_from_a_signed_in_repository() {
+    let home = Home::new();
+    let repo = Repo::start();
+    repo.hide("secret");
+    let url = format!("http://127.0.0.1:{}/plugins/secret", repo.port);
+    let install = |connector: (String, String)| {
+        home.run_with(
+            &["install", "plugins", "secret", "-r", "api:loop"],
+            &[(connector.0.as_str(), connector.1.as_str()), NO_PYTHON],
+        )
+    };
+
+    // Signed in with a username and password, or with an API key: the existing lines, then the
+    // hint. The exit status is v4's (the download raised).
+    for connector in [
+        repo.signed_in_connector("loop"),
+        repo.api_key_connector("loop"),
+    ] {
+        let run = install(connector);
+        let text = flat(&run.text());
+        assert!(!run.success, "{text}");
+        let http = text.find("HTTP Error 404: Not Found").expect(&text);
+        let failed = text
+            .find(&format!("Failed to download from '{url}'."))
+            .expect(&text);
+        let hint = text.find(&not_granted_hint("secret")).expect(&text);
+        assert!(http < failed && failed < hint, "{text}");
+        assert!(!home.plugins.join("secret.py").exists());
+    }
+
+    // An anonymous repository: unchanged.
+    let run = install(repo.connector("loop"));
+    let text = flat(&run.text());
+    assert!(!run.success, "{text}");
+    assert!(text.contains("HTTP Error 404: Not Found"), "{text}");
+    assert!(
+        text.contains(&format!("Failed to download from '{url}'.")),
+        "{text}"
+    );
+    assert!(!text.contains("granted"), "{text}");
+
+    // Other statuses from a signed-in repository: unchanged.
+    for (status, reason) in [
+        (401, "Unauthorized"),
+        (403, "Forbidden"),
+        (500, "Internal Server Error"),
+    ] {
+        repo.refuse("secret", status);
+        let run = install(repo.signed_in_connector("loop"));
+        let text = flat(&run.text());
+        assert!(!run.success, "{text}");
+        assert!(
+            text.contains(&format!("HTTP Error {status}: {reason}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("Failed to download from '{url}'.")),
+            "{text}"
+        );
+        assert!(!text.contains("granted"), "{text}");
+    }
+
+    // An unreachable signed-in repository: unchanged.
+    let (_socket, port) = bound_local_socket();
+    let run = home.run_with(
+        &["install", "plugins", "secret", "-r", "api:dead"],
+        &[
+            (
+                "MRSM_API_DEAD",
+                &format!("http://member:synthetic-pass@127.0.0.1:{port}"),
+            ),
+            NO_PYTHON,
+        ],
+    );
+    let text = flat(&run.text());
+    assert!(!run.success, "{text}");
+    assert!(
+        text.contains(&format!(
+            "Failed to download from 'http://127.0.0.1:{port}/plugins/secret'."
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("granted"), "{text}");
+}
+
+#[test]
+fn install_plugins_explains_a_404_for_a_required_plugin() {
+    if !python_available() || !installer_available() {
+        return;
+    }
+    let home = Home::new();
+    let repo = Repo::start();
+    repo.publish(
+        "parent",
+        archive(&[(
+            "parent.py",
+            "__version__ = '1.0.0'\nrequired = ['plugin:child@api:loop']\n",
+        )]),
+    );
+    repo.hide("child");
+    let (key, value) = repo.signed_in_connector("loop");
+    let run = home.run_with(
+        &["install", "plugins", "parent", "-r", "api:loop"],
+        &[(key.as_str(), value.as_str())],
+    );
+    let text = flat(&run.text());
+    assert!(
+        text.contains(&format!(
+            "Failed to download from 'http://127.0.0.1:{}/plugins/child'.",
+            repo.port
+        )),
+        "{text}"
+    );
+    assert!(text.contains(&not_granted_hint("child")), "{text}");
+    assert!(!text.contains(&not_granted_hint("parent")), "{text}");
+    assert!(!home.plugins.join("child.py").exists(), "{text}");
+}
+
 #[test]
 fn install_plugins_compose_is_a_noop_that_never_contacts_the_repository() {
     let home = Home::new();

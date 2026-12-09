@@ -315,6 +315,9 @@ pub fn traversal_archive() -> Vec<u8> {
 
 /// A plugin repository on `127.0.0.1` serving `GET /plugins/<name>` like the API does: the
 /// archive when there is one, else `200` with `[false, "Archive for plugin ... not found."]`.
+/// A hidden plugin answers `404 {"detail": "Not Found"}`, as the API does for a plugin the
+/// caller's isolated team was not granted. `POST /login` and `POST /tokens/validate` accept any
+/// credentials.
 pub struct Repo {
     pub port: u16,
     archives: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -332,6 +335,8 @@ pub struct WriteState {
     pub deleted: Vec<String>,
     /// The JSON text `GET /plugins/<name>/attributes` answers per plugin (`{}` otherwise).
     pub attributes: HashMap<String, String>,
+    /// Plugins whose `GET` routes answer this status with a `detail` body (`404` hides one).
+    pub refused: HashMap<String, u16>,
 }
 
 impl Repo {
@@ -380,6 +385,28 @@ impl Repo {
         )
     }
 
+    /// `MRSM_API_<LABEL>` for this repository with a username and password in its URI.
+    pub fn signed_in_connector(&self, label: &str) -> (String, String) {
+        (
+            format!("MRSM_API_{}", label.to_uppercase()),
+            format!("http://member:synthetic-pass@127.0.0.1:{}", self.port),
+        )
+    }
+
+    /// `MRSM_API_<LABEL>` for this repository as JSON attributes with an API key.
+    pub fn api_key_connector(&self, label: &str) -> (String, String) {
+        (
+            format!("MRSM_API_{}", label.to_uppercase()),
+            serde_json::json!({
+                "protocol": "http",
+                "host": "127.0.0.1",
+                "port": self.port,
+                "api_key": "mrsm-key:synthetic",
+            })
+            .to_string(),
+        )
+    }
+
     /// The raw `POST` request (head and body) a plugin was registered with.
     pub fn upload(&self, name: &str) -> Option<Vec<u8>> {
         self.state.lock().unwrap().uploads.get(name).cloned()
@@ -397,6 +424,21 @@ impl Repo {
             .unwrap()
             .attributes
             .insert(name.to_string(), json.to_string());
+    }
+
+    /// Answer `404 {"detail": "Not Found"}` to every `GET` of this plugin (archive and
+    /// attributes), as the API does for a plugin not granted to the caller's isolated team.
+    pub fn hide(&self, name: &str) {
+        self.refuse(name, 404);
+    }
+
+    /// Answer `status` with a `detail` body to every `GET` of this plugin.
+    pub fn refuse(&self, name: &str, status: u16) {
+        self.state
+            .lock()
+            .unwrap()
+            .refused
+            .insert(name.to_string(), status);
     }
 
     /// The request paths received so far.
@@ -456,13 +498,59 @@ fn serve(
     requests.lock().unwrap().push(path.clone());
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let json = |value: serde_json::Value| ("application/json", value.to_string().into_bytes());
-    let (content_type, body) = match (method.as_str(), segments.as_slice()) {
+    let refused = |name: &str| state.lock().unwrap().refused.get(name).copied();
+    let (status, content_type, body) = match (method.as_str(), segments.as_slice()) {
+        ("GET", ["plugins", name, ..]) if refused(name).is_some() => {
+            let (status, reason) = match refused(name).unwrap_or(404) {
+                401 => ("401 Unauthorized", "Not authenticated"),
+                403 => ("403 Forbidden", "Forbidden"),
+                404 => ("404 Not Found", "Not Found"),
+                _ => ("500 Internal Server Error", "Internal Server Error"),
+            };
+            let (content_type, body) = json(serde_json::json!({ "detail": reason }));
+            (status, content_type, body)
+        }
+        ("POST", ["login"]) => {
+            let (content_type, body) = json(serde_json::json!({
+                "access_token": "synthetic-token",
+                "token_type": "bearer",
+                "expires": "2999-01-01T00:00:00.000000",
+            }));
+            ("200 OK", content_type, body)
+        }
+        ("POST", ["tokens", "validate"]) => {
+            let (content_type, body) = json(serde_json::json!(true));
+            ("200 OK", content_type, body)
+        }
+        (method, segments) => {
+            let (content_type, body) = answer(method, segments, &buffer, archives, state);
+            ("200 OK", content_type, body)
+        }
+    };
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(&body);
+}
+
+/// The `200` answers: uploads, deletes, attributes and archives.
+fn answer(
+    method: &str,
+    segments: &[&str],
+    buffer: &[u8],
+    archives: &Mutex<HashMap<String, Vec<u8>>>,
+    state: &Mutex<WriteState>,
+) -> (&'static str, Vec<u8>) {
+    let json = |value: serde_json::Value| ("application/json", value.to_string().into_bytes());
+    match (method, segments) {
         ("POST", ["plugins", name]) => {
             state
                 .lock()
                 .unwrap()
                 .uploads
-                .insert((*name).to_string(), buffer.clone());
+                .insert((*name).to_string(), buffer.to_vec());
             json(serde_json::json!([true, "Success"]))
         }
         ("DELETE", ["plugins", name]) => {
@@ -489,13 +577,7 @@ fn serve(
                 ])),
             }
         }
-    };
-    let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(&body);
+    }
 }
 
 /// The built `native_demo` example library (a C-ABI plugin with no `setup`).

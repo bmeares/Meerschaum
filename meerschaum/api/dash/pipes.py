@@ -23,9 +23,9 @@ from meerschaum.utils.yaml import yaml
 from meerschaum.utils.warnings import warn
 from meerschaum.utils.dataframe import to_json, to_simple_lines
 from meerschaum.api.dash._support import get_pipe_query
-from meerschaum.api import CHECK_UPDATE, get_api_connector
+from meerschaum.api import CHECK_UPDATE
 from meerschaum.api.dash import debug, _get_pipes
-from meerschaum.api.dash.connectors import get_web_connector
+from meerschaum.api.dash.connectors import get_web_connector, default_instance_keys
 from meerschaum.api.dash.components import (
     alert_from_success_tuple,
     build_cards_grid,
@@ -1602,12 +1602,12 @@ def build_pipes_tags_dropdown(
 
 def build_pipes_navbar(instance_keys: Optional[str] = None, with_instance_select: bool = True):
     """
-    Build the navbar from the selected instance keys.
+    Build the navbar from the selected instance keys, else the console's default instance.
     """
     instance_select = dbc.Select(
         id='pipes-instance-select',
         size='sm',
-        value=instance_keys or str(get_api_connector()),
+        value=instance_keys or default_instance_keys(),
         options=[
             {'label': (i[:32] + '…') if len(i) > 32 else i, 'value': i}
             for i in get_connector_labels(*instance_types)
