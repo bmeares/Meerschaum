@@ -832,7 +832,7 @@ pub mod source_namespace;
 mod environment;
 pub use environment::{
     FINGERPRINT_VAR, JOB_NAMES, MEERSCHAUM_NAMES, PASSTHROUGH_KEY, Passthrough, SYSTEM_NAMES,
-    is_allowed, is_job_name, is_refused, may_record, team_env,
+    USER_BASE_VAR, is_allowed, is_job_name, is_refused, may_record, team_env, user_base,
 };
 
 #[cfg(test)]

@@ -15,8 +15,8 @@
 //! - the names an administrator lists under `system.engine.python_team_env_passthrough`
 //!   ([`PASSTHROUGH_KEY`]), except any `MRSM_*` name that is not allowed above (configuration,
 //!   patches and connector variables), which is refused with a warning ([`Passthrough`]);
-//! - the team's config directory, configuration file, name and configuration fingerprint (set,
-//!   never inherited).
+//! - the team's config directory, configuration file, name and configuration fingerprint, and
+//!   Python's user base ([`USER_BASE_VAR`], [`user_base`]) (set, never inherited).
 //!
 //! Everything else the server holds (cloud credentials, tokens, its own settings) stays out.
 
@@ -161,6 +161,20 @@ pub const JOB_NAMES: &[&str] = &[
     "MRSM__COMPOSE_ROOT",
 ];
 
+/// Python's user base in every team process ([`user_base`]): never the server account's, whose
+/// user site-packages is outside the team's sandbox (pip fails walking it) and never the team's
+/// to import. The user site feature itself stays on (`PYTHONNOUSERSITE` / `-s` are not used):
+/// some distributions (Fedora, and so the official image) add `/usr/local`'s site-packages,
+/// where `meerschaum` is installed, only while it is on.
+pub const USER_BASE_VAR: &str = "PYTHONUSERBASE";
+
+/// [`USER_BASE_VAR`] of a team process whose scope files (or job) live in `dir`: a path under
+/// it that the server never creates and the team cannot (its sandbox only reads `dir`), so the
+/// user site is never on `sys.path`.
+pub fn user_base(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("python_user")
+}
+
 /// The fingerprint of the team's configuration ([`super::fingerprint`]) in its processes: their
 /// Python workers echo it in their handshake, which proves they loaded that configuration.
 pub const FINGERPRINT_VAR: &str = "MRSM_TEAM_FINGERPRINT";
@@ -274,8 +288,8 @@ impl Passthrough {
 /// The environment of a team's process: from `launching` (the launching process's), the allowed
 /// variables ([`is_allowed`]) and the passed-through ones; from `job` (a job's own settings, applied
 /// after), those and the job's context ([`is_job_name`]); then the team's config directory,
-/// configuration file, name and configuration `fingerprint` ([`FINGERPRINT_VAR`]). The process
-/// must start from an empty environment.
+/// configuration file, name and configuration `fingerprint` ([`FINGERPRINT_VAR`]), and Python's
+/// user base ([`USER_BASE_VAR`]). The process must start from an empty environment.
 pub fn team_env(
     launching: &[(String, String)],
     job: &[(String, String)],
@@ -311,6 +325,7 @@ pub fn team_env(
     put(TEAM_SCOPE_VAR, &scope.team);
     // What the team's workers echo back in their handshake (`meerschaum_worker`'s check).
     put(FINGERPRINT_VAR, fingerprint);
+    put(USER_BASE_VAR, &user_base(&files.dir).to_string_lossy());
     out
 }
 

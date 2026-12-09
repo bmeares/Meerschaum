@@ -268,6 +268,31 @@ fn prepare_writes_the_spec_and_points_the_environment_at_it() {
         Some(prepared.tmp_dir.to_string_lossy().into_owned())
     );
     assert_eq!(get(SPEC_VAR), Some(job_spec.to_string_lossy().into_owned()));
+    // The sandbox denies the server account's user site: Python's user base is the team's own
+    // (not created), and the user site feature stays on.
+    let base = get(crate::team_scope::USER_BASE_VAR).unwrap();
+    assert!(
+        std::path::Path::new(&base).starts_with(&l.files.dir),
+        "{base}"
+    );
+    assert!(!std::path::Path::new(&base).exists());
+    assert_eq!(get("PYTHONNOUSERSITE"), None);
+    let runtime = prepared.spec.runtime.as_ref().unwrap();
+    assert!(
+        runtime
+            .environment
+            .contains(&(crate::team_scope::USER_BASE_VAR.to_string(), base.clone())),
+        "{:?}",
+        runtime.environment
+    );
+    assert!(
+        !runtime
+            .environment
+            .iter()
+            .any(|(k, _)| k == "PYTHONNOUSERSITE"),
+        "{:?}",
+        runtime.environment
+    );
     assert_eq!(
         env.iter().filter(|(k, _)| k == "TMPDIR").count(),
         1,

@@ -646,6 +646,11 @@ mod tests {
             Some(dir.join(JOB_CONFIG_DIR).to_str().unwrap())
         );
         assert_eq!(lookup(&job, "PATH"), Some("/usr/bin"));
+        // Python in a team job never reads the server account's user site, and keeps the user
+        // site feature on (some distributions add `/usr/local` only while it is).
+        assert_eq!(lookup(&job, "PYTHONNOUSERSITE"), None);
+        let base = lookup(&job, meerschaum_core::team_scope::USER_BASE_VAR).unwrap();
+        assert!(std::path::Path::new(base).starts_with(&dir), "{base}");
         // An allowlist: the sentinel stays out (from the launching process and from the job's
         // recorded variables), the passed-through name is in, the job's own name is its own.
         assert_eq!(lookup(&job, "TPR_CLOUD_KEY"), None);

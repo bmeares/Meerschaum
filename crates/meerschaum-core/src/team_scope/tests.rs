@@ -543,6 +543,94 @@ fn passthrough_names_never_include_meerschaums_secrets() {
     assert_eq!(Passthrough::from_config(&empty), Passthrough::default());
 }
 
+/// A team process's Python never reads the server account's user site (outside the team's
+/// sandbox: pip fails walking it; and never the team's to import), yet keeps the user site
+/// feature on: some distributions (Fedora, the official image) add `/usr/local`'s site-packages,
+/// where `meerschaum` is installed, only while it is on. Neither the launching process nor a job's
+/// own settings choose the user base.
+#[test]
+fn a_team_process_keeps_the_user_site_on_but_never_the_servers() {
+    let r = root_with(&[]);
+    let wet = team("wetlands", true, &[], &[]);
+    let scope = TeamScope::of(&wet, &connectors_of(&r.config));
+    let config = team_config(&r.config, &scope);
+    let files = write_scope_files(&scope_dir(r.root.path(), &scope.key()), &config).unwrap();
+    // The server account's home, with a user base of its own.
+    let home = tempfile::tempdir().unwrap();
+    let host_base = home.path().join(".local");
+    let launching = vec![
+        ("MRSM_ROOT_DIR".into(), r.root.path().display().to_string()),
+        ("HOME".into(), home.path().display().to_string()),
+        ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+        ("PYTHONUSERBASE".into(), host_base.display().to_string()),
+        ("PYTHONNOUSERSITE".into(), String::new()),
+    ];
+    let job = vec![("PYTHONUSERBASE".into(), host_base.display().to_string())];
+    let env = team_env(
+        &launching,
+        &job,
+        &files,
+        &scope,
+        "fp",
+        &Passthrough::default(),
+    );
+    let get = |name: &str| -> Vec<&str> {
+        env.iter()
+            .filter(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    };
+    assert!(get("PYTHONNOUSERSITE").is_empty(), "{env:?}");
+    let base = get(USER_BASE_VAR);
+    assert_eq!(base.len(), 1, "{env:?}");
+    let base = std::path::Path::new(base[0]);
+    assert!(
+        base.is_absolute() && base.starts_with(&files.dir),
+        "{env:?}"
+    );
+    assert!(!base.exists());
+
+    // An interpreter started with it: the feature is on, the server's user site is not on
+    // `sys.path` (even when it exists).
+    let Ok(probe) = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import site, sys; print(site.ENABLE_USER_SITE); print(site.USER_SITE)",
+        ])
+        .output()
+    else {
+        return;
+    };
+    let host_site = String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .nth(1)
+        .map(|line| line.replace(&*home.path().to_string_lossy(), ""))
+        .unwrap_or_default();
+    if !probe.status.success() || host_site.is_empty() {
+        return;
+    }
+    let host_site = home.path().join(host_site.trim_start_matches('/'));
+    std::fs::create_dir_all(&host_site).unwrap();
+    let output = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import site, sys; print(site.ENABLE_USER_SITE); print('\\n'.join(sys.path))",
+        ])
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("True"), "{text}");
+    assert!(
+        lines.all(|path| !std::path::Path::new(path).starts_with(home.path())),
+        "{text}"
+    );
+}
+
 /// 5.1: in a team-scoped process, a key path below a connector the team was not given (`null` in
 /// its configuration) is withheld: no default stands in for it (the default `sql:main`'s
 /// attributes never come back) and nothing is merged into the configuration. Elsewhere an explicit

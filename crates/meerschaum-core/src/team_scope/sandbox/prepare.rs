@@ -18,6 +18,9 @@ pub struct Prepared {
     pub plugins_dir: PathBuf,
     /// The team's own virtual environments (`MRSM_VENVS_DIR`).
     pub venvs_dir: PathBuf,
+    /// Python's user base ([`crate::team_scope::USER_BASE_VAR`]), as
+    /// [`crate::team_scope::team_env`] sets it.
+    pub user_base: PathBuf,
     /// The spec.
     pub spec: Spec,
 }
@@ -165,10 +168,10 @@ pub fn prepare_with(
         work_dir: work_dir.as_deref(),
     });
     spec.limits = limits;
-    spec.runtime = Some(runtime::Runtime::prepare(
-        &mut spec,
-        &crate::process_env::vars(),
-    )?);
+    let user_base = crate::team_scope::user_base(&files.dir);
+    let mut trusted = runtime::Runtime::prepare(&mut spec, &crate::process_env::vars())?;
+    trusted.keep_user_base(&user_base);
+    spec.runtime = Some(trusted);
     let mut extra = team_database_files(config, scope);
     // `uv` (outside the interpreter's prefix, as `~/.local/bin/uv` often is): a team's plugin code
     // installs missing requirements into its plugins' environments with it, as it always could.
@@ -197,6 +200,7 @@ pub fn prepare_with(
         cache_dir,
         plugins_dir: plugins_view,
         venvs_dir: team_venvs_dir,
+        user_base,
         spec,
     }))
 }
@@ -307,10 +311,17 @@ fn team_database_files(config: &Config, scope: &TeamScope) -> Vec<Rule> {
 /// Point a team process's environment at its sandbox: [`SPEC_VAR`], `TMPDIR` / `TMP` / `TEMP`
 /// (the team's temporary directory), `XDG_CACHE_HOME` (its cache directory), `MRSM_PLUGINS_DIR`
 /// (its own plugins directory, [`PLUGINS_VIEW_DIR`]) and `MRSM_VENVS_DIR` (its own virtual
-/// environments, [`VENVS_DIR`]).
+/// environments, [`VENVS_DIR`]); and Python's user base ([`crate::team_scope::USER_BASE_VAR`]),
+/// never the server account's, which the sandbox denies.
 pub fn apply_env(env: &mut Vec<(String, String)>, prepared: &Prepared) {
     // The native bootstrap must reach confinement before any loader or Python hook can run.
     env.retain(|(name, _)| !runtime::injection_name(name));
+    // The one interpreter setting kept: a host-chosen path that never exists, which only keeps
+    // the server account's user site off `sys.path`.
+    env.push((
+        crate::team_scope::USER_BASE_VAR.to_string(),
+        prepared.user_base.to_string_lossy().into_owned(),
+    ));
     let venvs = prepared.venvs_dir.to_string_lossy().into_owned();
     let tmp = prepared.tmp_dir.to_string_lossy().into_owned();
     let cache = prepared.cache_dir.to_string_lossy().into_owned();
