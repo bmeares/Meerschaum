@@ -667,6 +667,53 @@ fn register_plugins_uploads_the_archive_with_its_description() {
     );
 }
 
+#[test]
+fn register_plugins_treats_a_404_for_the_attributes_as_a_new_plugin() {
+    if !python_available() {
+        return;
+    }
+    let home = Home::new();
+    let repo = Repo::start();
+    home.write_plugin(
+        "foo.py",
+        "\"\"\"A synthetic plugin.\"\"\"\n__version__ = '1.2.3'\n",
+    );
+    // A signed-in isolated member registering a plugin not yet granted to their team: the
+    // repository hides the plugin's attributes behind a `404`.
+    repo.hide("foo");
+    let (key, value) = repo.signed_in_connector("loop");
+    let run = home.run_with(
+        &["register", "plugins", "foo", "-r", "api:loop"],
+        &[(key.as_str(), value.as_str()), NO_PYTHON],
+    );
+    let text = flat(&run.text());
+    assert!(run.success, "{text}");
+    assert!(!text.contains("Not Found"), "{text}");
+    assert!(
+        text.contains("Finished registering 1 plugins (1 succeeded, 0 failed)."),
+        "{text}"
+    );
+    let upload = repo.upload("foo").expect("the plugin was uploaded");
+    let body = String::from_utf8_lossy(&upload).into_owned();
+    assert!(body.contains("A+synthetic+plugin."), "{body}");
+
+    // Existing attributes are still shown and kept.
+    let home = Home::new();
+    let repo = Repo::start();
+    home.write_plugin("foo.py", "__version__ = '1.2.3'\n");
+    repo.set_attributes("foo", r#"{"description": "Kept text."}"#);
+    let run = with_repo(&home, &repo, &["register", "plugins", "foo"], &[NO_PYTHON]);
+    let text = flat(&run.text());
+    assert!(run.success, "{text}");
+    assert!(
+        text.contains("Found existing description for plugin 'foo': Kept text."),
+        "{text}"
+    );
+    let upload = repo.upload("foo").expect("the plugin was uploaded");
+    let body = String::from_utf8_lossy(&upload).into_owned();
+    assert!(body.contains("Kept+text."), "{body}");
+}
+
 // --- verify plugins / edit plugins / bootstrap plugins -----------------------------------------
 
 #[test]

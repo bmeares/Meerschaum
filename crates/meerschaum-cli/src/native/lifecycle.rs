@@ -735,7 +735,7 @@ fn download_plugin(
         Ok(response) if response.status == 200 => response,
         other => {
             // `wget` prints the exception, then raises `Failed to download from '<url>'.`
-            let detail = match other {
+            let detail = match &other {
                 Ok(response) => format!(
                     "HTTP Error {}: {}",
                     response.status,
@@ -744,7 +744,17 @@ fn download_plugin(
                 Err(error) => format!("<urlopen error {error}>"),
             };
             rt.print(&format!("{detail}\n"));
-            return Err(exception(format!("Failed to download from '{url}'.")));
+            let mut message = format!("Failed to download from '{url}'.");
+            // A repository hides a plugin the caller's isolated team was not granted behind a
+            // `404`; say so when the caller signed in (an anonymous `404` is just missing).
+            if matches!(&other, Ok(response) if response.status == 404)
+                && connector.has_credentials()
+            {
+                message.push_str(&format!(
+                    "\nPlugin '{name}' may not exist on '{connector}' or may not be granted to your team; a team administrator can grant it."
+                ));
+            }
+            return Err(exception(message));
         }
     };
     let _ = cache(&response.bytes);
