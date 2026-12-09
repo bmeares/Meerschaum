@@ -27,6 +27,12 @@
 //!   instead of v4's `Unable to parse connector keys`.
 //! - `install plugins` keeps v4's rule that a failed install still ends in `(True, "Success")`
 //!   (the per-plugin result is printed).
+//! - 5.2.4 unpack installs ([`meerschaum_core::plugin_unpack`], ADR 0015): with
+//!   `MRSM_PLUGIN_UNPACK=<name>`, `install plugins <name> -r api:this_server` only downloads and
+//!   unpacks the archive (no virtual environment, packages or `setup()`; a native plugin is
+//!   refused), and its result is the action's.
+//! - 5.2.4 terminal requests (ADR 0015): in a team terminal, `install plugins` asks the terminal
+//!   bridge to unpack-install the plugins (`native::terminal_install`).
 
 use std::{
     collections::HashMap,
@@ -75,6 +81,8 @@ struct Context {
     force: bool,
     connector_download: bool,
     separator: String,
+    /// The one plugin an unpack install may install (`MRSM_PLUGIN_UNPACK`).
+    unpack: Option<String>,
 }
 
 impl Context {
@@ -104,6 +112,8 @@ impl Context {
             force: flag(args, "force"),
             connector_download: false,
             separator: repo_separator(),
+            unpack: (rt.env)(meerschaum_core::plugin_unpack::ENV_VAR)
+                .filter(|name| !name.trim().is_empty()),
         }
     }
 }
@@ -219,8 +229,12 @@ fn selected_plugins(rt: &mut Runtime<'_>, ctx: &Context, args: &ArgsMap) -> Vec<
     names
 }
 
-/// Validate the plugin trees now (what `reload` does in v4 after an install).
+/// Validate the plugin trees now (what `reload` does in v4 after an install). An unpack install
+/// skips it: reading the manifest imports the plugins.
 pub(super) fn refresh(rt: &mut Runtime<'_>) -> Option<std::sync::Arc<Manifest>> {
+    if (rt.env)(meerschaum_core::plugin_unpack::ENV_VAR).is_some_and(|n| !n.trim().is_empty()) {
+        return None;
+    }
     match crate::python::refresh_manifest(rt) {
         Ok(manifest) => Some(manifest),
         Err(error) => {
@@ -948,6 +962,11 @@ fn install_archive(
 
     // Post-install `setup()`, outside the package lock (a worker installing packages takes it).
     refresh(rt);
+    if ctx.unpack.is_some() {
+        // An unpack install runs none of the plugin's code.
+        plugin_files::write_origin(&install_dir, &ctx.origins_filename, name, keys);
+        return Ok(result);
+    }
     let success_msg = result.message.clone();
     let kwargs: meerschaum_core::Map =
         [("debug".to_string(), meerschaum_core::Value::Bool(ctx.debug))]
@@ -1077,6 +1096,12 @@ fn place_archive(
     };
     let native =
         first == format!("{name}.rs") || plugin_files::is_native_plugin_dir(&temp_dir.join(&first));
+    if native && ctx.unpack.is_some() {
+        return Ok(Placed::Done(SuccessTuple::fail(format!(
+            "Plugin '{name}' is a native plugin, which needs a build: it cannot be installed for \
+             an isolated team from here. Ask an administrator to install it."
+        ))));
+    }
     let new_version = if native {
         plugin_files::native_version(&temp_dir.join(&first))
     } else {
@@ -1133,7 +1158,9 @@ fn place_archive(
 
     let success_msg = format!(
         "Successfully installed plugin '{name}'{}.",
-        if skip_deps {
+        if ctx.unpack.is_some() {
+            "\n    (unpacked only: its requirements and `setup()` run inside the team sandbox)"
+        } else if skip_deps {
             "\n    (skipped dependencies)"
         } else {
             ""
@@ -1189,7 +1216,7 @@ fn place_archive(
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     // Reload the plugin: the venv, then the plugin trees.
-    if !native {
+    if !native && ctx.unpack.is_none() {
         ctx.env.init_venv(rt, name, true, ctx.debug);
     }
     refresh(rt);
@@ -1202,7 +1229,8 @@ fn place_archive(
     }
 
     // Dependencies.
-    let installed = native || skip_deps || install_dependencies(rt, ctx, name, force)?;
+    let installed =
+        native || skip_deps || ctx.unpack.is_some() || install_dependencies(rt, ctx, name, force)?;
     if !installed {
         return Ok(Placed::Done(SuccessTuple::fail(format!(
             "Failed to install dependencies for plugin '{name}'."
@@ -1239,7 +1267,23 @@ pub fn install_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         return Ok(SuccessTuple::fail("No plugins to install."));
     }
     let ctx = Context::new(rt, args);
-    let (keys, connector) = repo_connector(rt, args)?;
+    if let Some(unpack) = &ctx.unpack {
+        use meerschaum_core::plugin_unpack::REPOSITORY;
+        let keys = super::show::repo_keys(args, rt)?;
+        if action != [unpack.clone()] || keys != REPOSITORY {
+            return Ok(SuccessTuple::fail(format!(
+                "This install may only unpack plugin '{unpack}' from '{REPOSITORY}'."
+            )));
+        }
+    }
+    let (keys, connector) = match repo_connector(rt, args) {
+        Ok(found) => found,
+        // 5.2.4: a team terminal asks its bridge instead (ADR 0015).
+        Err(error) => match super::terminal_install::install(rt, &action) {
+            Some(result) => return result,
+            None => return Err(error),
+        },
+    };
     // Compose has been built in since 4.0: installing the plugin is a no-op (§11.2).
     let (names, notice) = meerschaum_compose::plugins::filter_install_plugins(&action);
     if let Some(notice) = notice {
@@ -1258,12 +1302,17 @@ pub fn install_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             &format!("Installing plugin '{name}' from Meerschaum repository '{keys}'..."),
         );
         let result = install_from_repository(rt, &ctx, &connector, &name, ctx.force, skip_deps)?;
-        print_tuple(rt, &result, TupleArgs::default());
         if result.success
             && let Some(cache) = &ctx.updates_cache
         {
             let _ = std::fs::remove_file(cache);
         }
+        if ctx.unpack.is_some() {
+            // The job's result is the install's (the console and the terminal bridge read it),
+            // printed once by the dispatcher.
+            return Ok(result);
+        }
+        print_tuple(rt, &result, TupleArgs::default());
     }
     refresh(rt);
     // `return actions['reload'](debug=debug)`: the per-plugin results were printed above.

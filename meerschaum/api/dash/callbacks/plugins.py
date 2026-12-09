@@ -364,6 +364,10 @@ def run_plugin_action(action: str, name: str, session_data: Optional[Dict[str, A
     sysargs, env, message = _lifecycle.plugin_action_sysargs(action, name, origin=origin, username=who.username)
     if sysargs is None:
         return alert_from_success_tuple((False, message)), no_update, no_update
+    ### An isolated team's member installs from this server by unpacking only (ADR 0015): the run
+    ### is outside the team's sandbox, so it runs none of the plugin's code.
+    if who.real_is_isolated and not rights.manages_everything and _lifecycle.THIS_SERVER_REPOSITORY in sysargs:
+        env = {**env, 'MRSM_PLUGIN_UNPACK': name}
     (success, message), job_name = _lifecycle.start_plugin_run(
         sysargs, who.username, env=env, execution={'plugin': name, 'action': action},
     )

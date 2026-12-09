@@ -1,7 +1,7 @@
 //! `/plugins/*` (`api/routes/_plugins.py`), including the archive upload and download.
 
 mod artifacts;
-mod teams;
+pub(crate) mod teams;
 
 use meerschaum_connector_api::plugin_artifacts::{TARGET_HEADER, valid_target};
 use std::path::PathBuf;

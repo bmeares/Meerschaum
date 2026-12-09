@@ -991,12 +991,12 @@ def start_plugin_run(
         'owner': username,
         'run_id': str(uuid.uuid4()),
     }
-    execution = {**(execution or {}), **record}
-    properties = {'mrsm_execution': execution}
+    properties = {'mrsm_execution': {**(execution or {}), **record}}
     if username:
-        ### The run is the user's, in their primary team.
+        ### The run is the user's, in their primary team; an unpack install's has none (ADR 0015).
         from meerschaum.jobs import ownership_properties
-        properties.update(ownership_properties(username, viewer_model.viewer_for(username).primary_team))
+        team = None if (env or {}).get('MRSM_PLUGIN_UNPACK') else viewer_model.viewer_for(username).primary_team
+        properties.update(ownership_properties(username, team))
     try:
         job = Job(name, sysargs, env=(env or None), executor_keys='local', _properties=properties)
         return job.start(), name

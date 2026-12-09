@@ -494,6 +494,17 @@ impl TmuxMux {
                 .is_some_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "None")
         })
     }
+
+    /// 5.2.4 terminal requests (ADR 0015): let this team server's panes pass a request through to
+    /// the bridge (`allow-passthrough`, tmux 3.3 and later). It is applied on its own, so an older
+    /// tmux that does not know the option still opens the terminal (without requests).
+    pub(super) fn allow_passthrough(&self) -> bool {
+        let Some(mut command) = self.command(None) else {
+            return false;
+        };
+        command.args(["set-option", "-g", "allow-passthrough", "on"]);
+        tmux_output(&mut command).is_some_and(|output| output.status.success())
+    }
 }
 
 /// Start a terminal's process (`Full` or `Restricted` mode), validating any API guardian once.
@@ -683,9 +694,17 @@ pub(super) fn launch_team(
         shell.env.retain(|(k, _)| k != name);
         shell.env.push((name.into(), value.into()));
     }
+    // 5.2.4 terminal requests (ADR 0015): only the main server's bridge answers them (an
+    // executor's terminals do not check membership), and the CLI writes them for the bridge it
+    // is told of (`MRSM_TERMINAL_BRIDGE`).
+    let answers_requests = check_membership;
+    shell.env.retain(|(k, _)| k != BRIDGE_VAR);
     // The public rule applies here too (`WebtermConfig::active_tmux`): no tmux while isolated
     // teams' sandbox does not refuse Unix sockets. A team terminal exists only where it does.
     let Some(base) = config.active_tmux() else {
+        if answers_requests {
+            shell.env.push((BRIDGE_VAR.into(), BRIDGE_PTY.into()));
+        }
         let mut builder = CommandBuilder::new(&shell.program);
         builder.args(&shell.args);
         builder.env_clear();
@@ -719,6 +738,9 @@ pub(super) fn launch_team(
     team::end_team_sessions_except(&name, Some(&socket));
     mux.prepare_locked_server("team terminal's")?;
     if !mux.has_session(&name) {
+        if answers_requests {
+            shell.env.push((BRIDGE_VAR.into(), BRIDGE_TMUX.into()));
+        }
         let cwd = Some(shell.cwd.clone().unwrap_or_else(|| PathBuf::from("/")));
         mux.start_detached_session(&name, &shell, cwd, "team terminal's")?;
     } else if let Some(ref guardian) = guardian {
@@ -732,6 +754,11 @@ pub(super) fn launch_team(
         return Err(std::io::Error::other(
             "the team terminal's tmux configuration could not be applied",
         ));
+    }
+    // Separately from the lockdown: a tmux older than 3.3 refuses the option, and its member's
+    // requests then go unanswered (the CLI says what to do instead).
+    if answers_requests && !mux.allow_passthrough() {
+        tracing::debug!("The team terminal's tmux does not pass terminal requests through.");
     }
     if check_membership {
         team::record_team_session(&socket, team_name, &mux.settings, &name, term_name);

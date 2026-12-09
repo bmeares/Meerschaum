@@ -362,4 +362,55 @@ impl meerschaum_server::backends::ActionsBackend for NativeBackend {
             Some(Target::Shell) | None => ActionTarget::Shell,
         }
     }
+
+    async fn run_plugin_unpack(&self, job: meerschaum_server::backends::UnpackJob) -> SuccessTuple {
+        let context = match self
+            .executors
+            .as_ref()
+            .map(|executors| executors.host_jobs())
+        {
+            Some(Ok(jobs)) => jobs.context(),
+            Some(Err(error)) => return SuccessTuple::fail(error),
+            None => return SuccessTuple::fail("This server cannot install plugins for its teams."),
+        };
+        tokio::task::spawn_blocking(move || run_unpack_job(&context, job))
+            .await
+            .unwrap_or_else(|error| {
+                SuccessTuple::fail(format!("The plugin install failed: {error}"))
+            })
+    }
+}
+
+/// How long an unpack install may run before it is stopped.
+const UNPACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Create, start and wait for an unpack install's local job; its result.
+fn run_unpack_job(
+    context: &meerschaum_jobs::JobsContext,
+    job: meerschaum_server::backends::UnpackJob,
+) -> SuccessTuple {
+    use meerschaum_jobs::{Job, JobOptions, Status};
+    let options = JobOptions {
+        env: Some(job.env.into_iter().collect()),
+        executor_keys: Some("local".into()),
+        properties: Some(job.properties),
+        ..Default::default()
+    };
+    let mut local = match Job::new(&job.name, Some(job.sysargs), options, context) {
+        Ok(local) => local,
+        Err(error) => return SuccessTuple::fail(format!("The plugin install failed: {error}")),
+    };
+    let started = local.start();
+    if !started.success {
+        return started;
+    }
+    let began = std::time::Instant::now();
+    while local.status() == Status::Running {
+        if began.elapsed() > UNPACK_TIMEOUT {
+            let _ = local.stop(None);
+            return SuccessTuple::fail("The plugin install took too long and was stopped.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    local.result()
 }

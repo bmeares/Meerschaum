@@ -108,6 +108,23 @@ export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
 
 Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
 
+### From a team terminal
+
+In the web terminal of an isolated team, `install plugins` asks the server to install a plugin your teams were granted. This needs `plugins_write`, like **Plugins → Install**:
+
+```bash
+mrsm install plugins my-plugin
+```
+
+The server only unpacks the plugin: its `setup()` and requirements do not run. Type `exit` and reopen the terminal to use the plugin, then install its requirements inside the team's sandbox:
+
+```bash
+mrsm install required my-plugin
+mrsm setup plugins my-plugin
+```
+
+**Plugins → Install** in the console works the same way for members of isolated teams. A native (Rust) plugin needs a build, so an administrator installs it.
+
 ## Team-scoped workers
 
 Under host placement, isolated team Python code runs in per-team worker pools instead of the shared pool:

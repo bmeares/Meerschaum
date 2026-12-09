@@ -82,12 +82,14 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::AppState;
+use meerschaum_core::terminal_request::{BRIDGE_PTY, BRIDGE_TMUX, BRIDGE_VAR};
 
 mod api_terminal;
 mod auth;
 mod bridge;
 mod guardian;
 mod launch;
+pub mod plugin_requests;
 mod pty;
 pub mod remote;
 pub mod restricted;

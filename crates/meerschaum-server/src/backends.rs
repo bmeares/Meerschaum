@@ -335,6 +335,27 @@ pub trait ActionsBackend: Send + Sync {
     ) -> Result<crate::webterm::ShellCommand, String> {
         Err("this server cannot start the team's processes".to_string())
     }
+
+    /// 5.2.4: run an unpack install ([`UnpackJob`], ADR 0015) as a local job and wait for it to
+    /// end; its result. The default: this backend cannot.
+    async fn run_plugin_unpack(&self, _job: UnpackJob) -> SuccessTuple {
+        SuccessTuple::fail("This server cannot install plugins for its teams.")
+    }
+}
+
+/// An unpack install for a member of an isolated team
+/// ([`meerschaum_core::plugin_unpack`]): a local job outside the team's scope, owned by the member
+/// and with no `team`, whose command and environment the server built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnpackJob {
+    /// The job's name (`execute-<hex>`, a console run).
+    pub name: String,
+    /// [`meerschaum_core::plugin_unpack::sysargs`].
+    pub sysargs: Vec<String>,
+    /// `MRSM_PLUGIN_UNPACK` and `MRSM_API_THIS_SERVER` (the member's short-lived bearer).
+    pub env: Vec<(String, String)>,
+    /// The owner and the console's `mrsm_execution` record (no `team`).
+    pub properties: Map,
 }
 
 /// The host's implemented execution path, separate from a caller's roles and scopes.

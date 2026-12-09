@@ -32,6 +32,8 @@ mod team_runtime;
 mod team_sandbox_probe;
 #[cfg(target_os = "linux")]
 mod team_source_namespace;
+#[cfg(target_os = "linux")]
+mod team_terminal_install;
 mod verify_schema_and_protected_sql;
 #[cfg(unix)]
 mod webterm_job_context;

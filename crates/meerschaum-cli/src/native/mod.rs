@@ -61,6 +61,7 @@ pub mod sync;
 pub mod team_setup;
 pub mod teams;
 pub mod terminal;
+mod terminal_install;
 pub mod tokens;
 pub mod upgrade_postgres;
 pub mod users;
