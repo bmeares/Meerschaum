@@ -1,0 +1,259 @@
+//! Plugins published over `POST /plugins/{name}`: a team member's plugin is recorded for the team
+//! that may write plugins (the console's rule), so isolated teammates see it on the next request.
+//!
+//! | user | teams |
+//! |---|---|
+//! | `lena`, `liam` | Lab (isolated, `plugins_write`) |
+//! | `nora` | Annex (isolated, no `plugins_write`) |
+//! | `vic` | Vault (isolated, `plugins_write`) |
+
+use super::*;
+
+async fn isolated_team(f: &Fixture, name: &str, members: &[&str], plugins_write: bool) {
+    let mut team = Team::new(name);
+    for username in members {
+        f.instance.seed_user(username, "pw", None);
+        team.add_member(username, TeamRole::Member);
+    }
+    team.attributes = map(json!({"isolated": true, "plugins_write": plugins_write}));
+    let result = f.instance.register_team(&mut team).await;
+    assert!(result.success, "{result}");
+}
+
+async fn isolated_fixture() -> Fixture {
+    let f = fixture().await;
+    isolated_team(&f, "Lab", &["lena", "liam"], true).await;
+    isolated_team(&f, "Annex", &["nora"], false).await;
+    isolated_team(&f, "Vault", &["vic"], true).await;
+    f
+}
+
+async fn publish(f: &Fixture, auth: &str, name: &str, version: &str, body: &str) -> Resp {
+    let multipart = format!(
+        "--pluginboundary\r\nContent-Disposition: form-data; name=\"archive\"; \
+         filename=\"{name}.tar.gz\"\r\nContent-Type: application/gzip\r\n\r\n{body}\r\n\
+         --pluginboundary--\r\n"
+    );
+    send(
+        &f.app,
+        req(
+            "POST",
+            &format!("/plugins/{name}?version={version}"),
+            Some(auth),
+            Some((
+                "multipart/form-data; boundary=pluginboundary",
+                multipart.into_bytes(),
+            )),
+        ),
+    )
+    .await
+}
+
+/// The plugins a team lists (`attributes['plugins']`), read from the instance.
+async fn team_plugins(f: &Fixture, team: &str) -> Vec<String> {
+    f.instance
+        .get_team(team)
+        .await
+        .unwrap()
+        .expect("a team")
+        .granted_plugins()
+}
+
+/// The plugins `GET /plugins` lists for a caller.
+async fn listed_plugins(f: &Fixture, auth: &str) -> Vec<String> {
+    let r = get(f, auth, "/plugins").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    serde_json::from_value(r.json()).unwrap()
+}
+
+#[tokio::test]
+async fn an_isolated_writers_plugin_is_recorded_for_their_team_and_seen_by_teammates() {
+    let f = isolated_fixture().await;
+    let (lena, liam, vic) = (
+        token(&f, "lena").await,
+        token(&f, "liam").await,
+        token(&f, "vic").await,
+    );
+    // Both teammates' grants are already cached when the plugin is published.
+    assert!(listed_plugins(&f, &lena).await.is_empty());
+    assert!(listed_plugins(&f, &liam).await.is_empty());
+
+    let r = publish(&f, &lena, "gauge", "1.0", "gauge archive").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(team_plugins(&f, "Lab").await, ["gauge"]);
+
+    for member in [&lena, &liam] {
+        let archive = get(&f, member, "/plugins/gauge").await;
+        assert_eq!(archive.status, StatusCode::OK, "{}", archive.text());
+        assert_eq!(archive.text(), "gauge archive");
+        let attributes = get(&f, member, "/plugins/gauge/attributes").await;
+        assert_eq!(attributes.status, StatusCode::OK, "{}", attributes.text());
+        assert_eq!(listed_plugins(&f, member).await, ["gauge"]);
+    }
+    // Another isolated team still cannot see it.
+    assert_eq!(
+        get(&f, &vic, "/plugins/gauge").await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(listed_plugins(&f, &vic).await.is_empty());
+    assert!(team_plugins(&f, "Vault").await.is_empty());
+
+    // Publishing a new release records nothing twice.
+    let r = publish(&f, &lena, "gauge", "1.1", "gauge archive 1.1").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(team_plugins(&f, "Lab").await, ["gauge"]);
+}
+
+fn registered(f: &Fixture, name: &str) -> bool {
+    let plugin = meerschaum_connector::PluginRecord {
+        name: name.into(),
+        ..Default::default()
+    };
+    futures_block(f.instance.get_plugin_user_id(&plugin))
+        .unwrap()
+        .is_some()
+}
+
+fn archive(f: &Fixture, name: &str) -> Option<String> {
+    std::fs::read_to_string(
+        f.state
+            .config
+            .plugins_archives_path
+            .join(format!("{name}.tar.gz")),
+    )
+    .ok()
+}
+
+/// Every team's attributes, read from the instance.
+async fn every_team(f: &Fixture) -> Vec<(String, Map)> {
+    f.instance
+        .get_teams()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|team| (team.name, team.attributes))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_isolated_member_whose_teams_may_not_write_plugins_is_refused() {
+    let f = isolated_fixture().await;
+    let nora = token(&f, "nora").await;
+    let r = publish(&f, &nora, "gauge", "1.0", "gauge archive").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert!(message(&r).contains("plugins_write"), "{}", r.text());
+    assert!(!registered(&f, "gauge"));
+    assert_eq!(archive(&f, "gauge"), None);
+    assert!(team_plugins(&f, "Annex").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_team_update_rolls_the_registration_back() {
+    let f = isolated_fixture().await;
+    let lena = token(&f, "lena").await;
+
+    // A new plugin: neither its record nor its archive remain.
+    f.instance.fail_team_edits(true);
+    let r = publish(&f, &lena, "gauge", "1.0", "gauge archive").await;
+    let (success, text) = tuple_of(&r);
+    assert!(!success, "{}", r.text());
+    assert!(text.contains("Lab"), "{text}");
+    assert!(!registered(&f, "gauge"));
+    assert_eq!(archive(&f, "gauge"), None);
+    assert!(team_plugins(&f, "Lab").await.is_empty());
+
+    // A new release of a plugin no longer listed for the team: the previous release stays.
+    f.instance.fail_team_edits(false);
+    let r = publish(&f, &lena, "meter", "1.0", "meter 1.0").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    let mut lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    lab.set_names("plugins", &[]);
+    assert!(f.instance.edit_team(&lab).await.success);
+    f.instance.fail_team_edits(true);
+    let r = publish(&f, &lena, "meter", "2.0", "meter 2.0").await;
+    assert!(!tuple_of(&r).0, "{}", r.text());
+    f.instance.fail_team_edits(false);
+    let plugin = meerschaum_connector::PluginRecord {
+        name: "meter".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.instance.get_plugin_version(&plugin).await.unwrap(),
+        Some("1.0".to_string())
+    );
+    assert_eq!(archive(&f, "meter").as_deref(), Some("meter 1.0"));
+    assert!(team_plugins(&f, "Lab").await.is_empty());
+}
+
+#[tokio::test]
+async fn deleting_a_plugin_takes_it_off_the_members_teams() {
+    let f = isolated_fixture().await;
+    let (lena, liam) = (token(&f, "lena").await, token(&f, "liam").await);
+    let r = publish(&f, &lena, "gauge", "1.0", "gauge archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(listed_plugins(&f, &liam).await, ["gauge"]);
+
+    let r = call(&f, "DELETE", &lena, "/plugins/gauge", None).await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert!(team_plugins(&f, "Lab").await.is_empty());
+    assert!(!registered(&f, "gauge"));
+    // Someone else's later plugin of that name is not granted to Lab.
+    let admin = token(&f, "admin").await;
+    let r = publish(&f, &admin, "gauge", "1.0", "another gauge").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(
+        get(&f, &liam, "/plugins/gauge").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn administrators_and_open_teams_change_no_team() {
+    let f = isolated_fixture().await;
+    let before = every_team(&f).await;
+
+    let admin = token(&f, "admin").await;
+    let r = publish(&f, &admin, "gauge", "1.0", "gauge archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    let r = call(&f, "DELETE", &admin, "/plugins/gauge", None).await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+
+    // `ed` is in Data, an open team that may not write plugins: publishing works as before.
+    let ed = token(&f, "ed").await;
+    let r = publish(&f, &ed, "meter", "1.0", "meter archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert!(registered(&f, "meter"));
+    let r = call(&f, "DELETE", &ed, "/plugins/meter", None).await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+
+    assert_eq!(every_team(&f).await, before);
+}
+
+#[tokio::test]
+async fn a_plugin_is_recorded_for_the_primary_team_else_the_first_that_may_write() {
+    let f = isolated_fixture().await;
+    // `pat`: Quiet (isolated, no `plugins_write`) is their primary team, so Workshop records.
+    isolated_team(&f, "Quiet", &["pat"], false).await;
+    let mut workshop = Team::new("Workshop");
+    workshop.add_member("pat", TeamRole::Member);
+    workshop.add_member("lena", TeamRole::Member);
+    workshop.attributes = map(json!({"isolated": true, "plugins_write": true}));
+    assert!(f.instance.register_team(&mut workshop).await.success);
+    f.instance
+        .seed_user_attributes("pat", map(json!({"primary_team": "Quiet"})));
+    // `lena`'s primary team is Workshop, though Lab comes first.
+    f.instance
+        .seed_user_attributes("lena", map(json!({"primary_team": "Workshop"})));
+
+    let pat = token(&f, "pat").await;
+    let r = publish(&f, &pat, "gauge", "1.0", "gauge archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    let lena = token(&f, "lena").await;
+    let r = publish(&f, &lena, "meter", "1.0", "meter archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+
+    assert!(team_plugins(&f, "Quiet").await.is_empty());
+    assert!(team_plugins(&f, "Lab").await.is_empty());
+    assert_eq!(team_plugins(&f, "Workshop").await, ["gauge", "meter"]);
+}

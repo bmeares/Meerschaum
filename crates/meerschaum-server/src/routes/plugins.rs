@@ -1,6 +1,7 @@
 //! `/plugins/*` (`api/routes/_plugins.py`), including the archive upload and download.
 
 mod artifacts;
+mod teams;
 
 use meerschaum_connector_api::plugin_artifacts::{TARGET_HEADER, valid_target};
 use std::path::PathBuf;
@@ -92,27 +93,32 @@ async fn register_archive(
     } else {
         manager(&state, &ctx.headers).await?
     };
-    let user = match principal {
+    let (user, caller) = match principal {
         Principal::Execution(_) => {
             return Err(ApiError::new(
                 403,
                 "Execution credentials cannot publish plugins on main.",
             ));
         }
-        Principal::User(user) => user,
+        Principal::User(user) => (
+            user,
+            crate::access::require_fresh(&state, &ctx.headers, &[]).await?,
+        ),
         Principal::Token(_) => {
             // Publishing with client credentials or an API key acts as its owner,
             // with the token's scopes capped by that owner's current permissions.
             let access =
                 crate::access::require_fresh(&state, &ctx.headers, &["plugins:write"]).await?;
-            User::new(
+            let owner = User::new(
                 access
                     .username()
                     .ok_or_else(|| ApiError::new(403, "This token has no owner."))?,
                 None,
-            )
+            );
+            (owner, access)
         }
     };
+    teams::check_may_write(&caller)?;
     // `archive: UploadFile = File(...)`.
     let mut archive: Option<bytes::Bytes> = None;
     if let Ok(mut mp) = Multipart::from_request(req, &state).await {
@@ -223,6 +229,13 @@ async fn register_archive(
         && tokio::fs::read(&path)
             .await
             .is_ok_and(|old_bytes| old_bytes.as_slice() == archive.as_ref());
+    // A member's plugin is recorded for their writing team once it is registered; the previous
+    // archive is kept until then, to be restored if the team cannot be updated.
+    let claim_team = teams::writing_team(&caller);
+    let backup = match &claim_team {
+        Some(_) => artifacts::backup(&path).await?,
+        None => None,
+    };
     let staged = artifacts::stage(path.clone(), Vec::new(), archive).await?;
     plugin.user_id = curr_user_id;
     // The check above is not atomic with the write: `register_plugin_as_owner` refuses a row
@@ -237,17 +250,19 @@ async fn register_archive(
     if res.success
         && let Err(error) = artifacts::commit(staged, &path)
     {
-        let restored = match previous {
-            Some(old) => conn.register_plugin_as_owner(&old, true).await,
-            None => conn.delete_plugin(&plugin).await,
-        };
-        if !restored.success {
-            return Err(ApiError::exception(
-                "Could not restore previous plugin registration",
-                restored.message,
-            ));
-        }
+        restore_registration(conn.as_ref(), previous, &plugin).await?;
         return Err(error);
+    }
+    if res.success
+        && let Some(team) = claim_team
+        && let Err(e) = teams::claim(&state, &team, &name).await
+    {
+        restore_registration(conn.as_ref(), previous, &plugin).await?;
+        artifacts::restore(&path, backup)?;
+        return Ok(tuple(
+            false,
+            format!("Plugin '{name}' could not be recorded for team '{team}': {e}"),
+        ));
     }
     if res.success
         && has_targets
@@ -259,6 +274,26 @@ async fn register_archive(
         tracing::warn!("Could not prune superseded plugin artifacts: {e}");
     }
     Ok(tuple_response(&res))
+}
+
+/// Put the registry back as it was before `plugin` was registered: the `previous` release, or
+/// no record at all.
+async fn restore_registration(
+    conn: &dyn meerschaum_connector::InstanceConnector,
+    previous: Option<PluginRecord>,
+    plugin: &PluginRecord,
+) -> Result<(), ApiError> {
+    let restored = match previous {
+        Some(old) => conn.register_plugin_as_owner(&old, true).await,
+        None => conn.delete_plugin(plugin).await,
+    };
+    if !restored.success {
+        return Err(ApiError::exception(
+            "Could not restore previous plugin registration",
+            restored.message,
+        ));
+    }
+    Ok(())
 }
 
 async fn get_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
@@ -404,6 +439,8 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
         },
     }
     .map_err(|e| ApiError::exception("get_user_id", e))?;
+    let caller = crate::access::require_fresh(&ctx.state, &ctx.headers, &[]).await?;
+    teams::check_may_write(&caller)?;
     if Some(&owner) != curr_user_id.as_ref() {
         let Some(username) = principal.username() else {
             // PARITY: `curr_user.username` on a token raises `AttributeError` (a 500).
@@ -429,6 +466,13 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
         return Ok(tuple_response(&res));
     }
     staged.commit();
+    // The name is free again: a later plugin of that name must not be granted to their teams.
+    if let Err(e) = teams::release(&ctx.state, &caller, &name).await {
+        return Ok(tuple(
+            false,
+            format!("Deleted plugin '{name}', but it is still listed for {e}"),
+        ));
+    }
     Ok(tuple(
         true,
         format!("Successfully deleted plugin '{name}'."),
