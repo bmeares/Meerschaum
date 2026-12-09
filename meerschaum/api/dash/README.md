@@ -98,7 +98,9 @@ api/dash/
   and `/dash/pipelines/<name>` (header, Canvas | Runs, Edit mode; `callbacks/pipelines.py` and
   `callbacks/pipeline_management.py`). The registry is the console's global instance: the
   `mrsm-instance` cookie written by either instance selector (`assets/global_instance.js`, read by
-  `engine.global_instance_keys`); `?instance=` overrides it. All labels use `Pipe(...)`.
+  `engine.global_instance_keys`); `?instance=` overrides it. Without a usable one, every page and
+  callback uses `connectors.default_instance_keys` (the viewer's team instance, else the API's).
+  All labels use `Pipe(...)`.
 - **Sessions.** The hosted console always stores sessions in the instance database, matching the
   Rust terminal and log stream even when a Valkey cache is configured.
 - **Terminal.** The Terminal page (`/dash/terminal`, v4's dashboard) embeds the terminal beside the

@@ -306,6 +306,96 @@ fn install_verify_and_uninstall_packages_in_a_temporary_venv() {
     );
 }
 
+/// In a team process the installer's interpreters use the team's user base, never the server
+/// account's (the team sandbox denies it and pip fails walking it), and keep the user site
+/// feature on: on Fedora (the official image) `/usr/local`'s site-packages, where pip and
+/// `meerschaum` are installed, is on `sys.path` only while it is. Elsewhere both stay as they are.
+#[test]
+#[cfg(unix)]
+fn package_installs_in_a_team_process_use_the_teams_user_base() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    let bin = home.root.join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let python = bin.join("python3");
+    let receipt = home.root.join("interpreter-calls");
+    // A Fedora-like interpreter: with the user site off it cannot see pip; in a team process
+    // with the server account's user base, pip fails on the denied user site. It records, for
+    // every start, what it was started for, `PYTHONNOUSERSITE` and `PYTHONUSERBASE`.
+    std::fs::write(
+        &python,
+        format!(
+            "#!/bin/sh\n\
+             state=\"${{PYTHONNOUSERSITE-unset}} ${{PYTHONUSERBASE-unset}}\"\n\
+             pip=1\n\
+             if [ -n \"${{PYTHONNOUSERSITE-}}\" ]; then pip=0; fi\n\
+             case \"$1 $2\" in\n\
+             '-m venv') echo \"venv $state\" >> '{receipt}'; \
+             /bin/mkdir -p \"$3/lib/python3.12/site-packages\" ;;\n\
+             '-m pip') echo \"pip $state\" >> '{receipt}'\n\
+             if [ \"$pip\" = 0 ]; then echo 'No module named pip' >&2; exit 1; fi\n\
+             if [ -n \"${{MRSM_TEAM_SCOPE-}}\" ] && [ -z \"${{PYTHONUSERBASE-}}\" ]; then \
+             echo 'PermissionError: [Errno 13] Permission denied: user site' >&2; exit 1; fi ;;\n\
+             -c*) echo \"probe $state\" >> '{receipt}'; \
+             printf '%s\\n3\\n12\\n%s\\n\\n' \"$0\" \"$pip\" ;;\n\
+             *) echo \"other $state\" >> '{receipt}' ;;\n\
+             esac\n\
+             exit 0\n",
+            receipt = receipt.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let python = python.to_string_lossy().into_owned();
+    let path = bin.to_string_lossy().into_owned();
+    let tmp = home.root.join("team-tmp");
+    let tmp = tmp.to_string_lossy().into_owned();
+    let inherited = home.root.join("team-scope/python_user");
+    let inherited = inherited.to_string_lossy().into_owned();
+    // A team terminal (its environment names the team's user base), a team process whose
+    // `PYTHON*` variables were unset (a scoped systemd unit: one under its temporary
+    // directory), and a process of no team.
+    let cases = [
+        (
+            "terminal",
+            vec![
+                ("MRSM_TEAM_SCOPE", "wetlands"),
+                ("PYTHONUSERBASE", inherited.as_str()),
+            ],
+            format!("unset {inherited}"),
+        ),
+        (
+            "unit",
+            vec![("MRSM_TEAM_SCOPE", "wetlands"), ("TMPDIR", tmp.as_str())],
+            format!("unset {tmp}/python_user"),
+        ),
+        ("server", vec![], "unset unset".to_string()),
+    ];
+    for (venv, extra, expected) in cases {
+        let _ = std::fs::remove_file(&receipt);
+        let mut env = vec![
+            ("MRSM_PYTHON", python.as_str()),
+            ("PATH", path.as_str()),
+            ("MRSM_NO_AUTO_INSTALL", "1"),
+        ];
+        env.extend(extra);
+        let run = home.run_with(&["install", "packages", "pytz", "--venv", venv], &env);
+        let calls = std::fs::read_to_string(&receipt).unwrap_or_default();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert!(run.success, "{venv}: {calls:?}\n{}", run.text());
+        for kind in ["probe ", "venv ", "pip "] {
+            assert!(
+                calls.iter().any(|call| call.starts_with(kind)),
+                "{kind}: {calls:?}"
+            );
+        }
+        // The worker's own probes ("other") inherit the team process's environment instead.
+        for call in calls.iter().filter(|call| !call.starts_with("other ")) {
+            assert!(call.ends_with(&format!(" {expected}")), "{venv}: {calls:?}");
+        }
+    }
+}
+
 #[test]
 fn verify_packages_counts_what_it_checked_and_changes_nothing_offline() {
     if !python_available() {
@@ -665,6 +755,53 @@ fn register_plugins_uploads_the_archive_with_its_description() {
         text.contains("Plugin 'nope' is not installed and cannot be registered. Ignoring..."),
         "{text}"
     );
+}
+
+#[test]
+fn register_plugins_treats_a_404_for_the_attributes_as_a_new_plugin() {
+    if !python_available() {
+        return;
+    }
+    let home = Home::new();
+    let repo = Repo::start();
+    home.write_plugin(
+        "foo.py",
+        "\"\"\"A synthetic plugin.\"\"\"\n__version__ = '1.2.3'\n",
+    );
+    // A signed-in isolated member registering a plugin not yet granted to their team: the
+    // repository hides the plugin's attributes behind a `404`.
+    repo.hide("foo");
+    let (key, value) = repo.signed_in_connector("loop");
+    let run = home.run_with(
+        &["register", "plugins", "foo", "-r", "api:loop"],
+        &[(key.as_str(), value.as_str()), NO_PYTHON],
+    );
+    let text = flat(&run.text());
+    assert!(run.success, "{text}");
+    assert!(!text.contains("Not Found"), "{text}");
+    assert!(
+        text.contains("Finished registering 1 plugins (1 succeeded, 0 failed)."),
+        "{text}"
+    );
+    let upload = repo.upload("foo").expect("the plugin was uploaded");
+    let body = String::from_utf8_lossy(&upload).into_owned();
+    assert!(body.contains("A+synthetic+plugin."), "{body}");
+
+    // Existing attributes are still shown and kept.
+    let home = Home::new();
+    let repo = Repo::start();
+    home.write_plugin("foo.py", "__version__ = '1.2.3'\n");
+    repo.set_attributes("foo", r#"{"description": "Kept text."}"#);
+    let run = with_repo(&home, &repo, &["register", "plugins", "foo"], &[NO_PYTHON]);
+    let text = flat(&run.text());
+    assert!(run.success, "{text}");
+    assert!(
+        text.contains("Found existing description for plugin 'foo': Kept text."),
+        "{text}"
+    );
+    let upload = repo.upload("foo").expect("the plugin was uploaded");
+    let body = String::from_utf8_lossy(&upload).into_owned();
+    assert!(body.contains("Kept+text."), "{body}");
 }
 
 // --- verify plugins / edit plugins / bootstrap plugins -----------------------------------------

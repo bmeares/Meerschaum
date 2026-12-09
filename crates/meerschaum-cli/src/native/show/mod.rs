@@ -530,6 +530,9 @@ pub fn repo_keys(args: &ArgsMap, rt: &mut Runtime<'_>) -> Result<String, ActionE
 pub fn show_plugins_repo(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let action = words(args, "action");
     let keys = repo_keys(args, rt)?;
+    if super::lifecycle::team_scope(rt).is_some() {
+        super::lifecycle::connector_for(rt, &keys)?;
+    }
     let session = session(rt);
     let progress = Progress::start(rt, args, format!("Fetching plugins from '{keys}'"));
     let repo = session.instance(&keys, rt.config())?;

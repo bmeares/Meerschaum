@@ -47,6 +47,7 @@ mod instance_reservations;
 mod mcp;
 mod ownership;
 mod pipelines_and_runs;
+mod plugins;
 mod roles;
 mod sql_guard;
 mod teams;

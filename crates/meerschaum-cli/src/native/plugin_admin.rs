@@ -550,7 +550,7 @@ pub(super) fn register_archive(
         ..Default::default()
     };
     record.attributes = session
-        .block_on(connector.get_plugin_attributes(&record))
+        .block_on(connector.existing_plugin_attributes(&record))
         .map_err(|e| exception(e.to_string()))?;
     Ok(session.block_on(connector.register_plugin(&record, archive, &format!("{name}.tar.gz"))))
 }
@@ -574,7 +574,7 @@ pub fn register_uploads(
             ..PluginRecord::default()
         };
         record.attributes = session
-            .block_on(connector.get_plugin_attributes(&record))
+            .block_on(connector.existing_plugin_attributes(&record))
             .map_err(|e| ActionError::new("Exception", e.to_string()))?;
         let (version, doc) = plugin_metadata(&dirs, name);
         record.version = version;
