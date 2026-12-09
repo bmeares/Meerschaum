@@ -129,6 +129,13 @@ impl TeamScope {
         Ok(())
     }
 
+    /// Whether `next` takes away a connector or a plugin this scope grants (5.2.4: what restarts
+    /// the team's jobs and ends its terminals). A widened grant is not a revocation.
+    pub fn revokes(&self, next: &TeamScope) -> bool {
+        self.connectors.iter().any(|k| !next.connectors.contains(k))
+            || self.plugins.iter().any(|p| !next.plugins.contains(p))
+    }
+
     /// The scope of `team`, given the server's `meerschaum:connectors` section (for the
     /// connectors reserved for it).
     pub fn of(team: &Team, connectors: &Map) -> TeamScope {

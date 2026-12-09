@@ -1,6 +1,13 @@
 //! Team terminals (5.1): socket derivation, active team server tracking, and detached-session
 //! sweeper for [`crate::team_execution`].
 //!
+//! Grant changes (5.2.4): a team terminal's sandbox is fixed when its shell starts. When the
+//! server's team scope refresh finds a connector or a plugin revoked from a team, it calls
+//! [`revoke_team_terminals`]: open terminals of the team close with the reason at their next
+//! check (the bridge) and detached sessions end at the next sweep. A widened grant
+//! ends nothing: reopening a terminal whose session started under another `Stamp` (its team
+//! scope's fingerprint, or the team's revocations) starts a fresh session instead of reattaching.
+//!
 //! Multiplexer lifecycle (atomic `0600` env files, `env -i` wrappers, lockdown verification,
 //! session launch, and `new-window`) is unified in `TmuxMux` under `TmuxProfile::Team`.
 
@@ -15,12 +22,40 @@ use super::{
 };
 use crate::AppState;
 
-/// A team's tmux server known to this process: its team, its sessions (`session -> user`) and
-/// the state whose users the sweeper checks.
+/// What a team terminal's shell started under: the fingerprint of its team's scope and
+/// configuration (the shell's `MRSM_TEAM_FINGERPRINT`) and the team's revocations then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stamp {
+    fingerprint: Option<String>,
+    revocations: u64,
+}
+
+impl Stamp {
+    /// The stamp of a shell of `team` started now as `shell`.
+    pub(super) fn of(team: &str, shell: &super::ShellCommand) -> Stamp {
+        Stamp {
+            fingerprint: shell
+                .env
+                .iter()
+                .find(|(name, _)| name == meerschaum_core::team_scope::FINGERPRINT_VAR)
+                .map(|(_, value)| value.clone()),
+            revocations: revocations(team),
+        }
+    }
+}
+
+/// A session of a team's server: its user and what its shell started under.
+struct TeamSession {
+    user: String,
+    stamp: Stamp,
+}
+
+/// A team's tmux server known to this process: its team, its sessions and the state whose users
+/// the sweeper checks.
 struct TeamServer {
     team: String,
     settings: TmuxSettings,
-    sessions: BTreeMap<String, String>,
+    sessions: BTreeMap<String, TeamSession>,
     state: Option<AppState>,
     sweeping: bool,
 }
@@ -36,6 +71,49 @@ fn servers() -> &'static Mutex<HashMap<PathBuf, TeamServer>> {
     static SERVERS: std::sync::OnceLock<Mutex<HashMap<PathBuf, TeamServer>>> =
         std::sync::OnceLock::new();
     SERVERS.get_or_init(Default::default)
+}
+
+/// How many times each team (by lowercase name) had a grant revoked while this process ran.
+fn revoked() -> &'static Mutex<HashMap<String, u64>> {
+    static REVOKED: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+    REVOKED.get_or_init(Default::default)
+}
+
+/// A connector or a plugin was revoked from `team`: its team terminals end, open ones with the
+/// reason at their next check, detached ones at the next sweep. Administrators' and other teams'
+/// terminals are not touched.
+pub fn revoke_team_terminals(team: &str) {
+    let key = team.trim().to_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    tracing::info!("Ending the team terminals of team '{team}': its grants were revoked.");
+    *revoked()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default() += 1;
+}
+
+/// How many times `team` had a grant revoked while this process ran.
+pub(super) fn revocations(team: &str) -> u64 {
+    revoked()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&team.trim().to_lowercase())
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Whether the session `name` on `socket` started under `stamp` (a session this process did not
+/// record never did).
+pub(super) fn session_is_current(socket: &Path, name: &str, stamp: &Stamp) -> bool {
+    servers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(socket)
+        .and_then(|server| server.sessions.get(name))
+        .is_some_and(|session| &session.stamp == stamp)
 }
 
 /// The tmux settings of `team`'s terminals next to `base` (the administrators'): a socket of its
@@ -88,13 +166,15 @@ pub(super) fn minimal_env() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Record an active team session so the sweeper ends it if the user loses team access.
+/// Record an active team session (started under `stamp`) so the sweeper ends it if the user
+/// loses team access or the team loses a grant.
 pub(super) fn record_team_session(
     socket: &Path,
     team: &str,
     settings: &TmuxSettings,
     session: &str,
     term_name: &str,
+    stamp: Stamp,
 ) {
     let mut servers = servers().lock().unwrap_or_else(|e| e.into_inner());
     let server = servers
@@ -106,9 +186,13 @@ pub(super) fn record_team_session(
             state: None,
             sweeping: false,
         });
-    server
-        .sessions
-        .insert(session.to_string(), term_name.to_string());
+    server.sessions.insert(
+        session.to_string(),
+        TeamSession {
+            user: term_name.to_string(),
+            stamp,
+        },
+    );
 }
 
 /// End the session `name` of every team's server (a user whose terminal is now of another mode
@@ -132,8 +216,10 @@ pub(super) fn end_team_sessions_except(name: &str, keep: Option<&Path>) {
 }
 
 /// Watch the team servers this process started for `state`'s terminals: every `every`, end the
-/// sessions whose users may no longer open that team's terminal and stop a server with none
-/// left. One task per server, started with its first terminal.
+/// sessions whose users may no longer open that team's terminal, and the detached sessions
+/// started before the team lost a grant (an attached one is ended by its terminal, which shows
+/// the reason), and stop a server with none left. One task per server, started with its first
+/// terminal.
 pub(super) fn start_team_sweeper(state: &AppState, every: Duration) {
     let every = every.max(Duration::from_millis(200));
     let to_start: Vec<PathBuf> = {
@@ -164,7 +250,11 @@ async fn sweep(socket: PathBuf, every: Duration) {
                 (
                     server.team.clone(),
                     server.settings.clone(),
-                    server.sessions.clone(),
+                    server
+                        .sessions
+                        .iter()
+                        .map(|(name, s)| (name.clone(), s.user.clone(), s.stamp.revocations))
+                        .collect::<Vec<_>>(),
                     server.state.clone(),
                 )
             })
@@ -173,16 +263,27 @@ async fn sweep(socket: PathBuf, every: Duration) {
             return;
         };
         let mux = TmuxMux::new(tmux, TmuxProfile::Team(team.clone()));
-        for (session, user) in sessions {
+        let revoked_now = revocations(&team);
+        for (session, user, revoked_then) in sessions {
             let keep = matches!(
                 super::authorize_user(&state, &user, true).await,
                 super::Access::Granted { mode: TermMode::Team(ref now), .. }
                     if meerschaum_core::access::same_team(Some(now), Some(&team))
             );
-            if !keep {
+            let revoked = keep && revoked_then != revoked_now && {
+                let (mux, name) = (mux.clone(), session.clone());
+                tokio::task::spawn_blocking(move || !session_attached(&mux, &name))
+                    .await
+                    .unwrap_or(true)
+            };
+            if !keep || revoked {
                 tracing::info!(
-                    "Ending the team terminal of '{user}' (team '{team}'): it may no longer be \
-                     opened."
+                    "Ending the team terminal of '{user}' (team '{team}'): {}.",
+                    if keep {
+                        "the team lost a grant"
+                    } else {
+                        "it may no longer be opened"
+                    }
                 );
                 let (mux, ending) = (mux.clone(), session.clone());
                 let _ = tokio::task::spawn_blocking(move || mux.end_session(&ending)).await;
@@ -234,6 +335,23 @@ async fn sweep(socket: PathBuf, every: Duration) {
             }
         }
     }
+}
+
+/// Whether a client is attached to the session `name` (fails closed: a session tmux does not
+/// list as attached counts as detached, so the sweeper ends it).
+fn session_attached(mux: &TmuxMux, name: &str) -> bool {
+    let Some(mut command) = mux.command(None) else {
+        return false;
+    };
+    command.args(["list-sessions", "-F", "#{session_attached} #{session_name}"]);
+    tmux_output(&mut command)
+        .filter(|output| output.status.success())
+        .is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(attached, session)| session == name && attached != "0")
+            })
+        })
 }
 
 /// Stop a team's tmux server (its socket only).

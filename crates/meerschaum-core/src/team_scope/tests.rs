@@ -170,6 +170,19 @@ fn connectors_of(config: &Config) -> Map {
 }
 
 #[test]
+fn a_removed_connector_or_plugin_revokes_and_an_added_one_does_not() {
+    let r = root_with(&[]);
+    let connectors = connectors_of(&r.config);
+    let scope = |c: &[&str], p: &[&str]| TeamScope::of(&team("wetlands", true, c, p), &connectors);
+    let before = scope(&["sql:shared"], &["noaa"]);
+    assert!(!before.revokes(&before));
+    assert!(!before.revokes(&scope(&["sql:shared", "sql:extra"], &["noaa", "usgs"])));
+    assert!(before.revokes(&scope(&["sql:shared"], &[])));
+    assert!(before.revokes(&scope(&[], &["noaa"])));
+    assert!(before.revokes(&TeamScope::deleted("wetlands", Some("id-wetlands"))));
+}
+
+#[test]
 fn a_scope_holds_reserved_and_granted_connectors() {
     let r = root_with(&[]);
     let wet = team("wetlands", true, &["sql:shared"], &["noaa"]);

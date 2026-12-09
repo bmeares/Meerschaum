@@ -630,6 +630,166 @@ impl Drop for Cleanup {
     }
 }
 
+/// What a team terminal hears when its team's grants were narrowed.
+const GRANTS_CHANGED: &str = "Your team's plugins or connectors changed. Open the terminal again.";
+
+/// Coders' attributes with `plugins` granted.
+fn coders_with(plugins: &[&str]) -> Value {
+    json!({"attributes": {
+        "isolated": true,
+        "plugins_write": true,
+        "instance": "sql:coders",
+        "plugins": plugins,
+    }})
+}
+
+/// Wait until the server recorded Coders' scope with (or without) `plugin`.
+fn wait_for_scope(home: &Home, plugin: &str, granted: bool) {
+    let key = home.scope_key("Coders").expect("Coders' scope");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let recorded = meerschaum_core::team_scope::read_scope_record(home.root.path(), &key)
+            .is_some_and(|scope| scope.plugins.contains(plugin));
+        if recorded == granted {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    panic!("Coders' scope never recorded '{plugin}' as granted={granted}");
+}
+
+/// The lines a file in the team's temporary directory holds (none while it does not exist).
+fn lines_of(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+/// In `term`'s shell, whether the plugin file is readable (`yes` / `no`), as `probe`.
+async fn reads_plugin(term: &mut Term, tmp: &Path, plugin_file: &Path, probe: &str) -> String {
+    term.line(&format!(
+        "!eval 'if cat {} >/dev/null 2>&1; then echo yes > \"$TMPDIR/{probe}\"; else echo no > \"$TMPDIR/{probe}\"; fi'",
+        plugin_file.display()
+    ))
+    .await;
+    assert!(
+        appears(&tmp.join(probe), Duration::from_secs(30)),
+        "{probe}: {}",
+        term.out
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::read_to_string(tmp.join(probe))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// 5.2.4: a widened grant leaves open team terminals and jobs alone and applies to the next
+/// terminal (a reattach included); a narrowed one ends the team's terminals, with the reason,
+/// and restarts its jobs. The administrator's terminal is unaffected.
+async fn grant_changes_reach_team_terminals_and_jobs(
+    home: &Home,
+    server: &Server,
+    instance: &Instance,
+    admin: &str,
+    carol: &str,
+) {
+    let port = server.port;
+    let tmp = home.team_tmp("Coders");
+    // A plugin of the server's, not granted to Coders yet.
+    let plugin_dir = home.plugins.path().join("tprgrant");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    let plugin_file = plugin_dir.join("__init__.py");
+    std::fs::write(&plugin_file, "MARKER = 'tpr-grant-plugin'\n").unwrap();
+
+    let mut term = Term::open(port, &instance.session("carol").await).await;
+    term.ready().await;
+    assert_eq!(
+        reads_plugin(&mut term, &tmp, &plugin_file, "grant_before").await,
+        "no"
+    );
+    // A running team job, which writes a line each time it starts.
+    let (status, body) = send(
+        port,
+        "POST",
+        carol,
+        "/jobs/tpr-grants-job",
+        json!({
+            "sysargs": ["sh", "eval", "echo started >> \"$TMPDIR/grants_job\"; sleep 3600"],
+            "properties": {},
+        }),
+    );
+    assert_eq!(status, 200, "{body}\n{}", server.log());
+    let starts = tmp.join("grants_job");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && lines_of(&starts) < 1 {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(lines_of(&starts), 1, "{}", jobs_dump(home));
+    let mut admin_term = Term::open(port, &instance.session("root").await).await;
+    admin_term.ready().await;
+
+    // Granted: the open terminal and the job keep running.
+    let (status, body) = send(
+        port,
+        "PATCH",
+        admin,
+        "/teams/Coders/edit",
+        coders_with(&["tprgrant"]),
+    );
+    assert_eq!(status, 200, "{body}");
+    wait_for_scope(home, "tprgrant", true);
+    term.drain(Duration::from_secs(15)).await;
+    assert!(
+        !term.closed,
+        "a widened grant closed the terminal: {}",
+        term.out
+    );
+    term.ready().await;
+    assert_eq!(lines_of(&starts), 1, "a widened grant restarted the job");
+    // The open shell's sandbox cannot widen; the next terminal, a reattach included, has it.
+    assert_eq!(
+        reads_plugin(&mut term, &tmp, &plugin_file, "grant_open_shell").await,
+        "no"
+    );
+    drop(term);
+    let mut term = Term::open(port, &instance.session("carol").await).await;
+    term.ready().await;
+    assert_eq!(
+        reads_plugin(&mut term, &tmp, &plugin_file, "grant_reopened").await,
+        "yes",
+        "the reopened terminal reattached a shell of before the grant"
+    );
+
+    // Revoked: the terminal ends with the reason and the job restarts.
+    let (status, body) = send(port, "PATCH", admin, "/teams/Coders/edit", coders_with(&[]));
+    assert_eq!(status, 200, "{body}");
+    wait_for_scope(home, "tprgrant", false);
+    assert!(
+        term.wait_for(|out| out.contains(GRANTS_CHANGED), Duration::from_secs(60))
+            .await,
+        "the team terminal kept a revoked plugin: {}",
+        term.out
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && lines_of(&starts) < 2 {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        lines_of(&starts) >= 2,
+        "the job kept a revoked plugin: {}",
+        jobs_dump(home)
+    );
+    // The administrator's terminal stays open.
+    admin_term.drain(Duration::from_secs(2)).await;
+    assert!(!admin_term.closed, "{}", admin_term.out);
+    admin_term.ready().await;
+    drop(admin_term);
+    let (status, body) = send(port, "POST", admin, "/jobs/tpr-grants-job/stop", json!({}));
+    assert_eq!(status, 200, "{body}");
+    std::fs::remove_dir_all(&plugin_dir).unwrap();
+}
+
 fn skip(reason: &str) {
     eprintln!("SKIP team_execution: {reason}");
 }
@@ -919,6 +1079,8 @@ async fn a_code_running_teams_commands_run_only_inside_its_sandbox() {
     std::thread::sleep(Duration::from_secs(2));
     assert!(panes_are_team_processes(&team_socket).is_ok());
     drop(term);
+
+    grant_changes_reach_team_terminals_and_jobs(&home, &server, &instance, &admin, &carol).await;
 
     // The other isolated team's member gets no terminal; the open-side operator gets the
     // restricted one, as before.
