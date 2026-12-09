@@ -10,7 +10,7 @@ use crate::common::{MemoryInstance, SECRET, config, login, req, send};
 use axum::http::StatusCode;
 use meerschaum_connector::InstanceConnector;
 use meerschaum_core::{Pipe, Value};
-use meerschaum_server::backends::{EngineBackend, MemoryEngine};
+use meerschaum_server::backends::{EngineBackend, EngineStoreError, MemoryEngine};
 use meerschaum_server::{AppState, ServerConfig};
 use serde_json::{Value as Json, json};
 
@@ -300,10 +300,7 @@ impl EngineBackend for DelayedRunRead {
     async fn get_runs(
         &self,
         f: &meerschaum_server::backends::RunsFilter,
-    ) -> Result<
-        Vec<meerschaum_connector_api::models::RunRecord>,
-        meerschaum_server::backends::EngineStoreError,
-    > {
+    ) -> Result<Vec<meerschaum_connector_api::models::RunRecord>, EngineStoreError> {
         if self.block.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.entered.notify_one();
             self.release.notified().await;
@@ -316,10 +313,15 @@ impl EngineBackend for DelayedRunRead {
     ) -> meerschaum_core::SuccessTuple {
         self.inner.record_events(v).await
     }
-    async fn acquire_lease(&self, r: &str, h: &str, t: std::time::Duration) -> bool {
+    async fn acquire_lease(
+        &self,
+        r: &str,
+        h: &str,
+        t: std::time::Duration,
+    ) -> Result<bool, EngineStoreError> {
         self.inner.acquire_lease(r, h, t).await
     }
-    async fn release_lease(&self, r: &str, h: &str) -> bool {
+    async fn release_lease(&self, r: &str, h: &str) -> Result<bool, EngineStoreError> {
         self.inner.release_lease(r, h).await
     }
 }
@@ -573,6 +575,23 @@ async fn failures_name_what_failed_only_to_administrators() {
         meerschaum_server::envelope::GENERIC_FAILURE
     );
     assert!(!r.text().contains("secret-host"));
+    // A lease the store cannot take is a failure, never the `409` of another holder (which a
+    // client's engine waits out and reports as another process syncing the pipe).
+    let lease =
+        json!({"pipe_ref": "sql:main|plugin:noaa|weather|None", "holder": "h", "ttl_ms": 1000});
+    for method in ["POST", "DELETE"] {
+        let r = send(
+            &a.app,
+            req(method, "/engine/leases", Some(&admin), body(lease.clone())),
+        )
+        .await;
+        assert_eq!(
+            r.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{method}: {}",
+            r.text()
+        );
+    }
     // Reach the failed write after the successful run ownership lookup.
     let a = build(|_| {}, Some(Arc::new(BrokenStore { allow_reads: true })));
     let admin = login(&a.app, "admin", "pass", None).await;

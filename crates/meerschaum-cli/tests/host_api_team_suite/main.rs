@@ -2,6 +2,7 @@
 mod common;
 
 mod console_mount;
+mod engine_api_leases;
 mod engine_api_state;
 mod engine_events_live;
 mod engine_views;
