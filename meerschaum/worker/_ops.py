@@ -468,8 +468,9 @@ def op_register(conn, call_id, args, frames) -> Result:
     if register is None:
         return {'parameters': {}, 'valid': True, 'defined': False}, []
     pipe = _build_pipe(args.get('pipe'))
+    from meerschaum.utils.prompt import answering_defaults
     try:
-        with Venv(get_connector_plugin(connector)):
+        with Venv(get_connector_plugin(connector)), answering_defaults(bool(args.get('noask'))):
             params = register(pipe)
     except Exception:
         ### PARITY: `core/Pipe/_register.py`: `get_console().print_exception()` (a rich

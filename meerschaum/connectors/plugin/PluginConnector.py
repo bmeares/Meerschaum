@@ -9,6 +9,24 @@ allows Pipes to have connectors of type 'plugin'.
 
 from meerschaum.connectors import Connector
 
+
+class PluginNotInstalledError(Exception):
+    """The plugin of a `plugin:` connector is not installed."""
+
+
+def _plugin_not_installed_message(name: str) -> str:
+    """
+    Which plugin to install and from which repository. The CLI has the same text
+    (`plugin_not_installed_message` in `crates/meerschaum-cli/src/native/manage/mod.rs`).
+    """
+    from meerschaum.config import get_config
+    repository = get_config('meerschaum', 'repository', patch=True, warn=False) or 'api:mrsm'
+    return (
+        f"Plugin '{name}' is not installed. Install it with "
+        f"`mrsm install plugins {name} -r {repository}`."
+    )
+
+
 class PluginConnector(Connector):
     """
     The `PluginConnector` allows plugins' modules to act as connectors by implementing
@@ -48,7 +66,7 @@ class PluginConnector(Connector):
         with Venv(self._plugin):
             plugin_module = self._plugin.module or _import_first_party_plugin(self.label)
             if plugin_module is None:
-                error(f"Plugin '{self.label}' cannot be found. Is it installed?")
+                raise PluginNotInstalledError(_plugin_not_installed_message(self.label))
 
             ### Attempt to import a `fetch()` method.
             self.fetch = None

@@ -205,7 +205,7 @@ pub fn copy_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
                 continue;
             }
         } else {
-            let res = register_pipe(rt, &dest, &mut new_pipe);
+            let res = register_pipe(rt, &dest, &mut new_pipe, noask);
             if !res.success {
                 warn(
                     rt,

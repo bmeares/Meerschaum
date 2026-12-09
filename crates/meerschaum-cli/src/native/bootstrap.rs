@@ -770,7 +770,7 @@ fn bootstrap_pipe(
     {
         return Ok(SuccessTuple::fail(format!("Aborted bootstrapping {pipe}.")));
     }
-    let registered = super::manage::register_pipe(rt, inst, pipe);
+    let registered = super::manage::register_pipe(rt, inst, pipe, noask);
     if !registered.success {
         return Ok(registered);
     }
@@ -946,7 +946,7 @@ fn ask_for_parameters(
         "plugin" => {
             let sess = session(rt);
             if let Some(Ok(outcome)) =
-                super::manage::ask_connector_register(&sess, rt.config(), pipe)
+                super::manage::ask_connector_register(&sess, rt.config(), pipe, flag(args, "noask"))
                 && outcome.defined
             {
                 if outcome.valid {

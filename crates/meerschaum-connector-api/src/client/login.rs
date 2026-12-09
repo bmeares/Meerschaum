@@ -60,7 +60,8 @@ impl APIConnector {
             return SuccessTuple::fail(format!("Please login with the command `login {self}`."));
         }
         // PARITY: the scheme is compared with `'username'`, never true, so the message never
-        // names the user; the success message keeps v4's stray quote (`_login.py:55`).
+        // names the user (`_login.py:55`). v4's stray closing quote is dropped (PARITY.md
+        // `V5-LOGIN-QUOTE`).
         let login_scheme_msg = "";
         let response = super::request::authentication_handshake(
             self,
@@ -111,7 +112,7 @@ impl APIConnector {
         auth.token = Some(token);
         auth.expires = expires;
         SuccessTuple::ok(format!(
-            "Successfully logged into '{self}'{login_scheme_msg}'."
+            "Successfully logged into '{self}'{login_scheme_msg}."
         ))
     }
 

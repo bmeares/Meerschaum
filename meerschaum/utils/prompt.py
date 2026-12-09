@@ -9,8 +9,31 @@ Functions for interacting with the user.
 from __future__ import annotations
 
 import os
+import contextlib
+import contextvars
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Union, Optional, Tuple, List
+
+### Set while the host runs a hook for a command given `--noask` (`answering_defaults`).
+_ANSWER_DEFAULTS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    '_ANSWER_DEFAULTS', default=False,
+)
+
+
+@contextlib.contextmanager
+def answering_defaults(enabled: bool = True):
+    """
+    Within this block (in this thread or task), prompts answer with their defaults as with
+    `noask=True`. A worker runs a plugin's hook in it when the host's command has `--noask`.
+    """
+    if not enabled:
+        yield
+        return
+    token = _ANSWER_DEFAULTS.set(True)
+    try:
+        yield
+    finally:
+        _ANSWER_DEFAULTS.reset(token)
 
 
 def _forwarded_terminal_session():
@@ -196,8 +219,16 @@ def prompt(
     if not running_in_daemon():
         answer = ''
         if not noask:
-            with _forwarded_terminal_session():
-                answer = prompt_toolkit.prompt(**prompt_kwargs)
+            try:
+                with _forwarded_terminal_session():
+                    answer = prompt_toolkit.prompt(**prompt_kwargs)
+            except EOFError:
+                ### No terminal to read from: answer as `noask` does. On a terminal, an
+                ### end-of-file (Ctrl-D) still raises.
+                import sys
+                if _stdin_is_a_terminal(sys.stdin):
+                    raise
+                answer = ''
         printed_question = True
     else:
         import json
@@ -236,6 +267,14 @@ def prompt(
         return default_answer
 
     return answer
+
+
+def _stdin_is_a_terminal(stdin) -> bool:
+    """Whether `stdin` is an open terminal."""
+    try:
+        return bool(stdin is not None and stdin.isatty())
+    except (ValueError, OSError):
+        return False
 
 
 def _announce_wait(daemon) -> Optional[pathlib.Path]:
@@ -681,7 +720,7 @@ def check_noask(noask: bool = False) -> bool:
     """
     from meerschaum._internal.static import STATIC_CONFIG
     NOASK = STATIC_CONFIG['environment']['noask']
-    if noask:
+    if noask or _ANSWER_DEFAULTS.get():
         return True
 
     return (

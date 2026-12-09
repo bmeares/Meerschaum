@@ -41,3 +41,4 @@ mod single_file_server;
 #[cfg(unix)]
 mod tx_pipe_writes;
 mod venvs;
+mod verify_failed_chunks;

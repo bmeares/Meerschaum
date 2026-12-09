@@ -264,12 +264,16 @@ def get_connector(
                 )
                 conn = None
             except Exception as e:
-                from meerschaum.utils.formatting import print_exception
-                print_exception()
-                warn(
-                    f"Exception when creating connector '{type}:{label}'.\n" + str(e),
-                    stack = False,
-                )
+                from meerschaum.connectors.plugin.PluginConnector import PluginNotInstalledError
+                if isinstance(e, PluginNotInstalledError):
+                    warn(str(e), stack=False)
+                else:
+                    from meerschaum.utils.formatting import print_exception
+                    print_exception()
+                    warn(
+                        f"Exception when creating connector '{type}:{label}'.\n" + str(e),
+                        stack = False,
+                    )
                 conn = None
         if conn is None:
             return None
