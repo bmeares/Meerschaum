@@ -19,7 +19,7 @@ from dash.exceptions import PreventUpdate
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import List, Optional, Any, Tuple
-from meerschaum.api import get_api_connector, endpoints, no_auth, CHECK_UPDATE, route_group_is_allowed
+from meerschaum.api import endpoints, no_auth, CHECK_UPDATE, route_group_is_allowed
 from meerschaum.api.dash import dash_app, debug
 from meerschaum.api.dash.sessions import (
     is_session_active,
@@ -28,7 +28,7 @@ from meerschaum.api.dash.sessions import (
     clear_session_cookie,
 )
 from meerschaum.api.dash.sessions import is_session_authenticated, is_state_authenticated
-from meerschaum.api.dash.connectors import get_web_connector
+from meerschaum.api.dash.connectors import get_web_connector, default_instance_keys
 from meerschaum.connectors.parse import parse_instance_keys
 from meerschaum.api.dash.pipes import (
     get_pipes_cards,
@@ -532,14 +532,16 @@ def update_keys_options(
     trigger = ctx.triggered[0]['prop_id'].split('.')[0]
     instance_click = trigger == 'instance-select'
 
+    from meerschaum.api.dash import access
+    viewer = access.resolve_viewer(ctx.states.get('session-store.data', None))
+
     ### Update the instance first.
     update_instance_keys = False
     if not instance_keys:
         ### NOTE: Set to `session_instance` to restore the last used session.
         ###       Choosing not to do this in order to keep the dashboard and webterm in sync.
-        ### The console's global instance (chosen on any page) comes first.
-        from meerschaum.api.dash.engine import global_instance_keys
-        instance_keys = global_instance_keys() or str(get_api_connector())
+        ### The console's global instance, else the viewer's team instance, else the API's.
+        instance_keys = default_instance_keys(viewer)
         update_instance_keys = True
 
     if not trigger and not update_instance_keys:
@@ -566,12 +568,9 @@ def update_keys_options(
     _lk_alone = (location_keys and num_filter == 1) or instance_click
     _tags_alone = (tags and num_filter == 1) or instance_click
 
-    from meerschaum.api.dash import access
-
     try:
         ### Only the pipes the viewer may see name their keys and tags here.
-        viewer = access.resolve_viewer(ctx.states.get('session-store.data', None))
-        instance_connector = get_web_connector(ctx.states)
+        instance_connector = get_web_connector({'instance-select.value': instance_keys}, viewer)
         _all_visible = access.visible_registrations(viewer, instance_connector)
         _all_keys = [(ck, mk, lk) for ck, mk, lk, _ in _all_visible]
         _selected = access.visible_registrations(
