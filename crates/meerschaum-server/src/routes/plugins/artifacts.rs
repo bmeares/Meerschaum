@@ -174,6 +174,40 @@ pub async fn stage(
     .map_err(io_error)
 }
 
+/// A copy of the archive at `path` next to it (`None` when there is none), for [`restore`].
+pub async fn backup(path: &Path) -> Result<Option<tempfile::NamedTempFile>, ApiError> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing archive directory"))?;
+        let mut source = match fs::File::open(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut copy = tempfile::NamedTempFile::new_in(parent)?;
+        io::copy(&mut source, copy.as_file_mut())?;
+        copy.as_file()
+            .set_permissions(source.metadata()?.permissions())?;
+        Ok(Some(copy))
+    })
+    .await
+    .map_err(|e| ApiError::exception("Could not keep the previous archive", e))?
+    .map_err(io_error)
+}
+
+/// Put the archive at `path` back as [`backup`] found it: the saved copy, or no archive.
+pub fn restore(path: &Path, backup: Option<tempfile::NamedTempFile>) -> Result<(), ApiError> {
+    match backup {
+        Some(copy) => commit(copy, path),
+        None => match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(error)),
+            _ => Ok(()),
+        },
+    }
+}
+
 pub fn commit(staged: tempfile::NamedTempFile, path: &Path) -> Result<(), ApiError> {
     staged
         .persist(path)

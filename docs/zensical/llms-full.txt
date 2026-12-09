@@ -6553,6 +6553,23 @@ No API restart is needed—just keep `api:permissions:instances:allow_multiple_i
 
 When `plugins_write` is enabled, team members can install from a repository, scaffold starter files, or upload `.py`, `.rs`, `.zip`, or `.tar.gz` archives under **Plugins → New plugin**. Uploaded plugins belong to that team.
 
+### Working from your own CLI
+
+Members can publish plugins and sync pipes from their own machine. Add your credentials to an [`api` connector](index.md#adding-connectors) (a username and password, client credentials, or an API key), or run `mrsm bootstrap connector`:
+
+```bash
+export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
+```
+
+| Command | What happens for an isolated member |
+|---|---|
+| `mrsm register plugins my-plugin -r api:repo` | The plugin is recorded for your team: your primary team if it has `plugins_write`, else your first team that does. Without `plugins_write`, registration is refused. |
+| `mrsm install plugins my-plugin -r api:repo` | Installs any plugin your teams were granted or registered. Others answer `404`. |
+| `mrsm delete plugins my-plugin -r api:repo` | Deletes your plugin and takes it off your teams. |
+| `mrsm sync pipes -i api:repo` | Runs on your team's instance (requests without `instance` default to it). |
+
+Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
+
 ## Team-scoped workers
 
 Under host placement, isolated team Python code runs in per-team worker pools instead of the shared pool:
