@@ -253,6 +253,60 @@ async fn members_of_an_isolated_team_see_only_their_team() {
 }
 
 #[tokio::test]
+async fn user_lookups_need_credentials_and_follow_the_isolated_team() {
+    let f = isolated_fixture().await;
+    f.instance.seed_user_attributes(
+        "admin",
+        map(json!({"app": {"contacts": ["someone@example.com"]}})),
+    );
+    let wren = token(&f, "wren").await;
+    let ed = token(&f, "ed").await;
+    let admin = token(&f, "admin").await;
+
+    // Anonymous: refused, whatever `--private` says.
+    for uri in ["/users/admin/attributes", "/users/admin/id"] {
+        let r = send(&f.app, req("GET", uri, None, None)).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{uri}: {}", r.text());
+    }
+
+    // An isolated member: an outside user and a missing one look the same.
+    for what in ["attributes", "id"] {
+        let outside = get(&f, &wren, &format!("/users/admin/{what}")).await;
+        let missing = get(&f, &wren, &format!("/users/nobody/{what}")).await;
+        assert_eq!(outside.status, StatusCode::NOT_FOUND, "{}", outside.text());
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text());
+        assert_eq!(
+            message(&outside).replace("admin", "nobody"),
+            message(&missing),
+            "{what}"
+        );
+    }
+
+    // Their own account and their teammates'.
+    let own = get(&f, &wren, "/users/wren/attributes").await;
+    assert_eq!(own.status, StatusCode::OK, "{}", own.text());
+    assert_eq!(own.json()["role"], json!("operator"));
+    for uri in ["/users/wren/id", "/users/wade/id", "/users/wade/attributes"] {
+        let r = get(&f, &wren, uri).await;
+        assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.text());
+    }
+
+    // Administrators and the open side keep the v4 answers.
+    let r = get(&f, &admin, "/users/wren/attributes").await;
+    assert_eq!(r.json()["role"], json!("operator"), "{}", r.text());
+    let r = get(&f, &admin, "/users/nobody/id").await;
+    assert_eq!(
+        (r.status, r.json()),
+        (StatusCode::OK, Json::Null),
+        "{}",
+        r.text()
+    );
+    let r = get(&f, &ed, "/users/admin/attributes").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["app"]["contacts"][0], json!("someone@example.com"));
+}
+
+#[tokio::test]
 async fn mcp_follows_the_isolated_team() {
     let f = isolated_fixture().await;
     let access = meerschaum_server::access::access_of(

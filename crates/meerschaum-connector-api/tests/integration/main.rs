@@ -14,6 +14,7 @@ mod retry_connect;
 mod scoped_transport;
 mod source_chunks;
 mod strict_rowcount;
+mod user_lookups;
 mod warnings;
 #[cfg(feature = "client")]
 mod wss;
