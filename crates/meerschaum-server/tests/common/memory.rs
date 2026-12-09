@@ -71,6 +71,8 @@ pub struct MemoryInstance {
     /// When set, the reads of pipes' data, row counts and sync times fail (the routes
     /// answer `500`, not an empty pipe).
     fail_data_reads: std::sync::atomic::AtomicBool,
+    /// When set, storing a team's members and attributes (`edit_team`) fails.
+    fail_team_edits: std::sync::atomic::AtomicBool,
     /// How many times the registered pipes were listed (`fetch_pipes_keys`) and one pipe's
     /// attributes read (`get_pipe_attributes`): what the access model's bulk read costs.
     pub pipes_listings: std::sync::atomic::AtomicUsize,
@@ -191,6 +193,7 @@ impl MemoryInstance {
             fail_permission_reads: std::sync::atomic::AtomicBool::new(false),
             fail_identity_reads: std::sync::atomic::AtomicBool::new(false),
             fail_data_reads: std::sync::atomic::AtomicBool::new(false),
+            fail_team_edits: std::sync::atomic::AtomicBool::new(false),
             pipes_listings: std::sync::atomic::AtomicUsize::new(0),
             attribute_reads: std::sync::atomic::AtomicUsize::new(0),
             data: Mutex::new(Data {
@@ -216,6 +219,12 @@ impl MemoryInstance {
     /// Make the reads of users' IDs and of tokens fail (or succeed again).
     pub fn fail_identity_reads(&self, fail: bool) {
         self.fail_identity_reads
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make storing a team's members and attributes fail (or succeed again).
+    pub fn fail_team_edits(&self, fail: bool) {
+        self.fail_team_edits
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -408,6 +417,16 @@ impl Connector for MemoryInstance {
 impl InstanceConnector for MemoryInstance {
     fn sql_identifier_byte_limit(&self) -> Option<usize> {
         self.identifier_byte_limit
+    }
+
+    async fn edit_team(&self, team: &meerschaum_core::access::Team) -> SuccessTuple {
+        if self
+            .fail_team_edits
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return SuccessTuple::fail("The teams could not be stored.");
+        }
+        meerschaum_connector::teams::default_edit_team(self, team).await
     }
 
     async fn register_pipe(&self, pipe: &Pipe) -> SuccessTuple {

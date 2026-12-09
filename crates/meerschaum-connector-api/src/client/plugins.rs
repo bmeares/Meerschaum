@@ -10,7 +10,7 @@ use crate::traits::{ConnectorError, ConnectorResult, PluginRecord};
 use crate::wire::QueryValue;
 
 use super::pipes::py_json;
-use super::{APIConnector, Body, RequestOptions};
+use super::{APIConnector, ApiResponse, Body, RequestOptions};
 
 fn parse_tuple_or_text(text: String) -> SuccessTuple {
     match serde_json::from_str::<serde_json::Value>(&text) {
@@ -193,12 +193,33 @@ impl APIConnector {
 
     /// `get_plugin_attributes(plugin)`: `GET /plugins/{name}/attributes`.
     pub async fn get_plugin_attributes(&self, plugin: &PluginRecord) -> ConnectorResult<Map> {
-        let r = self
-            .get(
-                &format!("{}/attributes", plugin_r_url(&plugin.name)),
-                RequestOptions::default(),
-            )
-            .await?;
+        let r = self.plugin_attributes_response(plugin).await?;
+        Self::parse_plugin_attributes(&r)
+    }
+
+    /// The attributes `register plugins` starts from: [`APIConnector::get_plugin_attributes`],
+    /// except that a `404` (no such plugin yet, or one the repository hides from the caller's
+    /// isolated team) means none, without a warning.
+    pub async fn existing_plugin_attributes(&self, plugin: &PluginRecord) -> ConnectorResult<Map> {
+        let r = self.plugin_attributes_response(plugin).await?;
+        if r.status == 404 {
+            return Ok(Map::new());
+        }
+        Self::parse_plugin_attributes(&r)
+    }
+
+    async fn plugin_attributes_response(
+        &self,
+        plugin: &PluginRecord,
+    ) -> ConnectorResult<ApiResponse> {
+        self.get(
+            &format!("{}/attributes", plugin_r_url(&plugin.name)),
+            RequestOptions::default(),
+        )
+        .await
+    }
+
+    fn parse_plugin_attributes(r: &ApiResponse) -> ConnectorResult<Map> {
         let mut attributes = r.json()?;
         if let serde_json::Value::String(s) = &attributes
             && s.starts_with('{')

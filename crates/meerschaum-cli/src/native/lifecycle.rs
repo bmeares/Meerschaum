@@ -20,6 +20,11 @@
 //! - A Python plugin's `print()` in `setup()` goes to the worker's stderr, not stdout.
 //! - The version of an installed plugin is read from its source (`__version__ = '...'`) and not
 //!   by importing it.
+//! - `install required` never builds the repository connector: it reads the installed plugins'
+//!   requirements, so an unconfigured repository (as in a team scope) is not an error (v4 raises
+//!   `Unable to parse connector keys`). A `plugin:` requirement still needs its repository.
+//! - Inside a team scope, an action that needs a repository the team was not given says so
+//!   instead of v4's `Unable to parse connector keys`.
 //! - `install plugins` keeps v4's rule that a failed install still ends in `(True, "Success")`
 //!   (the per-plugin result is printed).
 
@@ -115,8 +120,19 @@ pub(super) fn repo_connector(
 
 pub(super) fn connector_for(rt: &mut Runtime<'_>, keys: &str) -> Result<APIConnector, ActionError> {
     let label = keys.split(':').nth(1).unwrap_or("mrsm");
-    APIConnector::from_config(rt.config(), label)
-        .map_err(|_| exception(format!("Unable to parse connector keys '{keys}'")))
+    APIConnector::from_config(rt.config(), label).map_err(|_| match team_scope(rt) {
+        Some(team) => exception(format!(
+            "The repository '{keys}' is not available inside the sandbox of team '{team}'.\n    \
+             Manage plugins from the Plugins page of the web console."
+        )),
+        None => exception(format!("Unable to parse connector keys '{keys}'")),
+    })
+}
+
+/// The team of a team-scoped process (`MRSM_TEAM_SCOPE`), whose configuration holds only the
+/// team's connectors: no repository unless the team was given one.
+pub(super) fn team_scope(rt: &Runtime<'_>) -> Option<String> {
+    (rt.env)(meerschaum_core::team_scope::TEAM_SCOPE_VAR).filter(|team| !team.trim().is_empty())
 }
 
 /// `is_valid_connector_keys(keys)`: the type and label are in `meerschaum:connectors`.
@@ -558,7 +574,6 @@ fn install_dependencies(
 /// `install required [names]` (`actions/install.py::_install_required`).
 pub fn install_required(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let ctx = Context::new(rt, args);
-    repo_connector(rt, args)?;
     let names = selected_plugins(rt, &ctx, args);
 
     let mut success_count = 0usize;
@@ -735,7 +750,7 @@ fn download_plugin(
         Ok(response) if response.status == 200 => response,
         other => {
             // `wget` prints the exception, then raises `Failed to download from '<url>'.`
-            let detail = match other {
+            let detail = match &other {
                 Ok(response) => format!(
                     "HTTP Error {}: {}",
                     response.status,
@@ -744,7 +759,17 @@ fn download_plugin(
                 Err(error) => format!("<urlopen error {error}>"),
             };
             rt.print(&format!("{detail}\n"));
-            return Err(exception(format!("Failed to download from '{url}'.")));
+            let mut message = format!("Failed to download from '{url}'.");
+            // A repository hides a plugin the caller's isolated team was not granted behind a
+            // `404`; say so when the caller signed in (an anonymous `404` is just missing).
+            if matches!(&other, Ok(response) if response.status == 404)
+                && connector.has_credentials()
+            {
+                message.push_str(&format!(
+                    "\nPlugin '{name}' may not exist on '{connector}' or may not be granted to your team; a team administrator can grant it."
+                ));
+            }
+            return Err(exception(message));
         }
     };
     let _ = cache(&response.bytes);

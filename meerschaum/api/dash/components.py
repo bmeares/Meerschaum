@@ -17,7 +17,7 @@ from meerschaum._internal.static import STATIC_CONFIG
 from meerschaum.utils.misc import remove_ansi
 from meerschaum.api.dash._support import get_shell_intro
 from meerschaum.api.dash.viewer import nav_context
-from meerschaum.api import endpoints, CHECK_UPDATE, docs_enabled, get_api_connector
+from meerschaum.api import endpoints, CHECK_UPDATE, docs_enabled
 from meerschaum.connectors import instance_types, _load_builtin_custom_connectors
 from meerschaum.utils.misc import get_connector_labels
 from meerschaum.config import __doc__ as doc
@@ -466,15 +466,15 @@ def _instance_options(selected: Optional[str] = None, viewer: Any = None) -> Lis
 
 
 def _global_instance_value() -> Optional[str]:
-    """The console's global instance (the `mrsm-instance` cookie, if allowed), else the API's."""
+    """
+    The console's global instance (the `mrsm-instance` cookie, if allowed), else the viewer's
+    team instance, else the API's (`meerschaum.api.dash.connectors.default_instance_keys`).
+    """
     try:
-        from meerschaum.api.dash.engine import display_instance_keys
-        return display_instance_keys()
+        from meerschaum.api.dash.connectors import default_instance_keys
+        return default_instance_keys()
     except Exception:
-        try:
-            return str(get_api_connector())
-        except Exception:
-            return None
+        return None
 
 
 def build_pages_instance_select(
