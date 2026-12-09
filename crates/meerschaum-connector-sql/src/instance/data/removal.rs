@@ -57,18 +57,19 @@ impl SqlConnector {
         let target_name = self.pipe_table_name(&sp);
         // Ask the database itself: another process may have dropped the table already.
         self.forget_catalog_table(&sp.target);
-        let mut success = true;
+        let mut failure = None;
         if self.table_exists(&sp.target, schema.as_deref()).await {
             let if_exists = if self.flavor.drop_if_exists() {
                 "IF EXISTS"
             } else {
                 ""
             };
-            success = self
-                .exec(&format!("DROP TABLE {if_exists} {target_name}"))
+            failure = self
+                .exec_checked(&format!("DROP TABLE {if_exists} {target_name}"))
                 .await
-                .is_some();
+                .err();
         }
+        let success = failure.is_none();
         // Remove the table's GeoPackage metadata and spatial index (no-op otherwise).
         if success && self.flavor == crate::flavor::Flavor::Geopackage {
             let _ = self.drop_geopackage_metadata(&sp.target).await;
@@ -84,7 +85,8 @@ impl SqlConnector {
         if success {
             SuccessTuple::ok("Success")
         } else {
-            SuccessTuple::fail(format!("Failed to drop {pipe}."))
+            let cause = failure.map(|e| format!("\n{e}")).unwrap_or_default();
+            SuccessTuple::fail(format!("Failed to drop {pipe}.{cause}"))
         }
     }
 

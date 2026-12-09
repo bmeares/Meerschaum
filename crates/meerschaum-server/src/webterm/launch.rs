@@ -737,6 +737,16 @@ pub(super) fn launch_team(
     }
     team::end_team_sessions_except(&name, Some(&socket));
     mux.prepare_locked_server("team terminal's")?;
+    // 5.2.4: a session whose shell started under another team scope (a grant widened or revoked
+    // since, or a session this process did not start) is not reattached: its sandbox cannot
+    // change, so the terminal starts a fresh one.
+    let stamp = check_membership.then(|| team::Stamp::of(team_name, &shell));
+    if let Some(stamp) = &stamp
+        && mux.has_session(&name)
+        && !team::session_is_current(&socket, &name, stamp)
+    {
+        mux.end_session(&name);
+    }
     if !mux.has_session(&name) {
         if answers_requests {
             shell.env.push((BRIDGE_VAR.into(), BRIDGE_TMUX.into()));
@@ -760,8 +770,8 @@ pub(super) fn launch_team(
     if answers_requests && !mux.allow_passthrough() {
         tracing::debug!("The team terminal's tmux does not pass terminal requests through.");
     }
-    if check_membership {
-        team::record_team_session(&socket, team_name, &mux.settings, &name, term_name);
+    if let Some(stamp) = stamp {
+        team::record_team_session(&socket, team_name, &mux.settings, &name, term_name, stamp);
     }
     let mut builder = mux.attach_builder(&name);
     builder.env_clear();

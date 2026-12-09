@@ -460,6 +460,83 @@ fn teams_granted_one_plugin_get_their_own_copies_of_its_environment() {
     }
 }
 
+/// A team's virtual environments are private (whatever the server's copy allows) and hold its
+/// own plugins' only: an environment named after a server plugin the team is not granted is
+/// removed when the scope is prepared, and one the team named itself is kept.
+#[cfg(unix)]
+#[test]
+fn a_teams_virtual_environments_are_private_and_hold_its_own_plugins_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = layout();
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let set_mode = |p: &Path, m: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    // The server's environment of the plugin is world-writable (an old image's).
+    let shared = l.root.join("venvs/single");
+    std::fs::create_dir_all(shared.join("lib/python3.99/site-packages")).unwrap();
+    std::fs::write(shared.join("lib/python3.99/site-packages/pkg.py"), "").unwrap();
+    for dir in [
+        shared.clone(),
+        shared.join("lib"),
+        shared.join("lib/python3.99"),
+        shared.join("lib/python3.99/site-packages"),
+    ] {
+        set_mode(&dir, 0o777);
+    }
+    set_mode(&shared.join("lib/python3.99/site-packages/pkg.py"), 0o666);
+    // Left by an earlier process: a world-writable copy of a granted plugin's environment, one
+    // of a server plugin the team is not granted, and one the team made for itself.
+    set_mode(&l.venvs.join("mine"), 0o777);
+    std::fs::create_dir_all(l.venvs.join("theirs/lib")).unwrap();
+    std::fs::create_dir_all(l.venvs.join("scratch/lib")).unwrap();
+
+    let env = vec![
+        (
+            "MRSM_ROOT_DIR".to_string(),
+            l.root.to_string_lossy().into_owned(),
+        ),
+        (
+            "MRSM_PLUGINS_DIR".to_string(),
+            l.plugins_dir.to_string_lossy().into_owned(),
+        ),
+    ];
+    let mut options = crate::config::ConfigOptions::with_env(env);
+    options.allow_writes = false;
+    let config = Config::new(options).unwrap();
+    let scope = TeamScope {
+        team: "alpha".into(),
+        team_id: Some("key-a".into()),
+        plugins: ["mine".to_string(), "single".to_string()]
+            .into_iter()
+            .collect(),
+        ..TeamScope::default()
+    };
+    let p = prepare(&config, &scope, &l.files, None, &l.spec_file)
+        .unwrap()
+        .unwrap();
+    assert_eq!(p.venvs_dir, l.venvs);
+
+    let copy = l.venvs.join("single");
+    assert!(copy.join("lib/python3.99/site-packages/pkg.py").is_file());
+    assert_eq!(mode(&copy), 0o700);
+    for path in [
+        copy.join("lib"),
+        copy.join("lib/python3.99"),
+        copy.join("lib/python3.99/site-packages"),
+        copy.join("lib/python3.99/site-packages/pkg.py"),
+    ] {
+        assert_eq!(mode(&path) & 0o022, 0, "{}", path.display());
+    }
+    // The server's copy is the server's: left as it is.
+    assert_eq!(mode(&shared), 0o777);
+    assert_eq!(mode(&l.venvs.join("mine")), 0o700);
+    assert!(!l.venvs.join("theirs").exists());
+    assert!(l.venvs.join("scratch/lib").is_dir());
+    assert_eq!(mode(&l.venvs), 0o700);
+    let _ = std::fs::remove_dir_all(&p.tmp_dir);
+}
+
 /// 5.1: the two levels and the mode that asks for the stronger one.
 #[test]
 fn the_level_follows_the_abi_and_require_sockets_asks_for_the_stronger_one() {

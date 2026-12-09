@@ -6693,6 +6693,13 @@ Members of an isolated team with `plugins_write: true` can run commands (`sh`, `
 
 When active, `POST /execute`, `POST /jobs/{name}`, console **Exec**, and **New job** launch sandboxed team jobs (`POST /actions/{action}` and MCP `execute_action` refuse isolated members—use `POST /execute`). Revoking `plugins_write` refuses new commands and closes team terminals within seconds.
 
+A team process keeps the plugins and connectors its team had when it started, so grant changes apply this way:
+
+| Change | Open team terminals | Running team jobs |
+|---|---|---|
+| A plugin or connector is **removed** | Close within seconds ("Your team's plugins or connectors changed. Open the terminal again.") | Restart |
+| A plugin or connector is **added** | Keep running; the next terminal you open has it, even if the old session is still running | Keep running; their next start has it |
+
 ### What host isolation does not stop
 
 Host isolation leaves these gaps unless you configure caps or move to a [separate team executor](../team-executors.md#resource-and-host-requirements):

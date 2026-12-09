@@ -312,6 +312,11 @@ pub(super) async fn authorize_user(state: &AppState, username: &str, fresh: bool
 /// or no longer may).
 pub(super) const ROLE_CHANGED: &str = "Your role changed. Open the terminal again.";
 
+/// Why an open team terminal closes when its team lost a connector or a plugin (5.2.4: its
+/// sandbox cannot drop them while it runs).
+pub(super) const TEAM_GRANTS_CHANGED: &str =
+    "Your team's plugins or connectors changed. Open the terminal again.";
+
 pub(super) const UNAUTHORIZED_PAGE: &str = r#"<html>
     <head>
         <style>

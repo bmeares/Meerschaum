@@ -705,32 +705,38 @@ impl SqlConnector {
 
     /// `self.exec(query, silent=True)`: the rows affected, or `None` on failure.
     pub async fn exec(&self, sql: &str) -> Option<u64> {
+        self.exec_checked(sql).await.ok()
+    }
+
+    /// [`exec`](Self::exec) keeping the failure, for callers that report its cause (a
+    /// scoped write refused by its authority check, a database error).
+    pub async fn exec_checked(&self, sql: &str) -> crate::Result<u64> {
         self.log(sql);
         let result = self.driver.exec(sql).await;
         self.note_catalog_statement(sql);
-        match result {
-            Ok(n) => Some(n),
-            Err(e) => {
-                self.forget_catalog_failed(sql);
-                tracing::debug!("Failed to execute query:\n{sql}\n{e}");
-                None
-            }
+        if let Err(e) = &result {
+            self.forget_catalog_failed(sql);
+            tracing::debug!("Failed to execute query:\n{sql}\n{e}");
         }
+        result
     }
 
     /// `self.exec(query)` with bound parameters.
     pub async fn exec_params(&self, sql: &str, params: &[SqlParam]) -> Option<u64> {
+        self.exec_params_checked(sql, params).await.ok()
+    }
+
+    /// [`exec_params`](Self::exec_params) keeping the failure (see
+    /// [`exec_checked`](Self::exec_checked)).
+    pub async fn exec_params_checked(&self, sql: &str, params: &[SqlParam]) -> crate::Result<u64> {
         self.log(sql);
         let result = self.driver.exec_with(sql, params).await;
         self.note_catalog_statement(sql);
-        match result {
-            Ok(n) => Some(n),
-            Err(e) => {
-                self.forget_catalog_failed(sql);
-                tracing::warn!("Failed to execute query:\n{sql}\n{e}");
-                None
-            }
+        if let Err(e) = &result {
+            self.forget_catalog_failed(sql);
+            tracing::warn!("Failed to execute query:\n{sql}\n{e}");
         }
+        result
     }
 
     /// `self.exec_queries(queries, break_on_error, rollback)`.

@@ -368,7 +368,9 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
 /// code installs at run time lands in its copy only. Never links a file (a hard link would let
 /// the team write the server's copy); the file system may share blocks copy-on-write. Bytecode
 /// caches are left out, and a symbolic link into `shared` points into the copy. The copy is
-/// made beside `private` and renamed into place, so a team process never sees half of one.
+/// owner-only, and nothing in it is writable by the group or others, however loose the server's
+/// copy is. It is made beside `private` and renamed into place, so a team process never sees
+/// half of one.
 /// `Ok(false)`: nothing to copy (no `shared`, or `private` exists).
 pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
     if !shared.is_dir() || std::fs::symlink_metadata(private).is_ok() {
@@ -387,7 +389,14 @@ pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
             .map(|d| d.as_nanos())
             .unwrap_or_default()
     ));
-    let copied = copy_tree(shared, &staging, shared, private);
+    let copied = copy_tree(shared, &staging, shared, private).and_then(|()| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    });
     let placed = copied.and_then(|()| std::fs::rename(&staging, private));
     if placed.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
@@ -404,7 +413,7 @@ pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
 fn copy_tree(from: &Path, to: &Path, shared: &Path, private: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     if let Ok(metadata) = std::fs::metadata(from) {
-        let _ = std::fs::set_permissions(to, metadata.permissions());
+        let _ = std::fs::set_permissions(to, without_shared_writes(metadata.permissions()));
     }
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -428,9 +437,26 @@ fn copy_tree(from: &Path, to: &Path, shared: &Path, private: &Path) -> std::io::
             copy_tree(&source, &target, shared, private)?;
         } else if kind.is_file() {
             std::fs::copy(&source, &target)?;
+            if let Ok(metadata) = std::fs::metadata(&target) {
+                let _ = std::fs::set_permissions(
+                    &target,
+                    without_shared_writes(metadata.permissions()),
+                );
+            }
         }
     }
     Ok(())
+}
+
+/// `permissions` without the group's and others' write bits ([`seed_team_venv`]).
+fn without_shared_writes(permissions: std::fs::Permissions) -> std::fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(permissions.mode() & !0o022)
+    }
+    #[cfg(not(unix))]
+    permissions
 }
 
 /// `path` made absolute and without `.` / `..` components (no file system access).

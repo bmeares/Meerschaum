@@ -31,7 +31,7 @@
  "meerschaum/utils/misc.py": 1877,
  "meerschaum/utils/packages/__init__.py": 2304,
  "meerschaum/utils/sql.py": 3136,
- "meerschaum/utils/venv/__init__.py": 1054,
+ "meerschaum/utils/venv/__init__.py": 1039,
  "tests/api_host/test_team_isolation.py": 1004,
  "tests/console/test_console.py": 1144,
  "tests/test_actions_facade.py": 1083,

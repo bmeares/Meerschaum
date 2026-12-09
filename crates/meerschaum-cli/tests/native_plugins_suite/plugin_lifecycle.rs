@@ -373,6 +373,31 @@ fn install_required_never_needs_the_repository() {
     );
 }
 
+/// A team terminal sets up and uninstalls its own plugins: neither action needs a repository.
+#[test]
+fn setup_and_uninstall_plugins_in_a_team_scope_need_no_repository() {
+    let home = Home::new();
+    install_native_demo(&home.plugins);
+    let team = [NO_PYTHON, TEAM_SCOPE, NO_DEFAULT_REPOSITORY];
+
+    let run = home.run_with(&["setup", "plugins", "native_demo"], &team);
+    let text = flat(&run.text());
+    assert!(run.success, "{text}");
+    assert!(
+        text.contains("Completed setting up 1 plugins (1 succeeded, 0 failed)."),
+        "{text}"
+    );
+
+    let run = home.run_with(&["uninstall", "plugins", "native_demo", "-y"], &team);
+    let text = flat(&run.text());
+    assert!(run.success, "{text}");
+    assert!(
+        text.contains("Done uninstalling 1 plugins (1 succeeded, 0 failed)."),
+        "{text}"
+    );
+    assert!(!home.plugins.join("native_demo").exists());
+}
+
 #[test]
 fn repository_actions_in_a_team_scope_point_to_the_console() {
     let home = Home::new();

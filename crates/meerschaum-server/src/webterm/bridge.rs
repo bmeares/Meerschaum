@@ -217,6 +217,14 @@ pub(super) async fn run(
     };
     let _guard = guard;
 
+    // 5.2.4: a console team terminal closes when its team loses a grant after this point
+    // (`team::revoke_team_terminals`); counted before the shell starts, so none is missed.
+    let team_grants = match &mode {
+        TermMode::Team(team) if !inner.is_executor() => {
+            Some((team.clone(), team::revocations(team)))
+        }
+        _ => None,
+    };
     let session = match &mode {
         TermMode::Full | TermMode::Restricted | TermMode::Team(_) => {
             LocalPtyAdapter::open(&inner, &session_id, &term_name, &mode, team).await
@@ -260,7 +268,13 @@ pub(super) async fn run(
             let session_id = reauth_session.clone();
             let term_name = reauth_name.clone();
             let mode = reauth_mode.clone();
+            let team_grants = team_grants.clone();
             async move {
+                if let Some((team, at_open)) = team_grants
+                    && team::revocations(&team) != at_open
+                {
+                    return Some(TEAM_GRANTS_CHANGED.to_string());
+                }
                 let access = authorize(&inner, &session_id, true).await;
                 access.revocation(&term_name, &mode)
             }

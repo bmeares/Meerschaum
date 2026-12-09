@@ -20,9 +20,10 @@
 //! - A Python plugin's `print()` in `setup()` goes to the worker's stderr, not stdout.
 //! - The version of an installed plugin is read from its source (`__version__ = '...'`) and not
 //!   by importing it.
-//! - `install required` never builds the repository connector: it reads the installed plugins'
-//!   requirements, so an unconfigured repository (as in a team scope) is not an error (v4 raises
-//!   `Unable to parse connector keys`). A `plugin:` requirement still needs its repository.
+//! - `install required` and `setup plugins` never build the repository connector: they read the
+//!   installed plugins, so an unconfigured repository (as in a team scope) is not an error (v4
+//!   raises `Unable to parse connector keys`). `setup plugins` still refuses repository keys that
+//!   are not `api:` (v4's `parse_repo_keys`). A `plugin:` requirement still needs its repository.
 //! - Inside a team scope, an action that needs a repository the team was not given says so
 //!   instead of v4's `Unable to parse connector keys`.
 //! - `install plugins` keeps v4's rule that a failed install still ends in `(True, "Success")`
@@ -322,7 +323,7 @@ fn python_setup(
 /// `setup plugins [names]` (`actions/setup.py::_setup_plugins`).
 pub fn setup_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let ctx = Context::new(rt, args);
-    repo_connector(rt, args)?;
+    super::show::repo_keys(args, rt)?;
     let kwargs = setup_kwargs(args);
     let names = selected_plugins(rt, &ctx, args);
 

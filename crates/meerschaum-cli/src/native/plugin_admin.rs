@@ -16,6 +16,8 @@
 //!   manifest. v4 imports in the CLI process.
 //! - A native (C-ABI) plugin is installed, uninstalled and verified like a Python one; its source
 //!   can be edited when its Rust source is present.
+//! - `uninstall plugins` never builds the repository connector (only v4's `parse_repo_keys`
+//!   check), so an unconfigured repository (as in a team scope) is not an error.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -148,7 +150,7 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
 
 /// `uninstall plugins [names] [--force]`: remove plugins; repository registrations stay.
 pub fn uninstall_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
-    repo_connector(rt, args)?;
+    super::show::repo_keys(args, rt)?;
     let force = flag(args, "force");
     let mut to_uninstall: Vec<String> = Vec::new();
     for requested in words(args, "action") {
