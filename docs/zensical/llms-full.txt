@@ -6153,7 +6153,17 @@ You can create new tokens via the action `register token`:
 mrsm register token
 ```
 
-This will prompt you for the owner of the token and print the Client ID, Client Secret and API Key. Registering to an `api` instance will assign the token the connector's configured user.
+This will prompt you for the owner of the token and print the Client ID, Client Secret and API Key. Registering to an `api` instance will assign the token the connector's configured user. Without `--scopes`, the token gets its owner's own permissions.
+
+## ➖ Deleting
+
+Revoke tokens by label or Client ID with `delete tokens` (`show tokens` lists them):
+
+```bash
+mrsm delete tokens automation -i api:repo
+```
+
+On an `api` instance you can delete only your own tokens (administrators can delete any).
 
 ## 🌐 Web UI
 
@@ -6281,7 +6291,7 @@ There are two ways to use a token to authenticate with the API:
 
 ## 🎯 Scopes
 
-A token (and a user, through the `scopes` attribute of their account) holds a list of scope strings, and every API route requires the scopes it names (`pipes:read`, `jobs:execute`, `jobs:stop`, ...). A request missing one is refused with `403` and `Missing required scope: '<scope>'`.
+A token (and a user, through the `scopes` attribute of their account) holds a list of scope strings, and every API route requires the scopes it names (`pipes:read`, `jobs:execute`, `jobs:stop`, ...). A request missing one is refused with `403` and `Missing required scope: '<scope>'`. Refusals of `pipes:delete`, `pipes:drop`, `plugins:write` and `plugins:delete`, which no role but Admin includes, add who can grant them.
 
 - **`*` grants all scopes, including custom and future scopes.** It is stored literally and checked on every request, so a `*` token keeps working when a plugin defines a new scope or a later release adds one. Use it for trusted automation. `edit tokens` and `edit users` keep a `*` you type as `*` (v4 replaced it with the list of built-in scopes), and so do `register tokens --scopes '*'`, `POST /tokens/register` with `"scopes": ["*"]` and the console's token form. When no scopes are given, a new token gets its owner's scopes (an explicitly empty list, `scopes=[]`, stays empty), and a new user (`register users`) follows the instance's default role (see [Teams, Access and Locks](../actions/teams-and-access.md)).
 - **A token carries at most its owner's scopes.** Registering or editing a token with a scope the owner does not hold, or with `*` when the owner is neither an administrator nor a holder of `*`, is refused with `403` (or a failure in `register tokens` / `edit tokens` and the console) naming each disallowed scope; nothing is trimmed. A token registered without scopes gets its owner's own, and editing a token keeps the scopes it already holds. The console's register form starts from your own scopes, and "Grant all scopes" is on by default only for an administrator or a holder of `*`.
@@ -6373,6 +6383,7 @@ The first account created on an empty instance becomes an administrator. After t
 | **Admin** | Full access, including users, teams, and connector details (`type: admin`). |
 
 - **Custom scopes:** Explicit permission lists replace the role. Token scopes always intersect with the owner's current permissions, so demoting a user immediately narrows their tokens.
+- **Team grants:** Members of a team with `plugins_write` also hold `plugins:write` and `plugins:delete`.
 - **Teams & locks:** Every user belongs to **Everyone**. See [Pipe access and locks](/reference/pipes/access-and-locks/) for visibility and locks, and [Teams on One Instance](/reference/api-instance/teams/) for isolated databases and sandboxes.
 - **Connector isolation:** Add `teams: [Data, Operations]` to a connector to restrict API access; use least-privilege DB users when strict SQL isolation is required.
 
@@ -6489,7 +6500,7 @@ Open **Users & Teams → New team** in the web console, or bootstrap a team from
 | `isolated: true` | Restricts team members to their teams' objects and the shared catalog on [reserved instances](#reserve-an-instance-for-teams). |
 | `database` | `database` (new PostgreSQL DB), `schema` (new schema), or `none` (use an existing instance). |
 | `plugins` / `connectors` | Grants existing plugins and connectors to the team. |
-| `plugins_write: true` | Lets team members install, edit, and upload plugins (and run sandboxed team commands). |
+| `plugins_write: true` | Lets team members install, edit, and upload plugins (their permissions gain `plugins:write` and `plugins:delete`) and run sandboxed team commands. |
 
 Edit a team later in **Users & Teams → Settings** or via `PATCH /teams/{name}/edit`.
 
@@ -6567,6 +6578,10 @@ export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
 | `mrsm install plugins my-plugin -r api:repo` | Installs any plugin your teams were granted or registered. Others answer `404`. |
 | `mrsm delete plugins my-plugin -r api:repo` | Deletes your plugin and takes it off your teams. |
 | `mrsm sync pipes -i api:repo` | Runs on your team's instance (requests without `instance` default to it). |
+| `mrsm register tokens -i api:repo` | Registers an API key with your own permissions, for CI or another machine. |
+| `mrsm delete tokens <label> -i api:repo` | Revokes one of your API keys. |
+
+`plugins_write` gives the team's members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
 
 Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
 
@@ -8769,7 +8784,7 @@ Passing `--force` overwrites existing files not created by `mrsm`. Completions q
 | `edit` | Edit pipe parameters in `$EDITOR`, `edit config`, `edit users`, `edit teams`, or `edit pipes access`. |
 | `copy` | Clone pipes or connectors (copies locks, never access metadata). |
 | `tag` | Add or remove tags on existing pipes. |
-| `delete` | Delete registrations (`pipes`, `plugins`, `users`, `teams`, `connectors`, `jobs`, `venvs`, `config`). |
+| `delete` | Delete registrations (`pipes`, `plugins`, `users`, `teams`, `tokens`, `connectors`, `jobs`, `venvs`, `config`). |
 | `drop` | Drop target tables while keeping pipe registrations. |
 | `lock` / `unlock` | Protect pipes against edits, syncs, clears, drops, or deletion ([Teams, Access and Locks](teams-and-access.md)). |
 
