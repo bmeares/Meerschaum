@@ -100,6 +100,8 @@ pub const V5_ONLY_SUBACTIONS: &[(&str, &str)] = &[
     ("register", "teams"),
     ("edit", "teams"),
     ("delete", "teams"),
+    // Revoking a token from the CLI.
+    ("delete", "tokens"),
     // A team with its own database, grants and Grafana organization.
     ("bootstrap", "teams"),
     ("lock", "pipes"),
@@ -341,6 +343,7 @@ pub static CORE_ACTIONS: &[ActionDef] = &[
             sub("pipelines", "_delete_pipelines"),
             sub("plugins", "_delete_plugins"),
             sub("teams", "_delete_teams"),
+            sub("tokens", "_delete_tokens"),
             sub("users", "_delete_users"),
             sub("venvs", "_delete_venvs"),
         ],

@@ -28,7 +28,8 @@ pub(super) fn check_may_write(caller: &Access) -> Result<(), ApiError> {
     }
     Err(ApiError::new(
         403,
-        "None of your teams may write plugins (`plugins_write`).",
+        "None of your teams may write plugins (`plugins_write`). An administrator can turn it \
+         on for your team.",
     ))
 }
 

@@ -257,3 +257,88 @@ async fn a_plugin_is_recorded_for_the_primary_team_else_the_first_that_may_write
     assert!(team_plugins(&f, "Lab").await.is_empty());
     assert_eq!(team_plugins(&f, "Workshop").await, ["gauge", "meter"]);
 }
+
+/// Mint an API key for the caller over `POST /tokens/register` (`body`: the request model).
+async fn mint(f: &Fixture, auth: &str, body: Json) -> Resp {
+    call(f, "POST", auth, "/tokens/register", Some(body)).await
+}
+
+/// The scopes of the token `id`, as its owner reads them.
+async fn token_scopes(f: &Fixture, auth: &str, id: &str) -> Vec<String> {
+    let r = get(f, auth, &format!("/tokens/{id}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    serde_json::from_value(r.json()["scopes"].clone()).unwrap()
+}
+
+#[tokio::test]
+async fn a_writing_teams_grant_lets_its_members_publish_with_an_api_key() {
+    let f = isolated_fixture().await;
+    // `lena` holds the default role (no `plugins:write`); her team Lab may write plugins.
+    let lena = token(&f, "lena").await;
+
+    // A key minted without `scopes` carries her own permissions, the team's grant included.
+    let r = mint(&f, &lena, json!({"label": "ci"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let key = format!("Bearer {}", r.json()["api_key"].as_str().unwrap());
+    let scopes = token_scopes(&f, &lena, &id).await;
+    assert!(scopes.iter().any(|s| s == "plugins:write"), "{scopes:?}");
+    assert!(scopes.iter().any(|s| s == "plugins:delete"), "{scopes:?}");
+
+    let r = publish(&f, &key, "gauge", "1.0", "gauge archive").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(team_plugins(&f, "Lab").await, ["gauge"]);
+
+    // She may also ask for the plugin scopes explicitly.
+    let r = mint(
+        &f,
+        &lena,
+        json!({"label": "publish", "scopes": ["plugins:read", "plugins:write"]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+
+    // A key without `plugins:write` is refused, naming the permission and who grants it.
+    let r = mint(
+        &f,
+        &lena,
+        json!({"label": "ro", "scopes": ["plugins:read"]}),
+    )
+    .await;
+    let ro = format!("Bearer {}", r.json()["api_key"].as_str().unwrap());
+    let r = publish(&f, &ro, "meter", "1.0", "meter archive").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert_eq!(
+        message(&r),
+        "Missing required scope: 'plugins:write'. An administrator can grant it, or turn on \
+         `plugins_write` for your team."
+    );
+}
+
+#[tokio::test]
+async fn a_member_of_teams_that_may_not_write_plugins_holds_no_plugin_scopes() {
+    let f = isolated_fixture().await;
+    let nora = token(&f, "nora").await;
+    let r = mint(&f, &nora, json!({"label": "ci"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let scopes = token_scopes(&f, &nora, &id).await;
+    assert!(!scopes.iter().any(|s| s == "plugins:write"), "{scopes:?}");
+    let r = mint(
+        &f,
+        &nora,
+        json!({"label": "x", "scopes": ["plugins:write"]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+
+    // Publishing with a password session names the team setting and who turns it on.
+    let r = publish(&f, &nora, "gauge", "1.0", "gauge archive").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert_eq!(
+        message(&r),
+        "None of your teams may write plugins (`plugins_write`). An administrator can turn it \
+         on for your team."
+    );
+}

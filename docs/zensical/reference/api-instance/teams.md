@@ -27,7 +27,7 @@ Open **Users & Teams → New team** in the web console, or bootstrap a team from
 | `isolated: true` | Restricts team members to their teams' objects and the shared catalog on [reserved instances](#reserve-an-instance-for-teams). |
 | `database` | `database` (new PostgreSQL DB), `schema` (new schema), or `none` (use an existing instance). |
 | `plugins` / `connectors` | Grants existing plugins and connectors to the team. |
-| `plugins_write: true` | Lets team members install, edit, and upload plugins (and run sandboxed team commands). |
+| `plugins_write: true` | Lets team members install, edit, and upload plugins (their permissions gain `plugins:write` and `plugins:delete`) and run sandboxed team commands. |
 
 Edit a team later in **Users & Teams → Settings** or via `PATCH /teams/{name}/edit`.
 
@@ -105,6 +105,10 @@ export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
 | `mrsm install plugins my-plugin -r api:repo` | Installs any plugin your teams were granted or registered. Others answer `404`. |
 | `mrsm delete plugins my-plugin -r api:repo` | Deletes your plugin and takes it off your teams. |
 | `mrsm sync pipes -i api:repo` | Runs on your team's instance (requests without `instance` default to it). |
+| `mrsm register tokens -i api:repo` | Registers an API key with your own permissions, for CI or another machine. |
+| `mrsm delete tokens <label> -i api:repo` | Revokes one of your API keys. |
+
+`plugins_write` gives the team's members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
 
 Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
 

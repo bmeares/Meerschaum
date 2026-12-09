@@ -320,6 +320,16 @@ Edit a plugin's source code.
 Edit tokens registered to an instance.
 "##
         }
+        "_delete_tokens" => {
+            r##"
+Delete tokens from a Meerschaum instance, by label or ID (`show tokens` lists them).
+
+On an `api` instance, you can delete only your own tokens (administrators can delete any).
+
+Usage:
+    `delete tokens automation -i api:main`
+"##
+        }
         "_edit_users" => {
             r##"
 Edit users: their password, type (admin or regular), role, primary team and email.

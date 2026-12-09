@@ -1,5 +1,6 @@
 //! `register tokens`, `edit tokens` and `show tokens` (`meerschaum/actions/{register,edit,show}.py`)
-//! over the instance connector's token methods (`meerschaum-connector`, `meerschaum-connector-api`).
+//! over the instance connector's token methods (`meerschaum-connector`, `meerschaum-connector-api`),
+//! and `delete tokens` (v5).
 
 use chrono::{DateTime, Duration, Utc};
 use meerschaum_connector::TokenModel;
@@ -282,9 +283,21 @@ pub fn register_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     } else {
         let label = inst.keys();
         let (typ, label) = super::session::split_keys(&label);
-        super::session::connector_attributes(rt.config(), &typ, &label)
+        let attributes = super::session::connector_attributes(rt.config(), &typ, &label);
+        // An environment connector (`MRSM_API_<LABEL>=https://user:pass@host`) holds its
+        // credentials in its `uri`.
+        let from_uri = || {
+            let uri = attributes.get("uri")?.py_str();
+            meerschaum_connector_api::client::uri::parse_uri(&uri)
+                .ok()?
+                .get("username")
+                .cloned()
+        };
+        attributes
             .get("username")
-            .map(Value::py_str)
+            .cloned()
+            .or_else(from_uri)
+            .map(|v| v.py_str())
             .ok_or_else(|| {
                 ActionError::new(
                     "AttributeError",
@@ -558,5 +571,87 @@ pub fn edit_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     Ok(SuccessTuple::ok(format!(
         "Successfully edited {num_edited} token{}.",
         super::plural(num_edited)
+    )))
+}
+
+/// `delete tokens <labels / IDs ...>` (v5): delete tokens, after asking (`-y` / `-f` answer yes).
+///
+/// An `api` instance deletes only the caller's own tokens (administrators: any), as its server
+/// enforces; on other instances the action is trusted like `edit tokens`.
+pub fn delete_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
+    let action = words(args, "action");
+    if action.is_empty() {
+        return Ok(SuccessTuple::fail(
+            "Provide token labels or IDs for the tokens to delete\n    (run `show tokens` to see registered tokens).",
+        ));
+    }
+    let inst = super::get_instance(args, rt)?;
+    let sess = session(rt);
+    let (labels, ids) = labels_and_ids(&action);
+    let tokens = sess
+        .block_on(inst.conn().get_tokens(
+            None,
+            (!labels.is_empty()).then_some(labels.as_slice()),
+            (!ids.is_empty()).then_some(ids.as_slice()),
+        ))
+        .map_err(|e| ActionError::new("Exception", e.to_string()))?;
+    if tokens.is_empty() {
+        return Ok(SuccessTuple::fail(format!(
+            "No tokens matching {} on instance '{}'.",
+            action
+                .iter()
+                .map(|a| format!("'{a}'"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            inst.keys()
+        )));
+    }
+    let names: Vec<String> = tokens
+        .iter()
+        .map(|t| {
+            let id = t.id.map(|i| i.to_string()).unwrap_or_default();
+            match &t.label {
+                Some(label) => format!("'{label}' ({id})"),
+                None => id,
+            }
+        })
+        .collect();
+    let question = format!(
+        "Delete {} token{} from '{}'?\n    {}",
+        tokens.len(),
+        super::plural(tokens.len()),
+        inst.keys(),
+        names.join("\n    ")
+    );
+    let confirmed =
+        flag(args, "force") || yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))?;
+    if !confirmed {
+        return Ok(SuccessTuple::fail("Nothing was deleted."));
+    }
+    let mut num_deleted = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for listed in &tokens {
+        let mut token = Token::new(None, Expiration::Never, None, 366, Utc::now());
+        token.id = listed.id;
+        token.label = listed.label.clone();
+        token.instance_keys = Some(inst.keys());
+        let res = sess.block_on(inst.conn().delete_token(&token));
+        if res.success {
+            num_deleted += 1;
+        } else {
+            failures.push(res.message);
+        }
+    }
+    if !failures.is_empty() {
+        return Ok(SuccessTuple::fail(format!(
+            "Deleted {num_deleted} of {} token{}:\n{}",
+            tokens.len(),
+            super::plural(tokens.len()),
+            failures.join("\n")
+        )));
+    }
+    Ok(SuccessTuple::ok(format!(
+        "Successfully deleted {num_deleted} token{}.",
+        super::plural(num_deleted)
     )))
 }

@@ -39,13 +39,19 @@ impl APIConnector {
     /// PARITY: the JSON body is sent as `data=` without a `Content-Type`, which recent FastAPI
     /// versions reject with a 500 (the v4 server's validation handler then fails to serialize
     /// the raw bytes). The Rust server should parse the body as JSON regardless.
+    ///
+    /// FIX (intentional v4 change): a token made without scopes ([`Token::default_scopes`])
+    /// sends none, so the server gives it the caller's own scopes; v4 sent every scope, which
+    /// the server refuses for anyone who does not hold them all.
     pub async fn register_token(&self, token: &mut Token) -> SuccessTuple {
         let mut body = meerschaum_core::Map::new();
         body.insert("label".into(), token.label.clone().into());
-        body.insert(
-            "scopes".into(),
-            Value::List(token.scopes.iter().map(|s| Value::Str(s.clone())).collect()),
-        );
+        if !token.default_scopes {
+            body.insert(
+                "scopes".into(),
+                Value::List(token.scopes.iter().map(|s| Value::Str(s.clone())).collect()),
+            );
+        }
         body.insert(
             "expiration".into(),
             token

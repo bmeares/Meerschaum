@@ -407,6 +407,9 @@ pub struct Token {
     pub user_id: Option<Value>,
     /// The scopes (all scopes by default).
     pub scopes: Vec<String>,
+    /// Whether `scopes` are the defaults because none were given. Registering over an `api`
+    /// instance then sends no scopes, and the server gives the token its owner's own.
+    pub default_scopes: bool,
     /// Whether the token is valid.
     pub is_valid: bool,
     /// The client ID.
@@ -451,6 +454,7 @@ impl Token {
             instance_keys: None,
             user: None,
             user_id: None,
+            default_scopes: scopes.is_none(),
             scopes: scopes.unwrap_or_else(|| static_config().scope_names()),
             is_valid: true,
             id: None,
