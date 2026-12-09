@@ -512,6 +512,7 @@ pub fn core_token(m: &TokenModel) -> meerschaum_core::users::Token {
         user: None,
         user_id: m.user_id.clone(),
         scopes: m.scopes.clone(),
+        default_scopes: false,
         is_valid: m.is_valid,
         id: m.id,
         secret: None,

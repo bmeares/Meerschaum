@@ -287,6 +287,8 @@ pub(super) fn core_token(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Tok
         user,
         user_id,
         scopes,
+        // A Python token always lists its scopes (its own defaults when none were given).
+        default_scopes: false,
         is_valid: obj
             .getattr("is_valid")
             .and_then(|v| v.is_truthy())

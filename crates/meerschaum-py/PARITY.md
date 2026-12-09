@@ -1877,3 +1877,10 @@ waits, the return values and the messages of the loop are v4's; the rows below a
 |---|---|---|---|
 | 516-DAILY-CUTOFF | A bare `N days ago` rounded to a multiple of N days. The clear success message omitted the bounds. | Positive whole-day offsets advance at midnight UTC each day. An explicit rounding interval is still honored. Clear reports each resolved bound. | CLI parser and action transcript suites |
 | 516-MISSING-JOBS | Deleting named jobs could report success while skipping missing names. | The command identifies each missing name and returns failure even when it deleted other requested jobs. | CLI action transcripts and job deletion tests |
+
+## 5.2.4 tokens and plugin permissions for team members
+
+| ID | v4 behavior | v5 behavior | Coverage |
+|---|---|---|---|
+| 524-TOKEN-DEFAULT-SCOPES | `register tokens` (and the API client's `register_token`) sent every built-in scope when none were given. A v5 server refuses scopes the caller doesn't hold, so a non-administrator's default token failed. | A token made without scopes sends no `scopes`, and the server gives it the caller's own (its existing rule for an omitted `scopes`). Explicit scopes are sent as before. Python `Token` objects always list their scopes and are unchanged. | `crates/meerschaum-cli/tests/shell_cli_suite/native_actions/loopback_api.rs::a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance` |
+| 524-TEAM-PLUGIN-SCOPES | No teams. | A team's `plugins_write` adds `plugins:write` and `plugins:delete` to its members' permissions before a credential's scopes narrow them, so their API keys can publish plugins. Refusals of `pipes:delete`, `pipes:drop`, `plugins:write` and `plugins:delete` add who can grant them after v4's `Missing required scope: '<scope>'`. | `crates/meerschaum-server/tests/routes_access_suite/access_matrix/plugins.rs`, `.../access_matrix/roles.rs` |

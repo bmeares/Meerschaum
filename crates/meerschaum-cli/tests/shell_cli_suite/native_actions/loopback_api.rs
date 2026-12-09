@@ -395,3 +395,63 @@ fn a_remote_job_without_an_action_fails_instead_of_opening_a_shell() {
     let jobs = server.home.run(&["show", "jobs", "--nopretty"]);
     assert!(!jobs.text.contains(".api-temp"), "{}", jobs.text);
 }
+
+#[test]
+fn a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance() {
+    let server = Server::start(&["start", "api"]);
+    // The first user of an instance is first offered the admin type (`n`: a regular user, who
+    // holds the default role's permissions only).
+    let registered = server
+        .home
+        .ask(&["register", "users", "bob"], "n\npassword1\npassword1\n\n");
+    assert_eq!(registered.code, 0, "{}", registered.text);
+    let client = Home::new().with_env(
+        "MRSM_API_SRV",
+        format!("http://bob:password1@127.0.0.1:{}", server.port),
+    );
+    let api = |args: &[&str]| {
+        let mut full = vec!["-i", "api:srv"];
+        full.extend_from_slice(args);
+        client.run_in(&full, "")
+    };
+
+    // Without `--scopes`, the token carries the user's own permissions (the server's cap)
+    // instead of every scope, which the server refuses for a non-administrator.
+    let token = api(&["register", "tokens", "--name", "bobtok"]);
+    assert_eq!(token.code, 0, "{}", token.text);
+    assert!(
+        token
+            .text
+            .contains("Successfully registered token 'bobtok'."),
+        "{}",
+        token.text
+    );
+    let listed = api(&["show", "tokens", "--nopretty"]);
+    let line = listed
+        .text
+        .lines()
+        .find(|l| l.contains("\"label\": \"bobtok\""))
+        .unwrap_or_else(|| panic!("no token bobtok: {}", listed.text));
+    assert!(line.contains("\"pipes:read\""), "{line}");
+    assert!(!line.contains("\"users:register\""), "{line}");
+
+    // `delete tokens` revokes it.
+    let nothing = api(&["delete", "tokens", "-y"]);
+    assert_eq!(nothing.code, 1, "{}", nothing.text);
+    assert!(
+        nothing
+            .text
+            .contains("Provide token labels or IDs for the tokens to delete"),
+        "{}",
+        nothing.text
+    );
+    let deleted = api(&["delete", "tokens", "bobtok", "-y"]);
+    assert_eq!(deleted.code, 0, "{}", deleted.text);
+    assert!(
+        deleted.text.contains("Successfully deleted 1 token."),
+        "{}",
+        deleted.text
+    );
+    let after = api(&["show", "tokens", "--nopretty"]);
+    assert!(!after.text.contains("bobtok"), "{}", after.text);
+}

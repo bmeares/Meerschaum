@@ -747,6 +747,7 @@ pub const NON_ADMIN_REFUSED: &[(&str, &[&str])] = &[
             "connectors",
             "plugins",
             "teams",
+            "tokens",
             "users",
             "venvs",
         ],

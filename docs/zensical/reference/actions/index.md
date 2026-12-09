@@ -145,7 +145,7 @@ Passing `--force` overwrites existing files not created by `mrsm`. Completions q
 | `edit` | Edit pipe parameters in `$EDITOR`, `edit config`, `edit users`, `edit teams`, or `edit pipes access`. |
 | `copy` | Clone pipes or connectors (copies locks, never access metadata). |
 | `tag` | Add or remove tags on existing pipes. |
-| `delete` | Delete registrations (`pipes`, `plugins`, `users`, `teams`, `connectors`, `jobs`, `venvs`, `config`). |
+| `delete` | Delete registrations (`pipes`, `plugins`, `users`, `teams`, `tokens`, `connectors`, `jobs`, `venvs`, `config`). |
 | `drop` | Drop target tables while keeping pipe registrations. |
 | `lock` / `unlock` | Protect pipes against edits, syncs, clears, drops, or deletion ([Teams, Access and Locks](teams-and-access.md)). |
 
