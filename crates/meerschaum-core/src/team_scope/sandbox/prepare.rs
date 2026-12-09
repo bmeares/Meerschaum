@@ -124,7 +124,12 @@ pub fn prepare_with(
         .clone()
         .unwrap_or_else(|| root.join("venvs"));
     let team_venvs_dir = scope_dir.join(VENVS_DIR);
-    prepare_team_venvs(&venvs_dir, &team_venvs_dir, &scope.plugins)?;
+    prepare_team_venvs(
+        &venvs_dir,
+        &team_venvs_dir,
+        &paths.plugins_dirs,
+        &scope.plugins,
+    )?;
     let work_dir = match job_dir {
         Some(dir) => {
             let work = dir.join(JOB_WORK_DIR);
@@ -209,9 +214,16 @@ pub fn prepare_with(
 /// server's shared `mrsm` environment (read-only to the team), and a copy of the server's
 /// environment of each of the team's `plugins` that it does not have yet ([`seed_team_venv`]).
 /// A copy that fails is left out (the team's code installs what it needs at run time).
+///
+/// The directory holds the team's plugins' environments only: one named after a plugin of the
+/// server's `plugins_dirs` that the team is not granted (another team's, or a revoked one) is
+/// removed, since its name alone tells the team about a plugin it cannot see. An environment
+/// the team named itself is kept. Each environment directory is made owner-only again (a copy
+/// made before the copies were private, or one the team's code loosened).
 fn prepare_team_venvs(
     shared: &Path,
     team: &Path,
+    plugins_dirs: &[PathBuf],
     plugins: &BTreeSet<String>,
 ) -> std::io::Result<()> {
     super::create_private_dir(team)?;
@@ -219,6 +231,27 @@ fn prepare_team_venvs(
     if std::fs::symlink_metadata(&link).is_err() && shared.join(SHARED_VENV).is_dir() {
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(shared.join(SHARED_VENV), &link);
+    }
+    if let Ok(entries) = std::fs::read_dir(team) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !plain_name(&name)
+                || name == SHARED_VENV
+                || !entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                continue;
+            }
+            if !plugins.contains(&name) && server_plugin(plugins_dirs, &name) {
+                if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                    tracing::warn!(
+                        "A virtual environment of a plugin an isolated team is not granted could \
+                         not be removed from its scope ({e})."
+                    );
+                }
+                continue;
+            }
+            make_private(&entry.path());
+        }
     }
     for plugin in plugins
         .iter()
@@ -231,6 +264,25 @@ fn prepare_team_venvs(
         }
     }
     Ok(())
+}
+
+/// Whether a plugin `name` is in one of the server's `plugins_dirs` (a package or a module).
+fn server_plugin(plugins_dirs: &[PathBuf], name: &str) -> bool {
+    plugins_dirs.iter().any(|dir| {
+        std::fs::symlink_metadata(dir.join(name)).is_ok()
+            || std::fs::symlink_metadata(dir.join(format!("{name}.py"))).is_ok()
+    })
+}
+
+/// Make the directory `dir` owner-only (best effort: one this user does not own stays as it is).
+fn make_private(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Make sure the plugins package links each of the team's plugins (`.internal/plugins/<name>`
