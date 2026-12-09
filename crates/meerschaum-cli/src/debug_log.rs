@@ -456,7 +456,15 @@ mod tests {
             tracing::warn!(target: "sqlx::query", "slow statement: SELECT secret");
         });
         let out = out.lock().unwrap().clone();
-        let lines: Vec<&str> = out.lines().collect();
+        // The server's lines (`<timestamp> <LEVEL> <module>: ...`); a concurrent test may turn
+        // the process-wide debug switch on, which prints the info line as debug output.
+        let lines: Vec<&str> = out
+            .lines()
+            .filter(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(ts, _)| chrono::DateTime::parse_from_rfc3339(ts).is_ok())
+            })
+            .collect();
         assert_eq!(lines.len(), 2, "{out}");
         assert!(
             lines[0].contains(
