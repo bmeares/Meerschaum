@@ -10,8 +10,10 @@
 //! - an isolated team's record follows its settings; a team that is no longer isolated gets an
 //!   `open` record (its jobs get the server's configuration again), a deleted team a `deleted`
 //!   one (its jobs get no connector at all);
-//! - when a team loses a connector (revoked, or the team deleted), its running jobs are
-//!   restarted, so no process of the team keeps a revoked connector;
+//! - when a team loses a connector or a plugin (revoked, or the team deleted), its running jobs
+//!   are restarted and its team terminals end
+//!   (`meerschaum_server::webterm::team::revoke_team_terminals`), so no process of the team keeps
+//!   a revoked grant (a widened grant applies to the team's next processes);
 //! - team worker pools whose configuration changed are retired at once (they would be at their
 //!   next call anyway).
 
@@ -37,7 +39,7 @@ pub const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 pub struct Refreshed {
     /// The isolated teams' keys.
     pub isolated: Vec<String>,
-    /// Teams whose connectors were revoked (or which were deleted).
+    /// Teams whose connectors or plugins were revoked (or which were deleted).
     pub revoked: Vec<String>,
     /// The jobs restarted for them.
     pub restarted: Vec<String>,
@@ -102,6 +104,7 @@ impl TeamScopes {
             .unwrap_or_default();
         let mut out = Refreshed::default();
         let mut current: BTreeMap<String, TeamScope> = BTreeMap::new();
+        let mut revoked_teams: BTreeSet<String> = BTreeSet::new();
         for team in teams.iter().filter(|t| !t.is_everyone()) {
             let scope = if team.is_isolated() {
                 TeamScope::of(team, &connectors)
@@ -122,12 +125,10 @@ impl TeamScopes {
             if let Some(previous) = previous
                 && !previous.open
                 && team.is_isolated()
-                && previous
-                    .connectors
-                    .iter()
-                    .any(|k| !scope.connectors.contains(k))
+                && previous.revokes(&scope)
             {
                 out.revoked.push(key.clone());
+                revoked_teams.extend([previous.team, scope.team.clone()]);
             }
             current.insert(key, scope);
         }
@@ -145,6 +146,7 @@ impl TeamScopes {
             write_scope_record(&self.root, &deleted).map_err(|e| e.to_string())?;
             if !previous.open {
                 out.revoked.push(key.clone());
+                revoked_teams.insert(previous.team);
             }
         }
         // Team pools whose configuration is no longer the team's.
@@ -161,6 +163,9 @@ impl TeamScopes {
         out.retired = self
             .session
             .retire_teams(|key, fingerprint| expected.get(key).is_some_and(|f| f == fingerprint));
+        for team in &revoked_teams {
+            meerschaum_server::webterm::team::revoke_team_terminals(team);
+        }
         if !out.revoked.is_empty() {
             out.restarted = self.restart_jobs(&out.revoked).await;
         }
