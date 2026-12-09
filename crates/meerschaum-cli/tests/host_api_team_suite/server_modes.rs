@@ -521,3 +521,78 @@ fn start_api_warns_once_for_no_auth_off_loopback() {
     let text = startup_stderr(&["--host", "0.0.0.0", "--no-dash"]);
     assert!(!text.contains(WARNING), "{text}");
 }
+
+#[test]
+#[cfg(unix)]
+fn api_logs_server_warnings_on_stderr_without_rust_log() {
+    let sandbox = Sandbox::new();
+    let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    assert_ne!(port, 8989);
+    drop(socket);
+    let mut child = ChildGuard(
+        sandbox
+            .command()
+            .env("MRSM_PYTHON", "/nonexistent/python")
+            .args([
+                "start",
+                "api",
+                "-i",
+                "sql:local",
+                "--host",
+                "127.0.0.1",
+                "-p",
+                &port.to_string(),
+                "--no-dash",
+                "-w",
+                "2",
+            ])
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !serves_http(port) {
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "server exited before listening"
+        );
+        assert!(Instant::now() < deadline, "server did not listen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A body cut short is a failure the server reports only in its log.
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 64\r\n\r\nusername"
+    )
+    .unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_exit(&mut child.0, 10);
+    let mut stderr = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    let warning = stderr
+        .lines()
+        .find(|line| line.contains("Failed to read the request body"))
+        .unwrap_or_else(|| panic!("no server warning on stderr:\n{stderr}\n{response}"));
+    assert!(warning.contains(" WARN meerschaum_server"), "{warning}");
+    assert!(!warning.contains("username"), "{warning}");
+}
