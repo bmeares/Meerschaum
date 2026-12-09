@@ -35,12 +35,12 @@ use meerschaum_web::sessions::SessionStore;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-const PASSWORD: &str = "synthetic-pass-1";
+pub(super) const PASSWORD: &str = "synthetic-pass-1";
 const SECRET: &str = "tpr-synthetic-secret-7f3a";
 const CONFIG_PASSWORD: &str = "tpr-config-password-91c2";
-const INSTANCE: &str = "sql:tpr";
+pub(super) const INSTANCE: &str = "sql:tpr";
 
-const OPERATOR: &[&str] = &[
+pub(super) const OPERATOR: &[&str] = &[
     "webterm:use",
     "actions:execute",
     "jobs:execute",
@@ -54,16 +54,16 @@ const OPERATOR: &[&str] = &[
     "pipes:execute",
 ];
 
-struct Home {
-    root: tempfile::TempDir,
-    plugins: tempfile::TempDir,
+pub(super) struct Home {
+    pub(super) root: tempfile::TempDir,
+    pub(super) plugins: tempfile::TempDir,
     marks: tempfile::TempDir,
     pg_uri: String,
     sandbox: &'static str,
 }
 
 impl Home {
-    fn new(pg_uri: &str) -> Home {
+    pub(super) fn new(pg_uri: &str) -> Home {
         let home = Home {
             root: tempfile::tempdir().unwrap(),
             plugins: tempfile::tempdir().unwrap(),
@@ -133,7 +133,7 @@ impl Home {
         command
     }
 
-    fn register_user(&self, username: &str, admin: bool, scopes: &[&str]) {
+    pub(super) fn register_user(&self, username: &str, admin: bool, scopes: &[&str]) {
         let mut command = self.command();
         command.env_remove("MRSM_NOASK").args([
             "register",
@@ -168,7 +168,7 @@ impl Home {
         assert!(output.status.success(), "{output:?}");
     }
 
-    fn mark(&self, name: &str) -> PathBuf {
+    pub(super) fn mark(&self, name: &str) -> PathBuf {
         self.marks.path().join(name)
     }
 
@@ -177,7 +177,7 @@ impl Home {
     }
 
     /// The team's scope key, once the server recorded it.
-    fn scope_key(&self, team: &str) -> Option<String> {
+    pub(super) fn scope_key(&self, team: &str) -> Option<String> {
         meerschaum_core::team_scope::scope_key_of(self.root.path(), team)
     }
 
@@ -188,9 +188,9 @@ impl Home {
     }
 }
 
-struct Server {
-    child: Child,
-    port: u16,
+pub(super) struct Server {
+    pub(super) child: Child,
+    pub(super) port: u16,
     stderr: PathBuf,
 }
 
@@ -209,12 +209,12 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         std::fs::read_to_string(&self.stderr).unwrap_or_default()
     }
 }
 
-fn serve(home: &Home) -> Server {
+pub(super) fn serve(home: &Home) -> Server {
     let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = socket.local_addr().unwrap().port();
     assert!(![3000, 5432, 6379, 8000, 8989].contains(&port));
@@ -252,7 +252,7 @@ fn serve(home: &Home) -> Server {
     server
 }
 
-fn http(
+pub(super) fn http(
     port: u16,
     method: &str,
     path: &str,
@@ -281,7 +281,7 @@ fn http(
     ))
 }
 
-fn login(port: u16, username: &str) -> String {
+pub(super) fn login(port: u16, username: &str) -> String {
     let form = format!("username={username}&password={PASSWORD}");
     let (_, body) = http(
         port,
@@ -300,7 +300,7 @@ fn login(port: u16, username: &str) -> String {
     )
 }
 
-fn send(port: u16, method: &str, auth: &str, path: &str, body: Value) -> (u16, String) {
+pub(super) fn send(port: u16, method: &str, auth: &str, path: &str, body: Value) -> (u16, String) {
     http(
         port,
         method,
@@ -401,12 +401,12 @@ fn jobs_dump(home: &Home) -> String {
 
 /// The server's instance and state, in this process (the same database and secret key), to
 /// write console sessions as the console does.
-struct Instance {
+pub(super) struct Instance {
     state: AppState,
 }
 
 impl Instance {
-    async fn open(home: &Home) -> Instance {
+    pub(super) async fn open(home: &Home) -> Instance {
         let conn = Arc::new(SqlConnector::from_uri("tpr", &home.pg_uri).await.unwrap());
         let instance: Arc<dyn InstanceConnector> = conn;
         let state = AppState::builder(home.server_config(), instance)
@@ -415,7 +415,7 @@ impl Instance {
         Instance { state }
     }
 
-    async fn session(&self, username: &str) -> String {
+    pub(super) async fn session(&self, username: &str) -> String {
         let user = User::new(username, None);
         let credential = meerschaum_server::auth::user_credential(&self.state, &user)
             .await
@@ -434,16 +434,16 @@ impl Instance {
     }
 }
 
-struct Term {
+pub(super) struct Term {
     socket: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
-    out: String,
+    pub(super) out: String,
     closed: bool,
 }
 
 impl Term {
-    async fn open(port: u16, session: &str) -> Term {
+    pub(super) async fn open(port: u16, session: &str) -> Term {
         let (socket, _) =
             tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/websocket/{session}"))
                 .await
@@ -474,13 +474,13 @@ impl Term {
         self.send_json(json!(["stdin", text])).await;
     }
 
-    async fn line(&mut self, line: &str) {
+    pub(super) async fn line(&mut self, line: &str) {
         self.send(line).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         self.send("\r").await;
     }
 
-    async fn wait_for(&mut self, done: impl Fn(&str) -> bool, within: Duration) -> bool {
+    pub(super) async fn wait_for(&mut self, done: impl Fn(&str) -> bool, within: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + within;
         loop {
             if done(&self.out) {
@@ -516,7 +516,7 @@ impl Term {
         let _ = self.wait_for(|_| false, duration).await;
     }
 
-    async fn ready(&mut self) {
+    pub(super) async fn ready(&mut self) {
         let before = self.out.len();
         self.line("show version").await;
         assert!(
@@ -590,10 +590,10 @@ fn panes_are_team_processes(socket: &Path) -> Result<usize, String> {
 /// What a run leaves outside its temporary directories, removed however the test ends: the
 /// processes started under its root (job supervisors), its database and the teams' temporary
 /// directories.
-struct Cleanup {
-    root: PathBuf,
-    pg_uri: String,
-    database: String,
+pub(super) struct Cleanup {
+    pub(super) root: PathBuf,
+    pub(super) pg_uri: String,
+    pub(super) database: String,
 }
 
 impl Drop for Cleanup {
@@ -790,7 +790,7 @@ async fn grant_changes_reach_team_terminals_and_jobs(
     std::fs::remove_dir_all(&plugin_dir).unwrap();
 }
 
-fn skip(reason: &str) {
+pub(super) fn skip(reason: &str) {
     eprintln!("SKIP team_execution: {reason}");
 }
 

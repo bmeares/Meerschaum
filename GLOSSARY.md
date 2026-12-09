@@ -213,6 +213,19 @@ plugins, only inside that team's sandboxed processes and only when the sandbox c
 signals ([ADR 0009](docs/adr/0009-team-execution-requires-enforced-sandbox.md)).
 Owner: `crates/meerschaum-server/src/team_execution.rs`; processes in `crates/meerschaum-cli/src/team/execution.rs`.
 
+**Unpack install**:
+Installing a repository plugin for a member of an isolated team by unpacking its archive outside
+the team sandbox, with a short-lived member credential and none of the plugin's code run (no
+`setup()`, packages or build) ([ADR 0015](docs/adr/0015-team-terminals-request-plugin-installs-in-band.md)).
+Owner: `crates/meerschaum-core/src/plugin_unpack.rs`; `crates/meerschaum-cli/src/native/lifecycle.rs`.
+_Avoid_: trusted install, server install.
+
+**Terminal request**:
+A request the `mrsm` CLI in a team terminal writes into its own output for the terminal bridge to
+act on for the session's member; the only one is installing a plugin.
+Owner: `crates/meerschaum-core/src/terminal_request.rs`; `crates/meerschaum-server/src/webterm/plugin_requests.rs`.
+_Avoid_: escape command, in-band command.
+
 **Execute policy**:
 What a non-administrator may run through `POST /execute` and console Exec: the actions the console
 offers, the pipes the command selects, and whether system commands are allowed only as team

@@ -47,7 +47,7 @@ fn writing_teams(caller: &Access) -> Vec<&Team> {
 /// The team the caller's new plugins are recorded for: their primary team if it may write
 /// plugins, else the first of their teams that may (`None` for administrators, and for a caller
 /// none of whose teams may).
-pub(super) fn writing_team(caller: &Access) -> Option<String> {
+pub(crate) fn writing_team(caller: &Access) -> Option<String> {
     if manages_everything(caller) {
         return None;
     }
@@ -67,7 +67,7 @@ async fn store(state: &AppState, mut team: Team, plugins: &[String]) -> Result<(
 
 /// Add the plugin `name` to the `plugins` of `team` (read now; nothing changes when it is
 /// listed already).
-pub(super) async fn claim(state: &AppState, team: &str, name: &str) -> Result<(), String> {
+pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<(), String> {
     let _edit = EDITS.lock().await;
     let record = state
         .instance()
