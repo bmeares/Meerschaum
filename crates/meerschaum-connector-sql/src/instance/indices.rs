@@ -253,7 +253,7 @@ impl SqlConnector {
         let mut queries = if internal
             && self.flavor.pg_partition()
             && meerschaum_connector::mutation::current()
-                .is_some_and(|authority| authority.direct_administrator())
+                .is_some_and(|authority| meerschaum_connector::mutation::direct(authority.as_ref()))
         {
             get_scoped_pg_history_index_queries(&self.ctx(), sp, &state)
         } else {

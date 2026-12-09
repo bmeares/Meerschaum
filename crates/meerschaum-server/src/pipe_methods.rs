@@ -430,6 +430,9 @@ pub(crate) trait SyncAdmission: Send + Sync {
     fn direct_administrator(&self) -> bool {
         false
     }
+    fn direct_caller(&self) -> bool {
+        false
+    }
     fn native_batch(&self) -> Option<meerschaum_connector::mutation::NativeBatch> {
         None
     }
@@ -529,6 +532,10 @@ struct DriverAdmission {
 impl meerschaum_connector::mutation::MutationCheck for DriverAdmission {
     fn direct_administrator(&self) -> bool {
         self.authority.direct_administrator()
+    }
+
+    fn direct_caller(&self) -> bool {
+        self.authority.direct_caller()
     }
 
     fn native_batch(&self) -> Option<meerschaum_connector::mutation::NativeBatch> {

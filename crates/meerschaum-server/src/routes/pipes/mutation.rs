@@ -19,6 +19,14 @@ pub(crate) fn direct_administrator(caller: &Access) -> bool {
     caller.full_admin() && !matches!(caller.auth, Some(crate::auth::Principal::Execution(_)))
 }
 
+/// A caller's own request: a user's session or API key, never an execution credential.
+pub(crate) fn direct_caller(caller: &Access) -> bool {
+    matches!(
+        caller.auth,
+        Some(crate::auth::Principal::User(_) | crate::auth::Principal::Token(_))
+    )
+}
+
 struct Authority {
     state: AppState,
     source: Source,
@@ -273,6 +281,10 @@ impl Authority {
 impl MutationCheck for Authority {
     fn direct_administrator(&self) -> bool {
         matches!(self.source, Source::Headers(_)) && direct_administrator(&self.original)
+    }
+
+    fn direct_caller(&self) -> bool {
+        matches!(self.source, Source::Headers(_)) && direct_caller(&self.original)
     }
 
     async fn check(&self) -> Result<(), String> {

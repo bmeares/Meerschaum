@@ -19,6 +19,10 @@ impl MutationCheck for Compare {
         self.parent.direct_administrator()
     }
 
+    fn direct_caller(&self) -> bool {
+        self.parent.direct_caller()
+    }
+
     fn rollback_completed(&self, succeeded: bool) {
         self.parent.rollback_completed(succeeded);
     }

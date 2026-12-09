@@ -329,6 +329,10 @@ pub struct SqlDriver {
     /// A separate slot lets an administrator's late recheck read the canonical
     /// catalog even when its normal PostgreSQL pool has only one connection.
     admin_postgres_pool: Option<sqlx::PgPool>,
+    /// Writer slots for a restricted caller's own rechecked transactions (as many as the
+    /// normal pool), separate from the administrator's slot and from the readers its
+    /// rechecks use.
+    direct_postgres_pool: Option<sqlx::PgPool>,
     /// Dedicated read-only source pool with one-row native prefetch.
     snapshot_sqlite_pool: Option<sqlx::SqlitePool>,
     /// The fail-fast gate of the first connection (network flavors only; see [`connect`]).
@@ -645,6 +649,17 @@ impl SqlDriver {
             ),
             _ => None,
         };
+        let direct_postgres_pool = match &pool {
+            Pool::Postgres(readers) => Some(
+                ping_idle_connections(
+                    sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(readers.options().get_max_connections().max(1)),
+                )
+                .acquire_timeout(readers.options().get_acquire_timeout())
+                .connect_lazy_with((*readers.connect_options()).clone()),
+            ),
+            _ => None,
+        };
         let snapshot_sqlite_pool = match &pool {
             Pool::Sqlite(_) => source_snapshot::pool(spec),
             _ => None,
@@ -656,6 +671,7 @@ impl SqlDriver {
             pool,
             scoped_sqlite_pool,
             admin_postgres_pool,
+            direct_postgres_pool,
             snapshot_sqlite_pool,
             gate: networked.then(|| {
                 std::sync::Arc::new(ConnectGate {
@@ -935,13 +951,19 @@ impl SqlDriver {
         &self,
         check: std::sync::Arc<dyn meerschaum_connector::mutation::MutationCheck>,
     ) -> Result<SqlTransaction> {
-        if check.direct_administrator()
-            && let Some(pool) = &self.admin_postgres_pool
-        {
+        let postgres_pool = if check.direct_administrator() {
+            self.admin_postgres_pool.as_ref()
+        } else if check.direct_caller() {
+            self.direct_postgres_pool.as_ref()
+        } else {
+            None
+        };
+        if let Some(pool) = postgres_pool {
             self.ready().await?;
-            // The administrator's native transaction checks the original authority
-            // before writing and again after the statements, while their SQL locks
-            // are held. Delegated calls still use the explicit backend adapters.
+            // A direct request's native transaction checks the original authority before
+            // each statement and again at commit, while its SQL locks are held. Delegated
+            // calls (execution credentials, callbacks, native batches) still use the
+            // explicit backend adapters.
             let mut transaction = SqlTransaction {
                 authorization_pin: None,
                 authorization_read: None,
@@ -1352,7 +1374,7 @@ impl SqlDriver {
             )));
         }
         if meerschaum_connector::mutation::current()
-            .is_some_and(|check| !check.direct_administrator())
+            .is_some_and(|check| !meerschaum_connector::mutation::direct(check.as_ref()))
         {
             return Err(self.scoped_write_unavailable());
         }
@@ -1516,6 +1538,9 @@ impl SqlDriver {
             pool.close().await;
         }
         if let Some(pool) = &self.admin_postgres_pool {
+            pool.close().await;
+        }
+        if let Some(pool) = &self.direct_postgres_pool {
             pool.close().await;
         }
         match &self.pool {

@@ -17,7 +17,10 @@ use crate::{
     access::{self, Access},
     auth::Principal,
     error::ApiError,
-    routes::{Ctx, pipes::mutation::direct_administrator},
+    routes::{
+        Ctx,
+        pipes::mutation::{direct_administrator, direct_caller},
+    },
 };
 
 #[derive(Clone, PartialEq)]
@@ -191,6 +194,7 @@ struct Authority {
     ctx: Ctx,
     selected: SelectedEngine,
     direct_administrator: bool,
+    direct_caller: bool,
     original: Subject,
     held: BTreeSet<String>,
     proof: Proof,
@@ -379,6 +383,10 @@ impl MutationCheck for Authority {
         self.direct_administrator
     }
 
+    fn direct_caller(&self) -> bool {
+        self.direct_caller
+    }
+
     fn rollback_completed(&self, succeeded: bool) {
         if self
             .refusal
@@ -430,10 +438,14 @@ pub(super) async fn run<F: Future>(
     proof.bounded()?;
     let selected = ctx.selected_engine(caller)?;
     let direct_administrator = !selected.is_native_alias() && direct_administrator(caller);
+    let direct_caller = !selected.is_native_alias()
+        && selected.runtime_graph.get().is_none()
+        && direct_caller(caller);
     let authority = Arc::new(Authority {
         ctx: ctx.clone(),
         selected,
         direct_administrator,
+        direct_caller,
         original: subject(caller)?,
         held: caller.principal.permissions.clone(),
         proof,

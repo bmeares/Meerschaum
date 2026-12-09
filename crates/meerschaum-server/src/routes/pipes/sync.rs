@@ -94,6 +94,7 @@ struct DataAdmission {
     native_alias: Option<super::engine::selection::SelectedEngine>,
     innodb_user_service: bool,
     direct_administrator: bool,
+    direct_caller: bool,
     graph_target: std::sync::Mutex<
         Option<(
             crate::executor::pipe_operation::CallbackBinding,
@@ -141,6 +142,7 @@ fn captured_data_admission(
         native_alias: None,
         innodb_user_service: false,
         direct_administrator: false,
+        direct_caller: false,
         graph_target: Default::default(),
         parameters: Default::default(),
         inference_failure: Default::default(),
@@ -383,6 +385,10 @@ impl DataAdmission {
 impl pipe_methods::SyncAdmission for DataAdmission {
     fn direct_administrator(&self) -> bool {
         self.direct_administrator
+    }
+
+    fn direct_caller(&self) -> bool {
+        self.direct_caller
     }
 
     fn native_batch(&self) -> Option<meerschaum_connector::mutation::NativeBatch> {
@@ -809,6 +815,10 @@ pub(super) async fn sync_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body) -
             && batch.is_none()
             && native_alias.is_none()
             && mutation::direct_administrator(&caller),
+        direct_caller: !graph
+            && batch.is_none()
+            && native_alias.is_none()
+            && mutation::direct_caller(&caller),
         native_alias,
         graph_target: Default::default(),
         parameters: Default::default(),
