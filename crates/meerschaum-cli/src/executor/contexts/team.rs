@@ -308,8 +308,9 @@ pub(super) fn prepare(
         }
         // Preparation reads host-selected runtime files; it never starts Python.
         let prepared_rule_count = model.rules.len();
-        let runtime = sandbox::runtime::Runtime::prepare(&mut model, trusted)
+        let mut runtime = sandbox::runtime::Runtime::prepare(&mut model, trusted)
             .map_err(|_| "The Team source launch needs a trusted native interpreter/runtime.")?;
+        runtime.keep_user_base(&meerschaum_core::team_scope::user_base(&namespace_root));
         if runtime.launcher.starts_with(&root) {
             return Err(
                 "The native Team launcher must be installed outside writable Team state.".into(),
@@ -435,6 +436,7 @@ pub(super) fn prepare(
                     .map_err(|_| "Invalid Team source names.")?,
             ),
         ]);
+        crate::executor::profiles::keep_user_base(&mut environment, &namespace_root);
         Ok(environment)
     })();
     if result.is_err() {
