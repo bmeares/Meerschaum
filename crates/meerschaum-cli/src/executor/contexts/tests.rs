@@ -509,3 +509,91 @@ fn terminal_shell_requires_the_registered_identity_and_removes_ambient_config_pa
         .unwrap();
     assert!(contexts.shell(id, &grant, &shell).is_err());
 }
+
+/// Team and API launches on a team executor: Python never reads the executor account's user site
+/// (nor one a launch could plant in its writable state), and the user site feature stays on, for
+/// the launched process and for every interpreter its confined Python starts (the runtime's
+/// environment). Some distributions (Fedora, and so the official image) add `/usr/local`'s
+/// site-packages, where `meerschaum` is installed, only while it is on.
+#[cfg(unix)]
+#[test]
+fn team_and_api_launches_keep_the_user_site_on_but_never_the_executors() {
+    let root = tempfile::tempdir().unwrap();
+    let host = tempfile::tempdir().unwrap();
+    let contexts = factory_contexts(root.path());
+    native_model_host().unwrap();
+    let mut trusted: Vec<(String, String)> = meerschaum_core::process_env::vars()
+        .into_iter()
+        .filter(|(name, _)| meerschaum_core::team_scope::is_allowed(name))
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "HOME" | "PYTHONUSERBASE" | "PYTHONNOUSERSITE"
+            )
+        })
+        .collect();
+    trusted.extend([
+        ("HOME".into(), host.path().display().to_string()),
+        (
+            "PYTHONUSERBASE".into(),
+            host.path().join(".local").display().to_string(),
+        ),
+        ("PYTHONNOUSERSITE".into(), "1".into()),
+    ]);
+    contexts
+        .configure_runtime(
+            meerschaum_core::Value::from_json_str(r#"{"meerschaum":{"instance":"sql:team", "connectors":{"sql":{"team":{"password":"synthetic-team-only"},"main":null},"api":{}}}}"#).unwrap().to_map(),
+            trusted,
+        )
+        .unwrap();
+    let work = root.path().join("work").canonicalize().unwrap();
+
+    for profile in [Profile::Team, Profile::Api] {
+        let id = Uuid::new_v4();
+        let mut request = update(id, 30);
+        request.profile = profile;
+        contexts.update(&actor("alice"), request).unwrap();
+        let environment = contexts.inner.lock().unwrap().entries[&id]
+            .environment
+            .clone()
+            .unwrap();
+        let spec_file = environment
+            .iter()
+            .find(|(key, _)| key == meerschaum_core::team_scope::sandbox::SPEC_VAR)
+            .map(|(_, value)| PathBuf::from(value))
+            .unwrap();
+        let spec: meerschaum_core::team_scope::sandbox::Spec =
+            serde_json::from_str(&std::fs::read_to_string(spec_file).unwrap()).unwrap();
+        let home = environment
+            .iter()
+            .find(|(key, _)| key == "HOME")
+            .map(|(_, value)| PathBuf::from(value))
+            .filter(|home| !home.starts_with(host.path()))
+            .unwrap_or_else(|| work.clone());
+        crate::executor::profiles::assert_team_user_site(
+            &environment,
+            &spec,
+            &[&home, host.path()],
+        );
+        // The confined interpreter's children get the same user base, never the switch.
+        let runtime = spec.runtime.as_ref().unwrap();
+        let base = |env: &[(String, String)]| {
+            env.iter()
+                .find(|(key, _)| key == meerschaum_core::team_scope::USER_BASE_VAR)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            base(&runtime.environment),
+            base(&environment),
+            "{profile:?}"
+        );
+        assert!(
+            !runtime
+                .environment
+                .iter()
+                .any(|(key, _)| key == "PYTHONNOUSERSITE"),
+            "{profile:?}: {:?}",
+            runtime.environment
+        );
+    }
+}

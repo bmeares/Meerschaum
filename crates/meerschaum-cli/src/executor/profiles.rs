@@ -345,7 +345,6 @@ fn prepare_generation(
     }
     for (key, value) in [
         (PROFILE_VAR, "1"),
-        ("PYTHONNOUSERSITE", "1"),
         ("PYTHONSAFEPATH", "1"),
         ("MRSM_NO_UPDATE_CHECK", "1"),
         ("MRSM_TEAM_SCOPE", "API execution"),
@@ -353,6 +352,7 @@ fn prepare_generation(
         environment.retain(|(name, _)| name != key);
         environment.push((key.into(), value.into()));
     }
+    keep_user_base(&mut environment, &directory);
     Ok(Prepared {
         directory,
         environment,
@@ -413,6 +413,9 @@ fn complete_runtime(inputs: &Inputs<'_>, prepared: &mut Prepared) -> Result<(), 
         prepared.environment.retain(|(key, _)| key != name);
         prepared.environment.push((name.into(), value));
     }
+    // The native bootstrap's injection filter above dropped it from the launched process.
+    keep_user_base(&mut prepared.environment, directory);
+    runtime.keep_user_base(&meerschaum_core::team_scope::user_base(directory));
     runtime.api_only = true;
     prepared.spec.runtime = Some(runtime);
     write_private(
@@ -744,6 +747,23 @@ fn absolute_directory(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Python's user base ([`meerschaum_core::team_scope::USER_BASE_VAR`]) of an executor launch
+/// whose sealed files live in `directory`: a path there that is never created and that the launch
+/// only reads, in place of `PYTHONNOUSERSITE`. Neither the executor account's user site nor one
+/// the launch could plant in its writable home reaches `sys.path`, and the user site feature stays
+/// on: some distributions (Fedora, and so the official image) add `/usr/local`'s site-packages,
+/// where `meerschaum` is installed, only while it is.
+pub(crate) fn keep_user_base(environment: &mut Vec<(String, String)>, directory: &Path) {
+    let name = meerschaum_core::team_scope::USER_BASE_VAR;
+    environment.retain(|(key, _)| key != "PYTHONNOUSERSITE" && key != name);
+    environment.push((
+        name.into(),
+        meerschaum_core::team_scope::user_base(directory)
+            .to_string_lossy()
+            .into_owned(),
+    ));
+}
+
 pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     // Call only below sealed host-owned ancestors or a fresh, never-launched generation.
     // These checks reject malformed inputs; they cannot make a writable ancestor race-safe.
@@ -760,6 +780,77 @@ pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
         }
     }
     create_private_dir(path).map_err(|_| "Could not prepare the API execution state.".into())
+}
+
+/// Test check for an executor launch's `environment` under `spec`: Python's user base is one
+/// path the launch can never write (so it never exists), the user site feature stays on, and an
+/// interpreter started with it puts nothing under `denied` (the host's and the launch's own
+/// homes, whose user sites are created here) on `sys.path`.
+#[cfg(all(test, unix))]
+pub(crate) fn assert_team_user_site(
+    environment: &[(String, String)],
+    spec: &Spec,
+    denied: &[&Path],
+) {
+    use meerschaum_core::team_scope::USER_BASE_VAR;
+    assert!(
+        !environment.iter().any(|(k, _)| k == "PYTHONNOUSERSITE"),
+        "{environment:?}"
+    );
+    let bases: Vec<_> = environment
+        .iter()
+        .filter(|(k, _)| k == USER_BASE_VAR)
+        .map(|(_, v)| PathBuf::from(v))
+        .collect();
+    assert_eq!(bases.len(), 1, "{environment:?}");
+    let base = &bases[0];
+    assert!(base.is_absolute() && !base.exists(), "{}", base.display());
+    assert!(
+        !spec.rules.iter().any(|rule| {
+            matches!(rule.access, Access::ReadWrite | Access::SharedMemory)
+                && base.starts_with(&rule.path)
+        }),
+        "{}",
+        base.display()
+    );
+
+    let Ok(probe) = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sys; print('python%d.%d' % sys.version_info[:2])",
+        ])
+        .output()
+    else {
+        return;
+    };
+    let version = String::from_utf8_lossy(&probe.stdout).trim().to_string();
+    if !probe.status.success() || version.is_empty() {
+        return;
+    }
+    for home in denied {
+        for user_base in [home.join(".local"), home.to_path_buf()] {
+            std::fs::create_dir_all(user_base.join("lib").join(&version).join("site-packages"))
+                .unwrap();
+        }
+    }
+    let output = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import site, sys; print(site.ENABLE_USER_SITE); print('\\n'.join(sys.path))",
+        ])
+        .env_clear()
+        .envs(environment.iter().map(|(k, v)| (k, v)))
+        .current_dir(denied[0])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("True"), "{text}");
+    assert!(
+        lines.all(|path| !denied.iter().any(|home| Path::new(path).starts_with(home))),
+        "{text}"
+    );
 }
 
 #[cfg(test)]
@@ -814,6 +905,49 @@ mod tests {
         assert!(second.directory.is_dir());
         assert!(std::fs::symlink_metadata(&tmp).unwrap().is_symlink());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// Python in an API launch never reads the executor account's user site (or one the launch
+    /// could plant in its writable home) and keeps the user site feature on: some distributions
+    /// (Fedora, and so the official image) add `/usr/local`'s site-packages, where `meerschaum`
+    /// is installed, only while it is on.
+    #[cfg(unix)]
+    #[test]
+    fn preparation_keeps_the_user_site_on_but_never_the_hosts() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let directory = root.join("execution-contexts/one");
+        let host = tempfile::tempdir().unwrap();
+        let instances = BTreeSet::from(["sql:main".into()]);
+        let environment = vec![
+            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+            ("HOME".into(), host.path().display().to_string()),
+            (
+                "PYTHONUSERBASE".into(),
+                host.path().join(".local").display().to_string(),
+            ),
+            ("PYTHONNOUSERSITE".into(), "1".into()),
+        ];
+        let prepared = prepare(&Inputs {
+            metadata: false,
+            server_root: &root,
+            directory: &directory,
+            base: &Map::new(),
+            logical_instances: &instances,
+            default_instance: "sql:main",
+            callback_url: "https://main.example",
+            read_exec: &[],
+            job_dir: None,
+            environment: &environment,
+        })
+        .unwrap();
+        let home = prepared
+            .environment
+            .iter()
+            .find(|(k, _)| k == "HOME")
+            .map(|(_, v)| PathBuf::from(v))
+            .unwrap();
+        super::assert_team_user_site(&prepared.environment, &prepared.spec, &[&home, host.path()]);
     }
 
     #[test]
