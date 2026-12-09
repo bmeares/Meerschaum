@@ -24,13 +24,13 @@ use meerschaum_server::backends::InstanceResolver;
 use meerschaum_server::engine_store::InstanceEngine;
 use meerschaum_server::{AppState, ServerConfig};
 
-const API: &str = "api:w17bg1";
-const SRC: &str = "sql:w17bg1src";
+pub(super) const API: &str = "api:w17bg1";
+pub(super) const SRC: &str = "sql:w17bg1src";
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef";
 
-struct Server {
-    port: u16,
-    task: tokio::task::JoinHandle<()>,
+pub(super) struct Server {
+    pub(super) port: u16,
+    pub(super) task: tokio::task::JoinHandle<()>,
 }
 
 struct SourceInstance(Arc<SqlConnector>);
@@ -43,6 +43,16 @@ impl InstanceResolver for SourceInstance {
 
 /// `start api` over the SQLite instance at `db` (no auth), engine state on that instance.
 async fn serve(db: &Path, root: &Path, source: &Arc<SqlConnector>) -> Server {
+    serve_with(db, root, source, |app| app).await
+}
+
+/// [`serve`] with `wrap` around the server's router (a test's observing layer).
+pub(super) async fn serve_with(
+    db: &Path,
+    root: &Path,
+    source: &Arc<SqlConnector>,
+    wrap: impl FnOnce(axum::Router) -> axum::Router,
+) -> Server {
     let conn = Arc::new(
         SqlConnector::from_uri("w17bg1srv", &format!("sqlite:///{}", db.display()))
             .await
@@ -64,7 +74,7 @@ async fn serve(db: &Path, root: &Path, source: &Arc<SqlConnector>) -> Server {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let app = meerschaum_server::app(state);
+    let app = wrap(meerschaum_server::app(state));
     let task = tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -75,14 +85,14 @@ async fn serve(db: &Path, root: &Path, source: &Arc<SqlConnector>) -> Server {
     Server { port, task }
 }
 
-fn client(port: u16) -> Arc<APIConnector> {
+pub(super) fn client(port: u16) -> Arc<APIConnector> {
     let mut attrs = Map::new();
     attrs.insert("host".into(), Value::Str("127.0.0.1".into()));
     attrs.insert("port".into(), Value::Int(port as i64));
     Arc::new(APIConnector::new(Some("w17bg1"), attrs).unwrap())
 }
 
-fn engine(api: &Arc<APIConnector>, src: &Arc<SqlConnector>, dir: &Path) -> Engine {
+pub(super) fn engine(api: &Arc<APIConnector>, src: &Arc<SqlConnector>, dir: &Path) -> Engine {
     let instance: Arc<dyn InstanceConnector> = api.clone();
     let source: Arc<dyn meerschaum_connector::Connector> = src.clone();
     let registry = Arc::new(
@@ -104,7 +114,7 @@ fn engine(api: &Arc<APIConnector>, src: &Arc<SqlConnector>, dir: &Path) -> Engin
     )
 }
 
-fn params(sql: &str, parent: Option<&str>) -> Map {
+pub(super) fn params(sql: &str, parent: Option<&str>) -> Map {
     let mut j = serde_json::json!({
         "sql": sql,
         "columns": {"datetime": "ts", "id": "id"},

@@ -252,8 +252,7 @@ impl SqlConnector {
         let internal = sp.pipe().temporary && sp.pipe().connector_keys() == "mrsm";
         let mut queries = if internal
             && self.flavor.pg_partition()
-            && meerschaum_connector::mutation::current()
-                .is_some_and(|authority| authority.direct_administrator())
+            && meerschaum_connector::mutation::current().is_some()
         {
             get_scoped_pg_history_index_queries(&self.ctx(), sp, &state)
         } else {

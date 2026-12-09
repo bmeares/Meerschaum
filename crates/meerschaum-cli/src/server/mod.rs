@@ -207,6 +207,8 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
     crate::native::jobs::own_signals();
     // A server prints nothing between requests: the API client's warnings go to `tracing`.
     crate::native::api_warnings::uninstall();
+    // The server's log is its stderr: warnings and errors appear there without `RUST_LOG`.
+    crate::debug_log::log_server_warnings();
     let mut config = ServerConfig::from_config(rt.config(), &flags(args)?);
     // Before anything else starts (the console probe, the API host): MCP over stdio has no
     // listener, so it never serves HTTPS.

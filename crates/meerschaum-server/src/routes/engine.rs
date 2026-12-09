@@ -1356,6 +1356,17 @@ async fn post_events(ctx: Ctx, body: Body) -> ApiResult {
     )
 }
 
+/// A lease the store could not acquire or release: an error (`500`, logged), never the `409` of
+/// another holder, which a client waits out as contention.
+fn lease_error(action: &str, pipe_ref: &str, e: EngineStoreError) -> ApiError {
+    match e {
+        EngineStoreError::Unavailable => ApiError::new(501, e.to_string()),
+        EngineStoreError::Failed(m) => {
+            ApiError::exception(&format!("Failed to {action} the lease on '{pipe_ref}'"), m)
+        }
+    }
+}
+
 /// A lease answer: `200` when done, `409` when the holder does not (or may not) hold it.
 fn lease_response(ok: bool, done: String, refused: String) -> ApiResult {
     if ok {
@@ -1381,7 +1392,8 @@ async fn acquire_lease(ctx: Ctx, body: Body) -> ApiResult {
             Duration::from_millis(req.ttl_ms),
         ),
     )
-    .await?;
+    .await?
+    .map_err(|e| lease_error("acquire", &req.pipe_ref, e))?;
     if runtime.is_some() {
         tracing::debug!(target: "meerschaum_server::engine_runtime", ok, "Completed native lease acquisition");
     }
@@ -1406,7 +1418,8 @@ async fn release_lease(ctx: Ctx, body: Body) -> ApiResult {
         authority::Proof::refs([req.pipe_ref.clone()]),
         backend(&ctx, &caller)?.release_lease(&reference, &holder),
     )
-    .await?;
+    .await?
+    .map_err(|e| lease_error("release", &req.pipe_ref, e))?;
     lease_response(
         ok,
         format!("Released the lease on '{}'.", req.pipe_ref),

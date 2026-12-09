@@ -107,9 +107,8 @@ pub trait MutationCheck: Send + Sync {
 
     /// Whether the original request is an ordinary full administrator operation.
     /// It never decides whether a caller may write: every scoped write is rechecked
-    /// against the original authority. Only the internal-pipe PostgreSQL adapters
-    /// (scoped history indices, partition attachment) and administrator-authority
-    /// change detection read it.
+    /// against the original authority. Only administrator-authority change detection
+    /// reads it.
     fn direct_administrator(&self) -> bool {
         false
     }

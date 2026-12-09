@@ -246,3 +246,86 @@ async fn native_rollback_failure_is_reported_without_relabeling_it_as_authorizat
     );
     driver.close().await;
 }
+
+/// A scoped caller on PostgreSQL, allowed for its first `allowed` checks.
+struct PostgresCaller {
+    allowed: usize,
+    checks: AtomicUsize,
+    rolled_back: AtomicUsize,
+}
+
+#[meerschaum_connector::async_trait]
+impl meerschaum_connector::mutation::MutationCheck for PostgresCaller {
+    fn rollback_completed(&self, succeeded: bool) {
+        if succeeded {
+            self.rolled_back.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    async fn check(&self) -> std::result::Result<(), String> {
+        if self.checks.fetch_add(1, Ordering::SeqCst) < self.allowed {
+            Ok(())
+        } else {
+            Err("The original caller's write permission was revoked.".into())
+        }
+    }
+}
+
+fn postgres_caller(allowed: usize) -> Arc<PostgresCaller> {
+    Arc::new(PostgresCaller {
+        allowed,
+        checks: AtomicUsize::new(0),
+        rolled_back: AtomicUsize::new(0),
+    })
+}
+
+#[tokio::test]
+async fn postgres_scoped_writes_are_rechecked_at_commit() {
+    let Ok(uri) = std::env::var("MRSM_TEST_PG_URI") else {
+        eprintln!("Skipping postgresql: set MRSM_TEST_PG_URI.");
+        return;
+    };
+    let spec = ConnectionSpec::from_uri(&uri, Some("scoped_recheck"), None).unwrap();
+    let driver = SqlDriver::connect(&spec).await.unwrap();
+    let table = format!(
+        "_mrsm_rs_test_recheck_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    driver
+        .exec(&format!(
+            "CREATE TABLE \"{table}\" (id INTEGER PRIMARY KEY)"
+        ))
+        .await
+        .unwrap();
+    let (writer, target) = (driver.clone(), table.clone());
+    let outcome = async move {
+        let driver = writer;
+        let insert = |id: i64| format!("INSERT INTO \"{target}\" VALUES ({id})");
+        let count = format!("SELECT COUNT(*) FROM \"{target}\"");
+        // A scoped write is checked before the statement and again at commit.
+        let allowed = postgres_caller(usize::MAX);
+        let written =
+            meerschaum_connector::mutation::scope(allowed.clone(), driver.exec(&insert(1)))
+                .await
+                .unwrap();
+        assert_eq!(written, 1);
+        assert!(
+            allowed.checks.load(Ordering::SeqCst) >= 3,
+            "open, statement and commit"
+        );
+
+        // Revoked after its statement ran: the commit-time recheck rolls it back.
+        let revoked = postgres_caller(2);
+        let error = meerschaum_connector::mutation::scope(revoked.clone(), driver.exec(&insert(2)))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("revoked"), "{error}");
+        assert_eq!(revoked.rolled_back.load(Ordering::SeqCst), 1);
+        assert_eq!(driver.value(&count).await.unwrap(), Some(SqlValue::Int(1)));
+    };
+    let result = tokio::spawn(outcome).await;
+    let _ = driver.exec(&format!("DROP TABLE \"{table}\"")).await;
+    driver.close().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}

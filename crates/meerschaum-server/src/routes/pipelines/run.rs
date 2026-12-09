@@ -132,6 +132,7 @@ async fn launch_reserved_run(
     )
     .await
     .map_err(|_| unavailable())?
+    .map_err(crate::engine_stream::api_error)?
     {
         return Err(ApiError::new(
             409,

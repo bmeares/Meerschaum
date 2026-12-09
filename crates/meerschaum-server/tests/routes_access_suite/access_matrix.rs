@@ -50,6 +50,7 @@ mod pipelines_and_runs;
 mod plugins;
 mod roles;
 mod sql_guard;
+mod team_engine_state;
 mod teams;
 mod users;
 mod visibility;

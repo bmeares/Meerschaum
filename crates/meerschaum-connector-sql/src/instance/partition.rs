@@ -213,8 +213,7 @@ impl SqlConnector {
         }
         let created = if sp.pipe().temporary
             && sp.pipe().connector_keys() == "mrsm"
-            && meerschaum_connector::mutation::current()
-                .is_some_and(|authority| authority.direct_administrator())
+            && meerschaum_connector::mutation::current().is_some()
         {
             self.attach_internal_pg_partitions(sp, &ranges)
                 .await
