@@ -331,6 +331,75 @@ fn install_required_reads_the_list_of_a_plugin_whose_import_fails_from_its_sourc
     assert!(home.has_package("needsimport", "mrsm_syn_pkg"));
 }
 
+/// The configuration of an isolated team's process: the default repository is withheld.
+const TEAM_SCOPE: (&str, &str) = ("MRSM_TEAM_SCOPE", "wetlands");
+const NO_DEFAULT_REPOSITORY: (&str, &str) = (
+    "MRSM_CONFIG",
+    r#"{"meerschaum": {"connectors": {"api": {"mrsm": null}}}}"#,
+);
+
+#[test]
+fn install_required_never_needs_the_repository() {
+    let home = Home::new();
+    home.write_plugin("needs.py", NEEDS);
+    // Outside a team scope: a repository nobody configured.
+    let run = home.run_with(
+        &["install", "required", "needs"],
+        &[
+            NO_PYTHON,
+            (
+                "MRSM_CONFIG",
+                r#"{"meerschaum": {"repository": "api:nowhere"}}"#,
+            ),
+        ],
+    );
+    let text = run.text();
+    assert!(!text.contains("Unable to parse connector keys"), "{text}");
+    assert!(
+        text.contains("Installing required packages for plugin 'needs'..."),
+        "{text}"
+    );
+
+    // In a team scope, whose configuration withholds the default repository.
+    let run = home.run_with(
+        &["install", "required", "needs"],
+        &[NO_PYTHON, TEAM_SCOPE, NO_DEFAULT_REPOSITORY],
+    );
+    let text = run.text();
+    assert!(!text.contains("Unable to parse connector keys"), "{text}");
+    assert!(
+        text.contains("Installing required packages for plugin 'needs'..."),
+        "{text}"
+    );
+}
+
+#[test]
+fn repository_actions_in_a_team_scope_point_to_the_console() {
+    let home = Home::new();
+    // Installed, so that `register plugins` reaches the repository.
+    home.write_plugin("foo.py", "__version__ = '1.0.0'\n");
+    for args in [
+        &["install", "plugins", "foo"][..],
+        &["register", "plugins", "foo"][..],
+        &["show", "plugins", "all"][..],
+    ] {
+        let run = home.run_with(args, &[NO_PYTHON, TEAM_SCOPE, NO_DEFAULT_REPOSITORY]);
+        let text = flat(&run.text());
+        assert!(!run.success, "{args:?}: {text}");
+        assert!(
+            !text.contains("Unable to parse connector keys"),
+            "{args:?}: {text}"
+        );
+        assert!(
+            text.contains(
+                "The repository 'api:mrsm' is not available inside the sandbox of team 'wetlands'. \
+                 Manage plugins from the Plugins page of the web console."
+            ),
+            "{args:?}: {text}"
+        );
+    }
+}
+
 #[test]
 fn install_required_with_a_requirements_file_next_to_the_plugin() {
     if !python_available() || !installer_available() {
