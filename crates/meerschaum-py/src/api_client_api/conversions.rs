@@ -9,7 +9,8 @@ pub(crate) fn conn_err(e: ConnectorError) -> PyErr {
         ConnectorError::NotImplemented(m) => PyNotImplementedError::new_err(m),
         ConnectorError::Backend(m) => PyConnectionError::new_err(m),
         ConnectorError::Http { status, body } => {
-            PyIOError::new_err(format!("{status} Error for url: {body}"))
+            let kind = if status < 500 { "Client" } else { "Server" };
+            PyIOError::new_err(format!("{status} {kind} Error: {body}"))
         }
         ConnectorError::Detail(m) => PyRuntimeError::new_err(m),
         ConnectorError::Invalid(m) => PyValueError::new_err(m),

@@ -13,7 +13,7 @@ import json
 import pathlib
 import shutil
 from datetime import datetime, timedelta
-from typing import Any, Union, List
+from typing import Any, Union, List, Optional
 
 import meerschaum as mrsm
 from meerschaum.utils.warnings import warn, dprint
@@ -614,6 +614,19 @@ def _clear_cache_key(
             self._clear_cache_file(cache_key, debug=debug)
         else:
             self._clear_cache_conn_key(cache_key, debug=debug)
+
+
+def _warn_attributes_failure(self, message: Optional[str]) -> None:
+    """
+    Warn that the pipe's attributes failed to load, once per distinct failure: every read
+    retries, and a pipe read many times would repeat the same warning. `None` (a read that
+    succeeded) forgets the last failure.
+    """
+    from meerschaum.utils.warnings import warn
+    previous = self.__dict__.get('_attributes_load_warning', None)
+    self.__dict__['_attributes_load_warning'] = message
+    if message is not None and message != previous:
+        warn(message, stacklevel=3)
 
 
 def _clear_cache_file(

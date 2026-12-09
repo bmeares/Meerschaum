@@ -374,6 +374,31 @@ pub fn is_python_connector(connector_keys: &str) -> bool {
     !matches!(typ, "sql" | "api" | "valkey") || connector_keys.starts_with("plugin:")
 }
 
+/// `message` with every `Pipe(<keys of pipe>, instance='...')` replaced by `pipe` as the user
+/// named it (`str(pipe)`): an `api:` server writes its messages about a pipe with its own
+/// instance keys, which the user never typed.
+pub fn name_addressed_instance(pipe: &Pipe, message: &str) -> String {
+    let mut keys = format!("Pipe('{}', '{}'", pipe.connector_keys(), pipe.metric_key());
+    if let Some(location) = pipe.location_key() {
+        keys.push_str(&format!(", '{location}'"));
+    }
+    let needle = format!("{keys}, instance='");
+    let named = pipe.to_string();
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(start) = rest.find(&needle) {
+        let after = &rest[start + needle.len()..];
+        let Some(end) = after.find("')") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(&named);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `string(args, "mrsm_instance")` for messages that print the raw argument.
 pub fn raw_instance_arg(args: &ArgsMap) -> String {
     string(args, "mrsm_instance").unwrap_or_else(|| "None".into())

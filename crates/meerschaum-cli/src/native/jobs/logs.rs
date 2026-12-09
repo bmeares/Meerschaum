@@ -16,7 +16,7 @@ use crate::value::ArgsMap;
 
 use super::stop_flag::{install_stop_handler, stop_requested_flag};
 use super::{executor_keys, filtered_jobs, jobs_context};
-use crate::native::{flag, info, string, words};
+use crate::native::{flag, info, items_str_with, string, words};
 
 /// `attach jobs`.
 pub fn attach_jobs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
@@ -191,6 +191,15 @@ pub fn show_logs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         Ok(jobs) => jobs,
         Err(failed) => return Ok(failed),
     };
+    if let Some(keys) = exec_keys.as_deref().filter(|k| k.starts_with("api:"))
+        && !action.is_empty()
+        && jobs.is_empty()
+    {
+        return Ok(SuccessTuple::fail(format!(
+            "No job named {} exists on '{keys}'.\n    `show jobs -e {keys}` lists its jobs.",
+            items_str_with(&action, true, true, "or")
+        )));
+    }
     // A job's log keeps its styles; printed off a terminal (or under `NO_COLOR`) it is plain.
     let plain = {
         let settings = rt.settings();

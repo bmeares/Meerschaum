@@ -41,7 +41,7 @@ impl McpBackend for NativeBackend {
             let Ok((session, config)) = backend.scoped(acting.as_deref()) else {
                 return ConnectorRegister::Undefined;
             };
-            match native::manage::ask_connector_register(&session, &config, &pipe) {
+            match native::manage::ask_connector_register(&session, &config, &pipe, true) {
                 None => ConnectorRegister::Undefined,
                 Some(Ok(outcome)) if outcome.valid => {
                     ConnectorRegister::Parameters(outcome.parameters)

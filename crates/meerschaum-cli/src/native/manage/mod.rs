@@ -41,10 +41,19 @@ pub fn validate_indices(pipe: &Pipe) -> SuccessTuple {
 /// nothing; one that raises is reported by the worker and treated as `None`; a return value
 /// that is not a dict is a warning and changes nothing. Native hooks run in-process; a Python
 /// connector the worker cannot build is skipped (v4 swallows the error of `Pipe.connector`).
-fn apply_connector_register(rt: &mut Runtime<'_>, pipe: &mut Pipe) {
+fn apply_connector_register(rt: &mut Runtime<'_>, pipe: &mut Pipe, noask: bool) {
     let keys = pipe.connector_keys().to_string();
     let session = session(rt);
-    match ask_connector_register(&session, rt.config(), pipe) {
+    if let Some(name) = missing_plugin(&session, rt.config(), &keys) {
+        let repository = rt
+            .config()
+            .get(&["meerschaum", "repository"])
+            .map(|v| v.py_str())
+            .unwrap_or_else(|| "api:mrsm".into());
+        warn(rt, &plugin_not_installed_message(&name, &repository));
+        return;
+    }
+    match ask_connector_register(&session, rt.config(), pipe, noask) {
         None => {}
         Some(Ok(outcome)) if outcome.valid => {
             let merged = apply_patch_maps(&outcome.parameters, pipe.raw_parameters());
@@ -68,6 +77,7 @@ pub(crate) fn ask_connector_register(
     session: &super::Session,
     config: &meerschaum_core::config::Config,
     pipe: &Pipe,
+    noask: bool,
 ) -> Option<Result<meerschaum_worker::connector::RegisterOutcome, String>> {
     if !super::pipes::is_python_connector(pipe.connector_keys()) {
         return None;
@@ -109,7 +119,7 @@ pub(crate) fn ask_connector_register(
     }
     Some(
         session
-            .block_on(connector.register(pipe))
+            .block_on(connector.register(pipe, noask))
             .map_err(|e| e.to_string()),
     )
 }
@@ -187,6 +197,37 @@ pub fn native_connector_register_with_host(
     .transpose()
 }
 
+/// The one-line warning for a `plugin:` connector whose plugin is not installed: which plugin
+/// to install and from which repository. The Python façade has the same text
+/// (`_plugin_not_installed_message` in `meerschaum/connectors/plugin/PluginConnector.py`).
+pub fn plugin_not_installed_message(name: &str, repository: &str) -> String {
+    format!(
+        "Plugin '{name}' is not installed. Install it with \
+         `mrsm install plugins {name} -r {repository}`."
+    )
+}
+
+/// The plugin of a `plugin:` connector that is not installed here: not native and absent from
+/// a manifest whose plugins all loaded (the manifest lists entry-point plugins too). `None`
+/// when it is installed, when the keys are not `plugin:`, or when that cannot be told.
+fn missing_plugin(
+    session: &super::Session,
+    config: &meerschaum_core::config::Config,
+    keys: &str,
+) -> Option<String> {
+    let (typ, label) = super::session::split_keys(keys);
+    // `compose` is a first-party plugin of the package (`_FIRST_PARTY_PLUGIN_MODULES`).
+    if typ != "plugin" || label.is_empty() || label == "compose" {
+        return None;
+    }
+    let natives = session.native_plugins(config).ok()?;
+    if owns_connector(&natives, keys) {
+        return None;
+    }
+    let manifest = session.manifest(config).ok()?;
+    (manifest.load_errors.is_empty() && !manifest.plugins.contains_key(&label)).then_some(label)
+}
+
 /// Whether the plugin manifest leaves open that the connector of `keys` implements
 /// `register()`, so that a Python worker must be asked. It answers `false` (no worker) for a
 /// `plugin:` connector whose plugin imported cleanly and defines no `register` function, and
@@ -220,14 +261,29 @@ fn manifest_may_register(
     }
 }
 
+/// A result from an `api:` instance names `pipe` as the server sees it, on the server's own
+/// instance (`instance='sql:<team>'`); name the instance the user addressed instead.
+fn addressed(inst: &Instance, pipe: &Pipe, mut result: SuccessTuple) -> SuccessTuple {
+    if inst.type_name() == "api" {
+        result.message = super::pipes::name_addressed_instance(pipe, &result.message);
+    }
+    result
+}
+
 /// `Pipe.register()`.
-pub fn register_pipe(rt: &mut Runtime<'_>, inst: &Instance, pipe: &mut Pipe) -> SuccessTuple {
+/// `noask` answers the connector's `register()` prompts with their defaults.
+pub fn register_pipe(
+    rt: &mut Runtime<'_>,
+    inst: &Instance,
+    pipe: &mut Pipe,
+    noask: bool,
+) -> SuccessTuple {
     if pipe.temporary {
         return SuccessTuple::fail(
             "Cannot register pipes created with `temporary=True` (read-only).",
         );
     }
-    apply_connector_register(rt, pipe);
+    apply_connector_register(rt, pipe, noask);
     if pipe.raw_parameters().is_empty() {
         let cols = pipe.columns();
         let cols = if cols.is_empty() {
@@ -247,7 +303,11 @@ pub fn register_pipe(rt: &mut Runtime<'_>, inst: &Instance, pipe: &mut Pipe) -> 
         return v;
     }
     let session = session(rt);
-    session.block_on(inst.conn().register_pipe(pipe))
+    addressed(
+        inst,
+        pipe,
+        session.block_on(inst.conn().register_pipe(pipe)),
+    )
 }
 
 /// `register pipes`.
@@ -282,7 +342,7 @@ pub fn register_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             let existing = pipe.raw_parameters().clone();
             pipe.set_parameters(apply_patch_maps(&params, &existing));
         }
-        let res = register_pipe(rt, &inst, &mut pipe);
+        let res = register_pipe(rt, &inst, &mut pipe, flag(args, "noask"));
         if res.success {
             success_pipes += 1;
         } else {
@@ -386,7 +446,11 @@ pub fn edit_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         } else if sp.pipe.temporary {
             SuccessTuple::fail("Cannot edit pipes created with `temporary=True` (read-only).")
         } else {
-            session.block_on(inst.conn().edit_pipe(&sp.pipe, false))
+            addressed(
+                &inst,
+                &sp.pipe,
+                session.block_on(inst.conn().edit_pipe(&sp.pipe, false)),
+            )
         };
         success = success && res.success;
         if !res.success {
@@ -449,7 +513,11 @@ pub fn drop_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let progress = Progress::start(rt, args, "Dropping tables");
     progress.set_total(pipes.len());
     for sp in &pipes {
-        let res = session.block_on(inst.conn().drop_pipe(&sp.pipe));
+        let res = addressed(
+            &inst,
+            &sp.pipe,
+            session.block_on(inst.conn().drop_pipe(&sp.pipe)),
+        );
         progress.inc();
         if res.success {
             successes += 1;
@@ -520,7 +588,11 @@ pub fn delete_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         let res = if sp.pipe.temporary {
             SuccessTuple::fail("Cannot delete pipes created with `temporary=True` (read-only).")
         } else {
-            session.block_on(inst.conn().delete_pipe(&sp.pipe))
+            addressed(
+                &inst,
+                &sp.pipe,
+                session.block_on(inst.conn().delete_pipe(&sp.pipe)),
+            )
         };
         if res.success {
             successes += 1;
@@ -647,7 +719,11 @@ pub fn clear_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     progress.set_total(pipes.len());
     for (index, sp) in pipes.iter().enumerate() {
         progress.set_done(index);
-        let res = session.block_on(inst.conn().clear_pipe(&sp.pipe, &query));
+        let res = addressed(
+            &inst,
+            &sp.pipe,
+            session.block_on(inst.conn().clear_pipe(&sp.pipe, &query)),
+        );
         print_tuple(rt, &res, TupleArgs::default());
         if res.success {
             successes += 1;
@@ -723,7 +799,11 @@ pub fn tag_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let session = session(rt);
     let mut failed: Vec<String> = Vec::new();
     for pipe in &edited {
-        let res = session.block_on(inst.conn().edit_pipe(pipe, false));
+        let res = addressed(
+            &inst,
+            pipe,
+            session.block_on(inst.conn().edit_pipe(pipe, false)),
+        );
         if !res.success {
             warn(
                 rt,

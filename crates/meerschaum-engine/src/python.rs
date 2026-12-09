@@ -244,7 +244,7 @@ struct PythonRegister(PythonConnector);
 #[async_trait]
 impl crate::ConnectorRegisterHook for PythonRegister {
     async fn register_parameters(&self, pipe: &Pipe) -> crate::ConnectorRegister {
-        match self.0.register(pipe).await {
+        match self.0.register(pipe, false).await {
             Ok(outcome) if !outcome.defined => crate::ConnectorRegister::Undefined,
             Ok(outcome) if outcome.valid => {
                 crate::ConnectorRegister::Parameters(outcome.parameters)

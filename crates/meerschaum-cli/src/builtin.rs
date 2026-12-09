@@ -849,9 +849,18 @@ pub fn python(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     if !sub_args.is_empty() {
         nopretty = true;
     }
-    let dir = {
-        let config = rt.config();
-        config.paths().path("PYTHON_RESOURCES_PATH")
+    // A team process may write only its own temporary directory (`TMPDIR`), never the root.
+    let team_tmp = (rt.env)(meerschaum_core::team_scope::TEAM_SCOPE_VAR)
+        .filter(|team| !team.trim().is_empty())
+        .map(|_| {
+            (rt.env)("TMPDIR")
+                .filter(|dir| !dir.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+        });
+    let dir = match team_tmp {
+        Some(dir) => dir,
+        None => rt.config().paths().path("PYTHON_RESOURCES_PATH"),
     };
     let _ = std::fs::create_dir_all(&dir);
     let script = dir.join(format!("{}.py", random_name(8)));

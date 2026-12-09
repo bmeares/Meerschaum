@@ -65,14 +65,13 @@ def attributes(self) -> Dict[str, Any]:
             except Exception as e:
                 self._attributes_load_failures = self.__dict__.get('_attributes_load_failures', 0) + 1
                 self._clear_cache_key('_attributes_sync_time', debug=self.debug)
-                warn(f"Failed to load attributes for {self}: {e}")
+                self._warn_attributes_failure(f"Failed to load attributes for {self}: {e}")
                 return self._attributes
             finally:
                 self._attributes_loading = False
-            self._cache_value(
-                '_attributes_sync_time', get_current_timestamp('ms', as_int=True) / 1000,
-                memory_only=True, debug=self.debug,
-            )
+            self._warn_attributes_failure(None)
+            synced_at = get_current_timestamp('ms', as_int=True) / 1000
+            self._cache_value('_attributes_sync_time', synced_at, memory_only=True, debug=self.debug)
 
         return self._attributes
 

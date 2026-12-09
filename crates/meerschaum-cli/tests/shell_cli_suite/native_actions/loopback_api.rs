@@ -166,6 +166,12 @@ fn login_prompts_for_credentials_and_saves_them() {
         right.text
     );
     assert!(
+        right.text.contains("Successfully logged into 'api:srv'.")
+            && !right.text.contains("'api:srv''"),
+        "no stray quote: {}",
+        right.text
+    );
+    assert!(
         right
             .text
             .contains("Would you like to save the new credentials for connector 'api:srv'?"),
@@ -454,4 +460,73 @@ fn a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance() {
     );
     let after = api(&["show", "tokens", "--nopretty"]);
     assert!(!after.text.contains("bobtok"), "{}", after.text);
+}
+
+#[test]
+fn pipe_messages_name_the_api_instance_the_user_addressed() {
+    // The server answers about the pipe on its own instance (`sql:local`); the user addressed
+    // `api:srv` and never typed `sql:local`.
+    let server = Server::start(&["start", "api", "--no-auth"]);
+    let client = Home::new().with_endpoint("srv", server.port);
+    let args = [
+        "register",
+        "pipes",
+        "-c",
+        "qa",
+        "-m",
+        "addressed",
+        "-i",
+        "api:srv",
+    ];
+    let first = client.run_in(&args, "");
+    assert_eq!(first.code, 0, "{}", first.text);
+    // Registering it again fails with the server's message about the pipe.
+    let again = client.run_in(&args, "");
+    assert!(
+        again
+            .text
+            .contains("Pipe('qa', 'addressed', instance='api:srv') already registered"),
+        "{}",
+        again.text
+    );
+    assert!(!again.text.contains("sql:local"), "{}", again.text);
+}
+
+#[test]
+fn job_hints_for_an_api_executor_name_that_executor() {
+    let server = Server::start(&["start", "api", "--no-auth"]);
+    let client = Home::new().with_endpoint("srv", server.port);
+
+    let shown = client.run_in(&["show", "jobs", "-e", "api:srv"], "");
+    assert!(
+        shown.text.contains("sync pipes --loop -d -e api:srv"),
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("start api -d"), "{}", shown.text);
+
+    let logs = client.run_in(&["show", "logs", "nothere", "-e", "api:srv"], "");
+    assert_eq!(logs.code, 1, "{}", logs.text);
+    assert!(
+        logs.text
+            .contains("No job named 'nothere' exists on 'api:srv'."),
+        "{}",
+        logs.text
+    );
+
+    let started = client.run_in(
+        &[
+            "start", "job", "show", "version", "--name", "hinted", "-e", "api:srv",
+        ],
+        "",
+    );
+    assert_eq!(started.code, 1, "{}", started.text);
+    assert!(
+        started
+            .text
+            .contains("No job named 'show' or 'version' exists on 'api:srv'."),
+        "{}",
+        started.text
+    );
+    assert!(started.text.contains("-e api:srv"), "{}", started.text);
 }

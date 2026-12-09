@@ -229,9 +229,14 @@ pub fn show_jobs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     if jobs.is_empty() {
         if action.is_empty() && !nopretty {
             info(rt, "No running or stopped jobs.");
-            rt.print(
-                "    You can start a background job with `-d` or `--daemon`,\n    or run the command `start job` before action commands.\n\n    Examples:\n      - start api -d\n      - start job sync pipes --loop\n",
-            );
+            match exec_keys.as_deref().filter(|keys| keys.starts_with("api:")) {
+                Some(keys) => rt.print(&format!(
+                    "    You can start a background job on '{keys}' with `-d` or `--daemon`\n    and `-e {keys}`.\n\n    Example:\n      - sync pipes --loop -d -e {keys}\n"
+                )),
+                None => rt.print(
+                    "    You can start a background job with `-d` or `--daemon`,\n    or run the command `start job` before action commands.\n\n    Examples:\n      - start api -d\n      - start job sync pipes --loop\n",
+                ),
+            }
         }
         return Ok(SuccessTuple::ok("No jobs to show."));
     }

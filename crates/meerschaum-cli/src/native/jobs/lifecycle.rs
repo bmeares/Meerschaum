@@ -289,6 +289,22 @@ fn run_new_job(
     (start_kind, startup_jitter): (StartKind, Option<f64>),
 ) -> SuccessTuple {
     if sysargs.len() >= 2 && sysargs[0] == "start" && sysargs[1].starts_with("job") {
+        if let Some(keys) = executor_keys.as_deref().filter(|k| k.starts_with("api:")) {
+            return SuccessTuple::fail(format!(
+                "No job named {} exists on '{keys}'.\n    \
+                 To create one, run the command with `-d` / `--daemon` and `-e {keys}`.",
+                items_str_with(
+                    &sysargs[2..]
+                        .iter()
+                        .take_while(|a| !a.starts_with('-'))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                    true,
+                    true,
+                    "or"
+                )
+            ));
+        }
         return SuccessTuple::fail("Create a new job with `-d` / `--daemon`.");
     }
     let job_sysargs: String = match line {
