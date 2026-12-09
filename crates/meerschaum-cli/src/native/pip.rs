@@ -66,11 +66,11 @@ except Exception:
     print()
 ";
 
-/// Ask `python` about itself.
-pub fn probe_interpreter(python: &str) -> Result<Interpreter, String> {
+/// Ask `python` about itself (with `user_base` as its user base, in a team process).
+pub fn probe_interpreter(python: &str, user_base: Option<&Path>) -> Result<Interpreter, String> {
     // `PYTHONSAFEPATH` keeps the current directory off `sys.path` (a `pip.py` there must not run);
     // unlike `-P` it is ignored by interpreters older than 3.11 instead of failing the probe.
-    let output = meerschaum_core::child_env::scrubbed(Command::new(python))
+    let output = python_command(python, user_base)
         .args(["-c", PROBE])
         .env("PYTHONSAFEPATH", "1")
         .stdin(Stdio::null())
@@ -101,6 +101,32 @@ pub fn probe_interpreter(python: &str) -> Result<Interpreter, String> {
             .map(PathBuf::from)
             .filter(|p| p.is_file()),
     })
+}
+
+/// A child process of the installers, scrubbed of Meerschaum's secrets
+/// ([`meerschaum_core::child_env`]); with `user_base` (in a team process) its interpreters use
+/// that user base ([`PipEnv::user_base`]).
+fn python_command(program: impl AsRef<std::ffi::OsStr>, user_base: Option<&Path>) -> Command {
+    let mut command = meerschaum_core::child_env::scrubbed(Command::new(program));
+    if let Some(base) = user_base {
+        command.env(meerschaum_core::team_scope::USER_BASE_VAR, base);
+    }
+    command
+}
+
+/// [`PipEnv::user_base`] from the process environment `env`.
+fn team_user_base(env: fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
+    set(meerschaum_core::team_scope::TEAM_SCOPE_VAR)?;
+    // A scoped systemd unit unsets every `PYTHON*` variable: the team's temporary directory.
+    set(meerschaum_core::team_scope::USER_BASE_VAR)
+        .map(PathBuf::from)
+        .or_else(|| {
+            let tmp = set("TMPDIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            Some(meerschaum_core::team_scope::user_base(&tmp))
+        })
 }
 
 /// `shutil.which(name)` over `path`.
@@ -152,6 +178,13 @@ pub struct PipEnv {
     pub inside_daemon: bool,
     /// `PATH`.
     pub path: Option<String>,
+    /// In a team process (`MRSM_TEAM_SCOPE` is set), the user base of every interpreter it
+    /// starts: the team's ([`meerschaum_core::team_scope::USER_BASE_VAR`] as the team's
+    /// environment sets it, else one under its temporary directory), never the server
+    /// account's, whose user site the team sandbox denies (pip fails walking it). The user site
+    /// feature stays on: some distributions add `/usr/local`'s site-packages only while it is.
+    /// `None` elsewhere: the user site stays as v4 has it (pip or `uv` may live there).
+    pub user_base: Option<PathBuf>,
     interpreter: OnceLock<Result<Interpreter, String>>,
 }
 
@@ -188,6 +221,7 @@ impl PipEnv {
             uv_enabled,
             inside_daemon: (rt.env)(&daemon_var).is_some(),
             path: (rt.env)("PATH"),
+            user_base: team_user_base(rt.env),
             interpreter: OnceLock::new(),
         }
     }
@@ -195,7 +229,7 @@ impl PipEnv {
     /// The interpreter (probed on first use).
     pub fn interpreter(&self) -> Result<&Interpreter, String> {
         self.interpreter
-            .get_or_init(|| probe_interpreter(&self.python))
+            .get_or_init(|| probe_interpreter(&self.python, self.user_base.as_deref()))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -359,11 +393,10 @@ impl PipEnv {
                 args.push("--without-pip".into());
             }
             // The module's own output goes nowhere (v4 redirects stdout while it runs).
-            let status =
-                meerschaum_core::child_env::scrubbed(Command::new(&interpreter.executable))
-                    .args(&args)
-                    .stdout(Stdio::null())
-                    .status();
+            let status = python_command(&interpreter.executable, self.user_base.as_deref())
+                .args(&args)
+                .stdout(Stdio::null())
+                .status();
             created = status.is_ok_and(|s| s.success());
             if !created {
                 rt.print(
@@ -392,7 +425,7 @@ impl PipEnv {
             rt.eprint(&format!("{}\n", py_list(&command)));
         }
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        let mut command = meerschaum_core::child_env::scrubbed(Command::new(program));
+        let mut command = python_command(program, self.user_base.as_deref());
         command.args(args).envs(self.installer_env(host));
         if quiet_stdout {
             command.stdout(Stdio::null());
