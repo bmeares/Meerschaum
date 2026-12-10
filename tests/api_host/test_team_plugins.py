@@ -822,6 +822,7 @@ def _fire_code() -> str:
 import json
 from meerschaum.api.dash import build_dash_app, dash_app
 build_dash_app()
+dash_app.server.config['MRSM_SUPERVISED_HOST'] = False  # This fixture has no main API.
 dash_app._setup_server()
 client = dash_app.server.test_client()
 endpoint = next(str(rule) for rule in dash_app.server.url_map.iter_rules()
