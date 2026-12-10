@@ -90,7 +90,7 @@ def _plugin_grant_lock():
     """Serialize console grant edits across requests and API-host processes sharing this root."""
     import meerschaum.config.paths as paths
     from meerschaum.utils.locks import InterProcessLock
-    return InterProcessLock(paths.ROOT_DIR_PATH / 'api' / '.plugin-grants.lock')
+    return InterProcessLock(paths.API_CONFIG_RESOURCES_PATH / '.plugin-grants.lock')
 
 
 def claim_plugin(
