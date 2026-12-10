@@ -669,3 +669,45 @@ async fn reserved_pipeline_plans_and_run_history_keep_untagged_refs() {
         history.text()
     );
 }
+
+#[tokio::test]
+async fn confirmed_deletion_retires_reservations_when_credential_cleanup_fails() {
+    let (f, instances) = configured_instance(json!(["Gauges"])).await;
+    let catalog = Arc::new(meerschaum_connector_valkey::ValkeyConnector::in_memory(
+        "catalog",
+    ));
+    let mut team = Team::new("Gauges");
+    assert!(catalog.register_team(&mut team).await.success);
+    let mut config = (*f.state.config).clone();
+    config.no_auth = true;
+    let store = meerschaum_core::team_secrets::Store::for_root(&config.root_dir);
+    meerschaum_connector::team_secret_catalog::verify(catalog.as_ref(), &store, true)
+        .await
+        .unwrap();
+    // A malformed record can be enumerated and its removal fails even as root.
+    let id = team.id.as_deref().unwrap();
+    let record = config.root_dir.join("api/team-secrets/records").join(id);
+    std::fs::create_dir_all(&record).unwrap();
+    let state = AppState::builder(config, catalog.clone())
+        .team_events(instances.clone())
+        .secret(SECRET.to_vec())
+        .build()
+        .unwrap();
+    let app = meerschaum_server::app(state);
+    let result = send(&app, req("DELETE", "/teams/Gauges/delete", None, None)).await;
+    assert_eq!(
+        result.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        result.text()
+    );
+    assert!(result.text().contains("Team deleted"));
+    assert!(catalog.get_team("Gauges").await.unwrap().is_none());
+    let connectors = instances.connectors().unwrap();
+    let retired = meerschaum_core::access::retired_reservation("Gauges", Some(id));
+    assert_eq!(
+        meerschaum_core::access::reserved_for(&connectors, &retired),
+        [RESERVED]
+    );
+    assert!(record.is_dir());
+}

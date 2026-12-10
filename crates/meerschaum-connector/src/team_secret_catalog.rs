@@ -73,22 +73,39 @@ pub async fn verify(conn: &dyn InstanceConnector, store: &Store, enroll: bool) -
     Ok(true)
 }
 
+/// The API must still notify deletion handlers when only credential cleanup failed.
+#[derive(Debug, thiserror::Error)]
+pub enum RetirementError {
+    /// The catalog could not confirm deletion. Keep all team resources.
+    #[error("Team deletion could not be confirmed: {0}")]
+    Unconfirmed(#[from] io::Error),
+    /// The catalog confirmed deletion. Retry cleanup separately.
+    #[error("Credential cleanup failed: {0}")]
+    Cleanup(io::Error),
+}
+
 /// Verify the original UUID on the paired catalog after a reported team deletion.
 pub async fn retire_deleted(
     conn: &dyn InstanceConnector,
     store: &Store,
     id: Uuid,
-) -> io::Result<()> {
-    if !store.recorded_ids()?.contains(&id) {
+) -> Result<(), RetirementError> {
+    let recorded = store.recorded_ids();
+    if recorded.as_ref().is_ok_and(|ids| !ids.contains(&id)) {
         return Ok(());
     }
-    verify(conn, store, false).await?;
     if !conn
         .confirm_team_absence(id)
         .await
         .map_err(io::Error::other)?
     {
-        return Err(io::Error::other("Team deletion could not be confirmed."));
+        return Err(
+            io::Error::other("The original team UUID is still present or unreadable.").into(),
+        );
     }
-    store.delete_team(id)
+    recorded.map_err(RetirementError::Cleanup)?;
+    verify(conn, store, false)
+        .await
+        .map_err(RetirementError::Cleanup)?;
+    store.delete_team(id).map_err(RetirementError::Cleanup)
 }
