@@ -1,0 +1,172 @@
+//! Host-owned, encrypted credentials for a registered isolated team. Each authenticated
+//! record holds one team's names and byte strings together. A caller must separately prove
+//! its right to manage the team or to prepare a confined Team process.
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use uuid::Uuid;
+
+const MAX_NAMES: usize = 64;
+/// Maximum bytes accepted for one credential.
+pub const MAX_VALUE_BYTES: usize = 64 * 1024;
+const RECORD_VERSION: u8 = 1;
+type Values = BTreeMap<String, Vec<u8>>;
+
+/// The same bounded name is used in the management API and runtime file interface.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Persistent host storage. The key is provisioned separately and is never regenerated here.
+pub struct Store {
+    records: PathBuf,
+    key_file: PathBuf,
+}
+
+impl Store {
+    /// Construct a store from trusted host paths.
+    pub fn new(records: &Path, key_file: &Path) -> Self {
+        Self {
+            records: records.into(),
+            key_file: key_file.into(),
+        }
+    }
+
+    fn key(&self) -> io::Result<LessSafeKey> {
+        let mut options = File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        }
+        let mut file = options.open(&self.key_file)?;
+        let metadata = file.metadata()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.mode() & 0o077 != 0 {
+                return Err(io::Error::other("The team secrets key must be owner-only."));
+            }
+        }
+        if !metadata.is_file() || metadata.len() != 32 {
+            return Err(io::Error::other(
+                "The team secrets key must contain exactly 32 bytes.",
+            ));
+        }
+        let mut bytes = [0; 32];
+        file.read_exact(&mut bytes)?;
+        Ok(LessSafeKey::new(
+            UnboundKey::new(&AES_256_GCM, &bytes)
+                .map_err(|_| io::Error::other("Invalid team secrets key."))?,
+        ))
+    }
+
+    fn record(&self, team: Uuid) -> io::Result<PathBuf> {
+        if team.is_nil() {
+            return Err(io::Error::other(
+                "Team secrets require a registered team ID.",
+            ));
+        }
+        Ok(self.records.join(team.to_string()))
+    }
+
+    fn read(&self, team: Uuid, path: &Path, key: &LessSafeKey) -> io::Result<Values> {
+        let encoded = match fs::read_to_string(path) {
+            Ok(encoded) => encoded,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Values::new()),
+            Err(e) => return Err(e),
+        };
+        let invalid = || io::Error::other("Could not authenticate the team secrets record.");
+        let mut bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+        if bytes.first() != Some(&RECORD_VERSION) || bytes.len() < 13 + AES_256_GCM.tag_len() {
+            return Err(invalid());
+        }
+        let nonce = Nonce::try_assume_unique_for_key(&bytes[1..13]).map_err(|_| invalid())?;
+        let plain = key
+            .open_in_place(nonce, Aad::from(team.as_bytes()), &mut bytes[13..])
+            .map_err(|_| invalid())?;
+        serde_json::from_slice(plain).map_err(|_| invalid())
+    }
+
+    fn update(
+        &self,
+        team: Uuid,
+        edit: impl FnOnce(&mut Values) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let path = self.record(team)?;
+        let key = self.key()?;
+        crate::team_scope::create_private_dir(&self.records)?;
+        let lock = crate::file_lock::open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut values = self.read(team, &path, &key)?;
+        edit(&mut values)?;
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut nonce)
+            .map_err(|_| io::Error::other("System randomness unavailable."))?;
+        let mut bytes = serde_json::to_vec(&values).map_err(io::Error::other)?;
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(team.as_bytes()),
+            &mut bytes,
+        )
+        .map_err(|_| io::Error::other("Could not encrypt team credentials."))?;
+        let mut record = vec![RECORD_VERSION];
+        record.extend_from_slice(&nonce);
+        record.extend_from_slice(&bytes);
+        crate::team_scope::write_private(&path, &STANDARD.encode(record))
+    }
+
+    /// Read the authenticated bytes for delivery by the trusted host launcher.
+    pub fn values(&self, team: Uuid) -> io::Result<BTreeMap<String, Vec<u8>>> {
+        self.read(team, &self.record(team)?, &self.key()?)
+    }
+
+    /// The saved names, sorted. Management has no value-read operation.
+    pub fn names(&self, team: Uuid) -> io::Result<Vec<String>> {
+        Ok(self.values(team)?.into_keys().collect())
+    }
+
+    /// Atomically insert or replace this team's credential.
+    pub fn put(&self, team: Uuid, name: &str, value: &[u8]) -> io::Result<()> {
+        if !valid_name(name) || value.len() > MAX_VALUE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid credential name or size.",
+            ));
+        }
+        self.update(team, |values| {
+            if values.len() >= MAX_NAMES && !values.contains_key(name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Team credential limit reached.",
+                ));
+            }
+            values.insert(name.to_owned(), value.to_vec());
+            Ok(())
+        })
+    }
+
+    /// Remove a named value. Repeated removal succeeds.
+    pub fn remove(&self, team: Uuid, name: &str) -> io::Result<()> {
+        if !valid_name(name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid credential name.",
+            ));
+        }
+        self.update(team, |values| {
+            values.remove(name);
+            Ok(())
+        })
+    }
+}

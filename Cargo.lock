@@ -3088,6 +3088,7 @@ dependencies = [
 name = "meerschaum-core"
 version = "5.2.4"
 dependencies = [
+ "base64 0.22.1",
  "blake2",
  "chrono",
  "getrandom 0.4.3",
@@ -3101,6 +3102,7 @@ dependencies = [
  "pbkdf2",
  "pep440_rs",
  "regex",
+ "ring",
  "ripemd",
  "rustix",
  "seccompiler",

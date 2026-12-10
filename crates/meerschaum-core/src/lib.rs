@@ -56,6 +56,7 @@ pub mod shlex;
 pub mod static_config;
 pub mod success;
 pub mod team_scope;
+pub mod team_secrets;
 pub mod template;
 pub mod terminal_request;
 pub mod users;
