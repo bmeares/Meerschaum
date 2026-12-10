@@ -46,13 +46,14 @@ pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
 }
 
 /// One user's row of `GET /users/permissions` (`None` when the user does not exist): type, role,
-/// effective permissions, teams, primary team, and the email address when `caller` may see it
-/// (their own, administrators, the managers of a team the user is in).
+/// effective permissions (their role's and what their isolated team grants), teams, primary team,
+/// and the email address when `caller` may see it (their own, administrators, the managers of a
+/// team the user is in). `records` are every team's records (read here when `None`).
 async fn user_row(
     state: &AppState,
     caller: &crate::access::Access,
     username: &str,
-    teams: Option<Vec<(String, meerschaum_core::access::TeamRole)>>,
+    records: Option<&[meerschaum_core::access::Team]>,
 ) -> Result<Option<Json>, ApiError> {
     use meerschaum_core::access as rules;
     let conn = state.instance();
@@ -72,23 +73,36 @@ async fn user_row(
         .get_user_attributes(&user)
         .await
         .map_err(read("get_user_attributes"))?;
-    let teams = match teams {
-        Some(teams) => super::teams::with_everyone(teams),
-        None => crate::access::user_teams(&conn, username)
-            .await
-            .map_err(read("get_user_teams"))?,
+    let read_records;
+    let records = match records {
+        Some(records) => records,
+        None => {
+            read_records = conn.get_teams().await.map_err(read("get_teams"))?;
+            &read_records[..]
+        }
     };
+    let teams = super::teams::with_everyone(
+        records
+            .iter()
+            .filter_map(|t| t.role_of(username).map(|role| (t.name.clone(), role)))
+            .collect(),
+    );
     // A walled-off caller sees their own account and those of their teams.
     if !caller.no_auth && !rules::can_see_user(&caller.principal, username, &teams) {
         return Ok(None);
     }
     let default_role = crate::access::default_role(state);
     let role = rules::user_role(user_type.as_deref(), attributes.as_ref(), default_role);
-    let permissions = rules::ordered_permissions(&rules::user_permissions(
-        user_type.as_deref(),
-        attributes.as_ref(),
-        default_role,
-    ));
+    let primary_team = rules::primary_team(attributes.as_ref(), &teams);
+    let mut permissions =
+        rules::user_permissions(user_type.as_deref(), attributes.as_ref(), default_role);
+    let grants = rules::TeamGrants::of(&teams, records, Some(&primary_team));
+    permissions.extend(
+        rules::team_granted_permissions(&grants)
+            .iter()
+            .map(|p| p.to_string()),
+    );
+    let permissions = rules::ordered_permissions(&permissions);
     let email = if caller.can_see_email(username, &teams) {
         conn.get_user_email(&user)
             .await
@@ -104,7 +118,7 @@ async fn user_row(
         "permissions": permissions,
         "explicit": rules::explicit_scopes(attributes.as_ref()).is_some(),
         "teams": super::teams::user_teams_json(&teams),
-        "primary_team": rules::primary_team(attributes.as_ref(), &teams),
+        "primary_team": primary_team,
         "email": email,
     })))
 }
@@ -122,11 +136,9 @@ async fn list_permissions(ctx: Ctx) -> ApiResult {
         .get_teams()
         .await
         .map_err(|e| ApiError::exception("get_teams", e))?;
-    let by_user = super::teams::teams_by_user(&teams);
     let mut rows = Vec::with_capacity(usernames.len());
     for username in &usernames {
-        let teams = by_user.get(username).cloned().unwrap_or_default();
-        if let Some(row) = user_row(&ctx.state, &caller, username, Some(teams)).await? {
+        if let Some(row) = user_row(&ctx.state, &caller, username, Some(&teams)).await? {
             rows.push(row);
         }
     }

@@ -378,3 +378,50 @@ async fn an_open_writing_team_records_nothing_and_grants_no_plugin_scopes() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
 }
+
+#[tokio::test]
+async fn a_users_permissions_include_what_their_isolated_team_grants() {
+    let f = isolated_fixture().await;
+    f.instance.seed_user("otto", "pw", None);
+    let mut bench = Team::new("Bench");
+    bench.add_member("otto", TeamRole::Member);
+    bench.attributes = map(json!({"plugins_write": true}));
+    assert!(f.instance.register_team(&mut bench).await.success);
+    let (admin, lena) = (token(&f, "admin").await, token(&f, "lena").await);
+    let permissions = |row: &serde_json::Value| -> Vec<String> {
+        row["user"]["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Lab (isolated, `plugins_write`) adds the plugin scopes to `lena`'s default role.
+    for caller in [&admin, &lena] {
+        let r = get(&f, caller, "/users/lena/permissions").await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        let shown = permissions(&r.json());
+        assert!(shown.iter().any(|p| p == "plugins:write"), "{shown:?}");
+    }
+    let listed = get(&f, &admin, "/users/permissions").await.json();
+    let lena_row = listed["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "lena")
+        .cloned()
+        .unwrap();
+    let shown = permissions(&json!({"user": lena_row}));
+    assert!(shown.iter().any(|p| p == "plugins:write"), "{shown:?}");
+
+    // Annex (isolated, no `plugins_write`) and Bench (open) add nothing.
+    for username in ["nora", "otto"] {
+        let r = get(&f, &admin, &format!("/users/{username}/permissions")).await;
+        let shown = permissions(&r.json());
+        assert!(
+            !shown.iter().any(|p| p == "plugins:write"),
+            "{username}: {shown:?}"
+        );
+    }
+}
