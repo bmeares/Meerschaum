@@ -8,6 +8,8 @@
 
 Host-placed isolated team jobs can import their team's granted Python plugins when a member clicks **Sync** on a pipe or starts a named job. After upgrading the API, restart affected long-running jobs so they receive the updated sandbox rules. [#313](https://github.com/bmeares/Meerschaum/issues/313)
 
+Managers of host-placed isolated teams can save and rotate [team credential files](https://meerschaum.io/reference/api-instance/teams/#team-secrets) from the web console or a local CLI. Team jobs and terminals can read them. Personal tokens need `users:read` to list names and `users:write` to make changes. [#317](https://github.com/bmeares/Meerschaum/issues/317)
+
 ### 5.2.4
 
 End-to-end isolated-team fixes for non-administrator members across the local CLI (`-i api:...`), team web terminals, and the web console ([#298](https://github.com/bmeares/Meerschaum/issues/298)).

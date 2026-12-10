@@ -467,14 +467,14 @@ assert success, msg
 """)
         assert result.returncode == 0, result.stderr[-3000:]
 
-    def start(self) -> None:
+    def start(self, launcher: tuple[str, ...] = ()) -> None:
         self.prepare()
         binary = mrsm_binary()
         _live_servers.append(self)
         with open(self.log_path, 'wb') as log:
             self.proc = subprocess.Popen(
                 [
-                    str(binary), 'start', 'api',
+                    *launcher, str(binary), 'start', 'api',
                     '--host', '127.0.0.1', '--port', str(self.port),
                     *([] if self.webterm else ['--no-webterm']),
                     *self.args,

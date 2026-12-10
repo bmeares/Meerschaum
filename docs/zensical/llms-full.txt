@@ -6602,6 +6602,73 @@ mrsm setup plugins my-plugin
 
 **Plugins → Install** in the console works the same way for members whose primary team is isolated. A native (Rust) plugin needs a build, so an administrator installs it.
 
+## Team secrets
+
+A manager of an isolated, host-placed team with `plugins_write` can store credential files for its pipes. Everyone who can run code in that team's sandbox can read and copy its secrets, including from the team terminal.
+
+In **Users & Teams → Teams**, open the team's **⋮ → Secrets** menu. Enter a name, select the credential file, and click **Save**. Saving the same name rotates the value. **Delete** removes the file. The console lists names only.
+
+With a configured HTTPS API connector, the same operations work from your local CLI:
+
+```bash
+mrsm register secrets wetlands earth_engine --file service-account.json -i api:work
+mrsm show secrets wetlands -i api:work
+mrsm delete secrets wetlands earth_engine -i api:work
+```
+
+Use `--file -` to read bytes from standard input, or omit `--file` at an interactive prompt to enter a hidden value. Each team can save up to 64 names of up to 64 characters. Start a name with an ASCII letter and use letters, digits, dashes or underscores. Each file can hold up to 64 KiB.
+
+For example, a team plugin using the Earth Engine Python client can open its JSON key from the sandbox:
+
+```python
+import json
+
+import ee
+import meerschaum as mrsm
+
+def fetch(pipe, **kwargs):
+    key = mrsm.get_team_secret_path('earth_engine')
+    with key.open() as stream:
+        account = json.load(stream)
+    credentials = ee.ServiceAccountCredentials(account['client_email'], str(key))
+    ee.Initialize(credentials, project=account['project_id'])
+    # Fetch the observations for this pipe.
+```
+
+The service account's project needs Earth Engine registration, API access and the appropriate IAM permissions. [Google Earth Engine service accounts](https://developers.google.com/earth-engine/guides/service_account)
+
+A fresh file open sees a completed rotation. A running consumer may still hold an old value. Revoke the old credential with its issuer when needed. Native programs in the eligible Team process can open the file by name under `MRSM_TEAM_SECRET_DIR`. Delivery requires the host Team sandbox. Remote executors and API-only execution do not support this feature.
+
+### Configure secret storage on the API host
+
+1. As the API service user, create `$MRSM_ROOT_DIR/api/team-secrets` with mode `0700`. Provision a random 32-byte binary `master.key` there with mode `0600`. The following command creates the key once and refuses to overwrite it.
+
+    ```bash
+    python - <<'PYTHON'
+    import os
+    from pathlib import Path
+
+    directory = Path(os.environ['MRSM_ROOT_DIR']) / 'api' / 'team-secrets'
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    descriptor = os.open(directory / 'master.key', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, 'wb') as key:
+        key.write(os.urandom(32))
+    PYTHON
+    ```
+
+2. Mount a dedicated owner-only tmpfs at `$MRSM_ROOT_DIR/api/team-secret-runtime`. For the standard image, add this entry to the API service's Compose configuration. Adjust the root and service UID/GID if customized.
+
+    ```yaml
+    services:
+      api:
+        tmpfs:
+          - /meerschaum/api/team-secret-runtime:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000
+    ```
+
+3. Start the API with enforced host team execution. Back up `api/team-secrets/records` and the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore matching records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
+
+A team rename preserves its credentials. Opening the team or revoking its code execution removes the published files. Deleting the team removes its encrypted record. If the master key is lost, stop the service and its team processes, unmount the runtime filesystem and recover from a matching backup. When recovery is impossible, discard the affected UUID records offline before provisioning a new key and registering replacement credentials.
+
 ## Team-scoped workers
 
 Under host placement, isolated team Python code runs in per-team worker pools instead of the shared pool:
@@ -14065,6 +14132,8 @@ Source: https://meerschaum.io/changelog/v5/
 ## 5.2.5 (unreleased)
 
 Host-placed isolated team jobs can import their team's granted Python plugins when a member clicks **Sync** on a pipe or starts a named job. After upgrading the API, restart affected long-running jobs so they receive the updated sandbox rules. [#313](https://github.com/bmeares/Meerschaum/issues/313)
+
+Managers of host-placed isolated teams can save and rotate [team credential files](../reference/api-instance/teams.md#team-secrets) from the web console or a local CLI. Team jobs and terminals can read them. Personal tokens need `users:read` to list names and `users:write` to make changes. [#317](https://github.com/bmeares/Meerschaum/issues/317)
 
 ## 5.2.4
 
