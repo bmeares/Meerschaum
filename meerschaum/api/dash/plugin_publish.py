@@ -319,7 +319,7 @@ def publish(context, repository, rights, session_id, browser=None):
         if conn._token:
             secrets.append(conn._token)
         return False, scrub(str(message), secrets)[:1000]
-    except (PublishError, PermissionError) as exc:
+    except (PublishError, PermissionError, ValueError) as exc:
         # These local errors contain no entered credentials.
         return False, str(exc)
     except Exception:

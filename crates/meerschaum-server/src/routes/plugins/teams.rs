@@ -57,19 +57,52 @@ async fn store(state: &AppState, mut team: Team, plugins: &[String]) -> Result<(
     Ok(())
 }
 
-/// Add the plugin `name` to the `plugins` of `team` (read now; nothing changes when it is
-/// listed already).
-pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<(), String> {
+/// Add the plugin `name` to the `plugins` of `team` under the shared team-edit lock,
+/// revalidating under that same lock that `team` still exists, is isolated with `plugins_write`,
+/// and that claiming `name` does not violate foreign/shared-team plugin rules (preventing a
+/// concurrent admin revocation between pre-check and commit from being silently undone).
+pub(super) async fn claim_checked(
+    state: &AppState,
+    team: &str,
+    name: &str,
+    is_new: bool,
+) -> Result<(), String> {
     let _edit = super::super::teams::lock_edits().await;
-    let record = state
+    let teams = state
         .instance()
-        .get_team(team)
+        .get_teams()
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Team '{team}' does not exist."))?;
+        .map_err(|e| e.to_string())?;
+    let mut record: Option<Team> = None;
+    let mut other_team_has_name = false;
+    for current in teams {
+        if rules::same_team(Some(&current.name), Some(team)) {
+            record = Some(current);
+        } else if current
+            .granted_plugins()
+            .iter()
+            .any(|listed| listed == name)
+        {
+            other_team_has_name = true;
+        }
+    }
+    let record = record.ok_or_else(|| format!("Team '{team}' does not exist."))?;
+    if !record.is_isolated() || !record.may_write_plugins() {
+        return Err(format!("Team '{team}' may not write plugins."));
+    }
     let mut plugins = record.granted_plugins();
     if plugins.iter().any(|listed| listed == name) {
+        if is_new && other_team_has_name {
+            return Err(format!(
+                "Plugin '{name}' is already granted to another team."
+            ));
+        }
         return Ok(());
+    }
+    if other_team_has_name {
+        return Err(format!(
+            "Plugin '{name}' is already granted to another team."
+        ));
     }
     plugins.push(name.to_string());
     store(state, record, &plugins).await

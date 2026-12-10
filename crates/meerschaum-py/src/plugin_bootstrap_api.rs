@@ -177,6 +177,8 @@ pub fn plugin_archive<'py>(
                 requested.join(name),
                 requested.join(format!("{name}.py")),
                 requested.join(format!("{name}.rs")),
+                requested.join(name).join("__init__.py"),
+                requested.join(name).join("plugin.toml"),
             ] {
                 if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink()) {
                     return Err(pyo3::exceptions::PyValueError::new_err(

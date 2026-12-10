@@ -264,6 +264,12 @@ def test_isolated_member_can_publish_an_unpacked_team_plugin(plugins_dir):
     outside_dir.mkdir(parents=True, exist_ok=True)
     forged_link = outside_dir / 'tp_unpacked_pub.py'
     forged_link.symlink_to(secret_file)
+    ### Also test a linked top-level entry and linked package `__init__.py` inside `team_plugins`.
+    top_link = team_plugins / 'tp_link_top.py'
+    top_link.symlink_to(secret_file)
+    pkg_link_dir = team_plugins / 'tp_link_pkg'
+    pkg_link_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_link_dir / '__init__.py').symlink_to(secret_file)
     out = extract_json(_run(root, plugins, THIS_SERVER_PUBLISH.replace('TEAMS_CODE', TEAMS) + f'''
 import io, tarfile
 from meerschaum import _core
@@ -281,6 +287,16 @@ try:
     _core.plugin_archive('tp_unpacked_pub', directory={str(outside_dir)!r})
 except ValueError as exc:
     direct_err = str(exc)
+top_link_err = None
+try:
+    _core.plugin_archive('tp_link_top', directory={str(team_plugins)!r})
+except ValueError as exc:
+    top_link_err = str(exc)
+pkg_link_err = None
+try:
+    _core.plugin_archive('tp_link_pkg', directory={str(team_plugins)!r})
+except ValueError as exc:
+    pkg_link_err = str(exc)
 ### Inspect the actual gzip archive uploaded by `publish.publish(...)` above.
 raw_post = post_bodies[0]
 gz_start = raw_post.index(b'\\x1f\\x8b')
@@ -291,6 +307,8 @@ print('JSON:' + json.dumps({{
     'published': published,
     'posts': posts,
     'direct_err': direct_err,
+    'top_link_err': top_link_err,
+    'pkg_link_err': pkg_link_err,
     'contents': contents,
 }}))
 server.shutdown()
@@ -298,5 +316,7 @@ server.shutdown()
     assert out['published'] == [True, "Published 'tp_unpacked_pub' to this server."], out
     assert len(out['posts']) == 1 and out['posts'][0]['path'] == '/plugins/tp_unpacked_pub', out
     assert out['direct_err'] and 'outside' in out['direct_err'], out
+    assert out['top_link_err'] and 'symlink' in out['top_link_err'], out
+    assert out['pkg_link_err'] and 'symlink' in out['pkg_link_err'], out
     assert all('TOP_SECRET_CREDENTIAL_DO_NOT_LEAK' not in v for v in out['contents'].values()), out
     assert any('VALUE = 42' in v for v in out['contents'].values()), out

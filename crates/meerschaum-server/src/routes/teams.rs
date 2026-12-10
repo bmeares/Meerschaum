@@ -409,6 +409,7 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
         .rename_team(&team.name, &new_name)
         .await;
     forget(&ctx.state);
+    drop(_edit);
     if !res.success {
         return Err(ApiError::new(400, res.message));
     }
@@ -438,6 +439,7 @@ async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     }
     let res = ctx.state.instance().delete_team(&team.name).await;
     forget(&ctx.state);
+    drop(_edit);
     if !res.success {
         return Err(ApiError::new(400, res.message));
     }

@@ -422,7 +422,11 @@ def discover_plugin_files(plugins_dirs: Optional[Iterable[Any]] = None) -> Dict[
             else:
                 continue
             existing = found.get(name)
-            if existing is None or (existing['kind'] == 'Python' and info['kind'] == 'Rust'):
+            if existing is None or (
+                existing['kind'] == 'Python'
+                and info['kind'] == 'Rust'
+                and pathlib.Path(existing['path']).parent == directory
+            ):
                 found[name] = info
     return found
 

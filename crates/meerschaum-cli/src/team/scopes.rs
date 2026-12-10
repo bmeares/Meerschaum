@@ -47,6 +47,9 @@ pub struct Refreshed {
     pub retired: Vec<String>,
 }
 
+#[cfg(test)]
+type RestartHook = Arc<dyn Fn(&[String]) -> (Vec<String>, BTreeSet<String>) + Send + Sync>;
+
 /// The server's team scopes.
 #[derive(Clone)]
 pub struct TeamScopes {
@@ -55,6 +58,8 @@ pub struct TeamScopes {
     config: Arc<dyn Fn() -> Option<Config> + Send + Sync>,
     root: PathBuf,
     jobs: Option<JobsContext>,
+    #[cfg(test)]
+    restart_hook: Option<RestartHook>,
 }
 
 /// Checkpoint file owned exclusively by [`TeamScopes::refresh`] so concurrent
@@ -99,6 +104,8 @@ impl TeamScopes {
             config,
             root,
             jobs,
+            #[cfg(test)]
+            restart_hook: None,
         }
     }
 
@@ -236,6 +243,10 @@ impl TeamScopes {
     /// Restart running jobs (and stop paused ones so they cannot resume with stale grants) for
     /// the scopes `keys`. Returns `(restarted_or_stopped_names, keys_with_failures)`.
     async fn restart_jobs(&self, keys: &[String]) -> (Vec<String>, BTreeSet<String>) {
+        #[cfg(test)]
+        if let Some(hook) = &self.restart_hook {
+            return hook(keys);
+        }
         let Some(jobs) = self.jobs.clone() else {
             return (Vec::new(), BTreeSet::new());
         };
@@ -456,14 +467,17 @@ mod tests {
             write_scope_record(&root, &old_scope).unwrap();
             assert!(!checkpoint_path(&root, &key).is_file());
 
-            // Revoke before the very first refresh runs, then delete the team.
+            // Revoke before the very first refresh runs.
             let mut updated = instance.get_team("Lab").await.unwrap().unwrap();
             updated.set_names("plugins", &[]);
             assert!(instance.edit_team(&updated).await.success);
+            let narrowed_scope = TeamScope::of(&updated, &Map::new());
 
+            let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let fail_flag = fail_next.clone();
             let root_for_cfg = root.clone();
             let plugins_for_cfg = plugins.clone();
-            let scopes = TeamScopes::new(
+            let mut scopes = TeamScopes::new(
                 session.clone(),
                 instance.clone(),
                 Arc::new(move || {
@@ -479,17 +493,44 @@ mod tests {
                 root.clone(),
                 None,
             );
+            scopes.restart_hook = Some(Arc::new(move |revoked_keys: &[String]| {
+                if fail_flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    (Vec::new(), revoked_keys.iter().cloned().collect())
+                } else {
+                    (vec!["job-1".into()], BTreeSet::new())
+                }
+            }));
 
+            // Refresh 1: restart fails -> scope.json is narrowed, checkpoint stays pinned at old_scope.
             let first = scopes.refresh().await.unwrap();
             assert_eq!(first.revoked, vec![key.clone()]);
-            assert!(checkpoint_path(&root, &key).is_file());
+            assert!(first.restarted.is_empty());
+            assert_eq!(
+                read_scope_record(&root, &key).as_ref(),
+                Some(&narrowed_scope)
+            );
+            assert_eq!(read_checkpoint(&root, &key).as_ref(), Some(&old_scope));
 
-            // Simulate an upgraded deleted team (pre-existing scope.json, no checkpoint, team gone).
+            // Refresh 2: restart succeeds -> detects revocation again and advances checkpoint.
+            let second = scopes.refresh().await.unwrap();
+            assert_eq!(second.revoked, vec![key.clone()]);
+            assert_eq!(second.restarted, vec!["job-1"]);
+            assert_eq!(read_checkpoint(&root, &key).as_ref(), Some(&narrowed_scope));
+
+            // Same sequence for an upgraded deleted team (pre-existing scope.json, no checkpoint).
             std::fs::remove_file(checkpoint_path(&root, &key)).unwrap();
             write_scope_record(&root, &old_scope).unwrap();
             assert!(instance.delete_team("Lab").await.success);
-            let del = scopes.refresh().await.unwrap();
-            assert_eq!(del.revoked, vec![key.clone()]);
+            fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+
+            let del1 = scopes.refresh().await.unwrap();
+            assert_eq!(del1.revoked, vec![key.clone()]);
+            assert!(read_scope_record(&root, &key).is_some_and(|s| s.deleted));
+            assert_eq!(read_checkpoint(&root, &key).as_ref(), Some(&old_scope));
+
+            let del2 = scopes.refresh().await.unwrap();
+            assert_eq!(del2.revoked, vec![key.clone()]);
+            assert_eq!(del2.restarted, vec!["job-1"]);
             assert!(read_checkpoint(&root, &key).is_some_and(|s| s.deleted));
         });
     }
