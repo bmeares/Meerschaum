@@ -638,22 +638,42 @@ async fn edit_user(ctx: Ctx, body: Body) -> ApiResult {
     Err(ApiError::internal())
 }
 
-/// Refuse a walled-off caller the account of `username` unless [`can_see_user`] lets them see
-/// it: `404`, the answer for a user who does not exist, so a lookup is no existence oracle.
-///
-/// [`can_see_user`]: meerschaum_core::access::can_see_user
+/// What a caller reads of another user's account.
+#[derive(Clone, Copy)]
+enum UserLookup {
+    /// That the account exists, its ID and type: [`can_see_user`].
+    ///
+    /// [`can_see_user`]: meerschaum_core::access::can_see_user
+    Account,
+    /// Its stored attributes (rights and application data): the user, administrators and the
+    /// managers of a team the user belongs to, for every caller (the rule of email addresses).
+    Attributes,
+}
+
+/// Refuse `caller` the `lookup` of `username` unless the access model allows it: `404`, the
+/// answer for a user who does not exist, so a lookup is no existence oracle.
 async fn require_visible_user(
     state: &AppState,
     caller: &crate::access::Access,
     username: &str,
+    lookup: UserLookup,
 ) -> Result<(), ApiError> {
-    if caller.no_auth || !caller.principal.is_isolated() {
+    if caller.no_auth {
+        return Ok(());
+    }
+    if matches!(lookup, UserLookup::Account) && !caller.principal.is_isolated() {
         return Ok(());
     }
     let teams = crate::access::user_teams(&state.instance(), username)
         .await
         .map_err(|e| ApiError::exception("get_user_teams", e))?;
-    if meerschaum_core::access::can_see_user(&caller.principal, username, &teams) {
+    let visible = match lookup {
+        UserLookup::Account => {
+            meerschaum_core::access::can_see_user(&caller.principal, username, &teams)
+        }
+        UserLookup::Attributes => caller.can_see_email(username, &teams),
+    };
+    if visible {
         return Ok(());
     }
     Err(ApiError::new(
@@ -663,10 +683,10 @@ async fn require_visible_user(
 }
 
 /// `GET /users/{username}/id`: credentials with `users:read`; a walled-off caller reaches only
-/// the accounts they may see ([`require_visible_user`]).
+/// the accounts they may see ([`UserLookup::Account`]).
 async fn get_user_id(ctx: Ctx, Path(username): Path<String>) -> ApiResult {
     let caller = crate::access::require(&ctx.state, &ctx.headers, &["users:read"]).await?;
-    require_visible_user(&ctx.state, &caller, &username).await?;
+    require_visible_user(&ctx.state, &caller, &username, UserLookup::Account).await?;
     let id = ctx
         .state
         .instance()
@@ -676,12 +696,11 @@ async fn get_user_id(ctx: Ctx, Path(username): Path<String>) -> ApiResult {
     Ok(ok_json(&user_id_json(id)))
 }
 
-/// `GET /users/{username}/attributes`: credentials with `users:read` whatever `--private` says
-/// (attributes hold rights and application data); a walled-off caller reaches only the accounts
-/// they may see ([`require_visible_user`]).
+/// `GET /users/{username}/attributes`: credentials with `users:read` whatever `--private` says,
+/// and only for the callers [`UserLookup::Attributes`] allows.
 async fn get_user_attributes(ctx: Ctx, Path(username): Path<String>) -> ApiResult {
     let caller = crate::access::require(&ctx.state, &ctx.headers, &["users:read"]).await?;
-    require_visible_user(&ctx.state, &caller, &username).await?;
+    require_visible_user(&ctx.state, &caller, &username, UserLookup::Attributes).await?;
     let attrs = ctx
         .state
         .instance()
@@ -751,7 +770,7 @@ async fn chained_field(ctx: Ctx, username: String, field: &str) -> ApiResult {
     if !ctx.state.config.chaining_child_apis {
         return Err(ApiError::new(403, DISALLOW_CHAINING_MESSAGE));
     }
-    require_visible_user(&ctx.state, &caller, &username).await?;
+    require_visible_user(&ctx.state, &caller, &username, UserLookup::Account).await?;
     let conn = ctx.state.instance();
     let user = User::new(&username, None);
     let v = if field == "password_hash" {

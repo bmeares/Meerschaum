@@ -282,18 +282,40 @@ async fn user_lookups_need_credentials_and_follow_the_isolated_team() {
         );
     }
 
-    // Their own account and their teammates'.
+    // Their own account; their teammates' IDs.
     let own = get(&f, &wren, "/users/wren/attributes").await;
     assert_eq!(own.status, StatusCode::OK, "{}", own.text());
     assert_eq!(own.json()["role"], json!("operator"));
-    for uri in ["/users/wren/id", "/users/wade/id", "/users/wade/attributes"] {
+    for uri in ["/users/wren/id", "/users/wade/id"] {
         let r = get(&f, &wren, uri).await;
         assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.text());
     }
 
-    // Administrators and the open side keep the v4 answers.
+    // Attributes: the user, administrators and the managers of a team they share, for every
+    // caller; anyone else gets the answer for a missing user.
+    let wade = token(&f, "wade").await;
+    let r = get(&f, &wade, "/users/wren/attributes").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["role"], json!("operator"));
+    let missing = message(&get(&f, &ed, "/users/nobody/attributes").await);
+    for (caller, target) in [(&wren, "wade"), (&ed, "admin"), (&ed, "wren")] {
+        let r = get(&f, caller, &format!("/users/{target}/attributes")).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{target}: {}", r.text());
+        assert_eq!(message(&r).replace(target, "nobody"), missing, "{target}");
+    }
+
+    // Administrators keep the v4 answers.
     let r = get(&f, &admin, "/users/wren/attributes").await;
     assert_eq!(r.json()["role"], json!("operator"), "{}", r.text());
+    let r = get(&f, &admin, "/users/admin/attributes").await;
+    assert_eq!(r.json()["app"]["contacts"][0], json!("someone@example.com"));
+    let r = get(&f, &admin, "/users/nobody/attributes").await;
+    assert_eq!(
+        (r.status, r.json()),
+        (StatusCode::OK, json!({})),
+        "{}",
+        r.text()
+    );
     let r = get(&f, &admin, "/users/nobody/id").await;
     assert_eq!(
         (r.status, r.json()),
@@ -301,9 +323,6 @@ async fn user_lookups_need_credentials_and_follow_the_isolated_team() {
         "{}",
         r.text()
     );
-    let r = get(&f, &ed, "/users/admin/attributes").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-    assert_eq!(r.json()["app"]["contacts"][0], json!("someone@example.com"));
 }
 
 #[tokio::test]
