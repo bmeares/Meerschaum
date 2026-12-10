@@ -64,6 +64,18 @@ def _pipe_sync(tab, source):
     return unquote(stream[-2])
 
 
+def _job_result(server, name):
+    path = server.root / 'jobs' / name / 'properties.json'
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        if path.is_file():
+            props = json.loads(path.read_text())
+            if props.get('result'):
+                return props
+        time.sleep(0.1)
+    pytest.fail(f'Job {name!r} did not record its result within 90 seconds.')
+
+
 @pytest.fixture
 def team_server():
     server = Server('team-sync', native=False, webterm=True, config={
@@ -129,7 +141,7 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
         tab = Tab(page, server.base_url)
         tab.login(MEMBER, PASSWORD, path='/dash')
         job = _pipe_sync(tab, SOURCE)
-        props = json.loads((server.root / 'jobs' / job / 'properties.json').read_text())
+        props = _job_result(server, job)
         assert (props['owner'], props['team'], props['team_scope']) == (MEMBER, TEAM, team_id)
         assert props['mrsm_team_execution'] is True
         _shot(page.locator('#pipe-action-panel'), 'pipe-detail-sync')
@@ -143,7 +155,7 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
         cookie = next(c['value'] for c in context.cookies() if c['name'] == 'mrsm-session-id')
         terminal = _open_terminal(page, server.base_url, '/webterm/' + cookie)
         _focus_terminal(terminal)
-        page.keyboard.type('sync pipes -c plugin:gauge -m readings -l north -i sql:gauges')
+        page.keyboard.type(f'sync pipes -c plugin:{SOURCE} -m readings -l north -i sql:gauges')
         page.keyboard.press('Enter')
         _wait_for_text(terminal, 'Successfully synced pipes', timeout=120000)
         both = rows()
@@ -152,7 +164,7 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
         _shot(page, 'team-terminal-sync')
 
         denied = _pipe_sync(tab, SIBLING)
-        props = json.loads((server.root / 'jobs' / denied / 'properties.json').read_text())
+        props = _job_result(server, denied)
         assert props['mrsm_team_execution'] and props['result'][0] is False
         assert SIBLING in page.inner_text('#pipe-action-output')
         assert not (scope / 'venvs' / 'sibling-fetched').exists()
@@ -172,13 +184,7 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
                   '-l', 'north', '-i', 'sql:gauges'],
         )
         assert result.ok and result.json()[0], result.text()
-        job_file = server.root / 'jobs' / job_name / 'properties.json'
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            if job_file.is_file() and json.loads(job_file.read_text()).get('result'):
-                break
-            time.sleep(0.1)
-        props = json.loads(job_file.read_text())
+        props = _job_result(server, job_name)
         assert (props['owner'], props['team_scope'], props['result'][0]) == (MEMBER, team_id, True)
         assert connection.execute('SELECT unit, team FROM station_gauge_data').fetchall() == [
             ('metres', TEAM),

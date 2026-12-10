@@ -265,6 +265,10 @@ fn prepare_writes_the_spec_and_points_the_environment_at_it() {
         Some(Access::Read)
     );
     assert!(rule_for(&prepared.spec, &l.job.join("package")).is_none());
+    assert_eq!(
+        rule_for(&prepared.spec, &l.plugins_dir.join("mine")).map(|r| r.access),
+        Some(Access::Read)
+    );
     assert_eq!(Spec::read(&job_spec).unwrap(), prepared.spec);
     assert!(prepared.tmp_dir.is_dir());
     assert!(
