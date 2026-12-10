@@ -14131,7 +14131,7 @@ Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
 
-## 5.2.5 (unreleased)
+## 5.2.5
 
 **Before enabling team secrets**, [review existing plugin placement](../reference/api-instance/teams.md#plugins). The console now creates and uploads isolated teams' plugins in the team store. [#325](https://github.com/bmeares/Meerschaum/issues/325)
 
