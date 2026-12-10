@@ -490,7 +490,12 @@ mod tests {
         assert_ne!(names[1], names[2]);
         // Short schemas keep the exact SQLAlchemy naming convention.
         assert_eq!(
-            sa_index_name("mrsm_pipes", "metric_key", Some("public"), Flavor::Postgresql),
+            sa_index_name(
+                "mrsm_pipes",
+                "metric_key",
+                Some("public"),
+                Flavor::Postgresql
+            ),
             "ix_public_mrsm_pipes_metric_key"
         );
     }

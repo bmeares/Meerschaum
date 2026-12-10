@@ -395,7 +395,7 @@ pub fn hidden_plugin_message(name: &str, repository: &str) -> String {
 }
 
 /// The refusal of a request missing `permission`: v4's `Missing required scope: '<scope>'`,
-/// followed for [`ADMIN_GRANTED`] permissions by who can grant it (an administrator; for the
+/// followed for `ADMIN_GRANTED` permissions by who can grant it (an administrator; for the
 /// plugin permissions also an isolated team's `plugins_write`). Other refusals keep v4's text
 /// (`contract.json` records it).
 pub fn missing_permission_message(permission: &str) -> String {

@@ -13,6 +13,7 @@ import pathlib
 
 from meerschaum.utils.typing import Optional, Union, Dict, List, Tuple
 from meerschaum.utils.threading import RLock, get_ident
+from meerschaum._internal.team_scope import in_prepared_team_scope
 from meerschaum.utils.venv import _upgrade
 
 __all__ = sorted([
@@ -45,7 +46,6 @@ def _venvs_cache_path() -> pathlib.Path:
     """
     import os
     import meerschaum.config.paths as paths
-    from meerschaum._internal.team_scope import in_prepared_team_scope
     if in_prepared_team_scope() and os.environ.get('XDG_CACHE_HOME'):
         path = pathlib.Path(os.environ['XDG_CACHE_HOME']) / 'mrsm_venvs'
         path.mkdir(parents=True, exist_ok=True)
@@ -94,10 +94,8 @@ def activate_venv(
     # remains a separate operation subject to the process's existing confinement.
     if os.environ.get('MRSM_API_EXECUTION') == '1':
         init_if_not_exists = False
-    ### An isolated team's prepared process has virtual environments of its own
-    ### (`MRSM_VENVS_DIR`, seeded from the server's): a missing one is not created merely to be
-    ### activated (there is nothing in it); one made for another interpreter is upgraded.
-    from meerschaum._internal.team_scope import in_prepared_team_scope
+    ### Isolated team processes keep their own venvs (`MRSM_VENVS_DIR`): skip creating missing ones,
+    ### upgrade stale-interpreter copies.
     sandboxed_missing = (
         venv is not None
         and in_prepared_team_scope()

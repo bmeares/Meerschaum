@@ -68,6 +68,13 @@ from meerschaum.api.dash._plugins._policy import (
     may_manage_plugins,
     resolve_rights,
 )
+from meerschaum.api.dash._plugins._teams import (
+    _forget_viewers,
+    _team_attributes,
+    claim_plugin,
+    release_plugin,
+    writing_team,
+)
 
 #: The repository keys an install from this server's own repository records as its origin: a
 #: connector the console defines for that job only (`MRSM_API_THIS_SERVER` = the server's URL).
@@ -116,106 +123,6 @@ _remote_versions: Dict[Tuple[str, str], Tuple[float, Optional[str]]] = {}
 _remote_versions_lock = threading.Lock()
 _remote_version_pool: Optional[ThreadPoolExecutor] = None
 _remote_versions_in_flight: Dict[Tuple[str, str], Any] = {}
-
-
-########################################################################################
-# Team plugin ownership: claim, release, and run reconciliation.
-########################################################################################
-
-def _team_attributes(team: str, conn: Any = None) -> Tuple[Any, Optional[Dict[str, Any]]]:
-    """A team and its attributes read now (`None` when the team does not exist)."""
-    team_object = mrsm.Team(str(team), instance=(conn if conn is not None else get_api_connector()))
-    if not team_object.exists():
-        return team_object, None
-    return team_object, team_object.attributes
-
-
-def writing_team(viewer: Any, conn: Any = None) -> Optional[str]:
-    """
-    The team a non-administrator's new plugins are recorded for: their primary team if it may
-    manage plugins (`plugins_write`, read now), else the first of their teams that may.
-    """
-    teams = list(getattr(viewer, 'own_teams', None) or [])
-    primary = getattr(viewer, 'primary_team', None)
-    if primary in teams:
-        teams = [primary] + [team for team in teams if team != primary]
-    for team in teams:
-        try:
-            _, attributes = _team_attributes(team, conn)
-        except Exception:
-            continue
-        if attributes is not None and attributes.get('plugins_write', False) is True:
-            return str(team)
-    return None
-
-
-def _forget_viewers() -> None:
-    try:
-        viewer_model.forget()
-    except Exception:
-        pass
-
-
-def claim_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
-    """
-    Record the plugin `name`, which `viewer` just installed, created or uploaded, as their
-    team's (`writing_team`: its `plugins` attribute, read fresh), so its plugin managers manage
-    it. Administrators record nothing.
-    """
-    if manages_everything(viewer):
-        return True, ''
-    name = str(name)
-    if not is_safe_plugin_name(name):
-        return False, f"Invalid plugin name '{name}'."
-    if not may_manage_plugins(viewer):
-        return False, MANAGE_REFUSAL
-    try:
-        team = writing_team(viewer, conn)
-        if team is None:
-            return False, NO_WRITING_TEAM
-        team_object, attributes = _team_attributes(team, conn)
-        if attributes is None:
-            return False, NO_WRITING_TEAM
-        listed = [str(item) for item in (attributes.get('plugins', None) or [])]
-        if name not in listed:
-            attributes['plugins'] = listed + [name]
-            success, message = team_object.edit()
-            if not success:
-                return False, f"Plugin '{name}' could not be recorded for team '{team}': {message}"
-    except Exception as e:
-        return False, f"Plugin '{name}' could not be recorded for your team: {e}"
-    finally:
-        _forget_viewers()
-    return True, f"Plugin '{name}' belongs to team '{team}'."
-
-
-def release_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
-    """
-    Take the plugin `name`, which `viewer` just uninstalled, off the `plugins` lists of their
-    teams that may manage plugins. Administrators change nothing.
-    """
-    if manages_everything(viewer):
-        return True, ''
-    name = str(name)
-    if not may_manage_plugins(viewer):
-        return False, MANAGE_REFUSAL
-    try:
-        for team in list(getattr(viewer, 'own_teams', None) or []):
-            team_object, attributes = _team_attributes(team, conn)
-            if attributes is None or attributes.get('plugins_write', False) is not True:
-                continue
-            listed = [str(item) for item in (attributes.get('plugins', None) or [])]
-            if name not in listed:
-                continue
-            attributes['plugins'] = [item for item in listed if item != name]
-            success, message = team_object.edit()
-            if not success:
-                return False, f"Plugin '{name}' is still listed for team '{team}': {message}"
-    except Exception as e:
-        return False, f"Plugin '{name}' is still listed for your team: {e}"
-    finally:
-        _forget_viewers()
-    return True, ''
 
 
 ########################################################################################
