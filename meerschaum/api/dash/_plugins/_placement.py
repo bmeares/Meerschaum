@@ -60,11 +60,7 @@ def check_team_source(store, name, directory=None):
         raise ValueError('Choose the team plugin store for this plugin.')
     destinations = [p.resolve() for p in plugin_paths(store, name)]
     for shared in paths.PLUGINS_DIR_PATHS:
-        for entry in Path(shared).iterdir() if Path(shared).is_dir() else ():
-            if entry.is_symlink():
-                target = entry.resolve()
-                if target == store.resolve() or any(target.is_relative_to(p) for p in destinations):
-                    raise ValueError('The plugin source overlaps a server plugin directory entry.')
+        _check_host_aliases(Path(shared), store.resolve(), destinations)
         for candidate in plugin_paths(Path(shared), name):
             try:
                 candidate.lstat()
@@ -82,6 +78,26 @@ def check_team_source(store, name, directory=None):
             raise ValueError('A team plugin source must not be a symlink.')
     if len(present) > 1:
         raise ValueError('The team store contains multiple sources with this name.')
+
+
+def _check_host_aliases(shared, store, destinations):
+    """Reject links from the host's import tree to this team's source, including package members."""
+    pending = [shared] if shared.is_dir() else []
+    seen = set()
+    while pending:
+        parent = pending.pop()
+        identity = parent.stat()
+        key = (identity.st_dev, identity.st_ino)
+        if key in seen:
+            continue
+        seen.add(key)
+        for entry in parent.iterdir():
+            if entry.is_symlink():
+                target = entry.resolve()
+                if store.is_relative_to(target) or any(target.is_relative_to(p) for p in destinations):
+                    raise ValueError('The plugin source overlaps a server plugin directory entry.')
+            if entry.is_dir() and (parent != shared or (entry / '__init__.py').is_file()):
+                pending.append(entry)
 
 
 def can_edit_source(rights, name):

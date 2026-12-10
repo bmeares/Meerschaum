@@ -85,6 +85,12 @@ team_settings('Lake', plugins_write=True)
 assert not create('linked', None)[0]
 assert not upload('linked', b'VALUE = 7')[0]
 assert not (store / 'linked.py').exists()
+host_package = shared / 'catalog_tools'
+host_package.mkdir()
+(host_package / '__init__.py').write_text('')
+(host_package / 'data_reader.py').symlink_to(store / 'module_alias.py')
+assert not upload('module_alias', b'VALUE = 7')[0]
+assert not (store / 'module_alias.py').exists()
 
 # Rollback both a new write and a replacement if the grant cannot be recorded.
 from unittest.mock import patch
@@ -95,6 +101,12 @@ with patch.object(plugins, 'claim_plugin', return_value=(False, 'Grant failed.')
 assert not (store / 'failed_new.py').exists() and not (store / 'failed_create.py').exists()
 assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
 cached = rights()
+from meerschaum.api.dash._plugins import _policy
+with patch.object(_policy.viewer_model, 'resolve_viewer', side_effect=[cached.viewer, None]) as resolve:
+    cookie_rights = rights_for_session(None)
+    assert not plugins.save_source('lake_gauge', 'lake_gauge.py', 'VALUE = 8',
+                                   source_digest(b'VALUE = 3'), cookie_rights)[0]
+    assert resolve.call_count == 2
 team_settings('Lake', plugins_write=False)
 assert not plugins.save_source('lake_gauge', 'lake_gauge.py', 'VALUE = 8', source_digest(b'VALUE = 3'), cached)[0]
 assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'

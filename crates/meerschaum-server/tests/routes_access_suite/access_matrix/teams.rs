@@ -45,6 +45,16 @@ async fn teams_are_created_by_administrators_and_staffed_by_their_managers() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+    let data = f.instance.get_team("Data").await.unwrap().unwrap();
+    let stale = call(
+        &f,
+        "PATCH",
+        &mia,
+        "/teams/Data/edit",
+        Some(json!({"expected_team_id": "previous-team", "add_members": ["otto"]})),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.text());
     // A manager adds and removes members of their team, and nothing else.
     let r = get(&f, &otto, &url(TEMPERATURE, "/attributes")).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
@@ -53,7 +63,7 @@ async fn teams_are_created_by_administrators_and_staffed_by_their_managers() {
         "PATCH",
         &mia,
         "/teams/Data/edit",
-        Some(json!({"add_members": ["otto"]})),
+        Some(json!({"expected_team_id": data.id, "add_members": ["otto"]})),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());

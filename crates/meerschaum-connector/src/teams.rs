@@ -236,10 +236,8 @@ pub async fn default_register_team<C: InstanceConnector + ?Sized>(
 
 /// The stored record a team update refers to: by id when it has one, else by name.
 fn find_stored<'a>(stored: &'a [Team], team: &Team) -> Option<&'a Team> {
-    if let Some(id) = team.id.as_deref()
-        && let Some(found) = stored.iter().find(|t| t.id.as_deref() == Some(id))
-    {
-        return Some(found);
+    if let Some(id) = team.id.as_deref() {
+        return stored.iter().find(|t| t.id.as_deref() == Some(id));
     }
     stored
         .iter()
@@ -656,4 +654,20 @@ pub async fn default_set_user_attributes<C: InstanceConnector + ?Sized>(
         ));
     }
     SuccessTuple::success()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identified_edit_never_falls_back_to_a_reused_team_name() {
+        let mut current = Team::new("Stations");
+        current.id = Some(Uuid::new_v4().to_string());
+        let mut stale = current.clone();
+        stale.id = Some(Uuid::new_v4().to_string());
+        let stored = [current];
+        assert!(find_stored(&stored, &stale).is_none());
+        assert!(find_stored(&stored, &Team::new("Stations")).is_some());
+    }
 }

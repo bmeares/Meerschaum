@@ -70,6 +70,9 @@ def team_plugins(viewer: Any) -> set:
     }
 
 
+_NO_SESSION = object()
+
+
 @dataclass(frozen=True)
 class PluginRights:
     """
@@ -87,11 +90,11 @@ class PluginRights:
     webterm_enabled: bool
     registration_enabled: bool
     console_read_only: bool
-    session: Any = field(default=None, repr=False, compare=False)
+    session: Any = field(default=_NO_SESSION, repr=False, compare=False)
 
     def for_mutation(self, name=None):
         """Recheck session membership and acting identity after acquiring the source lock."""
-        current = rights_for_session(self.session) if self.session is not None else self
+        current = rights_for_session(self.session) if self.session is not _NO_SESSION else self
         refusal = current.authoring_refusal(name)
         if refusal:
             raise ValueError(refusal)

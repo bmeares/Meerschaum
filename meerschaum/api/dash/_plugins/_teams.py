@@ -95,7 +95,7 @@ def _plugin_grant_lock():
 
 def claim_plugin(
     viewer: Any, name: Any, conn: Any = None, *, refresh_scope: bool = False,
-    expected_team=None, rights=None,
+    expected_team=None, rights=None, existing=False,
 ) -> SuccessTuple:
     """
     Record the plugin `name`, which `viewer` just installed, created or uploaded, as their
@@ -114,7 +114,7 @@ def claim_plugin(
             if expected_team is not None:
                 from ._placement import authoring_target
                 current = rights.for_mutation()
-                _, selected = authoring_target(current, conn, name=name)
+                _, selected = authoring_target(current, conn, name=name, existing=existing)
                 if selected != expected_team:
                     return False, 'The writing team changed. Reopen the plugin form.'
                 team = selected[0]
@@ -128,10 +128,13 @@ def claim_plugin(
             if expected_team is not None and team_object.id != expected_team[1]:
                 return False, 'The writing team changed. Reopen the plugin form.'
             from meerschaum.core.access import team_grants
-            listed = attributes.get('plugins') or []
+            normalized = team_grants([(team, 'member')], [team_object], team)['plugins']
+            if existing and name not in normalized:
+                return False, 'The plugin grant changed. Reopen the plugin form.'
+            listed = attributes.get('plugins')
             if not isinstance(listed, list):
-                listed = team_grants([(team, 'member')], [team_object], team)['plugins']
-            if name not in listed:
+                listed = normalized
+            if name not in normalized:
                 attributes['plugins'] = listed + [name]
                 success, message = team_object.edit()
                 if not success:

@@ -268,6 +268,12 @@ impl APIConnector {
             Err(e) => return SuccessTuple::fail(e.to_string()),
         };
         let mut body = serde_json::Map::new();
+        if let Some(id) = &team.id {
+            if current.id.as_ref() != Some(id) {
+                return SuccessTuple::fail("The team identity changed before the edit.");
+            }
+            body.insert("expected_team_id".into(), json!(id));
+        }
         if !current.is_everyone() {
             let added: Vec<&String> = team
                 .members
