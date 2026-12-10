@@ -562,6 +562,41 @@ fn python_writes_an_init_script_and_starts_the_interpreter() {
     );
 }
 
+/// The team's temporary directory for [`python_in_a_team_scope_writes_its_script_to_the_team_tmp_dir`].
+static TEAM_TMP: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[test]
+fn python_in_a_team_scope_writes_its_script_to_the_team_tmp_dir() {
+    // A team process may write only its own temporary directory (`TMPDIR`), never the root's
+    // `.internal/` directory.
+    fn env(k: &str) -> Option<String> {
+        match k {
+            "MRSM_PYTHON" => Some("/opt/py/bin/python".into()),
+            "MRSM_TEAM_SCOPE" => Some("blue".into()),
+            "TMPDIR" => TEAM_TMP.get().map(|p| p.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let team_tmp = tempfile::tempdir().unwrap();
+    TEAM_TMP.set(team_tmp.path().to_path_buf()).unwrap();
+    let host = SharedHost::default();
+    let (r, _) = run(tmp.path(), &["python", "print(1)", "--noask"], env, &host);
+    assert_eq!(r, SuccessTuple::success());
+    let commands = host.0.borrow().commands.clone();
+    let script = Path::new(commands.last().unwrap().args.last().unwrap());
+    assert!(
+        script.starts_with(team_tmp.path()),
+        "{} is under the team's TMPDIR",
+        script.display()
+    );
+    assert!(!script.exists(), "the script is removed");
+    assert!(
+        !tmp.path().join(".internal").join("python").exists(),
+        "nothing is written under the root"
+    );
+}
+
 #[test]
 fn compose_explain_and_native_down() {
     let tmp = tempfile::tempdir().unwrap();

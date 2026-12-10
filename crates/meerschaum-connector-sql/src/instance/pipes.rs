@@ -170,14 +170,14 @@ impl SqlConnector {
             // Persist the raw definition (templates unresolved), as v4 stores `pipe._attributes['parameters']`.
             self.json_param(pipe.raw_parameters()),
         ];
-        bump_metadata_epoch(match self.exec_params(&query, &params).await {
-            Some(_) => SuccessTuple::ok(format!("Successfully registered {pipe}.")),
+        bump_metadata_epoch(match self.exec_params_checked(&query, &params).await {
+            Ok(_) => SuccessTuple::ok(format!("Successfully registered {pipe}.")),
             // Another process registered it after the check above (the unique key refused the
             // second row; `unique_keys.rs`).
-            None if matches!(self.get_pipe_id(pipe).await, Ok(Some(_))) => {
+            Err(_) if matches!(self.get_pipe_id(pipe).await, Ok(Some(_))) => {
                 SuccessTuple::fail(format!("{pipe} is already registered."))
             }
-            None => SuccessTuple::fail(format!("Failed to register {pipe}.")),
+            Err(e) => SuccessTuple::fail(format!("Failed to register {pipe}.\n{e}")),
         })
     }
 
@@ -346,9 +346,9 @@ impl SqlConnector {
                 .edit_inferred_metadata(pipe, id, parameters, &query, &params, authority)
                 .await;
         }
-        bump_metadata_epoch(match self.exec_params(&query, &params).await {
-            Some(_) => SuccessTuple::ok(format!("Successfully edited {pipe}.")),
-            None => SuccessTuple::fail(format!("Failed to edit {pipe}.")),
+        bump_metadata_epoch(match self.exec_params_checked(&query, &params).await {
+            Ok(_) => SuccessTuple::ok(format!("Successfully edited {pipe}.")),
+            Err(e) => SuccessTuple::fail(format!("Failed to edit {pipe}.\n{e}")),
         })
     }
 
@@ -565,10 +565,14 @@ impl SqlConnector {
             "DELETE FROM {table} WHERE {table}.pipe_id = {}",
             placeholder(self.flavor, 1)
         );
-        let res = bump_metadata_epoch(match self.exec_params(&query, &[SqlParam::Int(id)]).await {
-            Some(_) => SuccessTuple::ok("Success"),
-            None => SuccessTuple::fail(format!("Failed to delete registration for {pipe}.")),
-        });
+        let res = bump_metadata_epoch(
+            match self.exec_params_checked(&query, &[SqlParam::Int(id)]).await {
+                Ok(_) => SuccessTuple::ok("Success"),
+                Err(e) => {
+                    SuccessTuple::fail(format!("Failed to delete registration for {pipe}.\n{e}"))
+                }
+            },
+        );
         let provider = self.instance_provider();
         meerschaum_connector::pipe_ops::forget_engine_state_after(
             self,

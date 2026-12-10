@@ -25,6 +25,6 @@
  "meerschaum/utils/pool.py": 1,
  "meerschaum/utils/prompt.py": 4,
  "meerschaum/utils/typing.py": 1,
- "meerschaum/utils/venv/__init__.py": 17,
+ "meerschaum/utils/venv/__init__.py": 14,
  "meerschaum/utils/warnings.py": 1
 }

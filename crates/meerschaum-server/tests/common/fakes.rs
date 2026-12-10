@@ -146,10 +146,15 @@ impl EngineBackend for BrokenStore {
     async fn record_events(&self, _: Vec<EngineEvent>) -> SuccessTuple {
         SuccessTuple::fail("down")
     }
-    async fn acquire_lease(&self, _: &str, _: &str, _: std::time::Duration) -> bool {
-        false
+    async fn acquire_lease(
+        &self,
+        _: &str,
+        _: &str,
+        _: std::time::Duration,
+    ) -> Result<bool, EngineStoreError> {
+        Err(EngineStoreError::Failed("down".into()))
     }
-    async fn release_lease(&self, _: &str, _: &str) -> bool {
-        false
+    async fn release_lease(&self, _: &str, _: &str) -> Result<bool, EngineStoreError> {
+        Err(EngineStoreError::Failed("down".into()))
     }
 }

@@ -9,7 +9,7 @@ use chrono::{NaiveDateTime, Utc};
 
 use crate::driver::SqlParam;
 use crate::driver::params::placeholder;
-use crate::flavor::{DriverFamily, Flavor};
+use crate::flavor::{DriverFamily, Flavor, max_name_len_for};
 use crate::ident::sql_item_name;
 
 use super::SqlConnector;
@@ -53,12 +53,29 @@ fn sa_table(table: &str, schema: Option<&str>, flavor: Flavor) -> String {
     }
 }
 
-/// `ix_<schema>_<table>_<column>` (SQLAlchemy's default `ix_%(column_0_label)s`).
-fn sa_index_name(table: &str, column: &str, schema: Option<&str>) -> String {
-    match schema {
+/// `ix_<schema>_<table>_<column>` (SQLAlchemy's default `ix_%(column_0_label)s`), shortened with
+/// SQLAlchemy's `name[:max_identifier_length - 8] + '_' + md5(name)[-4:]` rule when it exceeds
+/// SQLAlchemy's dialect identifier limit so multiple columns on one table in a long schema match
+/// v4 and stay distinct.
+fn sa_index_name(table: &str, column: &str, schema: Option<&str>, flavor: Flavor) -> String {
+    use md5::{Digest, Md5};
+    let raw = match schema {
         Some(s) => format!("ix_{s}_{table}_{column}"),
         None => format!("ix_{table}_{column}"),
+    };
+    let limit = match flavor.driver_family() {
+        DriverFamily::Postgres => 63,
+        // SQLAlchemy uses 128 for Oracle 12.2+ (preserving `ix_mrsm_temp_tables_date_created`).
+        DriverFamily::Oracle => 128,
+        _ => max_name_len_for(Some(flavor)),
+    };
+    if raw.chars().count() <= limit {
+        return raw;
     }
+    let digest = hex::encode(Md5::digest(raw.as_bytes()));
+    let suffix = &digest[digest.len() - 4..];
+    let prefix: String = raw.chars().take(limit.saturating_sub(8)).collect();
+    format!("{prefix}_{suffix}")
 }
 
 /// The `CREATE TABLE` / `CREATE INDEX` statements `get_tables(create=True)` emits for one
@@ -122,7 +139,7 @@ pub fn instance_table_ddl(table: &str, flavor: Flavor, schema: Option<&str>) -> 
     let ix = |col: &str| {
         format!(
             "CREATE INDEX {} ON {} ({})",
-            sa_index_name(table, col, schema),
+            sa_index_name(table, col, schema, flavor),
             t(table),
             q(col)
         )
@@ -457,6 +474,59 @@ impl SqlConnector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_schema_index_names_stay_distinct_and_within_flavor_limit() {
+        let schema = "_mrsm_rs_test_txpipe_7dacec4e50054417ba084e7c94b9cde8";
+        let names: Vec<String> = ["connector_keys", "location_key", "metric_key"]
+            .into_iter()
+            .map(|col| sa_index_name("mrsm_pipes", col, Some(schema), Flavor::Postgresql))
+            .collect();
+        for name in &names {
+            assert!(
+                name.len() <= max_name_len_for(Some(Flavor::Postgresql)),
+                "{name}"
+            );
+        }
+        assert_ne!(names[0], names[1]);
+        assert_ne!(names[0], names[2]);
+        assert_ne!(names[1], names[2]);
+        // Exact SQLAlchemy v4 truncation parity (`name[:limit - 8] + '_' + md5(name)[-4:]`).
+        assert_eq!(
+            names[0],
+            "ix__mrsm_rs_test_txpipe_7dacec4e50054417ba084e7c94b9cde_4ca3"
+        );
+        assert_eq!(
+            names[2],
+            "ix__mrsm_rs_test_txpipe_7dacec4e50054417ba084e7c94b9cde_7464"
+        );
+        // Short schemas keep the exact SQLAlchemy naming convention.
+        assert_eq!(
+            sa_index_name(
+                "mrsm_pipes",
+                "metric_key",
+                Some("public"),
+                Flavor::Postgresql
+            ),
+            "ix_public_mrsm_pipes_metric_key"
+        );
+        // Multibyte UTF-8 identifiers are measured and sliced by characters like Python.
+        let multibyte_schema = "é".repeat(40);
+        assert_eq!(
+            sa_index_name(
+                "mrsm_pipes",
+                "connector_keys",
+                Some(&multibyte_schema),
+                Flavor::Postgresql
+            ),
+            format!("ix_{}_mrsm_pipes__0554", multibyte_schema)
+        );
+        // Oracle 12.2+ uses a 128-character limit, keeping standard instance indexes intact.
+        assert_eq!(
+            sa_index_name("mrsm_temp_tables", "date_created", None, Flavor::Oracle),
+            "ix_mrsm_temp_tables_date_created"
+        );
+    }
 
     #[test]
     fn quoting() {

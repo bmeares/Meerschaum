@@ -472,25 +472,27 @@ fn main_inner(sysargs: &[String], rt: &mut Runtime<'_>) -> i32 {
         return 0;
     }
     let in_job = (rt.env)(meerschaum_jobs::supervisor::RESULT_PATH_ENV).is_some();
-    let manifest_error = if starts_with_executor(sysargs, &rt.dates, None).unwrap_or(true) {
-        None
-    } else if starts_interactive_shell(sysargs, &rt.dates, rt.env, in_job) {
-        // An interactive shell or webterm opens immediately on cached plugin metadata and
-        // refreshes stale plugin manifests quietly in the background.
-        let session = native::session(rt);
-        session.warm_manifest_for_shell(rt.config());
-        None
-    } else {
-        let progress = crate::format::progress::Progress::start_flags(
-            rt,
-            contains(sysargs, "--nopretty"),
-            contains(sysargs, "--debug"),
-            "Loading plugins",
-        );
-        let manifest = crate::python::manifest(rt);
-        drop(progress);
-        manifest.err().map(|e| e.message)
-    };
+    let unpack_install = (rt.env)(meerschaum_core::plugin_unpack::ENV_VAR).is_some();
+    let manifest_error =
+        if unpack_install || starts_with_executor(sysargs, &rt.dates, None).unwrap_or(true) {
+            None
+        } else if starts_interactive_shell(sysargs, &rt.dates, rt.env, in_job) {
+            // An interactive shell or webterm opens immediately on cached plugin metadata and
+            // refreshes stale plugin manifests quietly in the background.
+            let session = native::session(rt);
+            session.warm_manifest_for_shell(rt.config());
+            None
+        } else {
+            let progress = crate::format::progress::Progress::start_flags(
+                rt,
+                contains(sysargs, "--nopretty"),
+                contains(sysargs, "--debug"),
+                "Loading plugins",
+            );
+            let manifest = crate::python::manifest(rt);
+            drop(progress);
+            manifest.err().map(|e| e.message)
+        };
     let nopretty = contains(sysargs, "--nopretty");
     if (sysargs.is_empty() || contains(sysargs, "--shell")) && !in_job {
         if let Some(message) = &manifest_error {

@@ -143,9 +143,53 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// Package current source for Publish with the same filters as `register plugins`.
+/// When `directory` is provided (e.g. a console-discovered plugin under `<root>/team_plugins`),
+/// it must match one of the configured `plugins_dirs` or `<root>/team_plugins`, and symlinked
+/// top-level entries are refused.
 #[pyfunction]
-pub fn plugin_archive<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
-    let dirs = plugins_dirs(py)?;
+#[pyo3(signature = (name, directory=None))]
+pub fn plugin_archive<'py>(
+    py: Python<'py>,
+    name: &str,
+    directory: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let configured = plugins_dirs(py)?;
+    let dirs = match directory {
+        Some(dir) if !dir.trim().is_empty() => {
+            let root_dir = crate::facade::merged_config(py)?.paths().root_dir.clone();
+            let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&root_dir);
+            let requested = std::fs::canonicalize(dir).map_err(|_| {
+                pyo3::exceptions::PyValueError::new_err(
+                    "Directory is outside the configured plugin directories.",
+                )
+            })?;
+            let allowed = configured
+                .iter()
+                .chain(std::iter::once(&unpacked))
+                .filter_map(|candidate| std::fs::canonicalize(candidate).ok())
+                .any(|candidate| candidate == requested);
+            if !allowed {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "Directory is outside the configured plugin directories.",
+                ));
+            }
+            for entry in [
+                requested.join(name),
+                requested.join(format!("{name}.py")),
+                requested.join(format!("{name}.rs")),
+                requested.join(name).join("__init__.py"),
+                requested.join(name).join("plugin.toml"),
+            ] {
+                if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "Refusing to archive a symlinked plugin source.",
+                    ));
+                }
+            }
+            vec![requested]
+        }
+        _ => configured,
+    };
     let (archive, version, description) = py.detach(|| {
         use meerschaum_cli::native::plugin_admin;
         let archive = plugin_admin::plugin_archive(&dirs, name, false)

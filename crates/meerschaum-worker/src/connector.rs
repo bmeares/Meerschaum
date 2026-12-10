@@ -413,14 +413,16 @@ impl PythonConnector {
         Ok(success_from(&reply.value))
     }
 
-    /// The connector half of `Pipe.register()`: `connector.register(pipe)`.
-    pub async fn register(&self, pipe: &Pipe) -> WorkerResult<RegisterOutcome> {
+    /// The connector half of `Pipe.register()`: `connector.register(pipe)`. With `noask`, the
+    /// hook's prompts answer with their defaults (`--noask`).
+    pub async fn register(&self, pipe: &Pipe, noask: bool) -> WorkerResult<RegisterOutcome> {
         let reply = self
             .call(
                 "register",
                 Msg::new()
                     .set("connector", self.keys.as_str())
-                    .set("pipe", pipe_wire(pipe)),
+                    .set("pipe", pipe_wire(pipe))
+                    .set("noask", noask),
                 Vec::new(),
             )
             .await?;

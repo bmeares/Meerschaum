@@ -52,7 +52,10 @@ async fn roles_decide_what_each_user_may_do() {
     for auth in [&ed, &opal] {
         let r = call(&f, "DELETE", auth, &url(TEMPERATURE, "/clear"), None).await;
         assert_eq!(r.status, StatusCode::FORBIDDEN);
-        assert_eq!(message(&r), "Missing required scope: 'pipes:delete'");
+        assert_eq!(
+            message(&r),
+            "Missing required scope: 'pipes:delete'. An administrator can grant it."
+        );
     }
     let r = call(&f, "DELETE", &admin, &url(TEMPERATURE, "/clear"), None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());

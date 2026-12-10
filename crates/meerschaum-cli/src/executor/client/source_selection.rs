@@ -59,7 +59,7 @@ impl Controller {
     ) -> Result<Option<Sources>, String> {
         if placement == JobPlacement::HostApi {
             let caller = caller.clone();
-            let directories = self.config()?.paths().plugins_dirs.clone();
+            let directories = crate::executor::host_jobs::team_plugin_dirs(self.config()?.paths());
             let root = self.root.clone();
             let hashes = tokio::task::spawn_blocking(move || {
                 let (sources, _) =
@@ -148,7 +148,8 @@ impl Controller {
                     return Err("Remote execution cannot adopt a Host source snapshot.".into());
                 }
                 let caller = caller.clone();
-                let directories = self.config()?.paths().plugins_dirs.clone();
+                let directories =
+                    crate::executor::host_jobs::team_plugin_dirs(self.config()?.paths());
                 let root = self.root.clone();
                 let expected = hashes.clone();
                 tokio::task::spawn_blocking(move || {

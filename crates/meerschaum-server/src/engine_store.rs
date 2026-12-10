@@ -167,6 +167,12 @@ fn pipe_from_ref(pipe_ref: &str) -> Option<Pipe> {
     builder.build().ok()
 }
 
+/// The pipe a lease's `pipe_ref` names.
+fn lease_pipe(pipe_ref: &str) -> Result<Pipe, EngineStoreError> {
+    pipe_from_ref(pipe_ref)
+        .ok_or_else(|| EngineStoreError::Failed(format!("Invalid pipe_ref '{pipe_ref}'.")))
+}
+
 fn bound_query(s: Option<&str>) -> Option<DateBound> {
     s.and_then(DateBound::parse)
 }
@@ -752,41 +758,36 @@ impl EngineBackend for InstanceEngine {
         Ok(events)
     }
 
-    async fn acquire_lease(&self, pipe_ref: &str, holder: &str, ttl: Duration) -> bool {
-        let Some(pipe) = pipe_from_ref(pipe_ref) else {
-            return false;
-        };
+    async fn acquire_lease(
+        &self,
+        pipe_ref: &str,
+        holder: &str,
+        ttl: Duration,
+    ) -> Result<bool, EngineStoreError> {
+        let pipe = lease_pipe(pipe_ref)?;
         match self.conn.acquire_pipe_lease(&pipe, holder, ttl).await {
-            Ok(b) => b,
-            Err(ConnectorError::NotImplemented(_)) => {
+            Ok(b) => Ok(b),
+            Err(ConnectorError::NotImplemented(e)) => {
                 if meerschaum_connector::mutation::current().is_some() {
-                    return false;
+                    return Err(EngineStoreError::Failed(e));
                 }
                 self.local_leases.acquire_lease(pipe_ref, holder, ttl).await
             }
-            Err(e) => {
-                tracing::warn!("Failed to acquire the lease on {pipe_ref}: {e}");
-                false
-            }
+            Err(e) => Err(EngineStoreError::Failed(e.to_string())),
         }
     }
 
-    async fn release_lease(&self, pipe_ref: &str, holder: &str) -> bool {
-        let Some(pipe) = pipe_from_ref(pipe_ref) else {
-            return false;
-        };
+    async fn release_lease(&self, pipe_ref: &str, holder: &str) -> Result<bool, EngineStoreError> {
+        let pipe = lease_pipe(pipe_ref)?;
         match self.conn.release_pipe_lease(&pipe, holder).await {
-            Ok(b) => b,
-            Err(ConnectorError::NotImplemented(_)) => {
+            Ok(b) => Ok(b),
+            Err(ConnectorError::NotImplemented(e)) => {
                 if meerschaum_connector::mutation::current().is_some() {
-                    return false;
+                    return Err(EngineStoreError::Failed(e));
                 }
                 self.local_leases.release_lease(pipe_ref, holder).await
             }
-            Err(e) => {
-                tracing::warn!("Failed to release the lease on {pipe_ref}: {e}");
-                false
-            }
+            Err(e) => Err(EngineStoreError::Failed(e.to_string())),
         }
     }
 

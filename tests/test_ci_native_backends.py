@@ -83,6 +83,19 @@ def test_missing_or_foreign_native_executables_refuse_the_gate(tmp_path):
     for flavor in ('postgresql', 'mysql', 'mariadb'):
         with pytest.raises(ValueError, match='live SQL check returned without running'):
             check_test_output('instance_users', f'Skipping {flavor}: set URI.\ntest result: ok. 2 passed;')
+    for name in ('team_execution', 'team_terminal_install'):
+        with pytest.raises(ValueError, match='live team check returned without running'):
+            check_test_output(name, 'SKIP team_execution: set MRSM_PYTHON\ntest result: ok. 1 passed;')
+    with pytest.raises(ValueError, match='live SQL check returned without running'):
+        check_test_output(
+            'tx_pipe_writes_postgres',
+            'skipping postgres tx_pipe_writes test: MRSM_TEST_PG_URI is not set\ntest result: ok. 1 passed;',
+        )
+    with pytest.raises(ValueError, match='live SQL check returned without running'):
+        check_test_output(
+            'postgres_member_writes',
+            'Skipping postgres_member_writes: MRSM_TEST_PG_URI is not set\ntest result: ok. 1 passed;',
+        )
 
 
 def test_regressions_of_one_suite_share_its_executable(tmp_path):
@@ -139,6 +152,9 @@ def test_native_connections_drop_ambient_credentials_and_use_distinct_valkey_dat
     assert not set(native_backends.APPEND_URIS.values()) & env.keys()
     assert env['MRSM_VALKEY_TEST_URL'] == 'redis://127.0.0.1:43104/12'
     assert env['MRSM_VALKEY_FIRST_USER_TEST_URL'] == 'redis://127.0.0.1:43104/13'
+    with_python = native_environment(tmp_path, ports, {'PATH': '/usr/bin', 'MRSM_PYTHON': '/opt/venv/bin/python'})
+    assert with_python['MRSM_PYTHON'] == '/opt/venv/bin/python'
+    assert with_python['PYTHONPATH'] == str(REPO)
     with pytest.raises(ValueError, match='Refusing test service port'):
         native_environment(tmp_path, {**ports, 'postgresql': 5432}, {})
 

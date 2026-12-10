@@ -12,8 +12,10 @@ pub(crate) type SelectedSources = (Vec<(OsString, PathBuf)>, BTreeSet<String>);
 pub(crate) fn select(caller: &Access, directories: &[PathBuf]) -> Result<SelectedSources, String> {
     let mut sources = Vec::new();
     let mut filenames = BTreeSet::new();
+    let mut claimed_names = BTreeSet::new();
     let mut grants = BTreeSet::new();
     for directory in directories {
+        let mut dir_names = BTreeSet::new();
         // Administrators may select an external source directory, including a configured
         // directory alias. Individual plugin entries and package members may never redirect
         // the subsequent source copier to some other host path.
@@ -78,6 +80,9 @@ pub(crate) fn select(caller: &Access, directories: &[PathBuf]) -> Result<Selecte
             if !importable {
                 continue;
             }
+            if claimed_names.contains(name) {
+                continue;
+            }
             if grants.len() >= plugins::MAX_PLUGINS && !grants.contains(name) {
                 return Err("The Host source grant set exceeds its bound.".into());
             }
@@ -88,7 +93,9 @@ pub(crate) fn select(caller: &Access, directories: &[PathBuf]) -> Result<Selecte
             // symlink race before the copier's held NOFOLLOW component walk can reject it.
             sources.push((filename.clone(), source));
             grants.insert(name.into());
+            dir_names.insert(name.to_string());
         }
+        claimed_names.extend(dir_names);
     }
     Ok((sources, grants))
 }
@@ -127,6 +134,33 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(outside).unwrap(),
             "never select this host file"
+        );
+    }
+
+    #[test]
+    fn host_module_wins_over_later_unpacked_package_with_same_plugin_name() {
+        let root = tempfile::tempdir().unwrap();
+        let host_dir = root.path().join("plugins");
+        let unpacked_dir = root.path().join("team_plugins");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::create_dir_all(unpacked_dir.join("gauge")).unwrap();
+        let host_entry = host_dir.join("gauge.py");
+        std::fs::write(&host_entry, "VALUE = 'host'\n").unwrap();
+        std::fs::write(
+            unpacked_dir.join("gauge").join("__init__.py"),
+            "VALUE = 'team'\n",
+        )
+        .unwrap();
+
+        let (sources, names) =
+            select(&Access::everything(), &[host_dir.clone(), unpacked_dir]).unwrap();
+        assert_eq!(names, BTreeSet::from(["gauge".into()]));
+        assert_eq!(
+            sources,
+            vec![(
+                OsString::from("gauge.py"),
+                std::fs::canonicalize(&host_entry).unwrap()
+            )]
         );
     }
 }

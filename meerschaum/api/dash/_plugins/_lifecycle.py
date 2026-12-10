@@ -26,6 +26,7 @@ import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.core import Plugin
 from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional, SuccessTuple, Tuple
+from meerschaum.utils.warnings import warn
 import meerschaum.api.dash.viewer as viewer_model
 from meerschaum.api.dash._plugins._archives import (
     decode_uploads,
@@ -39,9 +40,13 @@ from meerschaum.api.dash._plugins._fs import (
     MAX_FILE_BYTES,
     MAX_FILES,
     MAX_SCAN_BYTES,
+    MAX_TOKEN_RUNS,
     MAX_UPLOAD_BYTES,
+    SOURCE_MODES,
     SourceChanged,
+    TOKEN_STYLES,
     UploadError,
+    _plugin_directories,
     _save_lock,
     decode_source_bytes,
     discover_plugin_files,
@@ -67,6 +72,15 @@ from meerschaum.api.dash._plugins._policy import (
     may_manage_plugins,
     resolve_rights,
 )
+from meerschaum.api.dash._plugins._teams import (
+    ACTION_WORDS,
+    _forget_viewers,
+    _team_attributes,
+    claim_plugin,
+    release_plugin,
+    runs_in_isolated_team,
+    writing_team,
+)
 
 #: The repository keys an install from this server's own repository records as its origin: a
 #: connector the console defines for that job only (`MRSM_API_THIS_SERVER` = the server's URL).
@@ -88,133 +102,10 @@ REMOTE_VERSION_TIMEOUT_SECONDS: float = 5.0
 #: At most this many repository requests run at once, process-wide.
 REMOTE_VERSION_WORKERS: int = 4
 
-ACTION_WORDS: Dict[str, Tuple[str, str, str]] = {
-    'install': ('Installing', 'Installed', 'install'),
-    'reinstall': ('Reinstalling', 'Reinstalled', 'reinstall'),
-    'update': ('Updating', 'Updated', 'update'),
-    'uninstall': ('Uninstalling', 'Uninstalled', 'uninstall'),
-}
-
-#: The source viewer's language per suffix (Pygments lexer names).
-SOURCE_MODES: Dict[str, str] = {
-    '.py': 'python', '.rs': 'rust', '.toml': 'toml', '.json': 'json', '.yaml': 'yaml',
-    '.yml': 'yaml', '.sql': 'sql', '.md': 'markdown', '.txt': 'text',
-}
-
-#: Token classes (`source-token-<name>`), most specific first.
-TOKEN_STYLES = (
-    ('Comment', 'comment'), ('Keyword', 'keyword'), ('Name.Function', 'function'),
-    ('Name.Class', 'class'), ('Name.Builtin', 'builtin'), ('Name.Decorator', 'decorator'),
-    ('Literal.String', 'string'), ('Literal.Number', 'number'), ('Operator', 'operator'),
-)
-
-#: At most this many highlighted runs per file.
-MAX_TOKEN_RUNS: int = 60000
-
 _remote_versions: Dict[Tuple[str, str], Tuple[float, Optional[str]]] = {}
 _remote_versions_lock = threading.Lock()
 _remote_version_pool: Optional[ThreadPoolExecutor] = None
 _remote_versions_in_flight: Dict[Tuple[str, str], Any] = {}
-
-
-########################################################################################
-# Team plugin ownership: claim, release, and run reconciliation.
-########################################################################################
-
-def _team_attributes(team: str, conn: Any = None) -> Tuple[Any, Optional[Dict[str, Any]]]:
-    """A team and its attributes read now (`None` when the team does not exist)."""
-    team_object = mrsm.Team(str(team), instance=(conn if conn is not None else get_api_connector()))
-    if not team_object.exists():
-        return team_object, None
-    return team_object, team_object.attributes
-
-
-def writing_team(viewer: Any, conn: Any = None) -> Optional[str]:
-    """
-    The team a non-administrator's new plugins are recorded for: their primary team if it may
-    manage plugins (`plugins_write`, read now), else the first of their teams that may.
-    """
-    teams = list(getattr(viewer, 'own_teams', None) or [])
-    primary = getattr(viewer, 'primary_team', None)
-    if primary in teams:
-        teams = [primary] + [team for team in teams if team != primary]
-    for team in teams:
-        try:
-            _, attributes = _team_attributes(team, conn)
-        except Exception:
-            continue
-        if attributes is not None and attributes.get('plugins_write', False) is True:
-            return str(team)
-    return None
-
-
-def _forget_viewers() -> None:
-    try:
-        viewer_model.forget()
-    except Exception:
-        pass
-
-
-def claim_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
-    """
-    Record the plugin `name`, which `viewer` just installed, created or uploaded, as their
-    team's (`writing_team`: its `plugins` attribute, read fresh), so its plugin managers manage
-    it. Administrators record nothing.
-    """
-    if manages_everything(viewer):
-        return True, ''
-    name = str(name)
-    if not is_safe_plugin_name(name):
-        return False, f"Invalid plugin name '{name}'."
-    if not may_manage_plugins(viewer):
-        return False, MANAGE_REFUSAL
-    try:
-        team = writing_team(viewer, conn)
-        if team is None:
-            return False, NO_WRITING_TEAM
-        team_object, attributes = _team_attributes(team, conn)
-        if attributes is None:
-            return False, NO_WRITING_TEAM
-        listed = [str(item) for item in (attributes.get('plugins', None) or [])]
-        if name not in listed:
-            attributes['plugins'] = listed + [name]
-            success, message = team_object.edit()
-            if not success:
-                return False, f"Plugin '{name}' could not be recorded for team '{team}': {message}"
-    except Exception as e:
-        return False, f"Plugin '{name}' could not be recorded for your team: {e}"
-    finally:
-        _forget_viewers()
-    return True, f"Plugin '{name}' belongs to team '{team}'."
-
-
-def release_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
-    """
-    Take the plugin `name`, which `viewer` just uninstalled, off the `plugins` lists of their
-    teams that may manage plugins. Administrators change nothing.
-    """
-    if manages_everything(viewer):
-        return True, ''
-    name = str(name)
-    if not may_manage_plugins(viewer):
-        return False, MANAGE_REFUSAL
-    try:
-        for team in list(getattr(viewer, 'own_teams', None) or []):
-            team_object, attributes = _team_attributes(team, conn)
-            if attributes is None or attributes.get('plugins_write', False) is not True:
-                continue
-            listed = [str(item) for item in (attributes.get('plugins', None) or [])]
-            if name not in listed:
-                continue
-            attributes['plugins'] = [item for item in listed if item != name]
-            success, message = team_object.edit()
-            if not success:
-                return False, f"Plugin '{name}' is still listed for team '{team}': {message}"
-    except Exception as e:
-        return False, f"Plugin '{name}' is still listed for your team: {e}"
-    finally:
-        _forget_viewers()
-    return True, ''
 
 
 ########################################################################################
@@ -334,7 +225,7 @@ def get_installed_plugins(
     files = discover_plugin_files(plugins_dirs)
     manifests = _manifests()
     try:
-        origins = read_plugin_origins()
+        origins = read_plugin_origins(plugins_dirs=_plugin_directories(plugins_dirs))
     except Exception:
         origins = {}
     plugins = []
@@ -860,8 +751,8 @@ def upload_plugin(
             raise UploadError(f"'{directory}' is not one of the plugins directories.")
         installed = discover_plugin_files().get(name)
         taken = [
-            path for candidate in directories
-            for path in existing_plugin_paths(pathlib.Path(candidate), name)
+            path for candidate in _plugin_directories()
+            for path in existing_plugin_paths(candidate, name)
         ]
         if installed or taken:
             if not may_manage_plugin(who, name):
@@ -930,7 +821,8 @@ def plugins_read_token(username: str, minutes: int = THIS_SERVER_TOKEN_MINUTES) 
 
 def this_server_env(username: Optional[str] = None) -> Dict[str, str]:
     """
-    The environment that makes `api:this_server` this server (for an install job).
+    The environment that makes `api:this_server` this server (for an install job). On a
+    `--private` server it also carries a 30-minute `plugins:read` token of `username`.
     """
     from meerschaum.api import no_auth, private
     from meerschaum.api.host._server_client import server_url
@@ -982,6 +874,8 @@ def start_plugin_run(
 ) -> Tuple[SuccessTuple, Optional[str]]:
     """
     Run a plugin action as one of the console's runs (`execute-*` job owned by `username`).
+    An install for a member of an isolated team is an unpack install from this server
+    ([`runs_in_isolated_team`]): their own run, with no team.
     """
     from meerschaum.jobs import Job
     name = 'execute-' + uuid.uuid4().hex[:8]
@@ -991,12 +885,40 @@ def start_plugin_run(
         'owner': username,
         'run_id': str(uuid.uuid4()),
     }
-    execution = {**(execution or {}), **record}
-    properties = {'mrsm_execution': execution}
+    properties = {'mrsm_execution': {**(execution or {}), **record}}
+    env = dict(env or {})
+    env.pop('MRSM_PLUGIN_UNPACK', None)
     if username:
-        ### The run is the user's, in their primary team.
         from meerschaum.jobs import ownership_properties
-        properties.update(ownership_properties(username, viewer_model.viewer_for(username).primary_team))
+        viewer = viewer_model.viewer_for(username)
+        unpack = False
+        if sysargs[:2] == ['install', 'plugins'] and runs_in_isolated_team(viewer):
+            plugin = sysargs[2] if len(sysargs) > 2 else ''
+            if (
+                not is_safe_plugin_name(plugin)
+                or sysargs[3:5] != ['-r', THIS_SERVER_REPOSITORY]
+                or sysargs[5:] not in ([], ['--force'])
+            ):
+                return (
+                    False,
+                    f"Plugin '{plugin}' can only be installed from this server's repository "
+                    "for your team.",
+                ), None
+            env['MRSM_PLUGIN_UNPACK'] = plugin
+            from meerschaum.api import no_auth
+            from meerschaum.api.host._server_client import server_url
+            url = server_url()
+            if url and not no_auth:
+                key = 'MRSM_API_' + THIS_SERVER_REPOSITORY.split(':', 1)[1].upper()
+                env[key] = json.dumps({
+                    'uri': url,
+                    'api_key': plugins_read_token(username, minutes=5),
+                })
+            unpack = True
+            properties['mrsm_execution']['unpack'] = True
+        ### The run is the user's, in their primary team; an unpack install's has none.
+        team = None if unpack else viewer.primary_team
+        properties.update(ownership_properties(username, team))
     try:
         job = Job(name, sysargs, env=(env or None), executor_keys='local', _properties=properties)
         return job.start(), name
@@ -1057,6 +979,7 @@ def reconcile_plugin_run(
         from meerschaum.api.dash._support import get_job
         job_loader = get_job
     record = None
+    is_unpack = False
     try:
         job = job_loader(str(job_name))
         exists = bool(job.exists())
@@ -1065,6 +988,16 @@ def reconcile_plugin_run(
         ### Only a plugin run this console started for this user is reconciled.
         record = plugin_run_record(job, viewer.username) if exists else None
         exists = exists and record is not None
+        if exists:
+            props = (
+                job.daemon.properties
+                if hasattr(job, 'daemon')
+                else job.get_daemon_properties()
+            ) or {}
+            is_unpack = (
+                bool((props.get('mrsm_execution') or {}).get('unpack'))
+                or bool((getattr(job, 'env', None) or {}).get('MRSM_PLUGIN_UNPACK'))
+            )
         status = job.status if exists else 'stopped'
         result = job.result if exists else (False, 'The job went away.')
     except Exception as e:
@@ -1083,12 +1016,11 @@ def reconcile_plugin_run(
     )
     recorded: Optional[bool] = None
     if success and record and not rights.manages_everything:
-        recorded, note = (
-            release_plugin(viewer, plugin, conn=conn)
-            if action == 'uninstall'
-            else claim_plugin(viewer, plugin, conn=conn)
-        )
-        if not recorded:
+        if action == 'uninstall':
+            recorded, note = release_plugin(viewer, plugin, conn=conn)
+        elif not is_unpack:
+            recorded, note = claim_plugin(viewer, plugin, conn=conn)
+        if recorded is False:
             message = f"{message} {note}"
     return {
         'status': 'done',

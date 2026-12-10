@@ -138,7 +138,9 @@ impl Session {
             worker_environment: Arc::new(Mutex::new(None)),
             worker_python: self.worker_python.clone(),
             hook_results: Arc::new(Mutex::new(Vec::new())),
-            manifests: self.manifests.clone(),
+            // Each isolated team keeps its own manifest state so the team's workers never read
+            // or overwrite the server's plugin manifest (nor learn of ungranted plugins' hooks).
+            manifests: Arc::new(Mutex::new(ManifestState::default())),
             source_compiler: self.source_compiler.clone(),
             teams: self.teams.clone(),
             team: None,

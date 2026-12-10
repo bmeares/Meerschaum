@@ -226,6 +226,78 @@ fn a_plugin_without_register_changes_nothing() {
 }
 
 #[test]
+fn a_plugin_that_is_not_installed_is_named_in_one_line() {
+    let setup = Setup::new(REGISTER);
+    let out = setup.run(&["register", "pipes", "-c", "plugin:nothere", "-m", "demo"]);
+    let out_text = text(&out);
+    assert!(
+        out_text.contains(
+            "Plugin 'nothere' is not installed. Install it with \
+             `mrsm install plugins nothere -r api:mrsm`."
+        ),
+        "{out_text}"
+    );
+    assert!(!out_text.contains("Traceback"), "{out_text}");
+    assert!(
+        !setup.root.join("venvs").join("nothere").exists(),
+        "no virtual environment is created for a plugin that is not installed"
+    );
+}
+
+/// A `register()` that prompts, reporting its answer and whether prompts were told not to ask.
+const PROMPTING_REGISTER: &str = "def register(pipe, **kw):\n    \
+    from meerschaum.utils.prompt import prompt, check_noask\n    \
+    station = prompt('Station?', default='KGSP')\n    \
+    return {'fetch': {'station': station, 'noask': check_noask()}}\n\n\n\
+    def fetch(pipe, **kw):\n    return []\n";
+
+#[test]
+fn noask_answers_the_register_hooks_prompts_with_their_defaults() {
+    let setup = Setup::new(PROMPTING_REGISTER);
+    let out = setup.run(&[
+        "register",
+        "pipes",
+        "-c",
+        "plugin:w17breg",
+        "-m",
+        "demo",
+        "--noask",
+    ]);
+    let out_text = text(&out);
+    assert!(
+        out_text.contains("Successfully registered 1 pipe"),
+        "{out_text}"
+    );
+    assert!(
+        !out_text.contains("Traceback") && !out_text.contains("EOFError"),
+        "{out_text}"
+    );
+    assert_eq!(
+        setup.parameters()["fetch"],
+        json(r#"{"station": "KGSP", "noask": true}"#)
+    );
+}
+
+#[test]
+fn a_register_hook_prompt_without_a_terminal_answers_its_default() {
+    let setup = Setup::new(PROMPTING_REGISTER);
+    let out = setup.run(&["register", "pipes", "-c", "plugin:w17breg", "-m", "demo"]);
+    let out_text = text(&out);
+    assert!(
+        out_text.contains("Successfully registered 1 pipe"),
+        "{out_text}"
+    );
+    assert!(
+        !out_text.contains("Traceback") && !out_text.contains("EOFError"),
+        "{out_text}"
+    );
+    assert_eq!(
+        setup.parameters()["fetch"],
+        json(r#"{"station": "KGSP", "noask": false}"#)
+    );
+}
+
+#[test]
 fn a_sql_pipe_never_starts_python() {
     let setup = Setup::new(REGISTER);
     // No plugin: nothing needs the worker, which cannot start (`no-python`).

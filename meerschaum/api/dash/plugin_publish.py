@@ -1,7 +1,9 @@
 """
 Publish plugins with temporary browser credentials or saved API connector credentials. Each call
 takes the caller's `PluginRights` (resolved once per callback) and its console session ID, which
-keys the credentials a browser entered.
+keys the credentials a browser entered. A member of an isolated team may also publish to this
+server's own repository (`THIS_SERVER`) as their console session, with no API connector: the
+server's plugin route then applies its rules to them (ownership, their team, `plugins_write`).
 """
 from __future__ import annotations
 
@@ -16,6 +18,13 @@ from meerschaum.api.dash._plugins._policy import PUBLISH_REFUSAL, PluginRights
 _AUTH_FIELDS = ('username', 'password', 'client_id', 'client_secret', 'api_key')
 _LOCK = threading.Lock()
 
+#: Synthetic repository choice for publishing to this server as the console session's user.
+#: Distinct from any configured `api:*` connector key so configured connectors stay visible.
+THIS_SERVER = '__this_server__'
+THIS_SERVER_LABEL = 'This server'
+#: How long the session's publishing bearer for `THIS_SERVER` lasts.
+THIS_SERVER_TOKEN_MINUTES = 5
+
 
 class PublishError(ValueError):
     """A local validation error whose message is safe to show in the dialog."""
@@ -23,13 +32,54 @@ class PublishError(ValueError):
 
 def repositories(rights: PluginRights, name=None):
     """
-    Configured API repositories visible to who may publish (`rights.can_publish`; the connectors
-    their account may see); no credentials go to Dash.
+    The API repositories who may publish (`rights.can_publish`) may choose: the configured ones
+    their account may see (their teams' connector grants apply), and, for a member of an
+    isolated team, this server's own (`THIS_SERVER`). No credentials go to Dash.
     """
     if not rights.can_publish(name):
         return []
     from meerschaum.api.dash.connector_listing import list_connectors
-    return [row['keys'] for row in list_connectors(rights.viewer) if row['type'] == 'api']
+    configured = [
+        row['keys']
+        for row in list_connectors(rights.viewer)
+        if row['type'] == 'api' and row['keys'] != THIS_SERVER
+    ]
+    return ([THIS_SERVER] if _offers_this_server(rights) else []) + configured
+
+
+def _offers_this_server(rights: PluginRights) -> bool:
+    """Whether a member of an isolated team publishes to this server, which has an address."""
+    from meerschaum.api.dash._plugins._lifecycle import runs_in_isolated_team
+    from meerschaum.api.host._server_client import server_url
+    return bool(
+        not rights.manages_everything
+        and getattr(rights.viewer, 'username', None)
+        and runs_in_isolated_team(rights.viewer)
+        and server_url()
+    )
+
+
+def _this_server_connection(rights: PluginRights):
+    """
+    An API connector to this server that acts as the session's user, with a short-lived bearer
+    that may read and write plugins; the server checks their rights on every request.
+    """
+    from meerschaum.connectors.api import APIConnector
+    from meerschaum.api.host._server_client import mint_user_bearer, server_url
+    url = server_url()
+    username = getattr(rights.viewer, 'username', None)
+    bearer = mint_user_bearer(
+        username,
+        scopes=['plugins:read', 'plugins:write'],
+        minutes=THIS_SERVER_TOKEN_MINUTES,
+        respect_no_auth=False,
+    ) if username else None
+    if not url or not bearer:
+        raise PublishError("This server's repository is unavailable.")
+    conn = APIConnector('this_server', uri=url, api_key=str(bearer))
+    conn.connect_timeout = 10
+    conn.timeout = 30
+    return conn
 
 
 def _key(context, repository, rights: PluginRights, session_id):
@@ -74,6 +124,11 @@ def browser_credentials(browser, key, url):
 def _connection(context, repository, rights, session_id, credentials=None, browser=None):
     import meerschaum as mrsm
     key = _key(context, repository, rights, session_id)
+    if repository == THIS_SERVER:
+        if credentials is not None:
+            raise PublishError("This server's repository uses your console session.")
+        conn = _this_server_connection(rights)
+        return key, conn, conn.url
     configured = mrsm.get_connector(repository)
     if configured is None:
         raise PublishError('The selected API repository is unavailable.')
@@ -178,6 +233,8 @@ def _authenticated(conn):
 def repository_status(context, repository, rights, session_id, browser=None):
     try:
         key, conn, url = _connection(context, repository, rights, session_id, browser=browser)
+        if repository == THIS_SERVER:
+            return True, 'Ready to publish to this server.'
         if _authenticated(conn):
             return True, f'Ready to publish to {repository}.'
         return False, f'Sign in to {repository} to publish.'
@@ -240,10 +297,15 @@ def publish(context, repository, rights, session_id, browser=None):
     """Package current source with the CLI's archiver, then upload using the API client."""
     try:
         key, conn, url = _connection(context, repository, rights, session_id, browser=browser)
-        if not _authenticated(conn):
+        if repository != THIS_SERVER and not _authenticated(conn):
             return False, 'Sign in to this repository before publishing.'
         from meerschaum import _core
-        package = _core.plugin_archive(context['name'])
+        from meerschaum.api.dash._plugins._fs import installed_plugin_location
+        try:
+            plugin_root, _, _ = installed_plugin_location(context['name'])
+            package = _core.plugin_archive(context['name'], directory=str(plugin_root))
+        except ValueError as exc:
+            raise PublishError(str(exc)) from None
         plugin = SimpleNamespace(name=context['name'], version=package['version'], attributes={})
         previous = conn.get_plugin_attributes(plugin)
         description = (previous or {}).get('description') or package['description']
@@ -253,7 +315,8 @@ def publish(context, repository, rights, session_id, browser=None):
             plugin, package['archive'], context['name'] + '.tar.gz',
         )
         if ok:
-            return True, f"Published '{context['name']}' to {repository}."
+            where = 'this server' if repository == THIS_SERVER else repository
+            return True, f"Published '{context['name']}' to {where}."
         from meerschaum.api.dash.connector_listing import collect_secrets, scrub
         secrets = collect_secrets(vars(conn))
         if conn._token:
@@ -291,14 +354,19 @@ def build_publish_dialog(name, origin, rights: PluginRights):
             html.P('Publish uploads the saved source. Save edits before publishing.'),
             dcc.Store(id='plugin-publish-context', data={'name': name, 'nonce': str(uuid.uuid4())}),
             dcc.Store(id='plugin-publish-credentials', storage_type='session'),
-            dbc.Label('API repository', html_for='plugin-publish-repository'),
-            dbc.Select(
-                id='plugin-publish-repository',
-                options=[{'label': keys, 'value': keys} for keys in choices],
-                value=selected,
-            ),
+            html.Div([
+                dbc.Label('API repository', html_for='plugin-publish-repository'),
+                dbc.Select(
+                    id='plugin-publish-repository',
+                    options=[
+                        {'label': (THIS_SERVER_LABEL if keys == THIS_SERVER else keys), 'value': keys}
+                        for keys in choices
+                    ],
+                    value=selected,
+                ),
+            ], hidden=not choices),
             html.P(
-                'Configure an API connector on this server to add a repository.',
+                'No repository is available: configure an API connector on this server to add one.',
                 hidden=bool(choices),
                 className='text-muted mt-2',
             ),

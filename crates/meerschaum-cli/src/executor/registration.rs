@@ -234,7 +234,8 @@ pub(crate) fn run(runtime: &mut crate::dispatch::Runtime<'_>) -> Result<Vec<u8>,
     }
     match &registration.sources {
         Sources::Files { hashes } => {
-            let directories = runtime.config().paths().plugins_dirs.clone();
+            let directories =
+                crate::executor::host_jobs::team_plugin_dirs(runtime.config().paths());
             let mut selected = Vec::new();
             for name in &grants {
                 let mut found = None;
@@ -247,6 +248,9 @@ pub(crate) fn run(runtime: &mut crate::dispatch::Runtime<'_>) -> Result<Vec<u8>,
                             }
                             found = Some((OsString::from(filename), path));
                         }
+                    }
+                    if found.is_some() {
+                        break;
                     }
                 }
                 selected.push(found.ok_or("The approved registration source is missing.")?);
@@ -269,18 +273,22 @@ pub(crate) fn run(runtime: &mut crate::dispatch::Runtime<'_>) -> Result<Vec<u8>,
     }
     let pipe = registration.pipe().map_err(|error| error.detail_text())?;
     let session = crate::native::session(runtime);
-    let outcome =
-        match crate::native::manage::ask_connector_register(&session, runtime.config(), &pipe) {
-            None => Outcome::Undefined,
-            Some(Ok(value)) if !value.defined => Outcome::Undefined,
-            Some(Ok(value)) if value.valid => Outcome::Parameters {
-                parameters: value.parameters,
-            },
-            Some(Ok(value)) => Outcome::Invalid {
-                representation: value.repr,
-            },
-            Some(Err(_)) => return Err("The confined connector register hook failed.".into()),
-        };
+    let outcome = match crate::native::manage::ask_connector_register(
+        &session,
+        runtime.config(),
+        &pipe,
+        true,
+    ) {
+        None => Outcome::Undefined,
+        Some(Ok(value)) if !value.defined => Outcome::Undefined,
+        Some(Ok(value)) if value.valid => Outcome::Parameters {
+            parameters: value.parameters,
+        },
+        Some(Ok(value)) => Outcome::Invalid {
+            representation: value.repr,
+        },
+        Some(Err(_)) => return Err("The confined connector register hook failed.".into()),
+    };
     let bytes = serde_json::to_vec(&outcome)
         .map_err(|_| "Could not encode the confined registration result.")?;
     if bytes.len() > 1024 * 1024 {

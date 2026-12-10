@@ -209,6 +209,13 @@ impl Access {
         self.principal.is_admin
     }
 
+    /// Whether the caller manages every plugin: administrators outside a team boundary, and
+    /// everyone under `--no-auth`. They install and publish plugins without recording them for a
+    /// team.
+    pub fn manages_every_plugin(&self) -> bool {
+        self.no_auth || (self.principal.is_admin && self.principal.team_boundary.is_none())
+    }
+
     /// The caller's username (a token's owner for an API key; `None` when anonymous).
     pub fn username(&self) -> Option<&str> {
         Some(self.principal.username.as_str()).filter(|u| !u.is_empty())
@@ -238,10 +245,7 @@ impl Access {
                 .find(|(current, _)| current == scope)
                 .map(|(_, legacy)| *legacy);
             if !self.has(scope) && !legacy.is_some_and(|l| self.has(l)) {
-                return Err(ApiError::new(
-                    403,
-                    format!("Missing required scope: '{scope}'"),
-                ));
+                return Err(ApiError::new(403, rules::missing_permission_message(scope)));
             }
         }
         Ok(())
@@ -580,10 +584,20 @@ async fn access_of_with(
     };
     let (username, is_admin, permissions, teams, attributes, records) = match identity {
         Some(identity) => {
-            let effective = user_permissions(
+            let mut effective = user_permissions(
                 identity.user_type.as_deref(),
                 identity.attributes.as_ref(),
                 default_role(state),
+            );
+            // What their teams add to their role (a team's `plugins_write`: the plugin
+            // scopes), before the credential's own scopes narrow it.
+            let primary = rules::primary_team(identity.attributes.as_ref(), &identity.teams);
+            let team_grants =
+                rules::TeamGrants::of(&identity.teams, &identity.records, Some(&primary));
+            effective.extend(
+                rules::team_granted_permissions(&team_grants)
+                    .iter()
+                    .map(|p| p.to_string()),
             );
             (
                 identity.username,

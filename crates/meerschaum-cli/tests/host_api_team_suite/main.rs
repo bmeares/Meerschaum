@@ -2,6 +2,7 @@
 mod common;
 
 mod console_mount;
+mod engine_api_leases;
 mod engine_api_state;
 mod engine_events_live;
 mod engine_views;
@@ -32,6 +33,8 @@ mod team_runtime;
 mod team_sandbox_probe;
 #[cfg(target_os = "linux")]
 mod team_source_namespace;
+#[cfg(target_os = "linux")]
+mod team_terminal_install;
 mod verify_schema_and_protected_sql;
 #[cfg(unix)]
 mod webterm_job_context;

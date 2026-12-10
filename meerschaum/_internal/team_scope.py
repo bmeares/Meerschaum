@@ -231,6 +231,26 @@ def in_team_process() -> bool:
     return bool(os.environ.get('MRSM_TEAM_SCOPE', None))
 
 
+def in_prepared_team_scope() -> bool:
+    """
+    Whether this process works in an isolated team's prepared scope: the server pointed it at
+    the team's own plugins and virtual environments (`MRSM_TEAM_SANDBOX`, or `MRSM_TEAM_SCOPE`
+    with `MRSM_VENVS_DIR` set to `<root>/team_scopes/<key>/venvs`). Its plugins are those of its
+    `MRSM_PLUGINS_DIR` only: the shared plugins package links every team's, and a virtual
+    environment made for one of those would name it in the team's scope.
+    """
+    import os
+    import pathlib
+    if os.environ.get('MRSM_TEAM_SANDBOX'):
+        return True
+    venvs = os.environ.get('MRSM_VENVS_DIR', '')
+    if not in_team_process() or not venvs:
+        return False
+    path = pathlib.PurePath(venvs)
+    ### `SCOPES_DIR` and `VENVS_DIR` of `meerschaum_core::team_scope`.
+    return path.name == 'venvs' and path.parent.parent.name == 'team_scopes'
+
+
 def _drop_undefined(connectors: Any) -> Any:
     if not isinstance(connectors, dict):
         return connectors

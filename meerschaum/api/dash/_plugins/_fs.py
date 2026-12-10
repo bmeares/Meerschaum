@@ -29,6 +29,16 @@ MAX_PATH_BYTES: int = 1024
 MAX_PATH_PARTS: int = 32
 TEXT_SUFFIXES = frozenset({'.py', '.rs', '.toml', '.md', '.txt', '.json', '.yaml', '.yml', '.sql'})
 SKIP_PARTS = frozenset({'__pycache__', 'target', 'node_modules', '.git', '.venv', 'venv'})
+SOURCE_MODES: Dict[str, str] = {
+    '.py': 'python', '.rs': 'rust', '.toml': 'toml', '.json': 'json', '.yaml': 'yaml',
+    '.yml': 'yaml', '.sql': 'sql', '.md': 'markdown', '.txt': 'text',
+}
+TOKEN_STYLES = (
+    ('Comment', 'comment'), ('Keyword', 'keyword'), ('Name.Function', 'function'),
+    ('Name.Class', 'class'), ('Name.Builtin', 'builtin'), ('Name.Decorator', 'decorator'),
+    ('Literal.String', 'string'), ('Literal.Number', 'number'), ('Operator', 'operator'),
+)
+MAX_TOKEN_RUNS: int = 60000
 
 #: Upload bounds & filtering.
 MAX_UPLOAD_BYTES: int = 128 * 1024 * 1024
@@ -362,7 +372,11 @@ def _plugin_directories(plugins_dirs: Optional[Iterable[Any]] = None) -> List[pa
     if plugins_dirs is not None:
         return [pathlib.Path(d) for d in plugins_dirs]
     import meerschaum.config.paths as paths
-    return [pathlib.Path(d) for d in paths.PLUGINS_DIR_PATHS]
+    dirs = [pathlib.Path(d) for d in paths.PLUGINS_DIR_PATHS]
+    unpacked = paths.ROOT_DIR_PATH / 'team_plugins'
+    if unpacked not in dirs:
+        dirs.append(unpacked)
+    return dirs
 
 
 def plugin_paths(directory: pathlib.Path, name: str) -> List[pathlib.Path]:
@@ -378,9 +392,9 @@ def existing_plugin_paths(directory: pathlib.Path, name: str) -> List[pathlib.Pa
 def discover_plugin_files(plugins_dirs: Optional[Iterable[Any]] = None) -> Dict[str, Dict[str, Any]]:
     """
     The plugins in the plugins directories, first directory first: `{name: {kind, layout, path}}`
-    (`kind` is `Python` or `Rust`; `layout` is `file`, `package` or `directory`). A Rust plugin
-    is a `<name>.rs` file or a directory with a `plugin.toml`, and replaces a Python plugin of
-    the same name.
+    (`kind` is `Python` or `Rust`; `layout` is `file`, `package` or `directory`). Within the same
+    directory, a Rust plugin (`<name>.rs` or a directory with `plugin.toml`) replaces a Python
+    plugin of the same name.
     """
     found: Dict[str, Dict[str, Any]] = {}
     for directory in _plugin_directories(plugins_dirs):
@@ -408,7 +422,11 @@ def discover_plugin_files(plugins_dirs: Optional[Iterable[Any]] = None) -> Dict[
             else:
                 continue
             existing = found.get(name)
-            if existing is None or (existing['kind'] == 'Python' and info['kind'] == 'Rust'):
+            if existing is None or (
+                existing['kind'] == 'Python'
+                and info['kind'] == 'Rust'
+                and pathlib.Path(existing['path']).parent == directory
+            ):
                 found[name] = info
     return found
 

@@ -27,7 +27,7 @@ Open **Users & Teams → New team** in the web console, or bootstrap a team from
 | `isolated: true` | Restricts team members to their teams' objects and the shared catalog on [reserved instances](#reserve-an-instance-for-teams). |
 | `database` | `database` (new PostgreSQL DB), `schema` (new schema), or `none` (use an existing instance). |
 | `plugins` / `connectors` | Grants existing plugins and connectors to the team. |
-| `plugins_write: true` | Lets team members install, edit, and upload plugins (and run sandboxed team commands). |
+| `plugins_write: true` | Lets team members install, edit, and upload plugins (their permissions gain `plugins:write` and `plugins:delete`) and run sandboxed team commands. |
 
 Edit a team later in **Users & Teams → Settings** or via `PATCH /teams/{name}/edit`.
 
@@ -90,6 +90,44 @@ No API restart is needed—just keep `api:permissions:instances:allow_multiple_i
 ## Plugins
 
 When `plugins_write` is enabled, team members can install from a repository, scaffold starter files, or upload `.py`, `.rs`, `.zip`, or `.tar.gz` archives under **Plugins → New plugin**. Uploaded plugins belong to that team.
+
+### Working from your own CLI
+
+Members can publish plugins and sync pipes from their own machine. Add your credentials to an [`api` connector](index.md#adding-connectors) (a username and password, client credentials, or an API key), or run `mrsm bootstrap connector`:
+
+```bash
+export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
+```
+
+| Command | What happens for an isolated member |
+|---|---|
+| `mrsm register plugins my-plugin -r api:repo` | The plugin is recorded for your team: your primary team if it has `plugins_write`, else your first team that does. Without `plugins_write`, registration is refused. |
+| `mrsm install plugins my-plugin -r api:repo` | Installs any plugin your teams were granted or registered. Others answer `404` when signed in (start the API with `--private` to also hide plugin archives from unauthenticated requests). |
+| `mrsm delete plugins my-plugin -r api:repo` | Deletes your plugin and takes it off your teams. |
+| `mrsm sync pipes -i api:repo` | Runs on your team's instance (requests without `instance` default to it). |
+| `mrsm register tokens -i api:repo` | Registers an API key with your own permissions, for CI or another machine. |
+| `mrsm delete tokens <label> -i api:repo` | Revokes one of your API keys. |
+
+In an isolated team, `plugins_write` gives the members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
+
+Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
+
+### From a team terminal
+
+In the web terminal of an isolated team, `install plugins` asks the server to install a plugin your teams were granted. This needs `plugins_write`, like **Plugins → Install**:
+
+```bash
+mrsm install plugins my-plugin
+```
+
+The server only unpacks the plugin from its own repository (another `-r` is refused): its `setup()` and requirements do not run. Reopen the terminal to use the plugin (a fresh shell starts), then install its requirements inside the team's sandbox:
+
+```bash
+mrsm install required my-plugin
+mrsm setup plugins my-plugin
+```
+
+**Plugins → Install** in the console works the same way for members whose primary team is isolated. A native (Rust) plugin needs a build, so an administrator installs it.
 
 ## Team-scoped workers
 
@@ -196,6 +234,13 @@ Members of an isolated team with `plugins_write: true` can run commands (`sh`, `
 - Landlock ABI 6+ scopes signals, Unix sockets are denied, and the server user cannot access an uncovered Docker/Podman socket.
 
 When active, `POST /execute`, `POST /jobs/{name}`, console **Exec**, and **New job** launch sandboxed team jobs (`POST /actions/{action}` and MCP `execute_action` refuse isolated members—use `POST /execute`). Revoking `plugins_write` refuses new commands and closes team terminals within seconds.
+
+A team process keeps the plugins and connectors its team had when it started, so grant changes apply this way:
+
+| Change | Open team terminals | Running team jobs |
+|---|---|---|
+| A plugin or connector is **removed** | Close within seconds ("Your team's plugins or connectors changed. Open the terminal again.") | Restart |
+| A plugin or connector is **added** | Keep running; the next terminal you open has it, even if the old session is still running | Keep running; their next start has it |
 
 ### What host isolation does not stop
 

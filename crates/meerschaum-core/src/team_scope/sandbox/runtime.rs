@@ -107,6 +107,23 @@ pub struct Runtime {
     pub prefix: Option<PathBuf>,
 }
 
+impl Runtime {
+    /// For a host team process: the interpreter's children (a plugin's `sys.executable`, pip)
+    /// get `user_base` ([`crate::team_scope::USER_BASE_VAR`]) instead of `PYTHONNOUSERSITE`,
+    /// which would also drop the `/usr/local` site-packages some distributions add only while the
+    /// user site is on. The confined interpreter itself starts with `-I -S` and its site paths
+    /// either way.
+    pub fn keep_user_base(&mut self, user_base: &Path) {
+        self.environment.retain(|(name, _)| {
+            name != "PYTHONNOUSERSITE" && name != crate::team_scope::USER_BASE_VAR
+        });
+        self.environment.push((
+            crate::team_scope::USER_BASE_VAR.into(),
+            user_base.to_string_lossy().into_owned(),
+        ));
+    }
+}
+
 fn ordinary_runtime(api_only: &bool) -> bool {
     !api_only
 }

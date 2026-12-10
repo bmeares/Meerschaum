@@ -166,6 +166,12 @@ fn login_prompts_for_credentials_and_saves_them() {
         right.text
     );
     assert!(
+        right.text.contains("Successfully logged into 'api:srv'.")
+            && !right.text.contains("'api:srv''"),
+        "no stray quote: {}",
+        right.text
+    );
+    assert!(
         right
             .text
             .contains("Would you like to save the new credentials for connector 'api:srv'?"),
@@ -394,4 +400,177 @@ fn a_remote_job_without_an_action_fails_instead_of_opening_a_shell() {
     // Nothing is left running on the server's root.
     let jobs = server.home.run(&["show", "jobs", "--nopretty"]);
     assert!(!jobs.text.contains(".api-temp"), "{}", jobs.text);
+}
+
+#[test]
+fn a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance() {
+    let server = Server::start(&["start", "api"]);
+    // The first user of an instance is first offered the admin type (`n`: a regular user, who
+    // holds the default role's permissions only).
+    let registered = server
+        .home
+        .ask(&["register", "users", "bob"], "n\npassword1\npassword1\n\n");
+    assert_eq!(registered.code, 0, "{}", registered.text);
+    let client = Home::new().with_env(
+        "MRSM_API_SRV",
+        format!("http://bob:password1@127.0.0.1:{}", server.port),
+    );
+    let api = |args: &[&str]| {
+        let mut full = vec!["-i", "api:srv"];
+        full.extend_from_slice(args);
+        client.run_in(&full, "")
+    };
+
+    // Without `--scopes`, the token carries the user's own permissions (the server's cap)
+    // instead of every scope, which the server refuses for a non-administrator.
+    let token = api(&["register", "tokens", "--name", "bobtok"]);
+    assert_eq!(token.code, 0, "{}", token.text);
+    assert!(
+        token
+            .text
+            .contains("Successfully registered token 'bobtok'."),
+        "{}",
+        token.text
+    );
+    let listed = api(&["show", "tokens", "--nopretty"]);
+    let line = listed
+        .text
+        .lines()
+        .find(|l| l.contains("\"label\": \"bobtok\""))
+        .unwrap_or_else(|| panic!("no token bobtok: {}", listed.text));
+    assert!(line.contains("\"pipes:read\""), "{line}");
+    assert!(!line.contains("\"users:register\""), "{line}");
+
+    // Register a second token so UUID deletion proves it only deletes the requested token.
+    let keep = api(&["register", "tokens", "--name", "keep-tok"]);
+    assert_eq!(keep.code, 0, "{}", keep.text);
+    let listed = api(&["show", "tokens", "--nopretty"]);
+    let bobtok_id = listed
+        .text
+        .lines()
+        .find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            if v["label"] == "bobtok" {
+                v["id"].as_str().map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("no token bobtok id: {}", listed.text));
+
+    // `delete tokens` refuses empty input and an unknown UUID without touching existing tokens.
+    let nothing = api(&["delete", "tokens", "-y"]);
+    assert_eq!(nothing.code, 1, "{}", nothing.text);
+    assert!(
+        nothing
+            .text
+            .contains("Provide token labels or IDs for the tokens to delete"),
+        "{}",
+        nothing.text
+    );
+    let missing_uuid = "00000000-0000-4000-8000-000000000099";
+    let missing = api(&["delete", "tokens", missing_uuid, "-y"]);
+    assert_eq!(missing.code, 1, "{}", missing.text);
+    let still_both = api(&["show", "tokens", "--nopretty"]);
+    assert!(
+        still_both.text.contains("bobtok") && still_both.text.contains("keep-tok"),
+        "unknown UUID delete removed existing tokens: {}",
+        still_both.text
+    );
+
+    // Deleting one token by UUID removes only that token and preserves `keep-tok`.
+    let deleted_by_id = api(&["delete", "tokens", &bobtok_id, "-y"]);
+    assert_eq!(deleted_by_id.code, 0, "{}", deleted_by_id.text);
+    assert!(
+        deleted_by_id.text.contains("Successfully deleted 1 token."),
+        "{}",
+        deleted_by_id.text
+    );
+    let after_id = api(&["show", "tokens", "--nopretty"]);
+    assert!(!after_id.text.contains("bobtok"), "{}", after_id.text);
+    assert!(
+        after_id.text.contains("keep-tok"),
+        "deleting bobtok by UUID deleted keep-tok too: {}",
+        after_id.text
+    );
+
+    // Deleting by label removes the remaining token.
+    let deleted = api(&["delete", "tokens", "keep-tok", "-y"]);
+    assert_eq!(deleted.code, 0, "{}", deleted.text);
+    assert!(
+        deleted.text.contains("Successfully deleted 1 token."),
+        "{}",
+        deleted.text
+    );
+    let after = api(&["show", "tokens", "--nopretty"]);
+    assert!(!after.text.contains("keep-tok"), "{}", after.text);
+}
+
+#[test]
+fn pipe_messages_name_the_api_instance_the_user_addressed() {
+    // The server answers about the pipe on its own instance (`sql:local`); the user addressed
+    // `api:srv` and never typed `sql:local`.
+    let server = Server::start(&["start", "api", "--no-auth"]);
+    let client = Home::new().with_endpoint("srv", server.port);
+    let args = [
+        "register",
+        "pipes",
+        "-c",
+        "qa",
+        "-m",
+        "addressed",
+        "-i",
+        "api:srv",
+    ];
+    let first = client.run_in(&args, "");
+    assert_eq!(first.code, 0, "{}", first.text);
+    // Registering it again fails with the server's message about the pipe.
+    let again = client.run_in(&args, "");
+    assert!(
+        again
+            .text
+            .contains("Pipe('qa', 'addressed', instance='api:srv') already registered"),
+        "{}",
+        again.text
+    );
+    assert!(!again.text.contains("sql:local"), "{}", again.text);
+}
+
+#[test]
+fn job_hints_for_an_api_executor_name_that_executor() {
+    let server = Server::start(&["start", "api", "--no-auth"]);
+    let client = Home::new().with_endpoint("srv", server.port);
+
+    let shown = client.run_in(&["show", "jobs", "-e", "api:srv"], "");
+    assert!(
+        shown.text.contains("sync pipes --loop -d -e api:srv"),
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("start api -d"), "{}", shown.text);
+
+    let logs = client.run_in(&["show", "logs", "nothere", "-e", "api:srv"], "");
+    assert_eq!(logs.code, 1, "{}", logs.text);
+    assert!(
+        logs.text
+            .contains("No job named 'nothere' exists on 'api:srv'."),
+        "{}",
+        logs.text
+    );
+
+    let started = client.run_in(
+        &[
+            "start", "job", "show", "version", "--name", "hinted", "-e", "api:srv",
+        ],
+        "",
+    );
+    assert_eq!(started.code, 1, "{}", started.text);
+    assert!(
+        started
+            .text
+            .contains("No job named 'show' or 'version' exists on 'api:srv'."),
+        "{}",
+        started.text
+    );
+    assert!(started.text.contains("-e api:srv"), "{}", started.text);
 }

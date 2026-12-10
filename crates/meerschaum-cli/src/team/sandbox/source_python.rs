@@ -121,6 +121,7 @@ fn execute(arguments: &[String]) -> Result<i32, String> {
                 | "MRSM_PYTHON"
                 | "PYTHONPATH"
                 | "PYTHONNOUSERSITE"
+                | "PYTHONUSERBASE"
                 | "PYTHONSAFEPATH"
                 | "LD_LIBRARY_PATH"
                 | "DYLD_LIBRARY_PATH"

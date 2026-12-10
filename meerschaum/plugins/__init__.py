@@ -18,8 +18,8 @@ from meerschaum.utils.typing import Callable, Any, Union, Optional, Dict, List, 
 from meerschaum.utils.threading import RLock
 from meerschaum.core.Plugin import Plugin
 from meerschaum.plugins._page import figure, figure_json
-
 from meerschaum.plugins._discovery import native_only, python_namespace_paths, shadowed_plugins
+from meerschaum._internal.team_scope import in_prepared_team_scope as _in_prepared_team_scope
 
 _api_plugins: Dict[str, List[Callable[['fastapi.App'], Any]]] = {}
 _plugins_import_errors: Dict[str, Exception] = {}
@@ -964,10 +964,10 @@ def sync_plugins_symlinks(debug: bool = False, warn: bool = True) -> None:
     import meerschaum.config.paths as paths
     from meerschaum.utils.locks import InterProcessLock
 
-    ### 5.1: an isolated team's sandboxed process may only read the plugins' symlinks (the server
-    ### and every other process keep them); it never rewrites the directory other teams share.
+    ### An isolated team's process may only read the plugins' symlinks (the server and
+    ### every other process keep them); it never rewrites the directory other teams share.
     import meerschaum.config._paths as native_paths
-    if os.environ.get('MRSM_TEAM_SANDBOX') or native_paths._TEAM_SOURCE_NAMESPACE is not None:
+    if _in_prepared_team_scope() or native_paths._TEAM_SOURCE_NAMESPACE is not None:
         with _locks['__path__']:
             if str(paths.PLUGINS_RESOURCES_PATH.parent) not in __path__:
                 __path__.append(str(paths.PLUGINS_RESOURCES_PATH.parent))
@@ -1626,8 +1626,8 @@ def get_plugins(*to_load, try_import: bool = True) -> Union[Tuple[Plugin], Plugi
 
 def sandboxed_plugins_names() -> Union[List[str], None]:
     """
-    In an isolated team's sandboxed process (5.1), the names of the team's own plugins (its
-    `MRSM_PLUGINS_DIR` links them); the shared plugins package names every team's, which the
+    In a process prepared for an isolated team's scope, the names of the team's own plugins
+    (its `MRSM_PLUGINS_DIR` links them); the shared plugins package names every team's, which the
     process cannot read. `None` in any other process.
     """
     import os
@@ -1646,7 +1646,7 @@ def sandboxed_plugins_names() -> Union[List[str], None]:
         ):
             raise ValueError('Invalid executor plugin grants.')
         return sorted(set(names))
-    if not os.environ.get('MRSM_TEAM_SANDBOX'):
+    if not _in_prepared_team_scope():
         return None
     import meerschaum.config.paths as paths
     return [

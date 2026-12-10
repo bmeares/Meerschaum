@@ -100,9 +100,9 @@ pub use enforcement::{
 };
 pub use prepare::{Prepared, apply_env, prepare, prepare_with, team_job_dirs, team_tmp_dir};
 pub use probe::{PROBE_ARG, cached_probe, probe_if_requested, probe_team_process};
+pub(crate) use spec::seed_team_venv_in;
 pub use spec::{
     Access, Rule, SYSTEM_RULES, Spec, SpecInputs, build_spec, canary_path, ensure_canary, lexical,
-    seed_team_venv,
 };
 pub use support::{
     Canary, FEATURES, Feature, NEWEST_ABI, Support, connects, container_socket_candidates,

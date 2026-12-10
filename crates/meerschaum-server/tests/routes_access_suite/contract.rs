@@ -165,6 +165,8 @@ const RC15_EXPECTED: &[(&str, u16, &str)] = &[
         403,
         "Missing required scope: 'users:delete'",
     ),
+    // A user's attributes need credentials, whatever `--private` says.
+    ("get_user_attributes_missing", 401, "Not authenticated."),
 ];
 
 fn same_shape(a: &Json, b: &Json) -> bool {

@@ -133,7 +133,7 @@ pub async fn register_python_pipe(
         Err(e) => return SuccessTuple::fail(e.to_string()),
     }
     if source.info().has_register {
-        match source.register(pipe).await {
+        match source.register(pipe, false).await {
             Ok(outcome) if outcome.valid => {
                 let merged = apply_patch_maps(&outcome.parameters, pipe.raw_parameters());
                 pipe.set_parameters(merged);

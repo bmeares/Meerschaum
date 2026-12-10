@@ -18,6 +18,9 @@ pub struct Prepared {
     pub plugins_dir: PathBuf,
     /// The team's own virtual environments (`MRSM_VENVS_DIR`).
     pub venvs_dir: PathBuf,
+    /// Python's user base ([`crate::team_scope::USER_BASE_VAR`]), as
+    /// [`crate::team_scope::team_env`] sets it.
+    pub user_base: PathBuf,
     /// The spec.
     pub spec: Spec,
 }
@@ -115,13 +118,42 @@ pub fn prepare_with(
             }
         }
     }
-    link_team_plugins(&plugins_view, &paths.plugins_dirs, &scope.plugins);
+    // Unpacked team plugins live in `<root>/team_plugins` (never in the server's shared
+    // `plugins/` or `.internal/plugins/`), and are linked only into the team's own view and
+    // private import package (`<scope>/package/plugins`). Server `plugins_dirs` take precedence
+    // so unpacked team plugins can never shadow host-installed plugins (matching Dash discovery).
+    let mut team_plugin_sources = paths.plugins_dirs.clone();
+    team_plugin_sources.push(crate::plugin_unpack::unpacked_plugins_dir(&root));
+    link_team_plugins(&plugins_view, &team_plugin_sources, &scope.plugins);
+    let team_pkg_parent = scope_dir.join("package");
+    let team_pkg = team_pkg_parent.join("plugins");
+    super::create_private_dir(&team_pkg_parent)?;
+    super::create_private_dir(&team_pkg)?;
+    let team_pkg_init = team_pkg.join("__init__.py");
+    if !team_pkg_init.exists() {
+        std::fs::write(&team_pkg_init, "")?;
+    }
+    if let Ok(entries) = std::fs::read_dir(&team_pkg) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    link_team_plugins(&team_pkg, &team_plugin_sources, &scope.plugins);
     let venvs_dir = paths
         .venvs_dir
         .clone()
         .unwrap_or_else(|| root.join("venvs"));
     let team_venvs_dir = scope_dir.join(VENVS_DIR);
-    prepare_team_venvs(&venvs_dir, &team_venvs_dir, &scope.plugins)?;
+    let venv_staging_root = root.join(super::SCOPES_DIR).join(".venv_seed");
+    prepare_team_venvs(
+        &venvs_dir,
+        &team_venvs_dir,
+        &venv_staging_root,
+        &team_plugin_sources,
+        &scope.plugins,
+    )?;
     let work_dir = match job_dir {
         Some(dir) => {
             let work = dir.join(JOB_WORK_DIR);
@@ -165,10 +197,10 @@ pub fn prepare_with(
         work_dir: work_dir.as_deref(),
     });
     spec.limits = limits;
-    spec.runtime = Some(runtime::Runtime::prepare(
-        &mut spec,
-        &crate::process_env::vars(),
-    )?);
+    let user_base = crate::team_scope::user_base(&files.dir);
+    let mut trusted = runtime::Runtime::prepare(&mut spec, &crate::process_env::vars())?;
+    trusted.keep_user_base(&user_base);
+    spec.runtime = Some(trusted);
     let mut extra = team_database_files(config, scope);
     // `uv` (outside the interpreter's prefix, as `~/.local/bin/uv` often is): a team's plugin code
     // installs missing requirements into its plugins' environments with it, as it always could.
@@ -197,17 +229,26 @@ pub fn prepare_with(
         cache_dir,
         plugins_dir: plugins_view,
         venvs_dir: team_venvs_dir,
+        user_base,
         spec,
     }))
 }
 
 /// The team's own virtual environments directory `team` (created owner-only): a link to the
 /// server's shared `mrsm` environment (read-only to the team), and a copy of the server's
-/// environment of each of the team's `plugins` that it does not have yet ([`seed_team_venv`]).
+/// environment of each of the team's `plugins` that it does not have yet ([`seed_team_venv_in`]).
 /// A copy that fails is left out (the team's code installs what it needs at run time).
+///
+/// The directory holds the team's plugins' environments only: one named after a plugin of the
+/// server's `plugins_dirs` that the team is not granted (another team's, or a revoked one) is
+/// removed, since its name alone tells the team about a plugin it cannot see. An environment
+/// the team named itself is kept. Each environment directory is made owner-only again (a copy
+/// made before the copies were private, or one the team's code loosened).
 fn prepare_team_venvs(
     shared: &Path,
     team: &Path,
+    staging_root: &Path,
+    plugins_dirs: &[PathBuf],
     plugins: &BTreeSet<String>,
 ) -> std::io::Result<()> {
     super::create_private_dir(team)?;
@@ -216,17 +257,82 @@ fn prepare_team_venvs(
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(shared.join(SHARED_VENV), &link);
     }
+    if let Ok(entries) = std::fs::read_dir(team) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !plain_name(&name)
+                || name == SHARED_VENV
+                || !entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                continue;
+            }
+            if !plugins.contains(&name) && server_plugin(plugins_dirs, &name) {
+                if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+                    tracing::warn!(
+                        "A virtual environment of a plugin an isolated team is not granted could \
+                         not be removed from its scope ({e})."
+                    );
+                }
+                continue;
+            }
+            make_private(&entry.path());
+        }
+    }
     for plugin in plugins
         .iter()
         .filter(|p| plain_name(p) && *p != SHARED_VENV)
     {
-        if let Err(e) = seed_team_venv(&shared.join(plugin), &team.join(plugin)) {
+        if let Err(e) = seed_team_venv_in(&shared.join(plugin), &team.join(plugin), staging_root) {
             tracing::warn!(
                 "The virtual environment of plugin '{plugin}' could not be copied for an isolated                  team ({e}): its requirements are installed again when the team's code needs them."
             );
         }
     }
     Ok(())
+}
+
+/// Whether a plugin `name` is in one of the server's `plugins_dirs` (a package or a module).
+fn server_plugin(plugins_dirs: &[PathBuf], name: &str) -> bool {
+    plugins_dirs.iter().any(|dir| {
+        std::fs::symlink_metadata(dir.join(name)).is_ok()
+            || std::fs::symlink_metadata(dir.join(format!("{name}.py"))).is_ok()
+    })
+}
+
+/// Make the directory `dir` owner-only without following symlinks (best effort: one this user
+/// does not own or a symlink stays as it is).
+fn make_private(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{CWD, Mode, OFlags, fchmod, openat};
+        let target_mode = Mode::from_raw_mode(0o700);
+        match openat(
+            CWD,
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            Mode::empty(),
+        ) {
+            Ok(fd) => {
+                let _ = fchmod(&fd, target_mode);
+            }
+            #[cfg(target_os = "linux")]
+            Err(rustix::io::Errno::ACCESS) => {
+                use std::os::fd::AsRawFd;
+                if let Ok(fd) = openat(
+                    CWD,
+                    dir,
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                ) {
+                    let _ =
+                        rustix::fs::chmod(format!("/proc/self/fd/{}", fd.as_raw_fd()), target_mode);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Make sure the plugins package links each of the team's plugins (`.internal/plugins/<name>`
@@ -307,10 +413,17 @@ fn team_database_files(config: &Config, scope: &TeamScope) -> Vec<Rule> {
 /// Point a team process's environment at its sandbox: [`SPEC_VAR`], `TMPDIR` / `TMP` / `TEMP`
 /// (the team's temporary directory), `XDG_CACHE_HOME` (its cache directory), `MRSM_PLUGINS_DIR`
 /// (its own plugins directory, [`PLUGINS_VIEW_DIR`]) and `MRSM_VENVS_DIR` (its own virtual
-/// environments, [`VENVS_DIR`]).
+/// environments, [`VENVS_DIR`]); and Python's user base ([`crate::team_scope::USER_BASE_VAR`]),
+/// never the server account's, which the sandbox denies.
 pub fn apply_env(env: &mut Vec<(String, String)>, prepared: &Prepared) {
     // The native bootstrap must reach confinement before any loader or Python hook can run.
     env.retain(|(name, _)| !runtime::injection_name(name));
+    // The one interpreter setting kept: a host-chosen path that never exists, which only keeps
+    // the server account's user site off `sys.path`.
+    env.push((
+        crate::team_scope::USER_BASE_VAR.to_string(),
+        prepared.user_base.to_string_lossy().into_owned(),
+    ));
     let venvs = prepared.venvs_dir.to_string_lossy().into_owned();
     let tmp = prepared.tmp_dir.to_string_lossy().into_owned();
     let cache = prepared.cache_dir.to_string_lossy().into_owned();

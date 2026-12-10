@@ -13,6 +13,8 @@ import pathlib
 
 from meerschaum.utils.typing import Optional, Union, Dict, List, Tuple
 from meerschaum.utils.threading import RLock, get_ident
+from meerschaum._internal.team_scope import in_prepared_team_scope
+from meerschaum.utils.venv import _upgrade
 
 __all__ = sorted([
     'activate_venv', 'deactivate_venv', 'init_venv',
@@ -44,7 +46,7 @@ def _venvs_cache_path() -> pathlib.Path:
     """
     import os
     import meerschaum.config.paths as paths
-    if os.environ.get('MRSM_TEAM_SANDBOX') and os.environ.get('XDG_CACHE_HOME'):
+    if in_prepared_team_scope() and os.environ.get('XDG_CACHE_HOME'):
         path = pathlib.Path(os.environ['XDG_CACHE_HOME']) / 'mrsm_venvs'
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -92,16 +94,16 @@ def activate_venv(
     # remains a separate operation subject to the process's existing confinement.
     if os.environ.get('MRSM_API_EXECUTION') == '1':
         init_if_not_exists = False
-    ### 5.1: an isolated team's sandboxed process has virtual environments of its own
-    ### (`MRSM_VENVS_DIR`, seeded from the server's): a missing one is not created merely to be
-    ### activated (there is nothing in it); installing into it creates it.
+    ### Isolated team processes keep their own venvs (`MRSM_VENVS_DIR`): skip creating missing ones,
+    ### upgrade stale-interpreter copies.
     sandboxed_missing = (
         venv is not None
-        and bool(os.environ.get('MRSM_TEAM_SANDBOX'))
-        and not venv_exists(venv, debug=debug)
+        and in_prepared_team_scope()
+        and not (venv_exists(venv, debug=debug) or _upgrade.config_path(venv).exists())
     )
     if venv is not None and init_if_not_exists and not sandboxed_missing:
         init_venv(venv=venv, debug=debug)
+        _upgrade.install_requirements_if_upgraded(venv, debug=debug)
 
     with LOCKS['active_venvs']:
         base_fallback = False
@@ -558,7 +560,8 @@ def init_venv(
     """
     if not force and venv in verified_venvs:
         return True
-    if not force and venv_exists(venv, debug=debug):
+    upgrading = not force and _upgrade.needed(venv, venv_exists(venv, debug=debug))
+    if not force and not upgrading and venv_exists(venv, debug=debug):
         if verify:
             verify_venv(venv, debug=debug)
             verified_venvs.add(venv)
@@ -577,7 +580,6 @@ def init_venv(
     from meerschaum.utils.packages import is_uv_enabled
 
     venv_path = paths.VIRTENV_RESOURCES_PATH / venv
-    vtp = venv_target_path(venv=venv, allow_nonexistent=True, debug=debug)
     docker_home_venv_path = pathlib.Path('/home/meerschaum/venvs/mrsm')
     lock_path = _venvs_cache_path() / (venv + '.lock')
     work_dir_env_var = STATIC_CONFIG['environment']['work_dir']
@@ -615,7 +617,7 @@ def init_venv(
         update_lock(False)
 
     if (
-        not force
+        not (force or upgrading)
         and venv == 'mrsm'
         and os.environ.get(work_dir_env_var, None) is not None
         and docker_home_venv_path.exists()
@@ -641,18 +643,9 @@ def init_venv(
         virtualenv = None
 
     _venv_success = False
-    temp_vtp = _venvs_cache_path() / str(venv)
-    ### NOTE: Disable site-packages movement for now.
-    rename_vtp = False and vtp.exists() and not temp_vtp.exists()
-
     wait_for_lock()
     update_lock(True)
     try:
-        if rename_vtp:
-            if debug:
-                print(f"Moving '{vtp}' to '{temp_vtp}'...")
-            shutil.move(vtp, temp_vtp)
-
         if uv is not None:
             # Plugin imports run in this interpreter. Letting uv choose another version
             # makes verification recreate the venv while its creation lock is still held.
@@ -702,10 +695,6 @@ def init_venv(
                     "Failed to import `venv` or `virtualenv`! "
                     + "Please install `virtualenv` via pip then restart Meerschaum."
                 )
-                if rename_vtp and temp_vtp.exists():
-                    if debug:
-                        print(f"Moving '{temp_vtp}' back to '{vtp}'...")
-                    shutil.move(temp_vtp, vtp)
                 return False
 
             tried_virtualenv = True
@@ -742,16 +731,12 @@ def init_venv(
             except Exception:
                 import traceback
                 traceback.print_exc()
-                if rename_vtp and temp_vtp.exists():
-                    shutil.move(temp_vtp, vtp)
                 return False
-        if rename_vtp and temp_vtp.exists():
-            if debug:
-                print(f"Cleanup: move '{temp_vtp}' back to '{vtp}'.")
-            shutil.move(temp_vtp, vtp)
     finally:
         update_lock(False)
 
+    if upgrading:
+        _upgrade.upgraded.add(venv)
     # The mutation lock is reentrant: verification may recreate an incompatible environment.
     if verify:
         verify_venv(venv, debug=debug)

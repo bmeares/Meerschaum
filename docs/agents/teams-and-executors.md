@@ -22,7 +22,7 @@ Every module named here opens with `//!` docs stating its invariants; read those
 | Team scope: config, env allowlist, acting team | `crates/meerschaum-core/src/team_scope.rs`, `team_scope/environment.rs` | what a team process receives; which team a caller acts for |
 | Filesystem sandbox, resource limits, egress | `crates/meerschaum-core/src/team_scope/sandbox.rs`, `sandbox/linux.rs`, `sandbox/limits.rs` | Landlock/seccomp rules, probes and canary, `RLIMIT_*` |
 | API-only and source-namespace preparation | `crates/meerschaum-core/src/team_scope/api_execution.rs`, `runtime.rs`, `source_namespace.rs` | credential-free runtime paths for confined launches |
-| Recorded team scopes on the server | `crates/meerschaum-cli/src/team/scopes.rs` | `<root>/team_scopes/<key>/` files jobs and workers start from |
+| Recorded team scopes on the server | `crates/meerschaum-cli/src/team/scopes.rs` | `<root>/team_scopes/<key>/` (`scope.json`, `refresh_checkpoint.json` owned exclusively by `TeamScopes::refresh`), `<scope>/package/plugins`, and host-only `<root>/.cache/team_manifests/` |
 | Team worker pools | `crates/meerschaum-worker/src/team.rs`; sessions in `crates/meerschaum-cli/src/native/session/teams.rs` (`for_team`) | per-team Python workers, retired when the team's fingerprint changes |
 | Team jobs (host placement) | `crates/meerschaum-jobs/src/config_files.rs` (`externalize_team_with`), `crates/meerschaum-jobs/src/daemon/mod.rs` | a team job's config file, environment and sandbox spec |
 | Process-start enforcement | `crates/meerschaum-cli/src/run.rs` (entry modes), `team/sandbox/` (`python/` for interpreters), `executor/terminal_guard.rs` | the sandbox is installed before any team code or Python starts |
@@ -31,6 +31,7 @@ Every module named here opens with `//!` docs stating its invariants; read those
 | Team execution decision | `crates/meerschaum-server/src/team_execution.rs` (`judge`, `status`); processes in `crates/meerschaum-cli/src/team/execution.rs` | whether a team may run commands on this host now |
 | Access and acting team on requests | `crates/meerschaum-server/src/access/` | per-request `Access`, `acting_team` |
 | Team terminals | `crates/meerschaum-server/src/webterm/team.rs`, `api_terminal.rs`, `remote.rs`; `crates/meerschaum-cli/src/executor/client/host_terminals.rs` | locked-down tmux per team, API-only and remote terminals |
+| Unpack installs and terminal requests (ADR 0015) | `crates/meerschaum-core/src/plugin_unpack.rs`, `terminal_request.rs`; `crates/meerschaum-server/src/webterm/plugin_requests.rs`; `crates/meerschaum-cli/src/native/terminal_install.rs`, `native/lifecycle.rs`; `meerschaum/api/dash/_plugins/_lifecycle.py` | a member's plugin install outside the sandbox that unpacks into `<root>/team_plugins` (excluded from unsandboxed host discovery) and runs none of the plugin's code |
 | Team executor control (main side) | `crates/meerschaum-server/src/executor/` (`control.rs`, `admission.rs`, `callbacks.rs`, `environment.rs`, `context.rs`) | signed control credentials, admission, callback grants, launch profiles |
 | Team executor client and job catalog (main side) | `crates/meerschaum-cli/src/executor/client/`, `executor/jobs/` (`DelegatingJobs`, `Catalog`; `schedules.rs`), `executor/registry.rs`, `server/executor/recovery.rs` | placement of each job, the canonical job catalog, schedules |
 | Team executor process (executor side) | `crates/meerschaum-cli/src/server/executor/` (`mrsm start executor`), `crates/meerschaum-server/src/executor/gateway.rs`, `crates/meerschaum-cli/src/executor/contexts/` | the authenticated outer listener and the team's inner ordinary API |
@@ -87,6 +88,11 @@ source broker; each directory's `mod.rs` says what its children are for.
   a job's owner, team, command, retention or paths (`executor/jobs/mod.rs` module docs).
 - **Shared Python API host.** One process serves every team; scoping there is a guardrail
   (`meerschaum/api/host/_team_scope.py`), not a sandbox. Do not move team-trusted work into it.
+- **Team terminal ↔ server (ADR 0015).** A team terminal's output may carry a terminal request:
+  only a plugin name, answered for the session's member with the console's rights. The install
+  job it starts has no `team`, so it runs outside the sandbox; `MRSM_PLUGIN_UNPACK` keeps it to
+  downloading and unpacking (no `setup()`, venv or packages). Only the server and the console set
+  that variable; a job that runs plugin code for an isolated member must keep its `team`.
 - **Administrator-only inputs.** Compiler policy, Factory material and executor images are read
   from administrator installation paths (`executor/compiler/provisioning.rs`,
   `server/src/executor/factory_*.rs`); no request, job property or environment selects them.
@@ -105,6 +111,7 @@ Rust suites run as `cargo test -p <crate> --test <suite> -- <module>::`.
 | Execute policy, team execution decision, executor admission, callbacks, source ceilings | `crates/meerschaum-server/tests/executors_host_suite/` |
 | Access matrix, pipe-operation admission, job access | `crates/meerschaum-server/tests/routes_access_suite/` |
 | Web terminals | `crates/meerschaum-server/tests/webterm_suite/`, `crates/meerschaum-cli/tests/host_api_terminals.rs` |
+| Terminal requests and unpack installs | `crates/meerschaum-core/src/terminal_request/tests.rs`, `webterm_suite/plugin_requests.rs`, `crates/meerschaum-cli/tests/native_plugins_suite/` (`plugin_unpack`, `terminal_install`), `tests/api_host/test_team_plugins.py` |
 | Host placement end to end (team execution, sandbox probe, team jobs, restricted webterm) | `crates/meerschaum-cli/tests/host_api_team_suite/` |
 | Team executor process end to end (`mrsm start executor`, delegated jobs, recovery, plugins) | `crates/meerschaum-cli/tests/executor_suite/` |
 | Team sessions and worker retirement | `crates/meerschaum-cli/tests/team_sessions.rs` |

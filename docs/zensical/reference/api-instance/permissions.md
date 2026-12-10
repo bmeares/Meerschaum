@@ -69,6 +69,7 @@ The first account created on an empty instance becomes an administrator. After t
 | **Admin** | Full access, including users, teams, and connector details (`type: admin`). |
 
 - **Custom scopes:** Explicit permission lists replace the role. Token scopes always intersect with the owner's current permissions, so demoting a user immediately narrows their tokens.
+- **Team grants:** Members of a team with `plugins_write` also hold `plugins:write` and `plugins:delete`.
 - **Teams & locks:** Every user belongs to **Everyone**. See [Pipe access and locks](/reference/pipes/access-and-locks/) for visibility and locks, and [Teams on One Instance](/reference/api-instance/teams/) for isolated databases and sandboxes.
 - **Connector isolation:** Add `teams: [Data, Operations]` to a connector to restrict API access; use least-privilege DB users when strict SQL isolation is required.
 

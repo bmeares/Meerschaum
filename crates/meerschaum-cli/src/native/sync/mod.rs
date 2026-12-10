@@ -27,7 +27,7 @@ use crate::value::ArgsMap;
 
 use super::pipes::{SelectedPipe, hydrate};
 use super::show::bound;
-use super::{Instance, Session, flag, float, info, plural, print_tuple, session, warn};
+use super::{Instance, Session, flag, float, info, plural, print_tuple, session, warn, words};
 
 /// `humanfriendly.format_timespan(seconds)` (`interval_str(timedelta)`).
 pub fn interval_str(seconds: f64) -> String {
@@ -543,6 +543,8 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
     // Whether the last lap succeeded: a pipe synced, or nothing failed and the pipes not synced
     // are locked (a lock is not a failure).
     let mut lap_success;
+    // Said once, on the first lap that selects nothing.
+    let mut hinted_unmatched = false;
     loop {
         if let Some(heartbeat) = heartbeat.as_mut() {
             heartbeat.lap_started();
@@ -554,6 +556,22 @@ pub fn sync_pipes_with(args: &ArgsMap, rt: &mut Runtime<'_>, method: LapMethod) 
         let mut report = PipeReport::new(super::pipes::defaults(rt));
         let mut summary_extra = String::new();
         let (inst, pipes) = super::pipes::selected_pipes(rt, args)?;
+        if pipes.is_empty() && !hinted_unmatched {
+            hinted_unmatched = true;
+            if ["connector_keys", "metric_keys", "location_keys"]
+                .iter()
+                .any(|key| !words(args, key).is_empty())
+            {
+                warn(
+                    rt,
+                    &format!(
+                        "No registered pipes match the given keys on instance '{}'.\n    \
+                         Register them first with `mrsm register pipes`.",
+                        inst.keys()
+                    ),
+                );
+            }
+        }
         let graph_run = method == LapMethod::Sync
             && (flag(args, "parents")
                 || flag(args, "children")

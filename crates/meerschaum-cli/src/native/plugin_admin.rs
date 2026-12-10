@@ -16,6 +16,8 @@
 //!   manifest. v4 imports in the CLI process.
 //! - A native (C-ABI) plugin is installed, uninstalled and verified like a Python one; its source
 //!   can be edited when its Rust source is present.
+//! - `uninstall plugins` never builds the repository connector (only v4's `parse_repo_keys`
+//!   check), so an unconfigured repository (as in a team scope) is not an error.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -51,15 +53,34 @@ fn plugins_dirs(rt: &mut Runtime<'_>) -> Vec<PathBuf> {
     rt.config().paths().plugins_dirs.clone()
 }
 
+/// Directories searched by `uninstall plugins`: includes `<root>/team_plugins` on host/admin
+/// runs (outside a team sandbox) so unpacked team plugins can be uninstalled cleanly.
+fn uninstall_dirs(rt: &mut Runtime<'_>) -> Vec<PathBuf> {
+    let mut dirs = plugins_dirs(rt);
+    if std::env::var_os(meerschaum_core::team_scope::sandbox::SPEC_VAR).is_none() {
+        let unpacked =
+            meerschaum_core::plugin_unpack::unpacked_plugins_dir(&rt.config().paths().root_dir);
+        if !dirs.iter().any(|d| d == &unpacked) {
+            dirs.push(unpacked);
+        }
+    }
+    dirs
+}
+
+fn plugin_installed_for_uninstall(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> bool {
+    let dirs = uninstall_dirs(rt);
+    plugin_installed(rt, args, name) || plugin_file(&dirs, name).is_some()
+}
+
 // ---------------------------------------------------------------------------------------------
 // uninstall plugins
 // ---------------------------------------------------------------------------------------------
 
 /// `Plugin.uninstall()`: the source, the virtual environment and the origin entry.
 fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> SuccessTuple {
-    let dirs = plugins_dirs(rt);
+    let dirs = uninstall_dirs(rt);
     let mut warnings = 0;
-    if !plugin_installed(rt, args, name) {
+    if !plugin_installed_for_uninstall(rt, args, name) {
         info(
             rt,
             &format!(
@@ -148,12 +169,12 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
 
 /// `uninstall plugins [names] [--force]`: remove plugins; repository registrations stay.
 pub fn uninstall_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
-    repo_connector(rt, args)?;
+    super::show::repo_keys(args, rt)?;
     let force = flag(args, "force");
     let mut to_uninstall: Vec<String> = Vec::new();
     for requested in words(args, "action") {
         let name = plugin_name(&requested)?;
-        if force || plugin_installed(rt, args, &name) {
+        if force || plugin_installed_for_uninstall(rt, args, &name) {
             to_uninstall.push(name);
         } else {
             warn(
@@ -550,7 +571,7 @@ pub(super) fn register_archive(
         ..Default::default()
     };
     record.attributes = session
-        .block_on(connector.get_plugin_attributes(&record))
+        .block_on(connector.existing_plugin_attributes(&record))
         .map_err(|e| exception(e.to_string()))?;
     Ok(session.block_on(connector.register_plugin(&record, archive, &format!("{name}.tar.gz"))))
 }
@@ -574,7 +595,7 @@ pub fn register_uploads(
             ..PluginRecord::default()
         };
         record.attributes = session
-            .block_on(connector.get_plugin_attributes(&record))
+            .block_on(connector.existing_plugin_attributes(&record))
             .map_err(|e| ActionError::new("Exception", e.to_string()))?;
         let (version, doc) = plugin_metadata(&dirs, name);
         record.version = version;

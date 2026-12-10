@@ -35,12 +35,12 @@ use meerschaum_web::sessions::SessionStore;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-const PASSWORD: &str = "synthetic-pass-1";
+pub(super) const PASSWORD: &str = "synthetic-pass-1";
 const SECRET: &str = "tpr-synthetic-secret-7f3a";
 const CONFIG_PASSWORD: &str = "tpr-config-password-91c2";
-const INSTANCE: &str = "sql:tpr";
+pub(super) const INSTANCE: &str = "sql:tpr";
 
-const OPERATOR: &[&str] = &[
+pub(super) const OPERATOR: &[&str] = &[
     "webterm:use",
     "actions:execute",
     "jobs:execute",
@@ -54,16 +54,16 @@ const OPERATOR: &[&str] = &[
     "pipes:execute",
 ];
 
-struct Home {
-    root: tempfile::TempDir,
-    plugins: tempfile::TempDir,
+pub(super) struct Home {
+    pub(super) root: tempfile::TempDir,
+    pub(super) plugins: tempfile::TempDir,
     marks: tempfile::TempDir,
     pg_uri: String,
     sandbox: &'static str,
 }
 
 impl Home {
-    fn new(pg_uri: &str) -> Home {
+    pub(super) fn new(pg_uri: &str) -> Home {
         let home = Home {
             root: tempfile::tempdir().unwrap(),
             plugins: tempfile::tempdir().unwrap(),
@@ -97,7 +97,7 @@ impl Home {
         home
     }
 
-    fn command(&self) -> Command {
+    pub(super) fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"));
         command
             .env_clear()
@@ -133,7 +133,7 @@ impl Home {
         command
     }
 
-    fn register_user(&self, username: &str, admin: bool, scopes: &[&str]) {
+    pub(super) fn register_user(&self, username: &str, admin: bool, scopes: &[&str]) {
         let mut command = self.command();
         command.env_remove("MRSM_NOASK").args([
             "register",
@@ -168,7 +168,7 @@ impl Home {
         assert!(output.status.success(), "{output:?}");
     }
 
-    fn mark(&self, name: &str) -> PathBuf {
+    pub(super) fn mark(&self, name: &str) -> PathBuf {
         self.marks.path().join(name)
     }
 
@@ -177,7 +177,7 @@ impl Home {
     }
 
     /// The team's scope key, once the server recorded it.
-    fn scope_key(&self, team: &str) -> Option<String> {
+    pub(super) fn scope_key(&self, team: &str) -> Option<String> {
         meerschaum_core::team_scope::scope_key_of(self.root.path(), team)
     }
 
@@ -188,9 +188,9 @@ impl Home {
     }
 }
 
-struct Server {
-    child: Child,
-    port: u16,
+pub(super) struct Server {
+    pub(super) child: Child,
+    pub(super) port: u16,
     stderr: PathBuf,
 }
 
@@ -209,12 +209,12 @@ impl Drop for Server {
 }
 
 impl Server {
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         std::fs::read_to_string(&self.stderr).unwrap_or_default()
     }
 }
 
-fn serve(home: &Home) -> Server {
+pub(super) fn serve(home: &Home) -> Server {
     let socket = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = socket.local_addr().unwrap().port();
     assert!(![3000, 5432, 6379, 8000, 8989].contains(&port));
@@ -252,7 +252,7 @@ fn serve(home: &Home) -> Server {
     server
 }
 
-fn http(
+pub(super) fn http(
     port: u16,
     method: &str,
     path: &str,
@@ -281,7 +281,7 @@ fn http(
     ))
 }
 
-fn login(port: u16, username: &str) -> String {
+pub(super) fn login(port: u16, username: &str) -> String {
     let form = format!("username={username}&password={PASSWORD}");
     let (_, body) = http(
         port,
@@ -300,7 +300,7 @@ fn login(port: u16, username: &str) -> String {
     )
 }
 
-fn send(port: u16, method: &str, auth: &str, path: &str, body: Value) -> (u16, String) {
+pub(super) fn send(port: u16, method: &str, auth: &str, path: &str, body: Value) -> (u16, String) {
     http(
         port,
         method,
@@ -401,12 +401,12 @@ fn jobs_dump(home: &Home) -> String {
 
 /// The server's instance and state, in this process (the same database and secret key), to
 /// write console sessions as the console does.
-struct Instance {
+pub(super) struct Instance {
     state: AppState,
 }
 
 impl Instance {
-    async fn open(home: &Home) -> Instance {
+    pub(super) async fn open(home: &Home) -> Instance {
         let conn = Arc::new(SqlConnector::from_uri("tpr", &home.pg_uri).await.unwrap());
         let instance: Arc<dyn InstanceConnector> = conn;
         let state = AppState::builder(home.server_config(), instance)
@@ -415,7 +415,7 @@ impl Instance {
         Instance { state }
     }
 
-    async fn session(&self, username: &str) -> String {
+    pub(super) async fn session(&self, username: &str) -> String {
         let user = User::new(username, None);
         let credential = meerschaum_server::auth::user_credential(&self.state, &user)
             .await
@@ -434,16 +434,16 @@ impl Instance {
     }
 }
 
-struct Term {
+pub(super) struct Term {
     socket: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
-    out: String,
+    pub(super) out: String,
     closed: bool,
 }
 
 impl Term {
-    async fn open(port: u16, session: &str) -> Term {
+    pub(super) async fn open(port: u16, session: &str) -> Term {
         let (socket, _) =
             tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/websocket/{session}"))
                 .await
@@ -474,13 +474,13 @@ impl Term {
         self.send_json(json!(["stdin", text])).await;
     }
 
-    async fn line(&mut self, line: &str) {
+    pub(super) async fn line(&mut self, line: &str) {
         self.send(line).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
         self.send("\r").await;
     }
 
-    async fn wait_for(&mut self, done: impl Fn(&str) -> bool, within: Duration) -> bool {
+    pub(super) async fn wait_for(&mut self, done: impl Fn(&str) -> bool, within: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + within;
         loop {
             if done(&self.out) {
@@ -516,7 +516,7 @@ impl Term {
         let _ = self.wait_for(|_| false, duration).await;
     }
 
-    async fn ready(&mut self) {
+    pub(super) async fn ready(&mut self) {
         let before = self.out.len();
         self.line("show version").await;
         assert!(
@@ -590,10 +590,10 @@ fn panes_are_team_processes(socket: &Path) -> Result<usize, String> {
 /// What a run leaves outside its temporary directories, removed however the test ends: the
 /// processes started under its root (job supervisors), its database and the teams' temporary
 /// directories.
-struct Cleanup {
-    root: PathBuf,
-    pg_uri: String,
-    database: String,
+pub(super) struct Cleanup {
+    pub(super) root: PathBuf,
+    pub(super) pg_uri: String,
+    pub(super) database: String,
 }
 
 impl Drop for Cleanup {
@@ -630,7 +630,167 @@ impl Drop for Cleanup {
     }
 }
 
-fn skip(reason: &str) {
+/// What a team terminal hears when its team's grants were narrowed.
+const GRANTS_CHANGED: &str = "Your team's plugins or connectors changed. Open the terminal again.";
+
+/// Coders' attributes with `plugins` granted.
+fn coders_with(plugins: &[&str]) -> Value {
+    json!({"attributes": {
+        "isolated": true,
+        "plugins_write": true,
+        "instance": "sql:coders",
+        "plugins": plugins,
+    }})
+}
+
+/// Wait until the server recorded Coders' scope with (or without) `plugin`.
+fn wait_for_scope(home: &Home, plugin: &str, granted: bool) {
+    let key = home.scope_key("Coders").expect("Coders' scope");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        let recorded = meerschaum_core::team_scope::read_scope_record(home.root.path(), &key)
+            .is_some_and(|scope| scope.plugins.contains(plugin));
+        if recorded == granted {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    panic!("Coders' scope never recorded '{plugin}' as granted={granted}");
+}
+
+/// The lines a file in the team's temporary directory holds (none while it does not exist).
+fn lines_of(path: &Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().count())
+        .unwrap_or(0)
+}
+
+/// In `term`'s shell, whether the plugin file is readable (`yes` / `no`), as `probe`.
+async fn reads_plugin(term: &mut Term, tmp: &Path, plugin_file: &Path, probe: &str) -> String {
+    term.line(&format!(
+        "!eval 'if cat {} >/dev/null 2>&1; then echo yes > \"$TMPDIR/{probe}\"; else echo no > \"$TMPDIR/{probe}\"; fi'",
+        plugin_file.display()
+    ))
+    .await;
+    assert!(
+        appears(&tmp.join(probe), Duration::from_secs(30)),
+        "{probe}: {}",
+        term.out
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::read_to_string(tmp.join(probe))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// A widened grant leaves open team terminals and jobs alone and applies to the next
+/// terminal (a reattach included); a narrowed one ends the team's terminals, with the reason,
+/// and restarts its jobs. The administrator's terminal is unaffected.
+async fn grant_changes_reach_team_terminals_and_jobs(
+    home: &Home,
+    server: &Server,
+    instance: &Instance,
+    admin: &str,
+    carol: &str,
+) {
+    let port = server.port;
+    let tmp = home.team_tmp("Coders");
+    // A plugin of the server's, not granted to Coders yet.
+    let plugin_dir = home.plugins.path().join("tprgrant");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    let plugin_file = plugin_dir.join("__init__.py");
+    std::fs::write(&plugin_file, "MARKER = 'tpr-grant-plugin'\n").unwrap();
+
+    let mut term = Term::open(port, &instance.session("carol").await).await;
+    term.ready().await;
+    assert_eq!(
+        reads_plugin(&mut term, &tmp, &plugin_file, "grant_before").await,
+        "no"
+    );
+    // A running team job, which writes a line each time it starts.
+    let (status, body) = send(
+        port,
+        "POST",
+        carol,
+        "/jobs/tpr-grants-job",
+        json!({
+            "sysargs": ["sh", "eval", "echo started >> \"$TMPDIR/grants_job\"; sleep 3600"],
+            "properties": {},
+        }),
+    );
+    assert_eq!(status, 200, "{body}\n{}", server.log());
+    let starts = tmp.join("grants_job");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && lines_of(&starts) < 1 {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(lines_of(&starts), 1, "{}", jobs_dump(home));
+    let mut admin_term = Term::open(port, &instance.session("root").await).await;
+    admin_term.ready().await;
+
+    // Granted: the open terminal and the job keep running.
+    let (status, body) = send(
+        port,
+        "PATCH",
+        admin,
+        "/teams/Coders/edit",
+        coders_with(&["tprgrant"]),
+    );
+    assert_eq!(status, 200, "{body}");
+    wait_for_scope(home, "tprgrant", true);
+    term.drain(Duration::from_secs(15)).await;
+    assert!(
+        !term.closed,
+        "a widened grant closed the terminal: {}",
+        term.out
+    );
+    term.ready().await;
+    assert_eq!(lines_of(&starts), 1, "a widened grant restarted the job");
+    // The open shell's sandbox cannot widen; the next terminal, a reattach included, has it.
+    assert_eq!(
+        reads_plugin(&mut term, &tmp, &plugin_file, "grant_open_shell").await,
+        "no"
+    );
+    drop(term);
+    let mut term = Term::open(port, &instance.session("carol").await).await;
+    term.ready().await;
+    assert_eq!(
+        reads_plugin(&mut term, &tmp, &plugin_file, "grant_reopened").await,
+        "yes",
+        "the reopened terminal reattached a shell of before the grant"
+    );
+
+    // Revoked: the terminal ends with the reason and the job restarts.
+    let (status, body) = send(port, "PATCH", admin, "/teams/Coders/edit", coders_with(&[]));
+    assert_eq!(status, 200, "{body}");
+    wait_for_scope(home, "tprgrant", false);
+    assert!(
+        term.wait_for(|out| out.contains(GRANTS_CHANGED), Duration::from_secs(60))
+            .await,
+        "the team terminal kept a revoked plugin: {}",
+        term.out
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && lines_of(&starts) < 2 {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        lines_of(&starts) >= 2,
+        "the job kept a revoked plugin: {}",
+        jobs_dump(home)
+    );
+    // The administrator's terminal stays open.
+    admin_term.drain(Duration::from_secs(2)).await;
+    assert!(!admin_term.closed, "{}", admin_term.out);
+    admin_term.ready().await;
+    drop(admin_term);
+    let (status, body) = send(port, "POST", admin, "/jobs/tpr-grants-job/stop", json!({}));
+    assert_eq!(status, 200, "{body}");
+    std::fs::remove_dir_all(&plugin_dir).unwrap();
+}
+
+pub(super) fn skip(reason: &str) {
     eprintln!("SKIP team_execution: {reason}");
 }
 
@@ -818,11 +978,10 @@ async fn a_code_running_teams_commands_run_only_inside_its_sandbox() {
         "{status} {body}"
     );
 
-    // The other isolated team and the open side: refused exactly as before.
-    // Rita's team withholds `actions:execute` (as before 5.1); Oscar holds it and meets the
-    // deny-by-default policy.
+    // The other isolated team and the open side: both keep `actions:execute` for the server's
+    // API-only execution runtime, so neither can run a host shell (`sh`) through `POST /execute`.
     for (who, auth, why) in [
-        ("rita", &rita, "actions:execute"),
+        ("rita", &rita, "cannot be run by non-administrators"),
         ("oscar", &oscar, "cannot be run by non-administrators"),
     ] {
         let marker = home.mark(&format!("{who}_sh"));
@@ -920,26 +1079,21 @@ async fn a_code_running_teams_commands_run_only_inside_its_sandbox() {
     assert!(panes_are_team_processes(&team_socket).is_ok());
     drop(term);
 
-    // The other isolated team's member gets no terminal; the open-side operator gets the
-    // restricted one, as before.
-    let rita_session = instance.session("rita").await;
-    let mut rita_term = Term::open(port, &rita_session).await;
-    rita_term.drain(Duration::from_secs(3)).await;
-    assert!(
-        rita_term.out.contains("permission to use the terminal"),
-        "{}",
-        rita_term.out
-    );
-    let oscar_session = instance.session("oscar").await;
-    let mut oscar_term = Term::open(port, &oscar_session).await;
-    oscar_term.ready().await;
-    let oscar_marker = home.mark("oscar_term");
-    oscar_term
-        .line(&format!("!touch {}", oscar_marker.display()))
-        .await;
-    oscar_term.drain(Duration::from_secs(3)).await;
-    assert!(!oscar_marker.exists(), "{}", oscar_term.out);
-    drop(oscar_term);
+    grant_changes_reach_team_terminals_and_jobs(&home, &server, &instance, &admin, &carol).await;
+
+    // The other isolated team's member and the open-side operator route to API-only host
+    // terminals (never a team sandbox or host shell); without `api:execution:callback_url`
+    // configured on this server, both fail closed as unavailable.
+    for who in ["rita", "oscar"] {
+        let session = instance.session(who).await;
+        let mut other_term = Term::open(port, &session).await;
+        other_term.drain(Duration::from_secs(3)).await;
+        assert!(
+            other_term.out.contains("execution terminal is unavailable"),
+            "{who}: {}",
+            other_term.out
+        );
+    }
     // The administrator's terminal still runs anything.
     let admin_session = instance.session("root").await;
     let mut admin_term = Term::open(port, &admin_session).await;

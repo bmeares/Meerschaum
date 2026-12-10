@@ -28,6 +28,7 @@ mod plugin_manifest_cache;
 mod plugin_package_venv_actions;
 #[cfg(unix)]
 mod plugin_token_scopes;
+mod plugin_unpack;
 #[cfg(unix)]
 mod prune_venvs;
 mod register_plugin_hook;
@@ -39,5 +40,8 @@ mod single_file_parity;
 #[cfg(unix)]
 mod single_file_server;
 #[cfg(unix)]
+mod terminal_install;
+#[cfg(unix)]
 mod tx_pipe_writes;
 mod venvs;
+mod verify_failed_chunks;

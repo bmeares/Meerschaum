@@ -270,7 +270,10 @@ pub(super) async fn authorize_user(state: &AppState, username: &str, fresh: bool
             }
             _ => Access::NoTeamTerminal("the team you act for changed".into()),
         },
-        SystemCommands::No { .. } => {
+        SystemCommands::No {
+            reason: Some(reason),
+        } => Access::NoTeamTerminal(reason),
+        SystemCommands::No { reason: None } => {
             if !["webterm:use", "actions:execute", "jobs:execute"]
                 .iter()
                 .all(|permission| access.has(permission))
@@ -311,6 +314,11 @@ pub(super) async fn authorize_user(state: &AppState, username: &str, fresh: bool
 /// Why an open terminal closes when its user's role changed (they may now run system commands,
 /// or no longer may).
 pub(super) const ROLE_CHANGED: &str = "Your role changed. Open the terminal again.";
+
+/// Why an open team terminal closes when its team lost a connector or a plugin (its
+/// sandbox cannot drop them while it runs).
+pub(super) const TEAM_GRANTS_CHANGED: &str =
+    "Your team's plugins or connectors changed. Open the terminal again.";
 
 pub(super) const UNAUTHORIZED_PAGE: &str = r#"<html>
     <head>

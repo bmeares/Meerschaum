@@ -335,6 +335,27 @@ pub trait ActionsBackend: Send + Sync {
     ) -> Result<crate::webterm::ShellCommand, String> {
         Err("this server cannot start the team's processes".to_string())
     }
+
+    /// Run an unpack install ([`UnpackJob`], ADR 0015) as a local job and wait for it to
+    /// end; its result. The default: this backend cannot.
+    async fn run_plugin_unpack(&self, _job: UnpackJob) -> SuccessTuple {
+        SuccessTuple::fail("This server cannot install plugins for its teams.")
+    }
+}
+
+/// An unpack install for a member of an isolated team
+/// ([`meerschaum_core::plugin_unpack`]): a local job outside the team's scope, owned by the member
+/// and with no `team`, whose command and environment the server built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnpackJob {
+    /// The job's name (`execute-<hex>`, a console run).
+    pub name: String,
+    /// [`meerschaum_core::plugin_unpack::sysargs`].
+    pub sysargs: Vec<String>,
+    /// `MRSM_PLUGIN_UNPACK` and `MRSM_API_THIS_SERVER` (the member's short-lived bearer).
+    pub env: Vec<(String, String)>,
+    /// The owner and the console's `mrsm_execution` record (no `team`).
+    pub properties: Map,
 }
 
 /// The host's implemented execution path, separate from a caller's roles and scopes.
@@ -774,10 +795,16 @@ pub trait EngineBackend: Send + Sync {
     async fn get_runs(&self, filter: &RunsFilter) -> Result<Vec<RunRecord>, EngineStoreError>;
     /// `POST /engine/events`.
     async fn record_events(&self, events: Vec<EngineEvent>) -> SuccessTuple;
-    /// `POST /engine/leases`: acquire or extend.
-    async fn acquire_lease(&self, pipe_ref: &str, holder: &str, ttl: Duration) -> bool;
-    /// `DELETE /engine/leases`.
-    async fn release_lease(&self, pipe_ref: &str, holder: &str) -> bool;
+    /// `POST /engine/leases`: acquire or extend. `Ok(false)` only when another holder has the
+    /// lease: a store that cannot be written is an error, never contention.
+    async fn acquire_lease(
+        &self,
+        pipe_ref: &str,
+        holder: &str,
+        ttl: Duration,
+    ) -> Result<bool, EngineStoreError>;
+    /// `DELETE /engine/leases`. `Ok(false)` when `holder` does not hold the lease.
+    async fn release_lease(&self, pipe_ref: &str, holder: &str) -> Result<bool, EngineStoreError>;
     /// `GET /engine/leases`: read-only check for a live lease on `pipe_ref`.
     async fn has_live_lease(
         &self,
@@ -1013,28 +1040,33 @@ impl EngineBackend for MemoryEngine {
             .collect())
     }
 
-    async fn acquire_lease(&self, pipe_ref: &str, holder: &str, ttl: Duration) -> bool {
+    async fn acquire_lease(
+        &self,
+        pipe_ref: &str,
+        holder: &str,
+        ttl: Duration,
+    ) -> Result<bool, EngineStoreError> {
         let mut data = self.lock();
         let now = Instant::now();
-        match data.leases.get(pipe_ref) {
+        Ok(match data.leases.get(pipe_ref) {
             Some((h, expires)) if h != holder && *expires > now => false,
             _ => {
                 data.leases
                     .insert(pipe_ref.to_string(), (holder.to_string(), now + ttl));
                 true
             }
-        }
+        })
     }
 
-    async fn release_lease(&self, pipe_ref: &str, holder: &str) -> bool {
+    async fn release_lease(&self, pipe_ref: &str, holder: &str) -> Result<bool, EngineStoreError> {
         let mut data = self.lock();
-        match data.leases.get(pipe_ref) {
+        Ok(match data.leases.get(pipe_ref) {
             Some((h, _)) if h == holder => {
                 data.leases.remove(pipe_ref);
                 true
             }
             _ => false,
-        }
+        })
     }
 
     async fn has_live_lease(
@@ -1117,12 +1149,32 @@ mod tests {
     #[tokio::test]
     async fn memory_leases() {
         let e = MemoryEngine::default();
-        assert!(e.acquire_lease("p", "a", Duration::from_secs(60)).await);
-        assert!(!e.acquire_lease("p", "b", Duration::from_secs(60)).await);
-        assert!(e.acquire_lease("p", "a", Duration::from_secs(60)).await);
-        assert!(!e.release_lease("p", "b").await);
-        assert!(e.release_lease("p", "a").await);
-        assert!(e.acquire_lease("p", "b", Duration::from_millis(0)).await);
-        assert!(e.acquire_lease("p", "a", Duration::from_secs(1)).await);
+        assert!(
+            e.acquire_lease("p", "a", Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !e.acquire_lease("p", "b", Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        assert!(
+            e.acquire_lease("p", "a", Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+        assert!(!e.release_lease("p", "b").await.unwrap());
+        assert!(e.release_lease("p", "a").await.unwrap());
+        assert!(
+            e.acquire_lease("p", "b", Duration::from_millis(0))
+                .await
+                .unwrap()
+        );
+        assert!(
+            e.acquire_lease("p", "a", Duration::from_secs(1))
+                .await
+                .unwrap()
+        );
     }
 }

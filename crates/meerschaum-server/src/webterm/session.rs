@@ -325,6 +325,18 @@ impl LocalPtyAdapter {
                 trace_launch: None,
             },
         );
+        // Terminal requests (ADR 0015): a member's team terminal asks for plugin installs.
+        let terminal = match mode {
+            TermMode::Team(team) if !inner.is_executor() => super::plugin_requests::intercept(
+                inner.state.clone(),
+                super::plugin_requests::Member {
+                    username: term_name.to_string(),
+                    team: team.clone(),
+                },
+                terminal,
+            ),
+            _ => terminal,
+        };
         Ok(TerminalSession::new(terminal, on_revoke))
     }
 

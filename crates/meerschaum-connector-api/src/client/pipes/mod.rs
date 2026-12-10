@@ -987,10 +987,11 @@ impl APIConnector {
             };
         }
         if !response.ok() {
-            return Err(ConnectorError::Http {
-                status: response.status,
-                body: response.text(),
-            });
+            return Err(ConnectorError::Detail(http_error_for_url(
+                response.status,
+                &format!("{}{r_url}", self.url),
+                &response.text(),
+            )));
         }
         let attrs = pipe_ops::json_to_core(&response.json()?);
         match attrs {
@@ -1626,6 +1627,25 @@ impl APIConnector {
         Ok(pipe_ops::json_to_core(
             &self.get(&path, opts).await?.json_or_detail()?,
         ))
+    }
+}
+
+/// A failed response as v4's `response.raise_for_status()` named it
+/// (`404 Client Error: Not Found for url: <url>`), followed by the server's `detail` when the
+/// body carries a short one.
+fn http_error_for_url(status: u16, url: &str, body: &str) -> String {
+    let kind = if status < 500 { "Client" } else { "Server" };
+    let reason = reqwest::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|s| s.canonical_reason())
+        .unwrap_or("Error");
+    let detail = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|j| j.get("detail").and_then(|d| d.as_str()).map(str::to_owned))
+        .filter(|d| !d.trim().is_empty() && d.len() <= 200);
+    match detail {
+        Some(detail) => format!("{status} {kind} Error: {reason} for url: {url} ({detail})"),
+        None => format!("{status} {kind} Error: {reason} for url: {url}"),
     }
 }
 

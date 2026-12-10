@@ -280,8 +280,13 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
         "the team's configuration directory",
     ));
     rules.push(Rule::new(inputs.spec_file, Access::Read, "these rules"));
+    let unpacked_dir = crate::plugin_unpack::unpacked_plugins_dir(root);
     for plugin in inputs.plugins.iter().filter(|p| plain_name(p)) {
-        for dir in inputs.plugins_dirs {
+        for dir in inputs
+            .plugins_dirs
+            .iter()
+            .chain(std::iter::once(&unpacked_dir))
+        {
             for name in [plugin.clone(), format!("{plugin}.py")] {
                 rules.push(Rule::new(dir.join(name), Access::Read, "the team's plugin"));
             }
@@ -299,6 +304,17 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
             view,
             Access::Read,
             "the team's plugins directory (links)",
+        ));
+        let team_pkg_parent = inputs.files.dir.join("package");
+        rules.push(Rule::new(
+            &team_pkg_parent,
+            Access::List,
+            "the team's plugins package parent (names only)",
+        ));
+        rules.push(Rule::new(
+            team_pkg_parent.join("plugins"),
+            Access::Read,
+            "the team's plugins package (links)",
         ));
     }
     let internal = root.join(".internal");
@@ -343,6 +359,7 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
         root.join("config"),
         root.join("jobs"),
         root.join(super::SCOPES_DIR),
+        unpacked_dir,
         inputs.venvs_dir.to_path_buf(),
     ];
     protected.extend(inputs.plugins_dirs.iter().cloned());
@@ -368,18 +385,25 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
 /// code installs at run time lands in its copy only. Never links a file (a hard link would let
 /// the team write the server's copy); the file system may share blocks copy-on-write. Bytecode
 /// caches are left out, and a symbolic link into `shared` points into the copy. The copy is
-/// made beside `private` and renamed into place, so a team process never sees half of one.
+/// owner-only, and nothing in it is writable by the group or others, however loose the server's
+/// copy is. It is staged inside `staging_root` (a host-only directory on the same filesystem as
+/// `private`, never writable by the team sandbox) before being renamed into place, so a team
+/// process never sees half of one.
 /// `Ok(false)`: nothing to copy (no `shared`, or `private` exists).
-pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
+pub(crate) fn seed_team_venv_in(
+    shared: &Path,
+    private: &Path,
+    staging_root: &Path,
+) -> std::io::Result<bool> {
     if !shared.is_dir() || std::fs::symlink_metadata(private).is_ok() {
         return Ok(false);
     }
-    let parent = private.parent().unwrap_or(Path::new("."));
+    super::create_private_dir(staging_root)?;
     let name = private
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let staging = parent.join(format!(
+    let staging = staging_root.join(format!(
         ".{name}.seed-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -387,24 +411,31 @@ pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
             .map(|d| d.as_nanos())
             .unwrap_or_default()
     ));
-    let copied = copy_tree(shared, &staging, shared, private);
+    let copied = copy_tree(shared, &staging, shared, private).and_then(|()| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    });
     let placed = copied.and_then(|()| std::fs::rename(&staging, private));
     if placed.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
         // Another of the team's processes placed its copy first.
-        if private.is_dir() {
+        if std::fs::symlink_metadata(private).is_ok_and(|m| m.is_dir()) {
             return Ok(false);
         }
     }
     placed.map(|()| true)
 }
 
-/// Copy the directory `from` to `to` (see [`seed_team_venv`]): files by content, links as links
+/// Copy the directory `from` to `to` (see [`seed_team_venv_in`]): files by content, links as links
 /// (an absolute link under `shared` pointing under `private` instead), `__pycache__` skipped.
 fn copy_tree(from: &Path, to: &Path, shared: &Path, private: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     if let Ok(metadata) = std::fs::metadata(from) {
-        let _ = std::fs::set_permissions(to, metadata.permissions());
+        let _ = std::fs::set_permissions(to, without_shared_writes(metadata.permissions()));
     }
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -428,9 +459,26 @@ fn copy_tree(from: &Path, to: &Path, shared: &Path, private: &Path) -> std::io::
             copy_tree(&source, &target, shared, private)?;
         } else if kind.is_file() {
             std::fs::copy(&source, &target)?;
+            if let Ok(metadata) = std::fs::metadata(&target) {
+                let _ = std::fs::set_permissions(
+                    &target,
+                    without_shared_writes(metadata.permissions()),
+                );
+            }
         }
     }
     Ok(())
+}
+
+/// `permissions` without the group's and others' write bits ([`seed_team_venv_in`]).
+fn without_shared_writes(permissions: std::fs::Permissions) -> std::fs::Permissions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(permissions.mode() & !0o022)
+    }
+    #[cfg(not(unix))]
+    permissions
 }
 
 /// `path` made absolute and without `.` / `..` components (no file system access).

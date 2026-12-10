@@ -359,6 +359,60 @@ pub const ISOLATED_WITHHELD: [&str; 3] = [
 pub const TEAM_EXECUTION_PERMISSIONS: [&str; 2] =
     [Permission::ACTIONS_EXECUTE, Permission::WEBTERM_USE];
 
+/// The permissions a team with `plugins_write` gives its members, whatever their role: the
+/// plugin routes' scopes for what the team setting already lets them do (install, edit, upload
+/// and delete plugins), so their API keys and client credentials can publish too.
+pub const TEAM_PLUGINS_WRITE_PERMISSIONS: [&str; 2] =
+    [Permission::PLUGINS_WRITE, Permission::PLUGINS_DELETE];
+
+/// The permissions a principal's teams add to their role's ([`TEAM_PLUGINS_WRITE_PERMISSIONS`]
+/// when they are walled off and one of their teams has `plugins_write`; nothing otherwise, so
+/// administrators and the open side keep their role's permissions).
+pub fn team_granted_permissions(grants: &TeamGrants) -> &'static [&'static str] {
+    if grants.isolated && grants.plugins_write {
+        &TEAM_PLUGINS_WRITE_PERMISSIONS
+    } else {
+        &[]
+    }
+}
+
+/// The permissions only an administrator can grant beyond a team setting: no role but Admin
+/// includes them, so a refusal says who can grant them ([`missing_permission_message`]).
+const ADMIN_GRANTED: [&str; 4] = [
+    Permission::PIPES_DELETE,
+    Permission::PIPES_DROP,
+    Permission::PLUGINS_WRITE,
+    Permission::PLUGINS_DELETE,
+];
+
+/// What a member is told when `repository` (`this server`, or a quoted connector) answers that
+/// the plugin `name` is not there: a plugin their isolated team was not granted looks missing.
+pub fn hidden_plugin_message(name: &str, repository: &str) -> String {
+    format!(
+        "Plugin '{name}' may not exist on {repository} or may not be granted to your team; a \
+         team administrator can grant it."
+    )
+}
+
+/// The refusal of a request missing `permission`: v4's `Missing required scope: '<scope>'`,
+/// followed for `ADMIN_GRANTED` permissions by who can grant it (an administrator; for the
+/// plugin permissions also an isolated team's `plugins_write`). Other refusals keep v4's text
+/// (`contract.json` records it).
+pub fn missing_permission_message(permission: &str) -> String {
+    let refusal = format!("Missing required scope: '{permission}'");
+    if !ADMIN_GRANTED.contains(&permission) {
+        return refusal;
+    }
+    if TEAM_PLUGINS_WRITE_PERMISSIONS.contains(&permission) {
+        format!(
+            "{refusal}. An administrator can grant it, or turn on `plugins_write` for your \
+             isolated team."
+        )
+    } else {
+        format!("{refusal}. An administrator can grant it.")
+    }
+}
+
 /// The permissions a principal with `grants` does not hold ([`ISOLATED_WITHHELD`] for a
 /// walled-off principal, less [`TEAM_EXECUTION_PERMISSIONS`] when their team runs code; nothing
 /// otherwise).

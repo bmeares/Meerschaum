@@ -19,10 +19,16 @@
 //!   switch is off.
 //! - **`RUST_LOG`**: when set, the usual `tracing_subscriber::fmt` output on stderr, filtered by
 //!   it (as before; it does not depend on the switch).
+//! - **server warnings**: without `RUST_LOG`, once a server starts ([`log_server_warnings`]:
+//!   `start api`, `start mcp`), the `WARN` and `ERROR` events of the Meerschaum crates are printed
+//!   on stderr as `<UTC time> <LEVEL> <module>: <message>`, so the cause of a `500` is in the
+//!   server's log (`docker logs`). Dependency events are left out (their text may carry SQL or
+//!   request data), and URI passwords and quoted secrets are redacted.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use tracing::field::{Field, Visit};
 use tracing::subscriber::Interest;
@@ -266,18 +272,90 @@ impl<S: Subscriber> Layer<S> for DprintLayer {
     }
 }
 
-/// The CLI's subscriber, writing debug output with `write` (the process's stderr by default).
+/// Whether this process serves (see [`log_server_warnings`]).
+static SERVER_WARNINGS: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
+
+/// Print the Meerschaum crates' warnings and errors on stderr from now on (a server's log; see
+/// the module documentation). Without effect when `RUST_LOG` chose the output.
+pub fn log_server_warnings() {
+    SERVER_WARNINGS.store(true, Ordering::SeqCst);
+}
+
+/// Whether an event is a server warning: a Meerschaum crate's `WARN` / `ERROR` event.
+fn is_server_warning(metadata: &Metadata<'_>) -> bool {
+    *metadata.level() <= Level::WARN
+        && meerschaum_core::debug::is_meerschaum_target(metadata.target())
+}
+
+/// Lets server warnings through once [`log_server_warnings`] was called (asked at every event,
+/// as for [`SwitchFilter`]).
+struct ServerFilter(Arc<AtomicBool>);
+
+impl<S> Filter<S> for ServerFilter {
+    fn enabled(&self, metadata: &Metadata<'_>, _: &Context<'_, S>) -> bool {
+        self.0.load(Ordering::SeqCst) && is_server_warning(metadata)
+    }
+
+    fn callsite_enabled(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if is_server_warning(metadata) {
+            Interest::sometimes()
+        } else {
+            Interest::never()
+        }
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::WARN)
+    }
+}
+
+struct ServerLayer {
+    write: DebugWriter,
+}
+
+impl<S: Subscriber> Layer<S> for ServerLayer {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let metadata = event.metadata();
+        let module = metadata.module_path().unwrap_or(metadata.target());
+        let message = meerschaum_core::debug::redact_uris(&event_message(event));
+        (self.write)(&format!(
+            "{} {} {module}: {message}\n",
+            chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ"),
+            metadata.level(),
+        ));
+    }
+}
+
+/// The CLI's subscriber, writing debug output and server warnings with `write` (the process's
+/// stderr by default).
 pub fn subscriber_with_writer(write: Option<DebugWriter>) -> Box<dyn Subscriber + Send + Sync> {
+    subscriber_with(write, SERVER_WARNINGS.clone())
+}
+
+/// [`subscriber_with_writer`] whose server warnings follow `serving`.
+fn subscriber_with(
+    write: Option<DebugWriter>,
+    serving: Arc<AtomicBool>,
+) -> Box<dyn Subscriber + Send + Sync> {
     let rust_log = std::env::var_os("RUST_LOG").map(|_| {
         tracing_subscriber::fmt::layer()
             .with_writer(std::io::stderr)
             .with_filter(tracing_subscriber::EnvFilter::from_default_env())
     });
-    let dprint = DprintLayer {
-        write: write.unwrap_or_else(stderr_writer),
-    }
-    .with_filter(SwitchFilter);
-    Box::new(tracing_subscriber::registry().with(rust_log).with(dprint))
+    let write = write.unwrap_or_else(stderr_writer);
+    let server = rust_log.is_none().then(|| {
+        ServerLayer {
+            write: write.clone(),
+        }
+        .with_filter(ServerFilter(serving))
+    });
+    let dprint = DprintLayer { write }.with_filter(SwitchFilter);
+    Box::new(
+        tracing_subscriber::registry()
+            .with(rust_log)
+            .with(server)
+            .with(dprint),
+    )
 }
 
 /// The CLI's subscriber (see the module documentation).
@@ -352,5 +430,54 @@ mod tests {
         assert!(out.contains("| meerschaum_cli::debug_log::tests:"), "{out}");
         assert!(!out.contains("warning"), "{out}");
         assert!(!out.contains("chatter"), "{out}");
+    }
+
+    #[test]
+    fn a_server_prints_meerschaum_warnings_without_rust_log() {
+        if std::env::var_os("RUST_LOG").is_some() {
+            eprintln!("Skipping: RUST_LOG chooses the output.");
+            return;
+        }
+        let out = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&out);
+        let serving = Arc::new(AtomicBool::new(false));
+        let sub = subscriber_with(
+            Some(Arc::new(move |t: &str| {
+                sink.lock().unwrap().push_str(t);
+            })),
+            serving.clone(),
+        );
+        tracing::subscriber::with_default(sub, || {
+            tracing::warn!("not serving yet");
+            serving.store(true, Ordering::SeqCst);
+            tracing::warn!("Native engine state write failed: postgresql://user:hunter2@db/x");
+            tracing::error!(metric = "engine_nodes", "write refused");
+            tracing::info!("an info line is not a warning");
+            tracing::warn!(target: "sqlx::query", "slow statement: SELECT secret");
+        });
+        let out = out.lock().unwrap().clone();
+        // The server's lines (`<timestamp> <LEVEL> <module>: ...`); a concurrent test may turn
+        // the process-wide debug switch on, which prints the info line as debug output.
+        let lines: Vec<&str> = out
+            .lines()
+            .filter(|line| {
+                line.split_once(' ')
+                    .is_some_and(|(ts, _)| chrono::DateTime::parse_from_rfc3339(ts).is_ok())
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert!(
+            lines[0].contains(
+                " WARN meerschaum_cli::debug_log::tests: Native engine state write failed: postgresql://user:"
+            ),
+            "{out}"
+        );
+        assert!(
+            lines[1].ends_with(
+                " ERROR meerschaum_cli::debug_log::tests: write refused metric=engine_nodes"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("hunter2") && !out.contains("secret"), "{out}");
     }
 }

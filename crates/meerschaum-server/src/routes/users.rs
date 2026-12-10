@@ -46,13 +46,14 @@ pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
 }
 
 /// One user's row of `GET /users/permissions` (`None` when the user does not exist): type, role,
-/// effective permissions, teams, primary team, and the email address when `caller` may see it
-/// (their own, administrators, the managers of a team the user is in).
+/// effective permissions (their role's and what their isolated team grants), teams, primary team,
+/// and the email address when `caller` may see it (their own, administrators, the managers of a
+/// team the user is in). `records` are every team's records (read here when `None`).
 async fn user_row(
     state: &AppState,
     caller: &crate::access::Access,
     username: &str,
-    teams: Option<Vec<(String, meerschaum_core::access::TeamRole)>>,
+    records: Option<&[meerschaum_core::access::Team]>,
 ) -> Result<Option<Json>, ApiError> {
     use meerschaum_core::access as rules;
     let conn = state.instance();
@@ -72,23 +73,36 @@ async fn user_row(
         .get_user_attributes(&user)
         .await
         .map_err(read("get_user_attributes"))?;
-    let teams = match teams {
-        Some(teams) => super::teams::with_everyone(teams),
-        None => crate::access::user_teams(&conn, username)
-            .await
-            .map_err(read("get_user_teams"))?,
+    let read_records;
+    let records = match records {
+        Some(records) => records,
+        None => {
+            read_records = conn.get_teams().await.map_err(read("get_teams"))?;
+            &read_records[..]
+        }
     };
+    let teams = super::teams::with_everyone(
+        records
+            .iter()
+            .filter_map(|t| t.role_of(username).map(|role| (t.name.clone(), role)))
+            .collect(),
+    );
     // A walled-off caller sees their own account and those of their teams.
     if !caller.no_auth && !rules::can_see_user(&caller.principal, username, &teams) {
         return Ok(None);
     }
     let default_role = crate::access::default_role(state);
     let role = rules::user_role(user_type.as_deref(), attributes.as_ref(), default_role);
-    let permissions = rules::ordered_permissions(&rules::user_permissions(
-        user_type.as_deref(),
-        attributes.as_ref(),
-        default_role,
-    ));
+    let primary_team = rules::primary_team(attributes.as_ref(), &teams);
+    let mut permissions =
+        rules::user_permissions(user_type.as_deref(), attributes.as_ref(), default_role);
+    let grants = rules::TeamGrants::of(&teams, records, Some(&primary_team));
+    permissions.extend(
+        rules::team_granted_permissions(&grants)
+            .iter()
+            .map(|p| p.to_string()),
+    );
+    let permissions = rules::ordered_permissions(&permissions);
     let email = if caller.can_see_email(username, &teams) {
         conn.get_user_email(&user)
             .await
@@ -104,7 +118,7 @@ async fn user_row(
         "permissions": permissions,
         "explicit": rules::explicit_scopes(attributes.as_ref()).is_some(),
         "teams": super::teams::user_teams_json(&teams),
-        "primary_team": rules::primary_team(attributes.as_ref(), &teams),
+        "primary_team": primary_team,
         "email": email,
     })))
 }
@@ -122,11 +136,9 @@ async fn list_permissions(ctx: Ctx) -> ApiResult {
         .get_teams()
         .await
         .map_err(|e| ApiError::exception("get_teams", e))?;
-    let by_user = super::teams::teams_by_user(&teams);
     let mut rows = Vec::with_capacity(usernames.len());
     for username in &usernames {
-        let teams = by_user.get(username).cloned().unwrap_or_default();
-        if let Some(row) = user_row(&ctx.state, &caller, username, Some(teams)).await? {
+        if let Some(row) = user_row(&ctx.state, &caller, username, Some(&teams)).await? {
             rows.push(row);
         }
     }
@@ -638,8 +650,55 @@ async fn edit_user(ctx: Ctx, body: Body) -> ApiResult {
     Err(ApiError::internal())
 }
 
+/// What a caller reads of another user's account.
+#[derive(Clone, Copy)]
+enum UserLookup {
+    /// That the account exists, its ID and type: [`can_see_user`].
+    ///
+    /// [`can_see_user`]: meerschaum_core::access::can_see_user
+    Account,
+    /// Its stored attributes (rights and application data): the user, administrators and the
+    /// managers of a team the user belongs to, for every caller (the rule of email addresses).
+    Attributes,
+}
+
+/// Refuse `caller` the `lookup` of `username` unless the access model allows it: `404`, the
+/// answer for a user who does not exist, so a lookup is no existence oracle.
+async fn require_visible_user(
+    state: &AppState,
+    caller: &crate::access::Access,
+    username: &str,
+    lookup: UserLookup,
+) -> Result<(), ApiError> {
+    if caller.no_auth {
+        return Ok(());
+    }
+    if matches!(lookup, UserLookup::Account) && !caller.principal.is_isolated() {
+        return Ok(());
+    }
+    let teams = crate::access::user_teams(&state.instance(), username)
+        .await
+        .map_err(|e| ApiError::exception("get_user_teams", e))?;
+    let visible = match lookup {
+        UserLookup::Account => {
+            meerschaum_core::access::can_see_user(&caller.principal, username, &teams)
+        }
+        UserLookup::Attributes => caller.can_see_email(username, &teams),
+    };
+    if visible {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        404,
+        format!("User '{username}' does not exist."),
+    ))
+}
+
+/// `GET /users/{username}/id`: credentials with `users:read`; a walled-off caller reaches only
+/// the accounts they may see ([`UserLookup::Account`]).
 async fn get_user_id(ctx: Ctx, Path(username): Path<String>) -> ApiResult {
-    scoped_auth(&ctx.state, &ctx.headers, &["users:read"]).await?;
+    let caller = crate::access::require(&ctx.state, &ctx.headers, &["users:read"]).await?;
+    require_visible_user(&ctx.state, &caller, &username, UserLookup::Account).await?;
     let id = ctx
         .state
         .instance()
@@ -649,8 +708,11 @@ async fn get_user_id(ctx: Ctx, Path(username): Path<String>) -> ApiResult {
     Ok(ok_json(&user_id_json(id)))
 }
 
+/// `GET /users/{username}/attributes`: credentials with `users:read` whatever `--private` says,
+/// and only for the callers [`UserLookup::Attributes`] allows.
 async fn get_user_attributes(ctx: Ctx, Path(username): Path<String>) -> ApiResult {
-    scoped_auth_if_private(&ctx.state, &ctx.headers, &["users:read"]).await?;
+    let caller = crate::access::require(&ctx.state, &ctx.headers, &["users:read"]).await?;
+    require_visible_user(&ctx.state, &caller, &username, UserLookup::Attributes).await?;
     let attrs = ctx
         .state
         .instance()
@@ -715,10 +777,12 @@ async fn delete_static(ctx: Ctx, uri: axum::http::Uri) -> ApiResult {
 }
 
 async fn chained_field(ctx: Ctx, username: String, field: &str) -> ApiResult {
-    scoped_auth(&ctx.state, &ctx.headers, &["users:read", "instance:chain"]).await?;
+    let caller =
+        crate::access::require(&ctx.state, &ctx.headers, &["users:read", "instance:chain"]).await?;
     if !ctx.state.config.chaining_child_apis {
         return Err(ApiError::new(403, DISALLOW_CHAINING_MESSAGE));
     }
+    require_visible_user(&ctx.state, &caller, &username, UserLookup::Account).await?;
     let conn = ctx.state.instance();
     let user = User::new(&username, None);
     let v = if field == "password_hash" {

@@ -122,8 +122,9 @@ impl APIConnector {
 
     /// `get_user_id(user)`: `GET /users/{username}/id` as an int, a UUID string or a string.
     ///
-    /// PARITY: an error body is not detected: `str()` of the parsed `{"detail": ...}` dict is
-    /// returned as the ID (`_users.py`, `get_user_id`).
+    /// A `404` (a user who does not exist, or one the server hides from the caller) is `None`.
+    /// PARITY: another error body is not detected: `str()` of the parsed `{"detail": ...}` dict
+    /// is returned as the ID (`_users.py`, `get_user_id`).
     pub async fn get_user_id(&self, user: &User) -> ConnectorResult<Option<Value>> {
         let r = self
             .get(
@@ -131,6 +132,9 @@ impl APIConnector {
                 RequestOptions::default(),
             )
             .await?;
+        if r.status == 404 {
+            return Ok(None);
+        }
         let Ok(j) = r.json() else {
             return Ok(None);
         };
@@ -158,7 +162,8 @@ impl APIConnector {
         }
     }
 
-    /// `get_user_attributes(user)`: `GET /users/{username}/attributes` (`None` if unparseable).
+    /// `get_user_attributes(user)`: `GET /users/{username}/attributes` (`None` if unparseable,
+    /// or for a `404`: a user who does not exist or is hidden from the caller).
     pub async fn get_user_attributes(&self, user: &User) -> ConnectorResult<Option<Value>> {
         let r = self
             .get(
@@ -166,6 +171,9 @@ impl APIConnector {
                 RequestOptions::default(),
             )
             .await?;
+        if r.status == 404 {
+            return Ok(None);
+        }
         Ok(r.json().ok().map(|j| pipe_ops::json_to_core(&j)))
     }
 

@@ -1,0 +1,476 @@
+//! Terminal requests (ADR 0015): a team terminal's output asks for a plugin install, and
+//! the bridge answers in its input. These tests drive `webterm::plugin_requests::intercept` over
+//! a fake terminal, with an in-memory instance and an actions backend that records the unpack
+//! installs it is asked to run.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::http::StatusCode;
+use meerschaum_connector::{InstanceConnector, PluginRecord};
+use meerschaum_core::access::{Team, TeamRole};
+use meerschaum_core::terminal_request::{Reply, ReplyReader, Status};
+use meerschaum_core::{Map, SuccessTuple, Value as CoreValue};
+use meerschaum_server::backends::{ActionsBackend, UnpackJob};
+use meerschaum_server::webterm::plugin_requests::{MANAGE_REFUSAL, Member, intercept};
+use meerschaum_server::webterm::remote::{Event, Input, Terminal};
+use meerschaum_server::{AppState, ServerConfig};
+use serde_json::json;
+use tokio::sync::{Notify, mpsc};
+
+use crate::common::{self, MemoryInstance, SECRET, req, send};
+
+const REQUEST: &str = "\x1b]7701;mrsm.install;gauge\x07";
+
+/// Records the unpack installs; each ends with `result`, after `hold` is released when set.
+#[derive(Default)]
+struct Unpacks {
+    jobs: Mutex<Vec<UnpackJob>>,
+    result: Mutex<Option<SuccessTuple>>,
+    hold: Mutex<Option<Arc<Notify>>>,
+}
+
+#[async_trait]
+impl ActionsBackend for Unpacks {
+    fn list(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn execute(&self, _: &str, _: Map) -> SuccessTuple {
+        panic!("a terminal request never runs an action")
+    }
+
+    async fn run_plugin_unpack(&self, job: UnpackJob) -> SuccessTuple {
+        self.jobs.lock().unwrap().push(job);
+        let hold = self.hold.lock().unwrap().clone();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
+        self.result
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| SuccessTuple::ok("Successfully installed plugin 'gauge'."))
+    }
+}
+
+struct Fixture {
+    state: AppState,
+    app: axum::Router,
+    instance: Arc<MemoryInstance>,
+    unpacks: Arc<Unpacks>,
+    _dir: tempfile::TempDir,
+}
+
+fn map(value: serde_json::Value) -> Map {
+    serde_json::from_value::<CoreValue>(value).unwrap().to_map()
+}
+
+/// An isolated team `name` of `members` that lists `plugins`.
+async fn team(f: &Fixture, name: &str, members: &[&str], plugins_write: bool, plugins: &[&str]) {
+    let mut team = Team::new(name);
+    for username in members {
+        f.instance.seed_user(username, "pw", None);
+        team.add_member(username, TeamRole::Member);
+    }
+    team.attributes = map(json!({
+        "isolated": true,
+        "plugins_write": plugins_write,
+        "plugins": plugins,
+    }));
+    let result = f.instance.register_team(&mut team).await;
+    assert!(result.success, "{result}");
+}
+
+/// A server storing plugins `gauge` and `vault_tool` (registered, with archives).
+async fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Arc::new(MemoryInstance::new("fixture"));
+    let admin = instance.seed_user("admin", "pass", Some("admin"));
+    let cfg: ServerConfig = common::config(dir.path());
+    let unpacks = Arc::new(Unpacks::default());
+    let state = AppState::builder(cfg, instance.clone())
+        .secret(SECRET.to_vec())
+        .actions(unpacks.clone())
+        .build()
+        .unwrap();
+    std::fs::create_dir_all(&state.config.plugins_archives_path).unwrap();
+    for name in ["gauge", "vault_tool"] {
+        let record = PluginRecord {
+            name: name.into(),
+            version: Some("1.0.0".into()),
+            user_id: Some(CoreValue::Int(admin)),
+            ..Default::default()
+        };
+        assert!(instance.register_plugin(&record, false).await.success);
+        std::fs::write(
+            state
+                .config
+                .plugins_archives_path
+                .join(format!("{name}.tar.gz")),
+            format!("{name} archive"),
+        )
+        .unwrap();
+    }
+    Fixture {
+        app: meerschaum_server::app(state.clone()),
+        state,
+        instance,
+        unpacks,
+        _dir: dir,
+    }
+}
+
+/// A member's team terminal: what its programs print, what the member sees, and its input.
+struct Term {
+    printed: mpsc::Sender<Event>,
+    shown: Terminal,
+    input: mpsc::Receiver<Input>,
+    replies: ReplyReader,
+}
+
+impl Term {
+    fn open(f: &Fixture, username: &str) -> Term {
+        let (input_tx, input) = mpsc::channel(16);
+        let (printed, events) = mpsc::channel(16);
+        let shown = intercept(
+            f.state.clone(),
+            Member {
+                username: username.into(),
+                team: "Lab".into(),
+            },
+            Terminal {
+                input: input_tx,
+                events,
+            },
+        );
+        Term {
+            printed,
+            shown,
+            input,
+            replies: ReplyReader::default(),
+        }
+    }
+
+    async fn print(&self, text: &str) {
+        self.printed.send(Event::Output(text.into())).await.unwrap();
+    }
+
+    /// The next output the member sees.
+    async fn shown(&mut self) -> String {
+        match tokio::time::timeout(Duration::from_secs(5), self.shown.events.recv()).await {
+            Ok(Some(Event::Output(text))) => text,
+            other => panic!("expected output, got {other:?}"),
+        }
+    }
+
+    /// The next reply written into the terminal's input.
+    async fn reply(&mut self) -> Reply {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), self.input.recv()).await {
+                Ok(Some(Input::Stdin(text))) => {
+                    if let Some(reply) = self.replies.push(text.as_bytes()).into_iter().next() {
+                        return reply;
+                    }
+                }
+                other => panic!("expected a reply, got {other:?}"),
+            }
+        }
+    }
+
+    /// Whether anything was written into the terminal's input within a moment.
+    async fn quiet(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(300), self.input.recv())
+            .await
+            .is_err()
+    }
+}
+
+fn jobs(f: &Fixture) -> Vec<UnpackJob> {
+    f.unpacks.jobs.lock().unwrap().clone()
+}
+
+fn env<'a>(job: &'a UnpackJob, key: &str) -> &'a str {
+    job.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_else(|| panic!("no {key} in {:?}", job.env))
+}
+
+#[tokio::test]
+async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
+    let f = fixture().await;
+    team(&f, "Lab", &["lena"], true, &["gauge"]).await;
+    let mut term = Term::open(&f, "lena");
+
+    term.print(&format!("before{REQUEST}after")).await;
+    assert_eq!(term.shown().await, "beforeafter");
+
+    let accepted = term.reply().await;
+    assert_eq!(accepted.status, Status::Accepted, "{accepted:?}");
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(done.message.contains("Reopen the terminal"), "{done:?}");
+    assert!(!done.message.contains("`exit`"), "{done:?}");
+
+    let jobs = jobs(&f);
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(
+        job.sysargs,
+        ["install", "plugins", "gauge", "-r", "api:this_server"]
+    );
+    assert_eq!(env(job, "MRSM_PLUGIN_UNPACK"), "gauge");
+    // The member's job, private to them: no team, so it runs outside the team's scope.
+    assert_eq!(
+        job.properties.get("owner"),
+        Some(&CoreValue::Str("lena".into()))
+    );
+    assert!(
+        matches!(job.properties.get("team"), None | Some(CoreValue::Null)),
+        "{:?}",
+        job.properties
+    );
+    let execution = job.properties.get("mrsm_execution").unwrap().to_map();
+    assert_eq!(
+        execution.get("origin"),
+        Some(&CoreValue::Str("console_plugins".into()))
+    );
+    assert_eq!(
+        execution.get("plugin"),
+        Some(&CoreValue::Str("gauge".into()))
+    );
+    assert_eq!(
+        execution.get("action"),
+        Some(&CoreValue::Str("install".into()))
+    );
+
+    // Its bearer reads the granted plugin, and nothing else.
+    let repository: serde_json::Value =
+        serde_json::from_str(env(job, "MRSM_API_THIS_SERVER")).unwrap();
+    assert!(repository["uri"].as_str().unwrap().starts_with("http"));
+    let bearer = format!("Bearer {}", repository["api_key"].as_str().unwrap());
+    let archive = send(&f.app, req("GET", "/plugins/gauge", Some(&bearer), None)).await;
+    assert_eq!(archive.status, StatusCode::OK, "{}", archive.text());
+    assert_eq!(archive.text(), "gauge archive");
+    let other = send(
+        &f.app,
+        req("GET", "/plugins/vault_tool", Some(&bearer), None),
+    )
+    .await;
+    assert_ne!(other.status, StatusCode::OK, "{}", other.text());
+    // PARITY: a refused delete is v4's `200` with a failed tuple.
+    let delete = send(&f.app, req("DELETE", "/plugins/gauge", Some(&bearer), None)).await;
+    assert_ne!(delete.json()[0], json!(true), "{}", delete.text());
+    let archive = send(&f.app, req("GET", "/plugins/gauge", Some(&bearer), None)).await;
+    assert_eq!(archive.status, StatusCode::OK, "{}", archive.text());
+}
+
+#[tokio::test]
+async fn the_member_is_the_sessions_never_the_requests() {
+    let f = fixture().await;
+    team(&f, "Lab", &["liam"], true, &["gauge"]).await;
+    let mut term = Term::open(&f, "liam");
+
+    term.print("\x1b]7701;mrsm.install;gauge;user=admin\x07")
+        .await;
+    let refused = term.reply().await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    term.print("\x1b]7701;mrsm.install;gauge -r api:main\x07")
+        .await;
+    assert_eq!(term.reply().await.status, Status::Refused);
+    assert!(jobs(&f).is_empty());
+
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    assert_eq!(term.reply().await.status, Status::Done);
+    let jobs = jobs(&f);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0].properties.get("owner"),
+        Some(&CoreValue::Str("liam".into()))
+    );
+}
+
+#[tokio::test]
+async fn an_ungranted_and_an_unknown_plugin_get_the_same_answer() {
+    let f = fixture().await;
+    team(&f, "Vault", &["vic"], true, &["vault_tool"]).await;
+    let mut term = Term::open(&f, "vic");
+
+    term.print(REQUEST).await;
+    let ungranted = term.reply().await;
+    term.print("\x1b]7701;mrsm.install;ghost\x07").await;
+    let unknown = term.reply().await;
+    assert_eq!(ungranted.status, Status::Refused);
+    assert_eq!(unknown.status, Status::Refused);
+    assert_eq!(
+        ungranted.message.replace("'gauge'", "'ghost'"),
+        unknown.message,
+        "{ungranted:?} {unknown:?}"
+    );
+    assert!(jobs(&f).is_empty());
+}
+
+#[tokio::test]
+async fn a_member_whose_teams_may_not_write_plugins_is_refused() {
+    let f = fixture().await;
+    team(&f, "Annex", &["nora"], false, &["gauge"]).await;
+    let mut term = Term::open(&f, "nora");
+
+    term.print(REQUEST).await;
+    let refused = term.reply().await;
+    assert_eq!(refused.status, Status::Refused);
+    assert_eq!(refused.message, MANAGE_REFUSAL);
+    assert!(jobs(&f).is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_install_says_why() {
+    let f = fixture().await;
+    team(&f, "Lab", &["lou"], true, &["gauge"]).await;
+    *f.unpacks.result.lock().unwrap() = Some(SuccessTuple::fail(
+        "Plugin 'gauge' is a native plugin, which needs a build.",
+    ));
+    let mut term = Term::open(&f, "lou");
+
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let failed = term.reply().await;
+    assert_eq!(failed.status, Status::Failed);
+    assert!(failed.message.contains("native plugin"), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_grant_on_another_team_cannot_be_escalated_into_this_terminal_team() {
+    let f = fixture().await;
+    // `gauge` is granted only to read-only team Ref; Lab (where the terminal runs, with
+    // `plugins_write: true`) does not list `gauge`. The bridge must refuse and never grant
+    // `gauge` to Lab.
+    team(&f, "Ref", &["rae"], false, &["gauge"]).await;
+    team(&f, "Lab", &["rae"], true, &[]).await;
+    let mut term = Term::open(&f, "rae");
+
+    term.print(REQUEST).await;
+    let refused = term.reply().await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert!(
+        refused.message.contains("may not exist") || refused.message.contains("may not be granted"),
+        "{refused:?}"
+    );
+    assert!(jobs(&f).is_empty());
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert!(
+        !lab.granted_plugins().iter().any(|p| p == "gauge"),
+        "Lab gained Ref's plugin grant: {:?}",
+        lab.granted_plugins()
+    );
+}
+
+#[tokio::test]
+async fn flooding_requests_with_a_stalled_pty_input_stays_bounded() {
+    let f = fixture().await;
+    team(&f, "Lab", &["flood"], true, &["gauge"]).await;
+    let hold = Arc::new(Notify::new());
+    *f.unpacks.hold.lock().unwrap() = Some(hold.clone());
+    let mut term = Term::open(&f, "flood");
+
+    // Flood 200 requests without draining stdin: the bridge must not hang or spawn unbounded tasks.
+    let burst = REQUEST.repeat(200);
+    term.print(&burst).await;
+    // Still responsive to ordinary output right away.
+    term.print("alive").await;
+    assert_eq!(term.shown().await, "alive");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while jobs(&f).is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(jobs(&f).len(), 1);
+    hold.notify_one();
+}
+
+#[tokio::test]
+async fn requests_are_found_across_writes_and_other_output_is_untouched() {
+    let f = fixture().await;
+    team(&f, "Lab", &["lars"], true, &["gauge"]).await;
+    let mut term = Term::open(&f, "lars");
+
+    // A title and a colour pass through; a split request is still one request.
+    let title = "\x1b]0;my title\x07\x1b[31mred\x1b[0m";
+    term.print(title).await;
+    assert_eq!(term.shown().await, title);
+    let (head, tail) = REQUEST.split_at(9);
+    term.print(&format!("a{head}")).await;
+    assert_eq!(term.shown().await, "a");
+    term.print(&format!("{tail}b")).await;
+    assert_eq!(term.shown().await, "b");
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    assert_eq!(term.reply().await.status, Status::Done);
+
+    // An oversized request is shown as it was and asks for nothing.
+    let oversized = format!("\x1b]7701;mrsm.install;{}\x07", "g".repeat(200));
+    term.print(&oversized).await;
+    let mut seen = String::new();
+    while seen.len() < oversized.len() {
+        seen.push_str(&term.shown().await);
+    }
+    assert_eq!(seen, oversized);
+    assert!(term.quiet().await);
+    assert_eq!(jobs(&f).len(), 1);
+}
+
+#[tokio::test]
+async fn one_install_at_a_time_and_five_requests_a_minute() {
+    let f = fixture().await;
+    team(&f, "Lab", &["lia"], true, &["gauge"]).await;
+    let hold = Arc::new(Notify::new());
+    *f.unpacks.hold.lock().unwrap() = Some(hold.clone());
+    let mut term = Term::open(&f, "lia");
+
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    // A second terminal of the same member waits for the first install too.
+    let mut other = Term::open(&f, "lia");
+    other.print(REQUEST).await;
+    let busy = other.reply().await;
+    assert_eq!(busy.status, Status::Refused);
+    assert!(busy.message.contains("still running"), "{busy:?}");
+    hold.notify_one();
+    assert_eq!(term.reply().await.status, Status::Done);
+
+    *f.unpacks.hold.lock().unwrap() = None;
+    for _ in 0..4 {
+        term.print(REQUEST).await;
+        assert_eq!(term.reply().await.status, Status::Accepted);
+        assert_eq!(term.reply().await.status, Status::Done);
+    }
+    term.print(REQUEST).await;
+    let limited = term.reply().await;
+    assert_eq!(limited.status, Status::Refused);
+    assert!(limited.message.contains("Too many"), "{limited:?}");
+    assert_eq!(jobs(&f).len(), 5);
+}
+
+#[tokio::test]
+async fn the_terminal_ends_when_its_bridge_lets_go() {
+    let f = fixture().await;
+    let (input_tx, mut input) = mpsc::channel::<Input>(4);
+    let (_printed, events) = mpsc::channel::<Event>(4);
+    let shown = intercept(
+        f.state.clone(),
+        Member {
+            username: "anyone".into(),
+            team: "Lab".into(),
+        },
+        Terminal {
+            input: input_tx,
+            events,
+        },
+    );
+    drop(shown);
+    // The bridge held the only strong sender: the backend sees its input close.
+    let closed = tokio::time::timeout(Duration::from_secs(5), input.recv()).await;
+    assert!(matches!(closed, Ok(None)), "{closed:?}");
+}

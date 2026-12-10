@@ -378,7 +378,7 @@ pub struct ConfigState {
     /// `MRSM_CONFIG` / `MRSM_PATCH`, `patch_config/`): what [`provenance`] replays to know
     /// where a value came from, so a writer never persists what only they hold.
     layers: Vec<EnvLayer>,
-    /// 5.1: a team-scoped process's registry (`MRSM_TEAM_SCOPE` is set). Its configuration sets
+    /// A team-scoped process's registry (`MRSM_TEAM_SCOPE` is set). Its configuration sets
     /// the connectors the team was not given to `null`: a key path through such a `null` is
     /// withheld, not missing, and never falls back to the defaults (which would resurrect a
     /// default connector's attributes, and merge every default into the configuration on each
@@ -388,7 +388,7 @@ pub struct ConfigState {
 
 /// Whether a registry built from `lookup` is a team-scoped process's ([`ConfigState::withholds`]).
 fn team_scoped(lookup: impl Fn(&str) -> Option<String>) -> bool {
-    lookup(crate::team_scope::TEAM_SCOPE_VAR).is_some_and(|v| !v.trim().is_empty())
+    crate::team_scope::scoped_team(lookup).is_some()
 }
 
 /// The keyword arguments of `search_and_substitute_config`.

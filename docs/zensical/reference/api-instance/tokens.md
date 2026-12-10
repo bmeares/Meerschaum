@@ -31,7 +31,17 @@ You can create new tokens via the action `register token`:
 mrsm register token
 ```
 
-This will prompt you for the owner of the token and print the Client ID, Client Secret and API Key. Registering to an `api` instance will assign the token the connector's configured user.
+This will prompt you for the owner of the token and print the Client ID, Client Secret and API Key. Registering to an `api` instance will assign the token the connector's configured user. Without `--scopes`, the token gets its owner's own permissions.
+
+## ➖ Deleting
+
+Revoke tokens by label or Client ID with `delete tokens` (`show tokens` lists them):
+
+```bash
+mrsm delete tokens automation -i api:repo
+```
+
+On an `api` instance you can delete only your own tokens (administrators can delete any).
 
 ## 🌐 Web UI
 
@@ -159,7 +169,7 @@ There are two ways to use a token to authenticate with the API:
 
 ## 🎯 Scopes
 
-A token (and a user, through the `scopes` attribute of their account) holds a list of scope strings, and every API route requires the scopes it names (`pipes:read`, `jobs:execute`, `jobs:stop`, ...). A request missing one is refused with `403` and `Missing required scope: '<scope>'`.
+A token (and a user, through the `scopes` attribute of their account) holds a list of scope strings, and every API route requires the scopes it names (`pipes:read`, `jobs:execute`, `jobs:stop`, ...). A request missing one is refused with `403` and `Missing required scope: '<scope>'`. Refusals of `pipes:delete`, `pipes:drop`, `plugins:write` and `plugins:delete`, which no role but Admin includes, add who can grant them.
 
 - **`*` grants all scopes, including custom and future scopes.** It is stored literally and checked on every request, so a `*` token keeps working when a plugin defines a new scope or a later release adds one. Use it for trusted automation. `edit tokens` and `edit users` keep a `*` you type as `*` (v4 replaced it with the list of built-in scopes), and so do `register tokens --scopes '*'`, `POST /tokens/register` with `"scopes": ["*"]` and the console's token form. When no scopes are given, a new token gets its owner's scopes (an explicitly empty list, `scopes=[]`, stays empty), and a new user (`register users`) follows the instance's default role (see [Teams, Access and Locks](../actions/teams-and-access.md)).
 - **A token carries at most its owner's scopes.** Registering or editing a token with a scope the owner does not hold, or with `*` when the owner is neither an administrator nor a holder of `*`, is refused with `403` (or a failure in `register tokens` / `edit tokens` and the console) naming each disallowed scope; nothing is trimmed. A token registered without scopes gets its owner's own, and editing a token keeps the scopes it already holds. The console's register form starts from your own scopes, and "Grant all scopes" is on by default only for an administrator or a holder of `*`.

@@ -172,7 +172,9 @@ def attributes_server():
                 return
             state['queries'].append({k: v[0] for k, v in parse_qs(parsed.query).items()})
             status, body = 200, json.dumps({'parameters': {'target': 'api_target'}})
-            if len(state['queries']) == 1:
+            if state['failure'] == 'missing':
+                status, body = 404, json.dumps({'detail': 'The pipe was not found.'})
+            elif len(state['queries']) == 1:
                 if state['failure'] == 'http':
                     status, body = 503, 'unavailable'
                 elif state['failure'] == 'invalid_json':
@@ -206,6 +208,22 @@ def test_api_metadata_failure_retries(attributes_server, failure):
     assert pipe.__dict__.get('_attributes_sync_time') is None
     assert pipe.target == 'api_target'
     assert attributes_server['queries'] == [{'instance': 'sql:explicit'}] * 2
+
+
+def test_api_missing_pipe_warns_once_with_the_url(attributes_server):
+    attributes_server['failure'] = 'missing'
+    conn = mrsm.get_connector('api', 'attrs_' + uuid.uuid4().hex, host='127.0.0.1',
+                              port=attributes_server['port'], protocol='http')
+    pipe = mrsm.Pipe('test', 'api_missing', instance=conn, cache=False)
+    with pytest.warns(UserWarning, match='Failed to load attributes') as captured:
+        for _ in range(3):
+            pipe.attributes
+            pipe.parameters
+    messages = [str(w.message) for w in captured if 'Failed to load attributes' in str(w.message)]
+    assert len(messages) == 1, messages
+    url = f"http://127.0.0.1:{attributes_server['port']}/pipes/test/api_missing/[None]/attributes"
+    assert f"404 Client Error: Not Found for url: {url} (The pipe was not found.)" in messages[0]
+    assert len(attributes_server['queries']) > 1, "every read still asks the instance"
 
 
 @pytest.mark.parametrize('recover_during_resolution', [False, True])

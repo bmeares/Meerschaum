@@ -231,6 +231,24 @@ fn token_json(m: &meerschaum_connector_api::models::TokenModel) -> J {
 
 /// Normalize for comparisons: nulls, integral floats, sync durations, token models' unstable
 /// fields.
+/// v4's `Successfully logged into '<keys>''.` without its stray closing quote: the one
+/// deliberate difference from the recorded login results (PARITY.md `V5-LOGIN-QUOTE`).
+fn deliberate_login_message(expected: J) -> J {
+    match expected {
+        J::Array(mut items) => {
+            if let Some(J::String(message)) = items.get_mut(1)
+                && message.starts_with("Successfully logged into '")
+                && message.ends_with("''.")
+            {
+                message.truncate(message.len() - 3);
+                message.push_str("'.");
+            }
+            J::Array(items)
+        }
+        other => other,
+    }
+}
+
 fn norm(j: &J) -> J {
     match j {
         J::Object(o)
@@ -1056,6 +1074,10 @@ async fn replay(server: &MockServer, live: bool) -> (Vec<String>, usize) {
                     continue;
                 }
                 let mut expected = norm(&step["result"]);
+                if name.starts_with("login") {
+                    // v4 printed a stray quote after the connector (PARITY.md `V5-LOGIN-QUOTE`).
+                    expected = deliberate_login_message(expected);
+                }
                 let mut actual = norm(&actual);
                 if let (Some(e), Some(a)) = (
                     expected.get("__df__").cloned(),

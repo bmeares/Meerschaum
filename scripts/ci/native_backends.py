@@ -49,6 +49,18 @@ TESTS = {
     'graph_window_sql_http': NativeTest(
         'meerschaum-server', 'engine_events_suite',
         'graph_window_sql_http::self_api_restricted_graph_commits_innodb_append'),
+    'team_execution': NativeTest(
+        'meerschaum-cli', 'host_api_team_suite',
+        'team_execution::a_code_running_teams_commands_run_only_inside_its_sandbox'),
+    'team_terminal_install': NativeTest(
+        'meerschaum-cli', 'host_api_team_suite',
+        'team_terminal_install::a_member_installs_a_granted_plugin_from_their_team_terminal'),
+    'tx_pipe_writes_postgres': NativeTest(
+        'meerschaum-cli', 'native_plugins_suite',
+        'tx_pipe_writes::device_queue_tx_pipe_writes_serialize_across_two_secure_api_workers_on_postgres'),
+    'postgres_member_writes': NativeTest(
+        'meerschaum-server', 'routes_access_suite',
+        'postgres_member_writes::'),
     'valkey_first_user': NativeTest('meerschaum-connector-valkey', 'integration', 'valkey_first_user::'),
     'valkey_misc': NativeTest('meerschaum-connector-valkey', 'integration', 'valkey_misc::'),
     'pipeline_metadata_move': NativeTest('meerschaum-connector-valkey', 'integration',
@@ -140,7 +152,8 @@ def select_tests(lines, repo=REPO):
 
 
 def native_environment(root, ports, source=None):
-    env = clean_environment(os.environ if source is None else source)
+    raw = os.environ if source is None else source
+    env = clean_environment(raw)
     env.pop('CARGO_TARGET_DIR', None)
     env.pop(SOURCE_PG_URI, None)
     for key in APPEND_URIS.values():
@@ -150,6 +163,10 @@ def native_environment(root, ports, source=None):
             env.pop(key)
     env.update(MRSM_ROOT_DIR=str(root / 'runtime'), MRSM_PLUGINS_DIR=str(root / 'plugins'),
                MRSM_NO_AUTO_INSTALL='1', MRSM_NO_UPDATE_CHECK='1', MRSM_TEST_ISOLATED='1')
+    python = raw.get('MRSM_PYTHON') or raw.get('PYTHON_BIN')
+    if python:
+        env['MRSM_PYTHON'] = python
+        env['PYTHONPATH'] = str(REPO)
     for service, target in TARGET_PORTS.items():
         env[f'MRSM_TEST_{service.upper()}_PUBLISH'] = f'127.0.0.1::{target}'
     if ports:
@@ -190,6 +207,12 @@ def check_test_output(name, output):
     if test is not None and test.crate == 'meerschaum-connector-valkey' and 'SKIPPED' in output:
         raise ValueError(f'A required live Valkey check returned without running: {name}')
     if name.startswith('instance_') and re.search(r'Skipping (postgresql|mysql|mariadb):', output):
+        raise ValueError(f'A required live SQL check returned without running: {name}')
+    if name in ('team_execution', 'team_terminal_install') and 'SKIP team_execution:' in output:
+        raise ValueError(f'A required live team check returned without running: {name}')
+    if name == 'tx_pipe_writes_postgres' and 'skipping postgres tx_pipe_writes test:' in output:
+        raise ValueError(f'A required live SQL check returned without running: {name}')
+    if name == 'postgres_member_writes' and 'Skipping postgres_member_writes:' in output:
         raise ValueError(f'A required live SQL check returned without running: {name}')
 
 

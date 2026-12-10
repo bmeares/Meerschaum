@@ -164,6 +164,7 @@ class Pipe:
         _clear_cache_key,
         _clear_cache_file,
         _clear_cache_conn_key,
+        _warn_attributes_failure,
     )
     from ._show import show
     from ._edit import edit, edit_definition, update

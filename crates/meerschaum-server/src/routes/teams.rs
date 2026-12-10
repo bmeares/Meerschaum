@@ -19,6 +19,8 @@
 //! (`isolated`, `instance`, `connectors`, `plugins`, `plugins_write`, `database`, `grafana`): its
 //! members and administrators read them; nobody else does.
 
+use std::sync::{Arc, LazyLock};
+
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Path;
@@ -168,7 +170,7 @@ fn visible_team(caller: &Access, mut team: Team) -> Team {
 }
 
 /// After a change of teams: who is in which team is read again.
-fn forget(state: &AppState) {
+pub(crate) fn forget(state: &AppState) {
     state.access_cache().forget_identities();
     // 5.1: a team's processes are probed again after any change of teams.
     state.team_execution_probes.clear();
@@ -255,6 +257,7 @@ async fn register(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     if let Some(attrs) = attributes(&body)? {
         team.attributes = attrs;
     }
+    let _edit = lock_edits().await;
     let conn = ctx.state.instance();
     if conn
         .get_team(&name)
@@ -274,9 +277,19 @@ async fn register(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     Ok(envelope::ok_with(res.message, "team", team_json(&team)))
 }
 
+/// Serializes team record mutations across `/teams/*` and `/plugins/*` so concurrent reads and
+/// writes (including delete rollback) cannot overwrite each other.
+static TEAM_EDITS: LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
+
+pub(crate) async fn lock_edits() -> tokio::sync::OwnedMutexGuard<()> {
+    TEAM_EDITS.clone().lock_owned().await
+}
+
 async fn edit(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     let caller = access::require(&ctx.state, &ctx.headers, &["users:write"]).await?;
     let body = json_body(body, ctx.state.config.limits.body).await?;
+    let _edit = lock_edits().await;
     let mut team = team_or_404(&ctx.state, &name).await?;
     let admin = caller.no_auth || rules::can_administer_teams(&caller.principal);
     if !admin && !rules::can_manage_team(&caller.principal, &team.name) {
@@ -378,6 +391,7 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     else {
         return Err(ApiError::new(400, "Give the team's new `name`."));
     };
+    let edit_guard = lock_edits().await;
     let team = team_or_404(&ctx.state, &name).await?;
     if !meerschaum_core::access::same_team(Some(&team.name), Some(&new_name))
         && ctx
@@ -401,7 +415,8 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     }
     let jobs = ctx.state.jobs.retag_team(&team.name, Some(&new_name)).await;
     let renamed = team_or_404(&ctx.state, &new_name).await?;
-    // The team's Grafana organization follows (best effort).
+    drop(edit_guard);
+    // The team's Grafana organization follows (best effort, outside the edit lock).
     let followed = ctx.state.team_events.renamed(&renamed, &team.name).await;
     let mut fields = JsonMap::new();
     fields.insert("team".into(), team_json(&renamed));
@@ -415,6 +430,7 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
 async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     let caller = access::require(&ctx.state, &ctx.headers, &["users:write"]).await?;
     require_admin(&caller, "delete teams")?;
+    let edit_guard = lock_edits().await;
     let team = team_or_404(&ctx.state, &name).await?;
     if team.is_everyone() {
         return Err(ApiError::new(
@@ -428,7 +444,8 @@ async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
         return Err(ApiError::new(400, res.message));
     }
     let jobs = ctx.state.jobs.retag_team(&team.name, None).await;
-    // The team's Grafana organization is retired (best effort).
+    drop(edit_guard);
+    // The team's Grafana organization is retired (best effort, outside the edit lock).
     let followed = ctx.state.team_events.deleted(&team).await;
     let mut fields = JsonMap::new();
     fields.insert("jobs".into(), json!(jobs));

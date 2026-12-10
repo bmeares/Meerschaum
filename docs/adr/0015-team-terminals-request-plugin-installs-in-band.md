@@ -1,0 +1,69 @@
+# 0015. Team terminals request plugin installs in-band; the server unpacks them
+
+Status: accepted (5.2.4). Sources: `crates/meerschaum-core/src/terminal_request.rs`,
+`crates/meerschaum-core/src/plugin_unpack.rs`, `crates/meerschaum-server/src/webterm/plugin_requests.rs`,
+`crates/meerschaum-cli/src/native/terminal_install.rs`, `crates/meerschaum-cli/src/native/lifecycle.rs`
+(unpack installs), `meerschaum/api/dash/_plugins/_lifecycle.py` (`plugin_action_sysargs`),
+[Teams on One Instance](../zensical/reference/api-instance/teams.md) ("From a team terminal").
+
+## Context
+
+A member of an isolated team works in their team terminal, but its configuration holds only the
+team's connectors, its environment carries no credentials and its sandbox denies Unix sockets
+([ADR 0009](0009-team-execution-requires-enforced-sandbox.md)), so `install plugins X` there has no
+repository to reach. The console's Plugins page did not fill the gap either: its install job ran in
+the member's primary team, so an isolated member's job was team-scoped. That job had no
+`api:this_server` connector, because `MRSM_API_*` variables never reach team processes, and its
+sandbox may not write the server's plugins directory. Running the same job outside the sandbox
+would run the team's code (`setup()`, package builds) with the server's authority.
+
+## Decision
+
+1. **Unpack installs.** A repository plugin is installed for a member of an isolated team by a job
+   outside the team's scope that runs none of the plugin's code. It is the console's run (`execute-*`,
+   `mrsm_execution.origin: console_plugins`) owned by the member, with no `team`, so it is private to
+   them and administrators. It runs `install plugins <name> -r api:this_server`. `api:this_server`
+   holds a five-minute bearer of the member limited to `plugins:read`, so the download is only what
+   the member may read. `MRSM_PLUGIN_UNPACK=<name>` restricts the action to unpacking into
+   `<root>/team_plugins` (excluded from unsandboxed host plugin discovery and `.internal/plugins`,
+   linked only into authorized isolated teams' sandboxes): the archive's
+   members are checked (no traversal, absolute paths or links, and size and entry caps), no virtual
+   environment, packages or `setup()`, and native plugins (which need a build) are refused.
+   Requirements install later inside the team sandbox (`install required`, `setup plugins`).
+2. **Terminal requests.** The `mrsm` CLI in a team terminal writes one request into its own output:
+   `OSC 7701 ; mrsm.install ; <name>` (wrapped in tmux's passthrough under tmux). The terminal bridge
+   strips it from what the browser sees and acts for the member of the websocket session. The
+   request carries a plugin name and nothing else: no user, flags or repository. The bridge
+   recognizes only a complete, printable request under 160 bytes outside other escape strings; a
+   request split across writes is reassembled, anything else passes through untouched.
+3. **Same rights as the console.** The bridge reads the member's access fresh and applies the
+   console's install rule against the terminal's own team: plugin management (`plugins:read`, the
+   terminal's team has `plugins_write`, and non-administrators may act: no `--secure`), the plugin
+   granted to that team and present in this server's repository. An ungranted and an unknown name
+   get the same answer (`may not exist ... or may not be granted to your team`). After a successful
+   unpack the bridge revalidates the terminal's team authorization and marks that team's terminals
+   for refresh (it never adds new team grants). Requests are limited per member (one at a time,
+   five a minute).
+4. **Replies are inert.** The bridge answers by writing `OSC 7701 ; mrsm.reply ; <status> ; <hex message>`
+   into the terminal's input, as a terminal answers a query. A reply that arrives after the CLI
+   stopped waiting is hex text in a prompt, never a command.
+
+## Considered options
+
+- **A credential or a socket inside the sandbox:** gives team code a channel to the main API; refused
+  by ADR 0007 and 0009.
+- **Running the console's full install outside the sandbox:** runs team code as the server.
+- **An HTTP route or the executors' plugin delivery:** needs new credentials in the team process.
+
+## Consequences
+
+- Team code in the terminal can write the request too. That is accepted: it acts as the same member,
+  with the same rights, through the same checks and limits as the console.
+- The team tmux server allows passthrough (`allow-passthrough on`), so team programs can write escape
+  sequences to the browser's terminal; plain-shell team terminals always could. It is set apart
+  from the lockdown: a tmux older than 3.3 refuses it, the terminal still opens, and the CLI says
+  to install from the console instead when no reply comes.
+- The plugin is usable in the next team terminal only: the sandbox's rules and the team's plugin
+  links are fixed when the shell starts. The member is told to type `exit` and reopen the terminal.
+- A process that unpacks into the plugins directory without `MRSM_PLUGIN_UNPACK` is a full install:
+  only the server and the console create these jobs, and they always set it.

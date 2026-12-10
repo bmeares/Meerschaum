@@ -672,11 +672,14 @@ def _fallback_for_viewer(
     return api_conn, api_allowed, team_reason, team_detail
 
 
-def _resolve_instance_state(instance_keys: Optional[str] = None) -> _InstanceResolution:
-    """Resolve the instance connector together with any refusal reason and fallback usability."""
+def _resolve_instance_state(
+    instance_keys: Optional[str] = None,
+    viewer: Any = None,
+) -> _InstanceResolution:
+    """The instance connector, any refusal reason and fallback usability for `viewer`."""
     from meerschaum.api import get_api_connector
     requested = instance_keys or global_instance_keys()
-    viewer = _request_viewer()
+    viewer = viewer if viewer is not None else _request_viewer()
     team_instance = viewer.default_instance if viewer is not None else None
     if requested:
         requested = str(requested)
@@ -786,20 +789,6 @@ def _viewer_may_use(viewer: Any, keys: str) -> bool:
         return False
 
 
-def _team_or_api_instance(team_instance: Optional[str]) -> Any:
-    """
-    The default instance of the viewer's team when the API allows it (`allow_multiple_instances`,
-    `allowed_instance_keys`), else the API's own instance.
-    """
-    from meerschaum.api import get_api_connector
-    if team_instance:
-        try:
-            return get_api_connector(str(team_instance))
-        except Exception:
-            pass
-    return get_api_connector()
-
-
 def _strict_refusal_message(state: _InstanceResolution) -> str:
     if state.reason == 'team':
         return f"Instance '{state.refused}' is not available to your teams."
@@ -850,13 +839,14 @@ def instance_problem(instance_keys: Optional[str] = None) -> Optional[str]:
     return _problem_message(_resolve_instance_state(instance_keys))
 
 
-def display_instance_keys(instance_keys: Optional[str] = None) -> str:
+def display_instance_keys(instance_keys: Optional[str] = None, viewer: Any = None) -> str:
     """
     The instance keys a page should display and query: the resolved instance when the viewer may
     use it, else the viewer's team instance (when they have one) or the refused keys, so an
     isolated viewer's page never switches to an instance they may not access.
+    `viewer` defaults to the current request's.
     """
-    state = _resolve_instance_state(instance_keys)
+    state = _resolve_instance_state(instance_keys, viewer=viewer)
     if state.fallback_allowed:
         return str(state.instance)
     return str(state.team_instance or state.refused or state.instance)

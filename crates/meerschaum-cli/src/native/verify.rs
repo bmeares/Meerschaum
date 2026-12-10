@@ -308,7 +308,8 @@ pub fn get_chunks_success_message(
         items.push("synced 0".into());
     }
     let stats_msg = super::items_str_with(&items, false, false, "and");
-    let n = tuples.len();
+    // v4 counted the failed chunks as synced too.
+    let n = tuples.len() - fails.len();
     let mut success_msg = format!(
         "Successfully {} {} chunk{}\n({stats_msg} rows in total).",
         if check_rowcounts_only {
@@ -688,21 +689,13 @@ fn verify_pipe_inner(
             }
             return SuccessTuple::ok(msg);
         }
-        // PARITY: `zip(batch_chunk_bounds, batch_bounds_success_bools)` zips the bounds with
-        // the dict's keys (truthy tuples), so no chunk is retried and `all([])` reports the
-        // batch as a success.
-        let msg = format!(
-            "{}\nRetried 0 chunks.",
-            get_chunks_success_message(&batch_tuples, &header, va.check_rowcounts_only)
-        );
-        if va.deduplicate {
-            let d = deduplicate_with(session, inst, sp, b_begin, b_end, params.clone());
-            return SuccessTuple {
-                success: d.success,
-                message: format!("{msg}\n\n{}", d.message),
-            };
-        }
-        SuccessTuple::ok(msg)
+        // v4 reported a batch with failed chunks as a success (`all([])` over a mis-zipped
+        // retry list); a failed chunk fails the batch, which the caller retries once.
+        SuccessTuple::fail(get_chunks_success_message(
+            &batch_tuples,
+            &header,
+            va.check_rowcounts_only,
+        ))
     };
 
     for (i, batch) in batches.iter().enumerate() {

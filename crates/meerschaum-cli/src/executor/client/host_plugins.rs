@@ -418,7 +418,7 @@ impl Controller {
         caller: &Access,
     ) -> Result<plugins::Validated, String> {
         let root = self.root.clone();
-        let directories = self.config()?.paths().plugins_dirs.clone();
+        let directories = crate::executor::host_jobs::team_plugin_dirs(self.config()?.paths());
         let caller = caller.clone();
         tokio::task::spawn_blocking(move || {
             if grants.len() > plugins::MAX_PLUGINS

@@ -1277,3 +1277,24 @@ fn a_timed_pipeline_step_that_reads_the_terminal_is_not_stopped() {
         "the step survived"
     );
 }
+
+#[test]
+fn sync_pipes_says_when_no_registered_pipe_matches_the_keys() {
+    let home = Home::new();
+    let out = home.run(&[
+        "sync",
+        "pipes",
+        "-c",
+        "plugin:nothere",
+        "-m",
+        "unregistered",
+    ]);
+    assert!(out.text.contains("to sync 0 pipes"), "{}", out.text);
+    assert!(
+        out.text
+            .contains("No registered pipes match the given keys on instance 'sql:local'."),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("mrsm register pipes"), "{}", out.text);
+}

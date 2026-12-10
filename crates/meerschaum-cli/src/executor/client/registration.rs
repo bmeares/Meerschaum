@@ -31,7 +31,7 @@ impl Controller {
                 Sources::Archives{catalog}
             } else {
                 let caller=caller.clone();
-                let directories=config.paths().plugins_dirs.clone();
+                let directories = crate::executor::host_jobs::team_plugin_dirs(config.paths());
                 let hashes=tokio::task::spawn_blocking(move || {
                     let (sources,_)=crate::executor::host_jobs::plugin_sources(&caller,&directories)?;
                     crate::executor::registration::source_hashes(&sources)
@@ -53,7 +53,7 @@ impl Controller {
             if !result.success { return Err(result.message); }
             if result.message.len()>1024*1024 { return Err("The confined registration result exceeds its byte limit.".into()); }
             if let Sources::Files{hashes}=&registration.sources {
-                let caller=caller.clone(); let directories=config.paths().plugins_dirs.clone(); let expected=hashes.clone();
+                let caller=caller.clone(); let directories=crate::executor::host_jobs::team_plugin_dirs(config.paths()); let expected=hashes.clone();
                 tokio::task::spawn_blocking(move || {
                     let (sources,_)=crate::executor::host_jobs::plugin_sources(&caller,&directories)?;
                     if crate::executor::registration::source_hashes(&sources)?!=expected {

@@ -362,4 +362,68 @@ impl meerschaum_server::backends::ActionsBackend for NativeBackend {
             Some(Target::Shell) | None => ActionTarget::Shell,
         }
     }
+
+    async fn run_plugin_unpack(&self, job: meerschaum_server::backends::UnpackJob) -> SuccessTuple {
+        let context = match self
+            .executors
+            .as_ref()
+            .map(|executors| executors.host_jobs())
+        {
+            Some(Ok(jobs)) => jobs.context(),
+            Some(Err(error)) => return SuccessTuple::fail(error),
+            None => return SuccessTuple::fail("This server cannot install plugins for its teams."),
+        };
+        tokio::task::spawn_blocking(move || run_unpack_job(&context, job))
+            .await
+            .unwrap_or_else(|error| {
+                SuccessTuple::fail(format!("The plugin install failed: {error}"))
+            })
+    }
+}
+
+/// How long an unpack install may run before it is stopped.
+const UNPACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Create, start and wait for an unpack install's local job; its result.
+fn run_unpack_job(
+    context: &meerschaum_jobs::JobsContext,
+    job: meerschaum_server::backends::UnpackJob,
+) -> SuccessTuple {
+    use meerschaum_jobs::{Job, JobOptions, Status};
+    let team = job
+        .properties
+        .get(meerschaum_core::job_access::TEAM_KEY)
+        .and_then(|team| team.as_str());
+    if let Err(refusal) = meerschaum_core::plugin_unpack::check_job(&job.sysargs, &job.env, team) {
+        return SuccessTuple::fail(refusal);
+    }
+    let options = JobOptions {
+        env: Some(job.env.into_iter().collect()),
+        executor_keys: Some("local".into()),
+        properties: Some(job.properties),
+        ..Default::default()
+    };
+    let mut local = match Job::new(&job.name, Some(job.sysargs), options, context) {
+        Ok(local) => local,
+        Err(error) => return SuccessTuple::fail(format!("The plugin install failed: {error}")),
+    };
+    let started = local.start();
+    if !started.success {
+        let _ = local.delete();
+        return started;
+    }
+    let began = std::time::Instant::now();
+    let result = loop {
+        if local.status() != Status::Running {
+            break local.result();
+        }
+        if began.elapsed() > UNPACK_TIMEOUT {
+            let _ = local.stop(None);
+            break SuccessTuple::fail("The plugin install took too long and was stopped.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    // The terminal shows the result; the job is not kept among the member's runs.
+    let _ = local.delete();
+    result
 }

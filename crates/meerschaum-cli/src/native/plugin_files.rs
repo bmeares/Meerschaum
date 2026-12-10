@@ -417,6 +417,12 @@ pub fn declared_version(text: &str) -> Result<Option<String>, String> {
 /// The largest regular member `extract_archive` writes (a plugin is source code).
 pub const MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
 
+/// The most members a plugin archive may hold.
+pub const MAX_MEMBERS: usize = 10_000;
+
+/// The most bytes `extract_archive` writes for one archive.
+pub const MAX_ARCHIVE_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// `safely_extract_tar(tarf, output_dir)` for a `.tar.gz`, streaming members to disk.
 ///
 /// Every member must stay inside `output_dir` (v4 compares the absolute paths and raises
@@ -424,7 +430,8 @@ pub const MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
 /// which unpacks links: symbolic and hard links are refused outright (a link can point a later
 /// member outside the directory, and a lexical check cannot see that), the canonical parent of
 /// every destination is checked against the canonical `output_dir` on disk before each write, and
-/// a regular member larger than [`MAX_MEMBER_BYTES`] is refused. `output_dir` should be empty.
+/// a regular member larger than [`MAX_MEMBER_BYTES`] is refused, as is an archive of more than
+/// [`MAX_MEMBERS`] members or [`MAX_ARCHIVE_EXTRACTED_BYTES`] in all. `output_dir` should be empty.
 pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> {
     const TRAVERSAL: &str = "Attempted Path Traversal in Tar File";
     let decoder = flate2::read::GzDecoder::new(archive);
@@ -433,7 +440,13 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
     let canonical_root = output_dir.canonicalize().map_err(|e| e.to_string())?;
     let abs_directory = absolute_lexical(output_dir);
     let entries = tar.entries().map_err(|e| e.to_string())?;
-    for entry in entries {
+    let mut written: u64 = 0;
+    for (index, entry) in entries.enumerate() {
+        if index >= MAX_MEMBERS {
+            return Err(format!(
+                "Plugin archives may hold at most {MAX_MEMBERS} members."
+            ));
+        }
         let mut entry = entry.map_err(|e| e.to_string())?;
         let name = entry.path().map_err(|e| e.to_string())?.into_owned();
         let destination = output_dir.join(&name);
@@ -477,6 +490,15 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
                 "Archive member '{}' is larger than {} MiB",
                 name.display(),
                 MAX_MEMBER_BYTES / (1024 * 1024)
+            ));
+        }
+        written += copied;
+        if written > MAX_ARCHIVE_EXTRACTED_BYTES {
+            drop(file);
+            let _ = std::fs::remove_file(&destination);
+            return Err(format!(
+                "Plugin archives may hold at most {} MiB.",
+                MAX_ARCHIVE_EXTRACTED_BYTES / (1024 * 1024)
             ));
         }
         #[cfg(unix)]
