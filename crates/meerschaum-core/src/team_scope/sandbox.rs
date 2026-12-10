@@ -100,6 +100,12 @@ pub use enforcement::{
 };
 pub use prepare::{Prepared, apply_env, prepare, prepare_with, team_job_dirs, team_tmp_dir};
 pub use probe::{PROBE_ARG, cached_probe, probe_if_requested, probe_team_process};
+
+/// The private Python import package is a sibling of the team's plugin view. A job's
+/// configuration directory may be elsewhere.
+fn plugins_package_parent(plugins_view: &Path) -> PathBuf {
+    plugins_view.with_file_name("package")
+}
 pub(crate) use spec::seed_team_venv_in;
 pub use spec::{
     Access, Rule, SYSTEM_RULES, Spec, SpecInputs, build_spec, canary_path, ensure_canary, lexical,
