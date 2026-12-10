@@ -246,6 +246,7 @@ assert conn.register_pipe(pipe)[0]
     assert set(json.loads((scope / 'scope.json').read_text())['plugins']) == {'baseline', 'upload_gauge'}
     props = _job_result(server, _pipe_sync(tab, 'upload_gauge'))
     assert (props['owner'], props['team_scope'], props['result'][0]) == ('gauge-manager', team_id, True)
+    assert props['team'] == TEAM and props['mrsm_team_execution'] is True
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute('SELECT id FROM gauge_sample').fetchall() == [(payload,)]
     _shot(page.locator('#pipe-action-panel'), 'first-sync-after-upload')

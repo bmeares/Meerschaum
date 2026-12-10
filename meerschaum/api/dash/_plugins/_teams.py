@@ -86,6 +86,13 @@ def runs_in_isolated_team(viewer: Any, conn: Any = None) -> bool:
     return attributes is not None and attributes.get('isolated', False) is True
 
 
+def _plugin_grant_lock():
+    """Serialize console grant edits across requests and API-host processes sharing this root."""
+    import meerschaum.config.paths as paths
+    from meerschaum.utils.locks import InterProcessLock
+    return InterProcessLock(paths.ROOT_DIR_PATH / 'api' / '.plugin-grants.lock')
+
+
 def claim_plugin(
     viewer: Any, name: Any, conn: Any = None, *, refresh_scope: bool = False,
 ) -> SuccessTuple:
@@ -102,18 +109,19 @@ def claim_plugin(
     if not may_manage_plugins(viewer):
         return False, MANAGE_REFUSAL
     try:
-        team = writing_team(viewer, conn)
-        if team is None:
-            return False, NO_WRITING_TEAM
-        team_object, attributes = _team_attributes(team, conn)
-        if attributes is None:
-            return False, NO_WRITING_TEAM
-        listed = [str(item) for item in (attributes.get('plugins', None) or [])]
-        if name not in listed:
-            attributes['plugins'] = listed + [name]
-            success, message = team_object.edit()
-            if not success:
-                return False, f"Plugin '{name}' could not be recorded for team '{team}': {message}"
+        with _plugin_grant_lock():
+            team = writing_team(viewer, conn)
+            if team is None:
+                return False, NO_WRITING_TEAM
+            team_object, attributes = _team_attributes(team, conn)
+            if attributes is None:
+                return False, NO_WRITING_TEAM
+            listed = [str(item) for item in (attributes.get('plugins', None) or [])]
+            if name not in listed:
+                attributes['plugins'] = listed + [name]
+                success, message = team_object.edit()
+                if not success:
+                    return False, f"Plugin '{name}' could not be recorded for team '{team}': {message}"
     except Exception as e:
         return False, f"Plugin '{name}' could not be recorded for your team: {e}"
     finally:
@@ -121,7 +129,11 @@ def claim_plugin(
     if refresh_scope:
         from meerschaum.api.host._server_client import InternalHostAuth, get_client
         client = get_client()
-        if client.available:
+        if not client.available:
+            from flask import current_app, has_app_context
+            if has_app_context() and current_app.config.get('MRSM_SUPERVISED_HOST', True):
+                return False, f"The grant for team '{team}' was saved but the supervising API is unavailable."
+        else:
             try:
                 response = client.request(
                     'POST', '/_mrsm/team-scopes/refresh', auth=InternalHostAuth(), max_bytes=4096,
@@ -144,17 +156,18 @@ def release_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
     if not may_manage_plugins(viewer):
         return False, MANAGE_REFUSAL
     try:
-        for team in list(getattr(viewer, 'own_teams', None) or []):
-            team_object, attributes = _team_attributes(team, conn)
-            if attributes is None or attributes.get('plugins_write', False) is not True:
-                continue
-            listed = [str(item) for item in (attributes.get('plugins', None) or [])]
-            if name not in listed:
-                continue
-            attributes['plugins'] = [item for item in listed if item != name]
-            success, message = team_object.edit()
-            if not success:
-                return False, f"Plugin '{name}' is still listed for team '{team}': {message}"
+        with _plugin_grant_lock():
+            for team in list(getattr(viewer, 'own_teams', None) or []):
+                team_object, attributes = _team_attributes(team, conn)
+                if attributes is None or attributes.get('plugins_write', False) is not True:
+                    continue
+                listed = [str(item) for item in (attributes.get('plugins', None) or [])]
+                if name not in listed:
+                    continue
+                attributes['plugins'] = [item for item in listed if item != name]
+                success, message = team_object.edit()
+                if not success:
+                    return False, f"Plugin '{name}' is still listed for team '{team}': {message}"
     except Exception as e:
         return False, f"Plugin '{name}' is still listed for your team: {e}"
     finally:

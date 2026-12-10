@@ -63,6 +63,8 @@ class Repository(http.server.BaseHTTPRequestHandler):
         path = self.path.split('?', 1)[0]
         requests.append(['POST', path])
         self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        if path == '/_mrsm/team-scopes/refresh' and self.headers.get('x-mrsm-host-token'):
+            return self.answer(204, b'')
         if path == '/login':
             return self.answer(200, json.dumps({
                 'access_token': 'synthetic', 'token_type': 'bearer',
@@ -150,6 +152,7 @@ print('JSON:' + json.dumps(out))
     assert out['reconciled'] == ['done', True, None], out
     assert out['origin_seen'] == 'api:this_server', out
     assert out['uploaded'][0] is True, out
+    assert ['POST', '/_mrsm/team-scopes/refresh'] in out['requests']
     assert out['host_discovered'] is False, out
     assert out['lab_after_revoke'] == [], out
     ### The plugin stays in the team-only unpacked dir (never host plugins), and none of its code ran.

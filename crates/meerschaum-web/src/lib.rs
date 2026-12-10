@@ -110,8 +110,16 @@ async fn refresh_team_scopes(
     if !internal_host(&state, &headers) {
         return StatusCode::FORBIDDEN;
     }
-    state.server.invalidate_team_access();
-    match state.server.team_events.changed().await {
+    // Finish the pass even if the uploading browser disconnects. Probes may have
+    // read the previous scope while it ran, so invalidate them after publication.
+    let published = tokio::spawn(async move {
+        let result = state.server.team_events.changed().await;
+        state.server.invalidate_team_access();
+        result
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()));
+    match published {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(error) => {
             tracing::warn!(%error, "Could not refresh team scopes after a console upload");
