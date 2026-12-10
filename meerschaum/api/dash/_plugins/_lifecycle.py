@@ -682,7 +682,7 @@ def create_new_plugin(
             )
             if not success or not created:
                 return False, message, None
-            claimed, claim_message = claim_plugin(who, name, conn=conn, expected_team=team, rights=rights)
+            claimed, claim_message = claim_plugin(who, name, conn=conn, expected_target=(store, team), rights=rights)
             if not claimed:
                 _remove(pathlib.Path(created['path']))
                 return False, claim_message, None
@@ -752,7 +752,7 @@ def upload_plugin(
                 store.mkdir(mode=0o700, exist_ok=True)
             def record_grant():
                 success, detail = claim_plugin(
-                    who, name, conn=conn, expected_team=team, rights=rights, existing=bool(taken),
+                    who, name, conn=conn, expected_target=(store, team), rights=rights, existing=bool(taken),
                 )
                 if not success:
                     raise UploadError(detail)

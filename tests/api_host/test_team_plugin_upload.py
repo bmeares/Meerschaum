@@ -171,3 +171,44 @@ with use_transport(InMemoryTransport(responses=[(503, b''), (204, b'')])):
 print('JSON:' + json.dumps([created[0], path.is_file(), team_plugins('Next')]))
 """))
     assert result == [True, True, ['station']]
+
+
+def test_grants_use_the_authorized_record_and_source_directory(sandbox, tmp_path):
+    root, _ = sandbox
+    result = extract_json(_run(root, tmp_path, ARCHIVES + """
+from unittest.mock import patch
+from meerschaum.api import get_api_connector
+from meerschaum.api.dash._plugins import _lifecycle, _teams
+from meerschaum.api.dash._plugins._policy import rights_for_session
+from meerschaum.api.host._server_client import InMemoryTransport, use_transport
+writer = sign_in('source-manager', role='editor', teams={'Sources': 'manager'})
+team_settings('Sources', isolated=True, plugins_write=True, label='original')
+store = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins'
+original_claim = _teams.claim_plugin
+
+def change_directory(*args, **kwargs):
+    team_settings('Sources', isolated=False)
+    return original_claim(*args, **kwargs)
+
+def upload(name):
+    return _lifecycle.upload_plugin([data_url(b'VALUE = 3')], [name + '.py'], name, None,
+                                    False, rights_for_session(writer))
+
+with use_transport(InMemoryTransport(responses=[(204, b'')])):
+    with patch.object(_lifecycle, 'claim_plugin', change_directory):
+        created = _lifecycle.create_new_plugin('template', 'Python', 'file', ['fetch'], '', None,
+                                               None, rights_for_session(writer))
+        assert not created[0], created
+        assert not (store / 'template.py').exists()
+        team_settings('Sources', isolated=True)
+        refused = upload('uploaded')
+        assert not refused[0], refused
+        assert not (store / 'uploaded.py').exists()
+    team_settings('Sources', isolated=True)
+    with patch.object(_teams, '_team_attributes', side_effect=AssertionError('second team read')):
+        accepted = upload('snapshot')
+        assert accepted[0], accepted
+record = get_api_connector().get_team('Sources')
+print('JSON:' + json.dumps([record['attributes']['label'], record['attributes']['plugins']]))
+"""))
+    assert result == ['original', ['snapshot']]
