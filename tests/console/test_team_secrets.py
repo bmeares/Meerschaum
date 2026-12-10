@@ -52,20 +52,29 @@ assert team.register()[0]
 other = mrsm.Team('Other', managers=[{OTHER!r}], instance=main,
                   attributes={{'isolated': True, 'plugins_write': True}})
 assert other.register()[0]
-print(main.get_team({TEAM!r})['id'])
+print(main.get_team({TEAM!r})['id'], main.get_team('Other')['id'])
 """)
     assert generated.returncode == 0, generated.stderr
-    team_id = generated.stdout.strip().splitlines()[-1]
+    team_id, other_id = generated.stdout.strip().splitlines()[-1].split()
     db = server.root / 'team_scopes' / team_id / 'cache' / 'gauges.db'
     db.parent.mkdir(parents=True)
     server.env['MRSM_SQL_GAUGES'] = json.dumps({'flavor': 'sqlite', 'database': str(db), 'teams': [TEAM]})
     plugin = server.root / 'team_plugins' / 'gauge_auth'
     plugin.mkdir(parents=True)
-    (plugin / '__init__.py').write_text("""import hashlib
+    foreign_file = server.root / 'api' / 'team-secret-runtime' / other_id / NAME
+    master_key = server.root / 'api' / 'team-secrets' / 'master.key'
+    (plugin / '__init__.py').write_text(f"""import hashlib
+from pathlib import Path
 def fetch(pipe, **kw):
     import meerschaum as mrsm
     path = mrsm.get_team_secret_path('earth_engine')
-    return [{'digest': hashlib.sha256(path.read_bytes()).hexdigest()}]
+    for inaccessible in ({str(foreign_file)!r}, {str(master_key)!r}):
+        try:
+            Path(inaccessible).read_bytes()
+        except PermissionError:
+            continue
+        raise AssertionError('The Team profile exposed a restricted file.')
+    return [{{'digest': hashlib.sha256(path.read_bytes()).hexdigest()}}]
 """)
     registered = server.python(f"""
 import meerschaum as mrsm
