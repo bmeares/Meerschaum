@@ -70,6 +70,12 @@
 .users-permissions-group { border: 1px solid #47515c; border-radius: 6px; padding: 8px 10px 4px; margin: 0; min-width: 0; }
 .users-permissions-legend { float: none; width: auto; font-size: 0.85rem; font-weight: 700; color: #a8becf; margin: 0 0 4px; padding: 0; }
 .users-permissions-checklist .form-check { margin-bottom: 2px; }
+#team-secret-dialog {
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    width: min(28rem, calc(100% - 2rem));
+}
+#team-secret-dialog::backdrop { background-color: rgb(0 0 0 / 50%); }
 /* Teams: the members dialog's Add row. */
 .teams-table .team-name { font-weight: 600; }
 .team-members-table { margin-bottom: 10px; }
