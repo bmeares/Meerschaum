@@ -153,6 +153,11 @@ public v4 surface (`mrsm.jobs.Executor`, `--executor-keys`); qualify every other
 
 ## Teams and access
 
+**Team secret**:
+A named credential file managed by an isolated team's managers. Code admitted to the team's host sandbox can read it.
+Owner: `meerschaum-core::team_secrets` ([ADR 0016](docs/adr/0016-isolated-team-secret-files.md)).
+
+
 **Team**:
 A named group of users that owns pipes, jobs, connectors and plugins; every user is also in the
 implicit Everyone team.

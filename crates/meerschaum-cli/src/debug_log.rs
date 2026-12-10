@@ -283,8 +283,9 @@ pub fn log_server_warnings() {
 
 /// Whether an event is a server warning: a Meerschaum crate's `WARN` / `ERROR` event.
 fn is_server_warning(metadata: &Metadata<'_>) -> bool {
-    *metadata.level() <= Level::WARN
-        && meerschaum_core::debug::is_meerschaum_target(metadata.target())
+    metadata.target() == "meerschaum_server::credential_audit"
+        || (*metadata.level() <= Level::WARN
+            && meerschaum_core::debug::is_meerschaum_target(metadata.target()))
 }
 
 /// Lets server warnings through once [`log_server_warnings`] was called (asked at every event,
@@ -305,7 +306,7 @@ impl<S> Filter<S> for ServerFilter {
     }
 
     fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
-        Some(tracing::level_filters::LevelFilter::WARN)
+        Some(tracing::level_filters::LevelFilter::INFO)
     }
 }
 

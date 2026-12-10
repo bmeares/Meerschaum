@@ -467,14 +467,15 @@ assert success, msg
 """)
         assert result.returncode == 0, result.stderr[-3000:]
 
-    def start(self) -> None:
-        self.prepare()
+    def start(self, launcher: tuple[str, ...] = (), *, prepare: bool = True) -> None:
+        if prepare:
+            self.prepare()
         binary = mrsm_binary()
         _live_servers.append(self)
-        with open(self.log_path, 'wb') as log:
+        with open(self.log_path, 'wb' if prepare else 'ab') as log:
             self.proc = subprocess.Popen(
                 [
-                    str(binary), 'start', 'api',
+                    *launcher, str(binary), 'start', 'api',
                     '--host', '127.0.0.1', '--port', str(self.port),
                     *([] if self.webterm else ['--no-webterm']),
                     *self.args,
@@ -518,7 +519,8 @@ assert success, msg
             probe.settimeout(1)
             return probe.connect_ex(('127.0.0.1', port)) == 0
 
-    def stop(self) -> None:
+    def stop_process(self) -> None:
+        """Stop the server and its children, keeping durable state for restart tests."""
         if self in _live_servers:
             _live_servers.remove(self)
         if self.proc is not None and self.proc.poll() is None:
@@ -537,6 +539,9 @@ assert success, msg
             self.leaked_ports = [p for p in self.leaked_ports if self.port_is_open(p)]
             time.sleep(0.5)
         _reap_by_root(self.root)
+
+    def stop(self) -> None:
+        self.stop_process()
         shutil.rmtree(self.root, ignore_errors=True)
         shutil.rmtree(self.plugins, ignore_errors=True)
 

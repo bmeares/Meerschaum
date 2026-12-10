@@ -54,6 +54,8 @@ type RestartHook = Arc<dyn Fn(&[String]) -> (Vec<String>, BTreeSet<String>) + Se
 #[derive(Clone)]
 pub struct TeamScopes {
     session: Session,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    publisher: std::sync::Weak<meerschaum_core::team_secrets::Publisher>,
     instance: Arc<dyn InstanceConnector>,
     config: Arc<dyn Fn() -> Option<Config> + Send + Sync>,
     root: PathBuf,
@@ -100,6 +102,8 @@ impl TeamScopes {
     ) -> TeamScopes {
         TeamScopes {
             session,
+            refresh_lock: Default::default(),
+            publisher: Default::default(),
             instance,
             config,
             root,
@@ -107,6 +111,54 @@ impl TeamScopes {
             #[cfg(test)]
             restart_hook: None,
         }
+    }
+
+    /// Attach credential reconciliation to the active HTTP API publisher's lifetime.
+    pub fn with_publisher(
+        mut self,
+        publisher: Option<&Arc<meerschaum_core::team_secrets::Publisher>>,
+    ) -> Self {
+        self.publisher = publisher.map(Arc::downgrade).unwrap_or_default();
+        self
+    }
+
+    async fn reconcile_credentials(
+        &self,
+        store: &meerschaum_core::team_secrets::Store,
+        mut prior: BTreeSet<uuid::Uuid>,
+        teams: &[meerschaum_core::access::Team],
+        config: &Config,
+    ) -> std::io::Result<()> {
+        let local = matches!(self.instance.connector_type(), "sql" | "valkey");
+        for team in teams {
+            let Some(id) = team
+                .id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .filter(|id| !id.is_nil())
+            else {
+                continue;
+            };
+            prior.remove(&id);
+            let eligible = meerschaum_core::team_secrets::Store::host_eligible(team, config);
+            if let Err(error) = store.reconcile_team(id, eligible) {
+                tracing::warn!(team = %id, %error, "Could not publish team credentials");
+                store.reconcile_team(id, false)?;
+            }
+        }
+        let catalog = self.instance.get_teams_pipe();
+        for id in prior {
+            // Withdraw on loss of visibility. Destruction requires an explicit zero-row
+            // result on the owning store; a filtered API listing never establishes deletion.
+            store.reconcile_team(id, false)?;
+            if !local || !matches!(self.instance.pipe_exists(&catalog).await, Ok(true)) {
+                continue;
+            }
+            if matches!(self.instance.confirm_team_absence(id).await, Ok(true)) {
+                store.delete_team(id)?;
+            }
+        }
+        Ok(())
     }
 
     /// The keys of the scopes recorded under the root.
@@ -126,6 +178,30 @@ impl TeamScopes {
 
     /// Bring the records in line with the instance's teams (see the module documentation).
     pub async fn refresh(&self) -> Result<Refreshed, String> {
+        let _refresh = self.refresh_lock.lock().await;
+        let publisher = self.publisher.upgrade();
+        let _edits = if publisher.is_some() {
+            Some(meerschaum_server::routes::teams::lock_edits().await)
+        } else {
+            None
+        };
+        let result = self.refresh_catalog(publisher.as_deref()).await;
+        if result.is_err()
+            && let Some(owner) = publisher
+            && let Err(error) = owner.suspend()
+        {
+            tracing::error!(%error, "Could not invalidate team credentials after a failed refresh");
+        }
+        result
+    }
+
+    async fn refresh_catalog(
+        &self,
+        publisher: Option<&meerschaum_core::team_secrets::Publisher>,
+    ) -> Result<Refreshed, String> {
+        let secrets = meerschaum_core::team_secrets::Store::for_root(&self.root);
+        // Snapshot before reading the catalog so a concurrent registration survives this refresh.
+        let saved = publisher.map(|owner| (owner, secrets.recorded_ids()));
         let teams = self
             .instance
             .get_teams()
@@ -138,6 +214,27 @@ impl TeamScopes {
             .get(&["meerschaum", "connectors"])
             .map(|v| v.to_map())
             .unwrap_or_default();
+        if let Some((owner, snapshot)) = saved {
+            let result = async {
+                let ids = snapshot?;
+                meerschaum_connector::team_secret_catalog::verify(
+                    self.instance.as_ref(),
+                    &secrets,
+                    true,
+                )
+                .await?;
+                owner.resume()?;
+                self.reconcile_credentials(&secrets, ids, &teams, &config)
+                    .await
+            }
+            .await;
+            if let Err(error) = result {
+                tracing::error!(%error, "Could not reconcile team credentials");
+                if let Err(error) = owner.suspend() {
+                    tracing::error!(%error, "Could not withdraw team credentials");
+                }
+            }
+        }
         let mut out = Refreshed::default();
         let mut current: BTreeMap<String, TeamScope> = BTreeMap::new();
         let mut revoked_teams: BTreeSet<String> = BTreeSet::new();

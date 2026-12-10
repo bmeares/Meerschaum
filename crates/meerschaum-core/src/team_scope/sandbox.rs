@@ -88,6 +88,8 @@ pub mod runtime;
 
 pub use limits::{EgressProbe, HostEgress, LimitsReport, ResourceLimits};
 
+mod credential_rules;
+use credential_rules::credential_rules;
 mod enforcement;
 mod prepare;
 mod probe;
@@ -102,7 +104,7 @@ fn plugins_package_parent(plugins_view: &Path) -> PathBuf {
 
 pub use enforcement::{
     Report, current, deny_inbound_network, deny_network, enforce, enforce_from_env, is_native_api,
-    with_api_transport,
+    team_secret_path, with_api_transport,
 };
 pub use prepare::{Prepared, apply_env, prepare, prepare_with, team_job_dirs, team_tmp_dir};
 pub use probe::{PROBE_ARG, cached_probe, probe_if_requested, probe_team_process};

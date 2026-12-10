@@ -317,6 +317,8 @@ def parse_arguments(sysargs: List[str]) -> Dict[str, Any]:
             'no_jobs': ('--no-jobs',),
             'isolated': ('--isolated',),
         }
+        if (args_dict.get('action') or [])[:2] in (['register', 'secret'], ['register', 'secrets']):
+            compose_options.pop('file')
         restored_sub_args = []
         for dest, option_strings in compose_options.items():
             if not args_dict.get(dest, None):

@@ -22,3 +22,4 @@ summarize is §3 of [`docs/design/v5.0.0.md`](../design/v5.0.0.md).
 | [0013](0013-non-destructive-definition-changes-and-flush.md) | Definition changes sync forward by default; flushing is opt-in and atomic | 5.2 engine |
 | [0014](0014-atomic-pipe-rename.md) | Atomic pipe rename is an explicit offline single-instance migration | 5.2.1 pipes |
 | [0015](0015-team-terminals-request-plugin-installs-in-band.md) | Team terminals request plugin installs in-band; the server unpacks them | 5.2.4 teams |
+| [0016](0016-isolated-team-secret-files.md) | Isolated teams own named credential files | 5.2.5 teams |

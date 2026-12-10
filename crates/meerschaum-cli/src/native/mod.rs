@@ -51,6 +51,7 @@ pub mod reconcile_runs;
 pub mod remote_jobs;
 pub mod residual;
 pub mod rich_json;
+mod secrets;
 pub mod self_upgrade;
 pub mod session;
 pub mod show;
@@ -119,6 +120,9 @@ pub fn run(function: &str, args: &ArgsMap, rt: &mut Runtime<'_>) -> Option<Actio
         "_show_rowcounts" => show::show_rowcounts(args, rt),
         "_show_data" => show::show_data(args, rt),
         "_show_users" => users::show_users(args, rt),
+        "_register_secrets" | "_show_secrets" | "_delete_secrets" => {
+            secrets::run(function, args, rt)
+        }
         "_show_teams" => teams::show_teams(args, rt),
         "_show_sizes" => show::show_sizes(args, rt),
         "_show_partitions" => show::show_partitions(args, rt),

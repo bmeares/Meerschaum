@@ -3078,6 +3078,7 @@ dependencies = [
  "meerschaum-core",
  "meerschaum-kernel",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3088,6 +3089,9 @@ dependencies = [
 name = "meerschaum-core"
 version = "5.2.4"
 dependencies = [
+ "aws-lc-rs",
+ "aws-lc-sys 0.46.0",
+ "base64 0.23.1",
  "blake2",
  "chrono",
  "getrandom 0.4.3",

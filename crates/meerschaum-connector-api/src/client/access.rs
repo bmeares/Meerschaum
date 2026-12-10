@@ -510,6 +510,104 @@ impl APIConnector {
     }
 }
 
+/// A team-manager operation. Credential bytes never appear in an HTTP error or debug output.
+pub enum SecretOperation {
+    /// List names.
+    List,
+    /// Save exact bytes under a name.
+    Save(String, Vec<u8>),
+    /// Remove the named credential.
+    Remove(String),
+}
+
+impl APIConnector {
+    /// Manage credentials on a remote instance using a verified, non-redirecting connection.
+    pub async fn manage_team_secret(
+        &self,
+        team: &str,
+        operation: SecretOperation,
+    ) -> Result<Vec<String>, String> {
+        let mut url = reqwest::Url::parse(&self.url).map_err(|_| "Invalid API URL.")?;
+        let loopback = url.host_str().is_some_and(|host| {
+            host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        });
+        if !(self.verify && url.scheme() == "https" || loopback && url.scheme() == "http") {
+            return Err("Team credentials require verified HTTPS or loopback HTTP.".into());
+        }
+        let mut connector = self.clone();
+        connector.http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(self.timeout)
+            .build()
+            .map_err(|_| "Could not initialize secure transport.")?;
+        let token = connector
+            .token()
+            .await
+            .ok_or("API authentication failed.")?;
+        {
+            let mut path = url.path_segments_mut().map_err(|_| "Invalid API path.")?;
+            path.pop_if_empty().extend(["teams", team, "secrets"]);
+            if let SecretOperation::Save(name, _) | SecretOperation::Remove(name) = &operation {
+                if !meerschaum_core::team_secrets::valid_name(name) {
+                    return Err("Invalid credential name.".into());
+                }
+                path.push(name);
+            }
+        }
+        let request = match operation {
+            SecretOperation::List => connector.http.get(url),
+            SecretOperation::Remove(_) => connector.http.delete(url),
+            SecretOperation::Save(_, bytes) => connector
+                .http
+                .put(url)
+                .header("Content-Type", "application/octet-stream")
+                .body(bytes),
+        };
+        let mut response = request
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| "API request failed.")?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Team credential request failed (HTTP {}).",
+                response.status()
+            ));
+        }
+        let mut body = Vec::new();
+        while let Some(bytes) = response
+            .chunk()
+            .await
+            .map_err(|_| "Could not read API response.")?
+        {
+            if body.len() + bytes.len() > 16384 {
+                return Err("Oversize team credential response.".into());
+            }
+            body.extend_from_slice(&bytes);
+        }
+        let envelope: serde_json::Value =
+            serde_json::from_slice(&body).map_err(|_| "Invalid API response.")?;
+        if envelope["success"].as_bool() != Some(true) {
+            return Err("Team credential request failed.".into());
+        }
+        match envelope.get("names") {
+            None => Ok(Vec::new()),
+            Some(names) => serde_json::from_value::<Vec<String>>(names.clone())
+                .ok()
+                .filter(|items| {
+                    items
+                        .iter()
+                        .all(|name| meerschaum_core::team_secrets::valid_name(name))
+                })
+                .ok_or_else(|| "Invalid team secret names.".into()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

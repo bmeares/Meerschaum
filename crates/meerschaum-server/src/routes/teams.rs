@@ -19,6 +19,8 @@
 //! (`isolated`, `instance`, `connectors`, `plugins`, `plugins_write`, `database`, `grafana`): its
 //! members and administrators read them; nobody else does.
 
+mod secrets;
+
 use std::sync::{Arc, LazyLock};
 
 use axum::Router;
@@ -39,7 +41,8 @@ use crate::state::AppState;
 
 /// Register the teams routes (part of the `users` group).
 pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
-    app.route("/teams", get(list))
+    secrets::routes(app)
+        .route("/teams", get(list))
         .route("/teams/{name}", get(detail))
         .route("/teams/{name}/register", post(register))
         .route("/teams/{name}/edit", patch(edit))
@@ -282,7 +285,8 @@ async fn register(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
 static TEAM_EDITS: LazyLock<Arc<tokio::sync::Mutex<()>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
-pub(crate) async fn lock_edits() -> tokio::sync::OwnedMutexGuard<()> {
+/// Acquire the same edit lock before snapshotting and publishing credential eligibility.
+pub async fn lock_edits() -> tokio::sync::OwnedMutexGuard<()> {
     TEAM_EDITS.clone().lock_owned().await
 }
 
@@ -443,10 +447,40 @@ async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     if !res.success {
         return Err(ApiError::new(400, res.message));
     }
+    let retirement = if let Some(id) = team
+        .id
+        .as_deref()
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+    {
+        let store = meerschaum_core::team_secrets::Store::for_root(&ctx.state.config.root_dir);
+        meerschaum_connector::team_secret_catalog::retire_deleted(
+            ctx.state.instance().as_ref(),
+            &store,
+            id,
+        )
+        .await
+    } else {
+        Ok(())
+    };
+    if let Err(meerschaum_connector::team_secret_catalog::RetirementError::Unconfirmed(error)) =
+        &retirement
+    {
+        tracing::error!(%error, "Could not confirm team deletion");
+        return Err(ApiError::unavailable(
+            "Team credential cleanup requires a confirmed deletion.",
+        ));
+    }
     let jobs = ctx.state.jobs.retag_team(&team.name, None).await;
     drop(edit_guard);
     // The team's Grafana organization is retired (best effort, outside the edit lock).
     let followed = ctx.state.team_events.deleted(&team).await;
+
+    if let Err(error) = retirement {
+        tracing::error!(%error, "Could not clean up credentials of a deleted team");
+        return Err(ApiError::unavailable(
+            "Team deleted; credential cleanup requires operator attention.",
+        ));
+    }
     let mut fields = JsonMap::new();
     fields.insert("jobs".into(), json!(jobs));
     if let Err(note) = followed {

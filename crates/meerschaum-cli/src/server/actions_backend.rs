@@ -243,8 +243,13 @@ impl meerschaum_server::backends::ActionsBackend for NativeBackend {
         .await
     }
 
-    /// The dispatcher's own resolution of the step ([`crate::dispatch::resolve_sysargs`]), so a
-    /// word it would hand to the shell is never mistaken for an action.
+    fn host_credentials_eligible(&self, team: &meerschaum_core::access::Team) -> bool {
+        self.http
+            && self.config().is_ok_and(|config| {
+                meerschaum_core::team_secrets::Store::host_eligible(team, &config)
+            })
+    }
+
     async fn team_execution_probe(
         &self,
         team: &meerschaum_core::access::Team,
@@ -323,6 +328,8 @@ impl meerschaum_server::backends::ActionsBackend for NativeBackend {
         crate::team::execution::team_shell(&config, &team.name)
     }
 
+    /// The dispatcher's own resolution of the step ([`crate::dispatch::resolve_sysargs`]), so a
+    /// word it would hand to the shell is never mistaken for an action.
     async fn resolve(&self, step: &[String]) -> meerschaum_server::backends::ActionTarget {
         use crate::dispatch::ActionTarget as Target;
         use meerschaum_server::backends::ActionTarget;

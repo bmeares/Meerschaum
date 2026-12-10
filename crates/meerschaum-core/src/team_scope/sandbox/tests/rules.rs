@@ -643,3 +643,54 @@ fn the_level_follows_the_abi_and_require_sockets_asks_for_the_stronger_one() {
     };
     assert_eq!(older.level(), LEVEL_SOCKETS);
 }
+
+#[test]
+fn only_enforced_team_read_access_can_include_the_admitted_credential_directory() {
+    let l = layout();
+    let api = l.root.join("api");
+    let mount = api.join("team-secret-runtime");
+    let own = mount.join(uuid::Uuid::new_v4().to_string());
+    let foreign = mount.join(uuid::Uuid::new_v4().to_string());
+    let store = api.join("team-secrets");
+    for dir in [&own, &foreign, &store] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let rules = vec![
+        Rule::new(&own, Access::Read, "team"),
+        Rule::new(&own, Access::ReadWrite, "team write"),
+        Rule::new(&foreign, Access::Read, "other team"),
+        Rule::new(&mount, Access::Read, "all teams"),
+        Rule::new(&api, Access::ReadExec, "API root"),
+        Rule::new(&store, Access::Read, "operator store"),
+    ];
+    for (mode, api_only, native_api, admit) in [
+        (Mode::RequireSockets, false, false, true),
+        (Mode::RequireSockets, true, false, false),
+        (Mode::RequireSockets, false, true, false),
+        (Mode::Require, false, false, false),
+        (Mode::Auto, false, false, false),
+    ] {
+        let mut spec = spec_of(&l, mode, &[]);
+        spec.runtime = Some(runtime::Runtime {
+            api_only,
+            launcher: "mrsm".into(),
+            python: "python".into(),
+            environment: vec![("MRSM_TEAM_SECRET_DIR".into(), own.to_str().unwrap().into())],
+            packages: Default::default(),
+            site_paths: Vec::new(),
+            prefix: None,
+            native_compiler: None,
+            sdk_pycache_prefix: None,
+        });
+        let (kept, dropped) = credential_rules(&spec, rules.clone(), native_api);
+        assert_eq!(kept.len() + dropped.len(), rules.len());
+        assert_eq!(
+            kept,
+            if admit {
+                vec![rules[0].clone()]
+            } else {
+                vec![]
+            }
+        );
+    }
+}

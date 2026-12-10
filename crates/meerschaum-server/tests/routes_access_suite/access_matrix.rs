@@ -49,6 +49,7 @@ mod ownership;
 mod pipelines_and_runs;
 mod plugins;
 mod roles;
+mod secrets;
 mod sql_guard;
 mod team_engine_state;
 mod teams;

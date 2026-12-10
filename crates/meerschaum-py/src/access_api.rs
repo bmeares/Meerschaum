@@ -742,6 +742,12 @@ pub fn team_sandbox_enforce(
     Ok(report.map(|r| serde_json::to_string(&r).unwrap_or_default()))
 }
 
+/// The read-only file for a credential published to this process's admitted Team sandbox.
+#[pyfunction]
+pub fn get_team_secret_path(name: &str) -> PyResult<std::path::PathBuf> {
+    meerschaum_core::team_scope::sandbox::team_secret_path(name).map_err(PyRuntimeError::new_err)
+}
+
 /// `_core.team_sandbox_status()` (5.1): this system's support for isolated teams' filesystem
 /// sandbox and this process's own report, as JSON text: `{"support": ..., "describe": ...,
 /// "current": ...}`.
@@ -1395,6 +1401,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_team_process_env, m)?)?;
     m.add_function(wrap_pyfunction!(team_sandbox_enforce, m)?)?;
     m.add_function(wrap_pyfunction!(team_sandbox_status, m)?)?;
+    m.add_function(wrap_pyfunction!(get_team_secret_path, m)?)?;
     m.add_function(wrap_pyfunction!(team_sources_capture, m)?)?;
     m.add_function(wrap_pyfunction!(team_sources_namespace, m)?)?;
     m.add_function(wrap_pyfunction!(access_can_use_plugin, m)?)?;

@@ -117,6 +117,7 @@ fn execute(arguments: &[String]) -> Result<i32, String> {
         if !matches!(
             name.as_str(),
             "PATH"
+                | "MRSM_TEAM_SECRET_DIR"
                 | "MRSM_BIN"
                 | "MRSM_PYTHON"
                 | "PYTHONPATH"

@@ -200,6 +200,24 @@ fn fetch_args(query: &DataQuery) -> FetchArgs {
 
 #[async_trait]
 impl InstanceConnector for SqlConnector {
+    async fn confirm_team_absence(&self, id: uuid::Uuid) -> ConnectorResult<bool> {
+        let pipe = self.get_teams_pipe();
+        let query = DataQuery {
+            params: Some(
+                [(
+                    "team_id".into(),
+                    meerschaum_core::Value::Str(id.to_string()),
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        Ok(self
+            .get_pipe_data(&pipe, &query)
+            .await?
+            .is_some_and(|frame| frame.height() == 0))
+    }
+
     fn supports_windowed_writes(&self) -> bool {
         matches!(
             self.flavor(),

@@ -43,3 +43,9 @@ What the test harnesses need that their errors do not tell you. The isolation ru
   servers on random ports with the `w7_*` plugins; it needs `target/debug/mrsm`,
   `meerschaum[dash,sql,pandas]` and Chromium (`tests/console/build_native.sh` builds the native
   page plugin). `tests/api_host` runs in process.
+- The release core shard requires both isolated-team browser cases in
+  `test_team_plugin_sync.py` and `test_team_secrets.py`. Use Linux with enforced host Team
+  execution, tmux, and Chromium. The credential fixture uses `sudo -n unshare --mount`
+  to mount its own tmpfs and drops privileges before starting the API. Its mount disappears
+  when the fixture processes exit. Check the shard report with
+  `python scripts/ci/services.py verify-results --shard core --report results.xml`.

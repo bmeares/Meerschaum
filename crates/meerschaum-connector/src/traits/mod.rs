@@ -1370,6 +1370,12 @@ pub trait InstanceConnector: Connector {
         crate::teams::teams_pipe(&self.connector_keys())
     }
 
+    /// Confirm absence by stable ID on an authoritative local catalog, for credential
+    /// retirement. A filtered listing or a backend without a strict read cannot prove it.
+    async fn confirm_team_absence(&self, _id: uuid::Uuid) -> ConnectorResult<bool> {
+        Ok(false)
+    }
+
     /// Every team: the built-in team Everyone first, then the others by name.
     async fn get_teams(&self) -> ConnectorResult<Vec<meerschaum_core::access::Team>> {
         crate::teams::default_get_teams(self).await

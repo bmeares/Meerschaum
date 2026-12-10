@@ -169,19 +169,21 @@ fn execute(arguments: &[String]) -> Result<i32, String> {
     // interpreter's environment, from the host's read-only descriptor, not job properties.
     runtime::sanitize_command(&mut command);
     for (name, value) in runtime.environment {
-        if !matches!(
-            name.as_str(),
-            "PATH"
-                | "MRSM_BIN"
-                | "MRSM_PYTHON"
-                | "PYTHONPATH"
-                | "PYTHONNOUSERSITE"
-                | "PYTHONUSERBASE"
-                | "PYTHONSAFEPATH"
-                | "LD_LIBRARY_PATH"
-                | "DYLD_LIBRARY_PATH"
-                | "DYLD_FALLBACK_LIBRARY_PATH"
-        ) {
+        if !(name == "MRSM_TEAM_SECRET_DIR" && !runtime.api_only)
+            && !matches!(
+                name.as_str(),
+                "PATH"
+                    | "MRSM_BIN"
+                    | "MRSM_PYTHON"
+                    | "PYTHONPATH"
+                    | "PYTHONNOUSERSITE"
+                    | "PYTHONUSERBASE"
+                    | "PYTHONSAFEPATH"
+                    | "LD_LIBRARY_PATH"
+                    | "DYLD_LIBRARY_PATH"
+                    | "DYLD_FALLBACK_LIBRARY_PATH"
+            )
+        {
             return Err(
                 "The host runtime descriptor contains an unsupported environment setting.".into(),
             );

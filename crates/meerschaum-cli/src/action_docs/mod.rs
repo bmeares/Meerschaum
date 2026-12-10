@@ -1124,6 +1124,13 @@ Show the registered users of a Meerschaum instance: their type, role, teams and 
 users' emails only to admins and to the managers of a team the user is in.
 "##
         }
+        "_show_secrets" => "List names with show secrets TEAM -i api:LABEL.",
+        "_register_secrets" => {
+            "Save or replace a team credential with register secrets TEAM NAME -i api:LABEL. Use --file PATH for exact bytes, --file - for stdin, or enter a hidden value at the prompt. All code running in the team's sandbox can read its credentials."
+        }
+        "_delete_secrets" => {
+            "Remove a stored credential with delete secrets TEAM NAME -i api:LABEL."
+        }
         "_show_teams" => {
             r##"
 Show the teams of a Meerschaum instance with their managers and members.

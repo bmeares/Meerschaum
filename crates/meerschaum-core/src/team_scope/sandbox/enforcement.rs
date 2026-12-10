@@ -233,6 +233,7 @@ impl Report {
 struct Enforcement {
     report: Report,
     native_api: bool,
+    secret_dir: Option<PathBuf>,
     // Not serialized or exposed through Python. This is selected once, before site hooks.
     api_transport: Option<Result<super::api_execution::Alias, String>>,
 }
@@ -241,6 +242,19 @@ static ENFORCED: std::sync::OnceLock<Enforcement> = std::sync::OnceLock::new();
 /// This process's report (`None` until it enforced its spec).
 pub fn current() -> Option<Report> {
     ENFORCED.get().map(|enforced| enforced.report.clone())
+}
+
+/// The file for a named credential from this process's admitted Team sandbox.
+pub fn team_secret_path(name: &str) -> Result<PathBuf, &'static str> {
+    if !crate::team_secrets::valid_name(name) {
+        return Err("Invalid credential name.");
+    }
+    ENFORCED
+        .get()
+        .and_then(|e| e.secret_dir.as_ref())
+        .map(|dir| dir.join(name))
+        .filter(|path| path.is_file())
+        .ok_or("Team credential unavailable in this process.")
 }
 
 /// Sticky native API provenance; removing environment variables cannot restore ambient
@@ -328,7 +342,9 @@ pub fn enforce(spec: &Spec, extra: &[Rule]) -> Report {
     } else {
         let mut rules = spec.rules.clone();
         rules.extend(extra.iter().cloned());
-        let (rules, dropped) = spec.allowed(rules);
+        let (rules, mut dropped) = spec.allowed(rules);
+        let (rules, secret_denials) = super::credential_rules(spec, rules, native_api);
+        dropped.extend(secret_denials);
         let mut report = imp::restrict(spec.mode, &rules, spec.max_abi, &spec.limits);
         report.dropped = dropped
             .iter()
@@ -359,10 +375,21 @@ pub fn enforce(spec: &Spec, extra: &[Rule]) -> Report {
         report.require_sockets_verdict()?;
         super::api_execution::transport_capture::from_spec(spec, extra)
     });
+    let secret_dir = (!native_api && report.require_sockets_verdict().is_ok())
+        .then(|| {
+            spec.runtime
+                .as_ref()?
+                .environment
+                .iter()
+                .find(|(k, _)| k == "MRSM_TEAM_SECRET_DIR")
+                .map(|(_, dir)| PathBuf::from(dir))
+        })
+        .flatten();
     ENFORCED
         .get_or_init(|| Enforcement {
             report,
             native_api,
+            secret_dir,
             api_transport,
         })
         .report
@@ -383,6 +410,7 @@ pub fn enforce_from_env(extra: &[Rule]) -> Option<Report> {
             ENFORCED
                 .get_or_init(|| Enforcement {
                     api_transport: None,
+                    secret_dir: None,
                     native_api: std::env::var(super::api_execution::PROFILE_VAR).as_deref()
                         == Ok("1"),
                     report: Report::not_enforced(

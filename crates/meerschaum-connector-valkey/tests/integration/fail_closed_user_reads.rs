@@ -140,3 +140,40 @@ async fn user_reads_that_fail_are_errors_live() {
     };
     user_reads_fail_closed(backend).await;
 }
+
+#[tokio::test]
+async fn credential_retirement_requires_confirmed_team_absence() {
+    let backend = Arc::new(MemoryBackend::new());
+    let conn = ValkeyConnector::with_backend("catalog", Map::new(), backend.clone());
+    let mut team = meerschaum_core::access::Team::new("Gauges");
+    assert!(conn.register_team(&mut team).await.success);
+    let id = uuid::Uuid::parse_str(team.id.as_ref().unwrap()).unwrap();
+    assert!(!conn.confirm_team_absence(id).await.unwrap());
+    assert!(
+        conn.confirm_team_absence(uuid::Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let key_file = root.path().join("master.key");
+    meerschaum_core::team_scope::write_private(&key_file, &"x".repeat(32)).unwrap();
+    let store = meerschaum_core::team_secrets::Store::new(&root.path().join("records"), &key_file);
+    use meerschaum_connector::team_secret_catalog::{retire_deleted, verify};
+    verify(&conn, &store, true).await.unwrap();
+    store.put(id, "gauge", b"fixture").unwrap();
+    assert!(retire_deleted(&conn, &store, id).await.is_err());
+    let key = format!("mrsm_teams:indices:team_id-_{id}");
+    let original = backend.get(&key).await.unwrap().unwrap();
+    break_key(backend.as_ref(), &key).await;
+    assert!(conn.confirm_team_absence(id).await.is_err());
+    assert!(retire_deleted(&conn, &store, id).await.is_err());
+    assert_eq!(store.names(id).unwrap(), ["gauge"]);
+
+    backend.del(std::slice::from_ref(&key)).await.unwrap();
+    backend.set(&key, &original).await.unwrap();
+    assert!(conn.delete_team(&team.name).await.success);
+    assert!(conn.confirm_team_absence(id).await.unwrap());
+    retire_deleted(&conn, &store, id).await.unwrap();
+    assert!(store.recorded_ids().unwrap().is_empty());
+}

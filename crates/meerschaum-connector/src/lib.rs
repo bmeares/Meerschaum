@@ -44,6 +44,7 @@ pub mod schema;
 pub mod source_replace;
 pub mod sync_metrics;
 pub mod sync_status;
+pub mod team_secret_catalog;
 pub mod teams;
 pub mod template;
 #[cfg(feature = "testing")]

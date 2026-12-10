@@ -276,6 +276,11 @@ pub trait ActionsBackend: Send + Sync {
         }
     }
 
+    /// Whether fresh host configuration permits credential delivery for this team.
+    fn host_credentials_eligible(&self, _team: &meerschaum_core::access::Team) -> bool {
+        false
+    }
+
     /// 5.1: what team execution of `team` needs from the host of the actions
     /// ([`crate::team_execution`]): the sandbox mode, and a probe of a process of the team started
     /// the way its jobs are (its configuration, the environment allowlist, the sandbox required).

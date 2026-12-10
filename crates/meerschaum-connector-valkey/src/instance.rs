@@ -133,6 +133,36 @@ impl Connector for ValkeyConnector {
 
 #[async_trait]
 impl InstanceConnector for ValkeyConnector {
+    async fn confirm_team_absence(&self, id: uuid::Uuid) -> ConnectorResult<bool> {
+        let pipe = self.get_teams_pipe();
+        let target = crate::pipes::pipe_target(&pipe);
+        let table = crate::keys::quote_table(&target);
+        let key = "team_id".to_string();
+        let doc = [(key.clone(), meerschaum_kernel::Value::Str(id.to_string()))].into();
+        let identity = crate::keys::get_document_key(&doc, &[key], None);
+        // The UUID document is authoritative. A normal clear leaves its serialized
+        // index member behind. Errors reading the document or catalog are never absence.
+        if !self.pipe_exists(&pipe).await?
+            || self
+                .get(&format!("{table}:indices:{identity}"))
+                .await?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        let members = self.backend.smembers(&table).await.map_err(be)?;
+        for member in &members {
+            match loads_doc(member)?.get("ix") {
+                Some(meerschaum_kernel::Value::Str(ix))
+                    if ix
+                        .strip_prefix("team_id-_")
+                        .is_some_and(|value| uuid::Uuid::parse_str(value).is_ok()) => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(!members.is_empty())
+    }
+
     async fn move_pipeline_registration(
         &self,
         source: &Pipe,
