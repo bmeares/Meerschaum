@@ -95,6 +95,7 @@ def _plugin_grant_lock():
 
 def claim_plugin(
     viewer: Any, name: Any, conn: Any = None, *, refresh_scope: bool = False,
+    expected_team=None, rights=None,
 ) -> SuccessTuple:
     """
     Record the plugin `name`, which `viewer` just installed, created or uploaded, as their
@@ -110,13 +111,24 @@ def claim_plugin(
         return False, MANAGE_REFUSAL
     try:
         with _plugin_grant_lock():
-            team = writing_team(viewer, conn)
+            if expected_team is not None:
+                from ._placement import authoring_target
+                current = rights.for_mutation()
+                _, selected = authoring_target(current, conn, name=name)
+                if selected != expected_team:
+                    return False, 'The writing team changed. Reopen the plugin form.'
+                team = selected[0]
+            else:
+                team = writing_team(viewer, conn)
             if team is None:
                 return False, NO_WRITING_TEAM
             team_object, attributes = _team_attributes(team, conn)
             if attributes is None:
                 return False, NO_WRITING_TEAM
-            listed = [str(item) for item in (attributes.get('plugins', None) or [])]
+            if expected_team is not None and team_object.id != expected_team[1]:
+                return False, 'The writing team changed. Reopen the plugin form.'
+            from meerschaum.core.access import team_grants
+            listed = team_grants([(team, 'member')], [team_object], team)['plugins']
             if name not in listed:
                 attributes['plugins'] = listed + [name]
                 success, message = team_object.edit()
@@ -127,22 +139,28 @@ def claim_plugin(
     finally:
         _forget_viewers()
     if refresh_scope:
-        from meerschaum.api.host._server_client import InternalHostAuth, get_client
-        client = get_client()
-        if not client.available:
-            from flask import current_app, has_app_context
-            if has_app_context() and current_app.config.get('MRSM_SUPERVISED_HOST', True):
-                return False, f"The grant for team '{team}' was saved but the supervising API is unavailable."
-        else:
-            try:
-                response = client.request(
-                    'POST', '/_mrsm/team-scopes/refresh', auth=InternalHostAuth(), max_bytes=4096,
-                )
-                if response.status != 204:
-                    raise RuntimeError(f"HTTP {response.status}")
-            except Exception as e:
-                return False, f"The grant for team '{team}' was saved but its scope refresh failed: {e}"
+        return refresh_plugin_scope(team)
     return True, f"Plugin '{name}' belongs to team '{team}'."
+
+
+def refresh_plugin_scope(team):
+    """Acknowledge a recorded grant once the supervising API has published it."""
+    from meerschaum.api.host._server_client import InternalHostAuth, get_client
+    client = get_client()
+    if not client.available:
+        from flask import current_app, has_app_context
+        if has_app_context() and current_app.config.get('MRSM_SUPERVISED_HOST', True):
+            return False, f"The grant for team '{team}' was saved but the supervising API is unavailable."
+    else:
+        try:
+            response = client.request(
+                'POST', '/_mrsm/team-scopes/refresh', auth=InternalHostAuth(), max_bytes=4096,
+            )
+            if response.status != 204:
+                raise RuntimeError(f"HTTP {response.status}")
+        except Exception as e:
+            return False, f"The grant for team '{team}' was saved but its scope refresh failed: {e}"
+    return True, ''
 
 
 def release_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:

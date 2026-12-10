@@ -1,28 +1,44 @@
 """Choose where the console may write source for the current author."""
 
 from pathlib import Path
+from typing import Optional
+from urllib.parse import urlencode
 
 from ._fs import is_safe_plugin_name, plugin_paths
-from ._teams import _team_attributes, runs_in_isolated_team, writing_team
+from meerschaum.api import get_api_connector
+from meerschaum.core.access import team_grants
 
 
-def team_authoring_store(rights, conn=None, *, existing=None):
-    """Return the isolated author's store, or None for a confirmed open team or administrator."""
+def authoring_target(rights, conn=None, *, name=None, existing=False):
+    """Select the writing team by its current record and check exact grants before a write."""
     if rights.manages_everything:
-        return None
+        return None, None
     viewer = rights.viewer
-    team = writing_team(viewer, conn)
-    if team is None:
+    records = (conn if conn is not None else get_api_connector()).get_teams()
+    teams = list(viewer.own_teams)
+    if viewer.primary_team in teams:
+        teams.remove(viewer.primary_team)
+        teams.insert(0, viewer.primary_team)
+    catalog = {record['name']: record for record in records}
+    grants = {
+        team: team_grants([(team, 'member')], [record], team)
+        for team, record in catalog.items()
+    }
+    selected = next((t for t in teams if grants.get(t, {}).get('plugins_write')), None)
+    if selected is None or not catalog[selected].get('id'):
         raise ValueError('The writing team is unavailable.')
-    _, attributes = _team_attributes(team, conn)
-    if attributes is None or attributes.get('plugins_write') is not True:
-        raise ValueError('The writing team may no longer author plugins.')
-    isolated = attributes.get('isolated', False)
-    if isolated in (False, None, 'false', '0') and not runs_in_isolated_team(viewer, conn):
-        return None
-
-    if existing is not None and existing not in (attributes.get('plugins') or []):
-        raise ValueError(f"Plugin '{existing}' does not belong to your writing team.")
+    if not viewer.is_real_admin and viewer.username not in catalog[selected]['members']:
+        raise ValueError('You are no longer a member of the writing team.')
+    identifier = (selected, catalog[selected]['id'])
+    isolated = grants[selected]['isolated']
+    if not isolated and (viewer.real_is_isolated or grants.get(viewer.primary_team, {}).get('isolated')):
+        raise ValueError('Select the writing team before authoring plugins.')
+    if name and any(name in g['plugins'] for team, g in grants.items() if team != selected):
+        raise ValueError(f"Plugin '{name}' does not belong to your team exclusively.")
+    if existing and name not in grants[selected]['plugins']:
+        raise ValueError(f"Plugin '{name}' does not belong to your writing team.")
+    if not isolated:
+        return None, identifier
     import meerschaum.config.paths as paths
     store = paths.ROOT_DIR_PATH / 'team_plugins'
     shared = [Path(directory).resolve() for directory in paths.PLUGINS_DIR_PATHS]
@@ -32,7 +48,7 @@ def team_authoring_store(rights, conn=None, *, existing=None):
         for directory in shared
     ):
         raise ValueError('The team plugin store must be separate from server plugin directories.')
-    return store
+    return store, identifier
 
 
 def check_team_source(store, name, directory=None):
@@ -42,7 +58,13 @@ def check_team_source(store, name, directory=None):
         raise ValueError('Invalid plugin name.')
     if directory is not None and str(directory) != str(store):
         raise ValueError('Choose the team plugin store for this plugin.')
+    destinations = [p.resolve() for p in plugin_paths(store, name)]
     for shared in paths.PLUGINS_DIR_PATHS:
+        for entry in Path(shared).iterdir() if Path(shared).is_dir() else ():
+            if entry.is_symlink():
+                target = entry.resolve()
+                if target == store.resolve() or any(target.is_relative_to(p) for p in destinations):
+                    raise ValueError('The plugin source overlaps a server plugin directory entry.')
         for candidate in plugin_paths(Path(shared), name):
             try:
                 candidate.lstat()
@@ -67,10 +89,10 @@ def can_edit_source(rights, name):
     if not rights.can_author(name):
         return False
     try:
-        store = team_authoring_store(rights, existing=name)
+        store, _ = authoring_target(rights, name=name, existing=True)
         if store is not None:
             check_team_source(store, name)
-    except (ValueError, OSError):
+    except Exception:
         return False
     return True
 
@@ -93,7 +115,7 @@ def new_plugin_choices(name=None, rights=None):
     from meerschaum import _core
     name = str(name or '').strip() or 'my_plugin'
     choices = dict(_core.bootstrap_plugin_choices(name))
-    store = team_authoring_store(rights) if rights is not None else None
+    store, _ = authoring_target(rights) if rights is not None else (None, None)
     if store is not None:
         choices['directories'] = [str(store)]
     features = []
@@ -106,3 +128,20 @@ def new_plugin_choices(name=None, rights=None):
         features.append((str(key), label, example))
     choices['features'] = features
     return choices
+
+
+def plugin_url(
+    name: str,
+    source: Optional[str] = None,
+    edit: bool = False,
+    created: bool = False,
+) -> str:
+    """An installed plugin's page, with a file of its source (opened for editing when `edit`)."""
+    query = {}
+    if source:
+        query['file'] = source
+    if edit:
+        query['edit'] = '1'
+    if created:
+        query['created'] = '1'
+    return '/dash/plugins/installed/' + name + (('?' + urlencode(query)) if query else '')

@@ -521,7 +521,7 @@ def _write_tree(root: pathlib.Path, files: Dict[str, bytes]) -> None:
             stream.write(data)
 
 
-def write_plugin(plan: Dict[str, Any], directory: Any, replace: bool = False) -> pathlib.Path:
+def write_plugin(plan: Dict[str, Any], directory: Any, replace: bool = False, after_write=None) -> pathlib.Path:
     """
     Install a `plan_upload()` plan into the plugins directory `directory`: written to a hidden
     temporary entry there, then renamed into place. A plugin of that name (a package, a `.py` or
@@ -561,6 +561,12 @@ def write_plugin(plan: Dict[str, Any], directory: Any, replace: bool = False) ->
         if os.path.lexists(final):
             raise UploadError(f"Plugin '{name}' already exists.")
         os.rename(temporary, final)
+        if after_write is not None:
+            try:
+                after_write()
+            except BaseException:
+                os.rename(final, temporary)
+                raise
     except BaseException as e:
         for path, backup in reversed(moved):
             try:

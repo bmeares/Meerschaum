@@ -11,7 +11,7 @@ resolves its `PluginRights` once (`rights_for_session`) and passes them down.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from meerschaum.utils.typing import Any, List, Optional
 import meerschaum.api.dash.viewer as viewer_model
@@ -87,6 +87,17 @@ class PluginRights:
     webterm_enabled: bool
     registration_enabled: bool
     console_read_only: bool
+    session: Any = field(default=None, repr=False, compare=False)
+
+    def for_mutation(self, name=None):
+        """Recheck session membership and acting identity after acquiring the source lock."""
+        current = rights_for_session(self.session) if self.session is not None else self
+        refusal = current.authoring_refusal(name)
+        if refusal:
+            raise ValueError(refusal)
+        if (current.viewer.username, current.viewer.acting_team) != (self.viewer.username, self.viewer.acting_team):
+            raise ValueError('The acting identity changed. Reopen the plugin form.')
+        return current
 
     def can_see(self, name: Any) -> bool:
         """Whether the viewer may see `name`."""
@@ -245,7 +256,7 @@ def rights_for_session(session: Any, *, fresh: bool = True) -> PluginRights:
         who = viewer_model.resolve_viewer(session, fresh=fresh)
     except Exception:
         who = None
-    return resolve_rights(who)
+    return replace(resolve_rights(who), session=session)
 
 
 ########################################################################################
