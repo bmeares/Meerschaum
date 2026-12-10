@@ -257,6 +257,7 @@ async fn register(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     if let Some(attrs) = attributes(&body)? {
         team.attributes = attrs;
     }
+    let _edit = lock_edits().await;
     let conn = ctx.state.instance();
     if conn
         .get_team(&name)

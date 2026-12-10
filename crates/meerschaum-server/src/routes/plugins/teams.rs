@@ -57,19 +57,35 @@ async fn store(state: &AppState, mut team: Team, plugins: &[String]) -> Result<(
     Ok(())
 }
 
-/// Whether `name` is already installed on disk in any configured `plugins_dirs` or `<root>/team_plugins`.
-fn installed_on_disk(state: &AppState, name: &str) -> bool {
+/// Whether `name` is already installed on disk in any configured `plugins_dirs` or
+/// `<root>/team_plugins`. Returns `Err` on non-`NotFound` I/O errors so unreadable directories
+/// fail closed.
+fn installed_on_disk(state: &AppState, name: &str) -> Result<bool, String> {
     let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
-    state
+    for dir in state
         .config
         .plugins_dirs
         .iter()
         .chain(std::iter::once(&unpacked))
-        .any(|dir| {
-            std::fs::symlink_metadata(dir.join(name)).is_ok()
-                || std::fs::symlink_metadata(dir.join(format!("{name}.py"))).is_ok()
-                || std::fs::symlink_metadata(dir.join(format!("{name}.rs"))).is_ok()
-        })
+    {
+        for candidate in [
+            dir.join(name),
+            dir.join(format!("{name}.py")),
+            dir.join(format!("{name}.rs")),
+        ] {
+            match std::fs::symlink_metadata(&candidate) {
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(format!(
+                        "Could not inspect plugin directory '{}': {e}",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Add the plugin `name` to the `plugins` of `team` under the shared team-edit lock,
@@ -126,7 +142,7 @@ pub(super) async fn claim_checked(
             "Plugin '{name}' is already granted to another team."
         ));
     }
-    if is_new && installed_on_disk(state, name) {
+    if is_new && installed_on_disk(state, name)? {
         return Err(format!(
             "Plugin '{name}' is already installed on this server and is not granted to team \
              '{team}'."
@@ -189,7 +205,7 @@ pub(super) async fn check_claim_allowed(
     if destination_has_name || !is_new {
         return Ok(());
     }
-    if installed_on_disk(state, name) {
+    if installed_on_disk(state, name).map_err(|e| ApiError::new(500, e))? {
         return Err(ApiError::new(
             403,
             format!(
@@ -369,7 +385,25 @@ mod tests {
                 .is_empty()
         );
 
-        // 3. Current member claiming a fresh unregistered/uninstalled plugin succeeds.
+        // 3. Unreadable plugins directory fails closed instead of treating the name as absent.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_dir = state.config.plugins_dirs[0].clone();
+            std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Skip only if running as root (CAP_DAC_OVERRIDE bypasses 0o000).
+            if std::fs::symlink_metadata(locked_dir.join("unreadable_probe.py"))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            {
+                let err = claim_checked(&state, "lena", "Lab", "unreadable_probe", true)
+                    .await
+                    .expect_err("unreadable plugin directory must fail closed");
+                assert!(err.contains("Could not inspect"), "{err}");
+            }
+            std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // 4. Current member claiming a fresh unregistered/uninstalled plugin succeeds.
         claim_checked(&state, "lena", "Lab", "brand_new", true)
             .await
             .unwrap();
@@ -382,5 +416,51 @@ mod tests {
                 .granted_plugins(),
             vec!["brand_new"]
         );
+    }
+
+    #[tokio::test]
+    async fn team_register_waits_for_pending_edit_lock() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = ServerConfig::for_root("sql:main", dir.path());
+        cfg.no_auth = true;
+        let db = dir.path().join("instance.sqlite");
+        let spec =
+            ConnectionSpec::from_uri(&format!("sqlite:///{}", db.display()), Some("main"), None)
+                .unwrap();
+        let instance: Arc<dyn InstanceConnector> =
+            Arc::new(SqlConnector::connect("main", spec).await.unwrap());
+        let state = AppState::builder(cfg, instance.clone()).build().unwrap();
+        let app = crate::app(state);
+
+        let guard = super::super::super::teams::lock_edits().await;
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = done.clone();
+        let handle = tokio::spawn(async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/teams/Recreated/register")
+                .header("content-type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            done_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            resp.status()
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(
+            !done.load(std::sync::atomic::Ordering::SeqCst),
+            "POST /teams/{{name}}/register must block while lock_edits() is held"
+        );
+        assert!(instance.get_team("Recreated").await.unwrap().is_none());
+
+        drop(guard);
+        let status = handle.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(instance.get_team("Recreated").await.unwrap().is_some());
     }
 }
