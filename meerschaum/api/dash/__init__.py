@@ -187,6 +187,9 @@ def _build(debug: bool = False):
         **extra_kwargs
     )
 
+    # Direct WSGI embedding has no supervising API. mount_console sets the production mode.
+    dash_app.server.config['MRSM_SUPERVISED_HOST'] = False
+
     ### Limit Dash's MCP server to reading the layout: a callback must opt in explicitly.
     if _dash_mcp_kwargs:
         from dash.mcp import configure_mcp_server

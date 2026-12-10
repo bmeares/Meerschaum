@@ -1072,3 +1072,48 @@ async fn bad_or_duplicate_native_page_paths_are_refused() {
     let r = send(&app, token_request("/_mrsm/native-pages", None)).await;
     assert!(r.unmatched || r.status == StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn console_scope_refresh_waits_for_publication_and_reports_failure() {
+    #[derive(Default)]
+    struct Publication {
+        entered: tokio::sync::Notify,
+        finish: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl meerschaum_server::backends::TeamEvents for Publication {
+        async fn changed(&self) -> Result<(), String> {
+            self.entered.notify_one();
+            self.finish.notified().await;
+            Err("catalog unavailable".into())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (base, instance) = state_with(config(dir.path()));
+    let publication = Arc::new(Publication::default());
+    let state = AppState::builder((*base.config).clone(), instance)
+        .secret(common::SECRET.to_vec())
+        .team_events(publication.clone())
+        .build()
+        .unwrap();
+    let web = WebConfig::for_state(&state);
+    let app = meerschaum_web::app(state, web).unwrap();
+    let path = "/_mrsm/team-scopes/refresh";
+    let admin = common::login(&app, "admin", "pass", None).await;
+    for user in [None, Some(admin.as_str())] {
+        let response = send(&app, common::req("POST", path, user, None)).await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+    let mut request = token_request(path, None);
+    *request.method_mut() = axum::http::Method::POST;
+    let response = send(&app, request);
+    tokio::pin!(response);
+    tokio::select! {
+        result = &mut response => panic!("Refresh answered before publication: {}", result.status),
+        () = publication.entered.notified() => {}
+    }
+    publication.finish.notify_one();
+    assert_eq!(response.await.status, StatusCode::SERVICE_UNAVAILABLE);
+}

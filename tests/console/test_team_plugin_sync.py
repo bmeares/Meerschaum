@@ -189,3 +189,75 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
         assert connection.execute('SELECT unit, team FROM station_gauge_data').fetchall() == [
             ('metres', TEAM),
         ]
+
+
+def test_first_sync_after_plugin_upload(context, team_server):
+    server = team_server
+    setup = server.python(f"""
+import meerschaum as mrsm
+from meerschaum.core import User
+main = mrsm.get_connector('sql:w7console')
+for team, user in [('Gauges', 'gauge-manager'), ('Stations', 'station-manager')]:
+    assert main.register_user(User(user, {PASSWORD!r}, attributes={{'role': 'operator'}}))[0]
+    settings = {{'isolated': True, 'plugins_write': True, 'plugins': ['baseline']}}
+    if team == 'Gauges':
+        settings['instance'] = 'sql:gauges'
+    assert mrsm.Team(team, instance=main, managers=[user], attributes=settings).register()[0]
+print(main.get_team('Gauges')['id'])
+""")
+    assert setup.returncode == 0, setup.stderr
+    team_id = setup.stdout.strip().splitlines()[-1]
+    scope = server.root / 'team_scopes' / team_id
+    db = scope / 'cache' / 'gauges.db'
+    db.parent.mkdir(parents=True)
+    server.env['MRSM_SQL_GAUGES'] = json.dumps(
+        {'flavor': 'sqlite', 'database': str(db), 'teams': [TEAM]},
+    )
+    prepared = server.python("""
+import meerschaum as mrsm
+conn = mrsm.get_connector('sql:gauges')
+pipe = mrsm.Pipe('plugin:upload_gauge', 'readings', 'north', instance=conn, parameters={
+    'target': 'gauge_sample', 'columns': {'primary': 'id'}, 'access': {'team': 'Gauges'},
+})
+assert conn.register_pipe(pipe)[0]
+""")
+    assert prepared.returncode == 0, prepared.stderr
+    server.start()
+    payload = os.urandom(12).hex()
+
+    def upload(page, user, source, replace=False):
+        tab = Tab(page, server.base_url)
+        tab.login(user, PASSWORD, path='/dash/plugins')
+        page.get_by_role('button', name='New plugin', exact=True).click()
+        page.get_by_text('Upload files', exact=True).click()
+        page.locator('#plugins-upload-files input').set_input_files({
+            'name': 'upload_gauge.py', 'mimeType': 'text/x-python', 'buffer': source.encode(),
+        })
+        page.wait_for_function("document.querySelector('#plugins-new-name').value === 'upload_gauge'")
+        if replace:
+            page.check('#plugins-upload-replace')
+        page.click('#plugins-new-upload')
+        return tab
+
+    page = context.new_page()
+    source = f"def fetch(pipe, **kw):\n    return [{{'id': '{payload}'}}]\n"
+    tab = upload(page, 'gauge-manager', source)
+    page.wait_for_url('**/upload_gauge**')
+    assert set(json.loads((scope / 'scope.json').read_text())['plugins']) == {'baseline', 'upload_gauge'}
+    props = _job_result(server, _pipe_sync(tab, 'upload_gauge'))
+    assert (props['owner'], props['team_scope'], props['result'][0]) == ('gauge-manager', team_id, True)
+    assert props['team'] == TEAM and props['mrsm_team_execution'] is True
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute('SELECT id FROM gauge_sample').fetchall() == [(payload,)]
+    _shot(page.locator('#pipe-action-panel'), 'first-sync-after-upload')
+
+    with context.browser.new_context() as rival:
+        other = rival.new_page()
+        upload(other, 'station-manager', "VALUE = 1\n", replace=True)
+        other.get_by_text("Plugin 'upload_gauge' is already installed and does not belong to your team.").wait_for()
+    records = server.python("""
+import meerschaum as mrsm
+main = mrsm.get_connector('sql:w7console')
+assert main.get_team('Stations')['attributes']['plugins'] == ['baseline']
+""")
+    assert records.returncode == 0, records.stderr

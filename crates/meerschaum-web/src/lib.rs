@@ -39,9 +39,10 @@ pub use webterm::{ShellCommand, WebtermSettings};
 use axum::{
     Router,
     http::{HeaderMap, StatusCode, header},
-    routing::get,
+    routing::{get, post},
 };
 use meerschaum_core::Map;
+use meerschaum_server::mcp::federation::{TOKEN_CLAIM, TOKEN_HEADER};
 use meerschaum_server::{AppState, auth};
 use serde_json::{Value as Json, json};
 use sessions::{COOKIE, SessionStore};
@@ -88,6 +89,45 @@ pub(crate) struct WebState {
     pub grafana: Option<Arc<grafana::GrafanaProxy>>,
 }
 
+/// Whether the request carries the host's internal token.
+fn internal_host(state: &WebState, headers: &HeaderMap) -> bool {
+    let token = headers
+        .get(TOKEN_HEADER)
+        .or_else(|| headers.get(header::AUTHORIZATION))
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
+    token
+        .and_then(|t| auth::jwt_decode(t, state.server.secret(), chrono::Utc::now()).ok())
+        .is_some_and(|claims| claims.get(TOKEN_CLAIM).and_then(Json::as_str) == Some("mcp"))
+}
+
+/// A console upload has committed its grant. Acknowledge only after the API has
+/// published the catalog's scopes. The host supplies no team, paths or grants.
+async fn refresh_team_scopes(
+    axum::extract::State(state): axum::extract::State<WebState>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if !internal_host(&state, &headers) {
+        return StatusCode::FORBIDDEN;
+    }
+    // Finish the pass even if the uploading browser disconnects. Probes may have
+    // read the previous scope while it ran, so invalidate them after publication.
+    let published = tokio::spawn(async move {
+        let result = state.server.team_events.changed().await;
+        state.server.invalidate_team_access();
+        result
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()));
+    match published {
+        Ok(()) => StatusCode::NO_CONTENT,
+        Err(error) => {
+            tracing::warn!(%error, "Could not refresh team scopes after a console upload");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
+}
+
 /// The API and the web routes in one router.
 pub fn app(state: AppState, config: WebConfig) -> Result<Router, String> {
     let console = router(state.clone(), config)?;
@@ -118,7 +158,7 @@ pub fn router(server: AppState, config: WebConfig) -> Result<Router, String> {
         grafana: grafana::GrafanaProxy::from_state(&state.server),
         ..state
     };
-    let mut router = Router::new();
+    let mut router = Router::new().route("/_mrsm/team-scopes/refresh", post(refresh_team_scopes));
     // The job-log stream follows the `jobs` route group, like `/logs/{name}`.
     if state.server.config.route_group_is_allowed("jobs") {
         router = router.route("/logs/{name}/stream", get(stream::logs));

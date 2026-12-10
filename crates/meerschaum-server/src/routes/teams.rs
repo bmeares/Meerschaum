@@ -174,10 +174,7 @@ fn visible_team(caller: &Access, mut team: Team) -> Team {
 
 /// After a change of teams: who is in which team is read again.
 pub(crate) fn forget(state: &AppState) {
-    state.access_cache().forget_identities();
-    // 5.1: a team's processes are probed again after any change of teams.
-    state.team_execution_probes.clear();
-    state.access_cache().forget_pipes();
+    state.invalidate_team_access();
     let events = state.team_events.clone();
     tokio::spawn(async move {
         if let Err(error) = events.changed().await {
