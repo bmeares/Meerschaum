@@ -6,10 +6,11 @@
 //! Rust-created instance is indistinguishable from a v4 one and a v4 instance is read as is.
 
 use chrono::{NaiveDateTime, Utc};
+use sha2::{Digest, Sha256};
 
 use crate::driver::SqlParam;
 use crate::driver::params::placeholder;
-use crate::flavor::{DriverFamily, Flavor};
+use crate::flavor::{DriverFamily, Flavor, max_name_len_for};
 use crate::ident::sql_item_name;
 
 use super::SqlConnector;
@@ -53,12 +54,25 @@ fn sa_table(table: &str, schema: Option<&str>, flavor: Flavor) -> String {
     }
 }
 
-/// `ix_<schema>_<table>_<column>` (SQLAlchemy's default `ix_%(column_0_label)s`).
-fn sa_index_name(table: &str, column: &str, schema: Option<&str>) -> String {
-    match schema {
+/// `ix_<schema>_<table>_<column>` (SQLAlchemy's default `ix_%(column_0_label)s`), shortened with
+/// a deterministic hash suffix when it exceeds `flavor`'s identifier limit so multiple columns on
+/// one table in a long schema do not truncate to the same name.
+fn sa_index_name(table: &str, column: &str, schema: Option<&str>, flavor: Flavor) -> String {
+    let raw = match schema {
         Some(s) => format!("ix_{s}_{table}_{column}"),
         None => format!("ix_{table}_{column}"),
+    };
+    let limit = max_name_len_for(Some(flavor));
+    if raw.len() <= limit {
+        return raw;
     }
+    let digest = hex::encode(Sha256::digest(raw.as_bytes()));
+    let suffix = &digest[..8];
+    let mut prefix_len = limit.saturating_sub(suffix.len() + 1);
+    while prefix_len > 0 && !raw.is_char_boundary(prefix_len) {
+        prefix_len -= 1;
+    }
+    format!("{}_{}", &raw[..prefix_len], suffix)
 }
 
 /// The `CREATE TABLE` / `CREATE INDEX` statements `get_tables(create=True)` emits for one
@@ -122,7 +136,7 @@ pub fn instance_table_ddl(table: &str, flavor: Flavor, schema: Option<&str>) -> 
     let ix = |col: &str| {
         format!(
             "CREATE INDEX {} ON {} ({})",
-            sa_index_name(table, col, schema),
+            sa_index_name(table, col, schema, flavor),
             t(table),
             q(col)
         )
@@ -457,6 +471,29 @@ impl SqlConnector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_schema_index_names_stay_distinct_and_within_flavor_limit() {
+        let schema = "_mrsm_rs_test_txpipe_7dacec4e50054417ba084e7c94b9cde8";
+        let names: Vec<String> = ["connector_keys", "location_key", "metric_key"]
+            .into_iter()
+            .map(|col| sa_index_name("mrsm_pipes", col, Some(schema), Flavor::Postgresql))
+            .collect();
+        for name in &names {
+            assert!(
+                name.len() <= max_name_len_for(Some(Flavor::Postgresql)),
+                "{name}"
+            );
+        }
+        assert_ne!(names[0], names[1]);
+        assert_ne!(names[0], names[2]);
+        assert_ne!(names[1], names[2]);
+        // Short schemas keep the exact SQLAlchemy naming convention.
+        assert_eq!(
+            sa_index_name("mrsm_pipes", "metric_key", Some("public"), Flavor::Postgresql),
+            "ix_public_mrsm_pipes_metric_key"
+        );
+    }
 
     #[test]
     fn quoting() {
