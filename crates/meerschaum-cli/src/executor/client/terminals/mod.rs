@@ -213,6 +213,11 @@ impl Controller {
             _ if code => environment::Profile::Team,
             _ => environment::Profile::Api,
         };
+        if profile == environment::Profile::Team {
+            meerschaum_core::team_secrets::Store::for_root(&state.config.root_dir)
+                .admit_remote_team(team_id)
+                .map_err(|err| err.to_string())?;
+        }
         if profile == environment::Profile::Api
             && !meerschaum_server::executor::terminal::API_TERMINALS_AVAILABLE
         {

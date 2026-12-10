@@ -17,6 +17,12 @@ pub(super) fn admit_job<'a>(
     grant: Uuid,
 ) -> Pin<Box<impl Future<Output = Result<callbacks::Identity, String>> + Send + 'a>> {
     Box::pin(async move {
+        if record.placement == JobPlacement::Remote && record.profile == environment::Profile::Team
+        {
+            meerschaum_core::team_secrets::Store::for_root(&state.config.root_dir)
+                .admit_remote_team(record.team_id)
+                .map_err(|err| err.to_string())?;
+        }
         if let Some(extension) = &record.extension {
             if record.profile != environment::Profile::Api
                 || !record.extension_placement()

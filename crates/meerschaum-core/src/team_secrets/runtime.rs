@@ -221,28 +221,47 @@ impl Store {
             && mount.try_exists()?
         {
             verify_mount(mount)?;
-            clear(&mount.join(team.to_string()))?;
+            let directory = mount.join(team.to_string());
+            clear(&directory)?;
+            absent_ok(fs::remove_dir(directory))?;
         }
         Ok(())
     }
 
-    /// Snapshot of encrypted record UUIDs, excluding locks and temporary files.
+    /// Identities with ciphertext or a projection, including a partially retired team.
     pub fn recorded_ids(&self) -> io::Result<std::collections::BTreeSet<Uuid>> {
         let mut ids = std::collections::BTreeSet::new();
-        let entries = match fs::read_dir(&self.records) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ids),
-            entries => entries?,
-        };
-        for entry in entries {
-            if let Some(id) = entry?
-                .file_name()
-                .to_str()
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                ids.insert(id);
+        let mut directories = vec![&self.records];
+        if let Some(mount) = &self.mount
+            && mount.try_exists()?
+        {
+            verify_mount(mount)?;
+            directories.push(mount);
+        }
+        for directory in directories {
+            let entries = match fs::read_dir(directory) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                entries => entries?,
+            };
+            for entry in entries {
+                if let Some(id) = entry?
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                {
+                    ids.insert(id);
+                }
             }
         }
         Ok(ids)
+    }
+
+    /// Remote Team runtimes have no credential delivery channel.
+    pub fn admit_remote_team(&self, team: Uuid) -> io::Result<()> {
+        if self.record(team)?.try_exists()? {
+            return Err(io::Error::other("Team credentials require host execution."));
+        }
+        Ok(())
     }
 
     /// Remove published credentials in place when the trusted publisher stops.
@@ -260,6 +279,7 @@ impl Store {
             .mount
             .as_ref()
             .ok_or_else(|| io::Error::other("Missing runtime mount."))?;
+        let _lock = self.team_lock(&record)?;
         let saved = record.try_exists()?;
         if let Err(error) = verify_mount(mount) {
             return if saved { Err(error) } else { Ok(None) };
@@ -272,6 +292,9 @@ impl Store {
             return Err(io::Error::other(
                 "Team credential directory is unavailable.",
             ));
+        }
+        if !saved && fs::read_dir(&dir)?.next().is_some() {
+            return Err(io::Error::other("Team credential removal is incomplete."));
         }
         if saved && fs::read_to_string(dir.join(READY))? != self.digest(mount, &record)? {
             return Err(io::Error::other(
