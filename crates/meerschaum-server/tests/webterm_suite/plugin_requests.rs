@@ -27,6 +27,7 @@ const REQUEST: &str = "\x1b]7701;mrsm.install;gauge\x07";
 #[derive(Default)]
 struct Unpacks {
     jobs: Mutex<Vec<UnpackJob>>,
+    started: Notify,
     result: Mutex<Option<SuccessTuple>>,
     hold: Mutex<Option<Arc<Notify>>>,
 }
@@ -43,6 +44,7 @@ impl ActionsBackend for Unpacks {
 
     async fn run_plugin_unpack(&self, job: UnpackJob) -> SuccessTuple {
         self.jobs.lock().unwrap().push(job);
+        self.started.notify_one();
         let hold = self.hold.lock().unwrap().clone();
         if let Some(hold) = hold {
             hold.notified().await;
@@ -383,10 +385,10 @@ async fn flooding_requests_with_a_stalled_pty_input_stays_bounded() {
     // Still responsive to ordinary output right away.
     term.print("alive").await;
     assert_eq!(term.shown().await, "alive");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while jobs(&f).is_empty() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The accepted reply can exhaust its send timeout before the unpack starts.
+    tokio::time::timeout(Duration::from_secs(10), f.unpacks.started.notified())
+        .await
+        .expect("the admitted unpack should start even with stalled terminal input");
     assert_eq!(jobs(&f).len(), 1);
     hold.notify_one();
 }
