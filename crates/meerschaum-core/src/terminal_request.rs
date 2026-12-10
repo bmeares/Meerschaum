@@ -72,6 +72,11 @@ pub enum Found {
 pub struct Scanner {
     /// What may still be a request: empty, or starting with `ESC`.
     held: String,
+    /// Inside another terminal escape string (`OSC`, `DCS`, `APC`, `PM`, `SOS`), whose body is
+    /// forwarded verbatim without scanning for embedded requests until `BEL`, `ST` (`ESC \`),
+    /// `CAN` (`0x18`), or `SUB` (`0x1a`).
+    in_escape_string: bool,
+    escape_esc: bool,
 }
 
 impl Scanner {
@@ -87,10 +92,30 @@ impl Scanner {
 
     /// What is held at the end of the output (an unfinished request is shown as it was).
     pub fn flush(&mut self) -> String {
+        self.in_escape_string = false;
+        self.escape_esc = false;
         std::mem::take(&mut self.held)
     }
 
     fn step(&mut self, c: char, out: &mut String, found: &mut Vec<Found>) {
+        if self.in_escape_string {
+            out.push(c);
+            if self.escape_esc {
+                self.escape_esc = false;
+                if c == '\\' {
+                    self.in_escape_string = false;
+                } else if c == ESC {
+                    self.escape_esc = true;
+                }
+            } else {
+                match c {
+                    BEL | '\x18' | '\x1a' => self.in_escape_string = false,
+                    ESC => self.escape_esc = true,
+                    _ => {}
+                }
+            }
+            return;
+        }
         if self.held.is_empty() {
             if c == ESC {
                 self.held.push(c);
@@ -103,7 +128,16 @@ impl Scanner {
             if INSTALL_PREFIX[self.held.len()..].starts_with(c) {
                 self.held.push(c);
             } else {
-                self.abandon(c, out);
+                let held_introducer = self.held == "\x1b" && matches!(c, 'P' | '_' | '^' | 'X');
+                let held_osc = self.held.starts_with("\x1b]");
+                if held_introducer || held_osc {
+                    out.push_str(&std::mem::take(&mut self.held));
+                    self.in_escape_string = true;
+                    self.escape_esc = false;
+                    self.step(c, out, found);
+                } else {
+                    self.abandon(c, out);
+                }
             }
             return;
         }
@@ -124,7 +158,12 @@ impl Scanner {
             BEL => self.finish(found),
             ESC => self.held.push(c),
             ' '..='~' if self.held.len() + 1 < MAX_REQUEST_BYTES => self.held.push(c),
-            _ => self.abandon(c, out),
+            _ => {
+                out.push_str(&std::mem::take(&mut self.held));
+                self.in_escape_string = true;
+                self.escape_esc = false;
+                self.step(c, out, found);
+            }
         }
     }
 
@@ -246,7 +285,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn parse_reply_body(body: &[u8]) -> Option<Reply> {
     let body = std::str::from_utf8(body).ok()?;
     let (status, hex) = body.split_once(';')?;
-    if hex.len() % 2 != 0 {
+    if !hex.is_ascii() || hex.len() % 2 != 0 {
         return None;
     }
     let bytes = (0..hex.len())

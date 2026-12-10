@@ -425,3 +425,126 @@ async fn a_users_permissions_include_what_their_isolated_team_grants() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_isolated_member_cannot_claim_a_foreign_installed_or_team_plugin() {
+    let f = isolated_fixture().await;
+    // 1. A plugin installed on the server (never registered in its repository) cannot be claimed.
+    let plugins_dir = f.state.config.plugins_dirs[0].clone();
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(plugins_dir.join("server_only.py"), "VALUE = 1\n").unwrap();
+
+    // 2. A plugin granted to another team (Vault) cannot be claimed by Lab.
+    let mut vault = f.instance.get_team("Vault").await.unwrap().unwrap();
+    vault.set_names("plugins", &["vault_only".to_string()]);
+    assert!(f.instance.edit_team(&vault).await.success);
+
+    let lena = token(&f, "lena").await;
+    for name in ["server_only", "vault_only"] {
+        let r = publish(&f, &lena, name, "1.0", "hijack").await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{name}: {}", r.text());
+        assert!(!registered(&f, name), "{name} was registered");
+    }
+    assert!(team_plugins(&f, "Lab").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_read_only_user_jwt_cannot_publish_or_delete_a_plugin() {
+    let f = isolated_fixture().await;
+    let lena = token(&f, "lena").await;
+    let r = publish(&f, &lena, "owned", "1.0", "owned archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+
+    // Mint a narrow user JWT carrying only `plugins:read` (like an unpack bearer).
+    let secret = f.state.secret();
+    let user = meerschaum_core::users::User::new("lena", None);
+    let credential = meerschaum_server::auth::user_credential(&f.state, &user)
+        .await
+        .unwrap()
+        .unwrap();
+    let expires = chrono::Utc::now() + chrono::Duration::minutes(5);
+    let mut claims = meerschaum_core::Map::new();
+    claims.insert("sub".into(), meerschaum_core::Value::Str("lena".into()));
+    claims.insert(
+        "scopes".into(),
+        meerschaum_core::Value::List(vec![meerschaum_core::Value::Str("plugins:read".into())]),
+    );
+    claims.insert("type".into(), meerschaum_core::Value::Null);
+    claims.insert(
+        "exp".into(),
+        meerschaum_core::Value::Int(expires.timestamp()),
+    );
+    claims.insert(
+        meerschaum_server::auth::PRINCIPAL_CLAIM.into(),
+        meerschaum_core::Value::Str("user".into()),
+    );
+    claims.insert(
+        meerschaum_server::auth::CREDENTIAL_CLAIM.into(),
+        meerschaum_core::Value::Str(credential),
+    );
+    let ro_jwt = format!(
+        "Bearer {}",
+        meerschaum_server::auth::jwt_encode(&claims, secret)
+    );
+
+    // Narrow read-only user JWT can read the plugin, but cannot publish or delete it.
+    assert_eq!(
+        get(&f, &ro_jwt, "/plugins/owned").await.status,
+        StatusCode::OK
+    );
+    let r = publish(&f, &ro_jwt, "owned", "1.1", "overwrite").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    let r = call(&f, "DELETE", &ro_jwt, "/plugins/owned", None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert!(registered(&f, "owned"));
+
+    // A read-only client-credentials token JWT also cannot delete an owned plugin.
+    let r = mint(
+        &f,
+        &lena,
+        json!({"label": "ro-del", "scopes": ["plugins:read"]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let minted = r.json();
+    let client_id = minted["id"].as_str().unwrap();
+    let client_secret = minted["secret"].as_str().unwrap();
+    let form = format!("client_id={client_id}&client_secret={client_secret}");
+    let login_r = send(
+        &f.app,
+        req(
+            "POST",
+            "/login",
+            None,
+            Some(("application/x-www-form-urlencoded", form.into_bytes())),
+        ),
+    )
+    .await;
+    assert_eq!(login_r.status, StatusCode::OK, "{}", login_r.text());
+    let ro_tok_jwt = format!(
+        "Bearer {}",
+        login_r.json()["access_token"].as_str().unwrap()
+    );
+    let r = call(&f, "DELETE", &ro_tok_jwt, "/plugins/owned", None).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert!(registered(&f, "owned"));
+}
+
+#[tokio::test]
+async fn a_failed_team_release_keeps_the_plugin_and_archive_intact() {
+    let f = isolated_fixture().await;
+    let lena = token(&f, "lena").await;
+    let r = publish(&f, &lena, "keepme", "1.0", "keepme archive").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(team_plugins(&f, "Lab").await, ["keepme"]);
+
+    f.instance.fail_team_edits(true);
+    let r = call(&f, "DELETE", &lena, "/plugins/keepme", None).await;
+    assert!(!tuple_of(&r).0, "{}", r.text());
+    // Plugin registration, archive and grant are all preserved intact so the delete can retry.
+    assert!(registered(&f, "keepme"));
+    assert_eq!(team_plugins(&f, "Lab").await, ["keepme"]);
+    let r = get(&f, &lena, "/plugins/keepme").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body.as_ref(), b"keepme archive");
+}

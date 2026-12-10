@@ -46,6 +46,9 @@ pub struct Member {
     pub team: String,
 }
 
+/// How long an answer waits to enqueue a reply on a stalled PTY input channel before giving up.
+const REPLY_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Wrap a team terminal: requests are taken out of its output and answered in its input.
 pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Terminal {
     let Terminal { input, mut events } = terminal;
@@ -59,11 +62,30 @@ pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Termina
                 Event::Output(text) => {
                     let (text, found) = scanner.push(&text);
                     for request in found {
+                        // Admit before spawning so hostile terminal output cannot accumulate
+                        // unbounded tasks or block on a stalled PTY input queue.
+                        let permit = match Limits::admit(&member.username) {
+                            Ok(permit) => permit,
+                            Err(refusal) => {
+                                try_send_reply(&replies, Status::Refused, refusal.into());
+                                continue;
+                            }
+                        };
+                        let Found::Install(name) = request else {
+                            drop(permit);
+                            try_send_reply(
+                                &replies,
+                                Status::Refused,
+                                "Plugin names may only hold letters, digits, `_` and `-`.".into(),
+                            );
+                            continue;
+                        };
                         tokio::spawn(answer(
                             state.clone(),
                             member.clone(),
                             replies.clone(),
-                            request,
+                            permit,
+                            name,
                         ));
                     }
                     if text.is_empty() {
@@ -95,36 +117,43 @@ pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Termina
     }
 }
 
-/// Answer one request in the terminal's input.
-async fn answer(state: AppState, member: Member, replies: mpsc::WeakSender<Input>, request: Found) {
+/// Best-effort non-blocking reply for immediate refusals so a stalled PTY never parks tasks.
+fn try_send_reply(replies: &mpsc::WeakSender<Input>, status: Status, message: String) {
+    if let Some(input) = replies.upgrade() {
+        let _ = input.try_send(Input::Stdin(encode_reply(&Reply { status, message })));
+    }
+}
+
+/// Answer one admitted install request in the terminal's input.
+async fn answer(
+    state: AppState,
+    member: Member,
+    replies: mpsc::WeakSender<Input>,
+    permit: Permit,
+    name: String,
+) {
     let send = |status: Status, message: String| {
         let replies = replies.clone();
         async move {
             if let Some(input) = replies.upgrade() {
-                let _ = input
-                    .send(Input::Stdin(encode_reply(&Reply { status, message })))
-                    .await;
+                let _ = tokio::time::timeout(
+                    REPLY_SEND_TIMEOUT,
+                    input.send(Input::Stdin(encode_reply(&Reply { status, message }))),
+                )
+                .await;
             }
         }
     };
-    let permit = match Limits::admit(&member.username) {
-        Ok(permit) => permit,
-        Err(refusal) => return send(Status::Refused, refusal.into()).await,
-    };
-    let Found::Install(name) = request else {
-        return send(
-            Status::Refused,
-            "Plugin names may only hold letters, digits, `_` and `-`.".into(),
-        )
-        .await;
-    };
-    let claim_team = match check(&state, &member, &name).await {
-        Ok(team) => team,
-        Err(refusal) => return send(Status::Refused, refusal).await,
-    };
+    if let Err(refusal) = check(&state, &member, &name).await {
+        drop(permit);
+        return send(Status::Refused, refusal).await;
+    }
     let job = match unpack_job(&state, &member, &name).await {
         Ok(job) => job,
-        Err(error) => return send(Status::Failed, error).await,
+        Err(error) => {
+            drop(permit);
+            return send(Status::Failed, error).await;
+        }
     };
     send(
         Status::Accepted,
@@ -136,14 +165,10 @@ async fn answer(state: AppState, member: Member, replies: mpsc::WeakSender<Input
     if !result.success {
         return send(Status::Failed, truncate(&result.message)).await;
     }
-    if let Some(team) = claim_team
-        && let Err(error) = crate::routes::plugins::teams::claim(&state, &team, &name).await
-    {
-        // The console's rule: the install stands, and the member learns it was not recorded.
-        let message = format!(
-            "Installed plugin '{name}', but it could not be recorded for team '{team}': {error}"
-        );
-        return send(Status::Failed, truncate(&message)).await;
+    // Revalidate the terminal's team after the unpack finishes in case the grant was revoked
+    // while the job was running.
+    if let Err(refusal) = check(&state, &member, &name).await {
+        return send(Status::Refused, refusal).await;
     }
     super::team::note_plugin_install(&member.team);
     send(
@@ -156,9 +181,10 @@ async fn answer(state: AppState, member: Member, replies: mpsc::WeakSender<Input
     .await;
 }
 
-/// The member's right to install `name`, as the console's Plugins page checks it; the team to
-/// record the plugin for (`None` for an administrator).
-async fn check(state: &AppState, member: &Member, name: &str) -> Result<Option<String>, String> {
+/// The member's right to install `name` into `member.team`'s terminal: for non-administrators,
+/// authorization is checked strictly against `member.team` so another team's read-only grant can
+/// never be escalated into this terminal's team.
+async fn check(state: &AppState, member: &Member, name: &str) -> Result<(), String> {
     let unavailable =
         |_: crate::error::ApiError| "Could not check your rights; try again later.".to_string();
     let principal = auth::load_user(state, &member.username)
@@ -169,18 +195,24 @@ async fn check(state: &AppState, member: &Member, name: &str) -> Result<Option<S
         .await
         .map_err(unavailable)?;
     let manages_everything = access.manages_every_plugin();
+    let hidden = rules::hidden_plugin_message(name, "this server");
     if !manages_everything {
+        let team_record = access
+            .team_records
+            .iter()
+            .find(|team| rules::same_team(Some(&team.name), Some(&member.team)));
+        let Some(team_record) = team_record else {
+            return Err(MANAGE_REFUSAL.into());
+        };
         let may_manage = state.config.actions_non_admin
             && access.has("plugins:read")
-            && rules::can_write_plugins(&access.principal);
+            && team_record.may_write_plugins();
         if !may_manage {
             return Err(MANAGE_REFUSAL.into());
         }
-    }
-    let hidden = rules::hidden_plugin_message(name, "this server");
-    // A team's plugin manager installs only their teams' plugins (the console's `can_manage`).
-    if !manages_everything && !access.principal.grants.plugins.contains(name) {
-        return Err(hidden);
+        if !team_record.granted_plugins().iter().any(|p| p == name) {
+            return Err(hidden);
+        }
     }
     let record = PluginRecord {
         name: name.to_string(),
@@ -191,7 +223,7 @@ async fn check(state: &AppState, member: &Member, name: &str) -> Result<Option<S
         Ok(None) => return Err(hidden),
         Err(error) => return Err(format!("Could not look up plugin '{name}': {error}")),
     }
-    Ok(crate::routes::plugins::teams::writing_team(&access))
+    Ok(())
 }
 
 /// The member's unpack install of `name`: owned by them, with no `team`, and reading this

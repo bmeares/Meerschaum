@@ -421,6 +421,8 @@ pub struct ServerConfig {
     pub grafana_password_path: PathBuf,
     /// `PLUGINS_ARCHIVES_RESOURCES_PATH`.
     pub plugins_archives_path: PathBuf,
+    /// Configured plugins directories (`MRSM_PLUGINS_DIR` / `<root>/plugins`).
+    pub plugins_dirs: Vec<PathBuf>,
     /// `API_STATIC_PATH` (the Python package's static files), if known.
     pub static_path: Option<PathBuf>,
     /// The root directory (`MRSM_ROOT_DIR`).
@@ -703,6 +705,7 @@ impl ServerConfig {
         }
         sc.static_path = path_of(config, "API_STATIC_PATH");
         sc.root_dir = config.paths().root_dir.clone();
+        sc.plugins_dirs = config.paths().plugins_dirs.clone();
         sc.pipe_defaults = meerschaum_core::pipe::PipeDefaults::from_config(config);
         sc
     }
@@ -979,6 +982,7 @@ impl ServerConfig {
             secret_key_path: PathBuf::from("api/.api_secret_key"),
             grafana_password_path: PathBuf::from("api").join(GRAFANA_PASSWORD_FILENAME),
             plugins_archives_path: PathBuf::from("plugins/.archives"),
+            plugins_dirs: Vec::new(),
             static_path: None,
             root_dir: PathBuf::from("."),
             notices,
@@ -1026,6 +1030,7 @@ impl ServerConfig {
             .path("API_CONFIG_RESOURCES_PATH")
             .join(GRAFANA_PASSWORD_FILENAME);
         sc.plugins_archives_path = paths.path("PLUGINS_ARCHIVES_RESOURCES_PATH");
+        sc.plugins_dirs = paths.plugins_dirs.clone();
         sc.webterm_resources_path = paths.path("WEBTERM_INTERNAL_RESOURCES_PATH");
         sc.root_dir = root.to_path_buf();
         sc

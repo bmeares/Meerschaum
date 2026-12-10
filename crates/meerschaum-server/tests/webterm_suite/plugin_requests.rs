@@ -344,25 +344,51 @@ async fn a_failed_install_says_why() {
 }
 
 #[tokio::test]
-async fn an_install_that_cannot_be_recorded_for_the_team_says_so() {
+async fn a_grant_on_another_team_cannot_be_escalated_into_this_terminal_team() {
     let f = fixture().await;
-    // `gauge` reaches `rae` through Ref; Lab, her team that may write plugins, does not list it.
+    // `gauge` is granted only to read-only team Ref; Lab (where the terminal runs, with
+    // `plugins_write: true`) does not list `gauge`. The bridge must refuse and never grant
+    // `gauge` to Lab.
     team(&f, "Ref", &["rae"], false, &["gauge"]).await;
     team(&f, "Lab", &["rae"], true, &[]).await;
-    f.instance.fail_team_edits(true);
     let mut term = Term::open(&f, "rae");
 
     term.print(REQUEST).await;
-    assert_eq!(term.reply().await.status, Status::Accepted);
-    let failed = term.reply().await;
-    assert_eq!(failed.status, Status::Failed, "{failed:?}");
+    let refused = term.reply().await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
     assert!(
-        failed.message.contains("Installed plugin 'gauge'")
-            && failed
-                .message
-                .contains("could not be recorded for team 'Lab'"),
-        "{failed:?}"
+        refused.message.contains("may not exist") || refused.message.contains("may not be granted"),
+        "{refused:?}"
     );
+    assert!(jobs(&f).is_empty());
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert!(
+        !lab.granted_plugins().iter().any(|p| p == "gauge"),
+        "Lab gained Ref's plugin grant: {:?}",
+        lab.granted_plugins()
+    );
+}
+
+#[tokio::test]
+async fn flooding_requests_with_a_stalled_pty_input_stays_bounded() {
+    let f = fixture().await;
+    team(&f, "Lab", &["flood"], true, &["gauge"]).await;
+    let hold = Arc::new(Notify::new());
+    *f.unpacks.hold.lock().unwrap() = Some(hold.clone());
+    let mut term = Term::open(&f, "flood");
+
+    // Flood 200 requests without draining stdin: the bridge must not hang or spawn unbounded tasks.
+    let burst = REQUEST.repeat(200);
+    term.print(&burst).await;
+    // Still responsive to ordinary output right away.
+    term.print("alive").await;
+    assert_eq!(term.shown().await, "alive");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while jobs(&f).is_empty() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(jobs(&f).len(), 1);
+    hold.notify_one();
 }
 
 #[tokio::test]

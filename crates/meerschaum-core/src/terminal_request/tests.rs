@@ -70,9 +70,19 @@ fn output_interleaved_into_a_request_never_becomes_part_of_its_name() {
         assert_eq!(out, text, "{text:?}");
         assert!(found.is_empty(), "{text:?}");
     }
-    // A request that restarts inside an abandoned one is still a request.
-    let (out, found) = scan(&[&format!("\x1b]7701;mrsm.inst{REQ}")]);
-    assert_eq!(out, "\x1b]7701;mrsm.inst");
+    // A request embedded inside another unclosed OSC or DCS escape string is ignored until that
+    // enclosing escape string closes; a request after it closes is recognized.
+    for nested in [
+        format!("\x1b]0;title {REQ}"),
+        format!("\x1bPpayload{REQ}\x1b\\"),
+        format!("\x1b]7701;mrsm.inst{REQ}"),
+    ] {
+        let (out, found) = scan(&[&nested]);
+        assert_eq!(out, nested, "{nested:?}");
+        assert!(found.is_empty(), "{nested:?}");
+    }
+    let (out, found) = scan(&[&format!("\x1b]0;title\x07{REQ}")]);
+    assert_eq!(out, "\x1b]0;title\x07");
     assert_eq!(found, [Found::Install("gauge".into())]);
 }
 
@@ -117,6 +127,13 @@ fn the_cli_writes_the_request_the_bridge_reads() {
 
 #[test]
 fn replies_are_inert_and_round_trip() {
+    let mut reader = ReplyReader::default();
+    // Multibyte UTF-8 in the hex field must be ignored cleanly rather than panicking on slicing.
+    assert!(
+        reader
+            .push("\x1b]7701;mrsm.reply;done;éa\x07".as_bytes())
+            .is_empty()
+    );
     let reply = Reply {
         status: Status::Refused,
         message: "Plugin 'x' may not exist.\n\x1b[31m;\x07é".into(),

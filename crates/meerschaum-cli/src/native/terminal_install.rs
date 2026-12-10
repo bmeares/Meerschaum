@@ -60,7 +60,11 @@ pub(super) fn install(
             &format!("Asking the server to install plugin '{name}' for you..."),
         );
         let request = install_request(name, tmux)?;
+        // Hold raw mode before writing the request and across the Accepted -> Done/Failed
+        // transition so fast bridge replies never echo raw escape bytes back to the terminal.
+        let _raw = Raw::on()?;
         let Some(first) = terminal.ask(&request) else {
+            drop(_raw);
             if index == 0 {
                 return None;
             }
@@ -69,7 +73,12 @@ pub(super) fn install(
             continue;
         };
         let last = if first.status == Status::Accepted {
-            info(rt, &first.message);
+            // Print progress with CR+LF safety (or temporarily disable raw only? No: keep echo
+            // off across the transition, write CRLF-safe info, then wait for completion).
+            let mut msg = first.message.replace('\n', "\r\n");
+            msg.push_str("\r\n");
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), msg.as_bytes());
+            let _ = std::io::Write::flush(&mut std::io::stdout());
             terminal.wait(DONE_TIMEOUT).unwrap_or_else(|| Reply {
                 status: Status::Failed,
                 message: format!(
@@ -80,6 +89,7 @@ pub(super) fn install(
         } else {
             first
         };
+        drop(_raw);
         let result = SuccessTuple {
             success: last.status == Status::Done,
             message: last.message,
@@ -147,13 +157,13 @@ impl Terminal {
     }
 
     /// The next reply within `timeout`; `None` on `Ctrl+C`, end of input or timeout.
+    /// Caller holds [`Raw`] for the full request/reply exchange.
     #[cfg(unix)]
     fn wait(&mut self, timeout: std::time::Duration) -> Option<Reply> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         if let Some(reply) = self.queued.pop_front() {
             return Some(reply);
         }
-        let _raw = Raw::on()?;
         let deadline = std::time::Instant::now() + timeout;
         let stdin = std::io::stdin();
         let mut buffer = [0u8; 4096];

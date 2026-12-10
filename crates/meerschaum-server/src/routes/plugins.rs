@@ -100,10 +100,17 @@ async fn register_archive(
                 "Execution credentials cannot publish plugins on main.",
             ));
         }
-        Principal::User(user) => (
-            user,
-            crate::access::require_fresh(&state, &ctx.headers, &[]).await?,
-        ),
+        Principal::User(user) => {
+            let access = crate::access::require_fresh(&state, &ctx.headers, &[]).await?;
+            enforce_plugin_mutation_scope(
+                &state,
+                &Principal::User(user.clone()),
+                &access,
+                "plugins:write",
+            )
+            .await?;
+            (user, access)
+        }
         Principal::Token(_) => {
             // Publishing with client credentials or an API key acts as its owner,
             // with the token's scopes capped by that owner's current permissions.
@@ -187,6 +194,9 @@ async fn register_archive(
             format!("User '{}' cannot edit plugin '{name}'.", user.username),
         ));
     }
+    if plugin_user_id.is_none() {
+        teams::check_not_foreign(&state, &caller, &name).await?;
+    }
     let path = archive_path(&state, &name);
     if let Some(target) = target {
         let Some(owner) = plugin_user_id.as_ref() else {
@@ -257,8 +267,9 @@ async fn register_archive(
         && let Some(team) = claim_team
         && let Err(e) = teams::claim(&state, &team, &name).await
     {
+        let archive_res = artifacts::restore(&path, backup);
         restore_registration(conn.as_ref(), previous, &plugin).await?;
-        artifacts::restore(&path, backup)?;
+        archive_res?;
         return Ok(tuple(
             false,
             format!("Plugin '{name}' could not be recorded for team '{team}': {e}"),
@@ -274,6 +285,41 @@ async fn register_archive(
         tracing::warn!("Could not prune superseded plugin artifacts: {e}");
     }
     Ok(tuple_response(&res))
+}
+
+/// Enforce `scope` (`plugins:write` or `plugins:delete`) on any token credential and on any user
+/// bearer whose scopes were narrowed below the user's own effective permissions (such as a
+/// `plugins:read`-only unpack bearer), while preserving v4 full-login behavior for open-team
+/// operators whose role omits `plugins:write`.
+async fn enforce_plugin_mutation_scope(
+    state: &AppState,
+    principal: &Principal,
+    caller: &crate::access::Access,
+    scope: &str,
+) -> Result<(), ApiError> {
+    if caller.no_auth {
+        return Ok(());
+    }
+    match principal {
+        Principal::Token(_) => caller.require(&[scope], &[]),
+        Principal::User(_) => {
+            let unrestricted = crate::access::access_of_fresh(
+                state,
+                principal.clone(),
+                &crate::auth::Scopes::List(vec!["*".into()]),
+            )
+            .await?;
+            let narrowed = !unrestricted
+                .principal
+                .permissions
+                .is_subset(&caller.principal.permissions);
+            if narrowed || unrestricted.has(scope) {
+                caller.require(&[scope], &[])?;
+            }
+            Ok(())
+        }
+        Principal::Execution(_) => Ok(()),
+    }
 }
 
 /// Put the registry back as it was before `plugin` was registered: the `previous` release, or
@@ -440,6 +486,7 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     }
     .map_err(|e| ApiError::exception("get_user_id", e))?;
     let caller = crate::access::require_fresh(&ctx.state, &ctx.headers, &[]).await?;
+    enforce_plugin_mutation_scope(&ctx.state, &principal, &caller, "plugins:delete").await?;
     teams::check_may_write(&caller)?;
     if Some(&owner) != curr_user_id.as_ref() {
         let Some(username) = principal.username() else {
@@ -461,18 +508,24 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
             ));
         }
     };
+    // Release team grants before deleting the registry row and committing archive removal so a
+    // failed team edit leaves the plugin intact and retryable instead of orphaned with a stale
+    // grant.
+    let released = match teams::release(&ctx.state, &caller, &name).await {
+        Ok(released) => released,
+        Err(e) => {
+            return Ok(tuple(
+                false,
+                format!("Failed to delete plugin '{name}': could not release grant for {e}"),
+            ));
+        }
+    };
     let res = conn.delete_plugin(&plugin).await;
     if !res.success {
+        teams::restore_released(&ctx.state, &released).await;
         return Ok(tuple_response(&res));
     }
     staged.commit();
-    // The name is free again: a later plugin of that name must not be granted to their teams.
-    if let Err(e) = teams::release(&ctx.state, &caller, &name).await {
-        return Ok(tuple(
-            false,
-            format!("Deleted plugin '{name}', but it is still listed for {e}"),
-        ));
-    }
     Ok(tuple(
         true,
         format!("Successfully deleted plugin '{name}'."),

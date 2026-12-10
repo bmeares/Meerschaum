@@ -78,19 +78,91 @@ pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<()
     store(state, record, &plugins).await
 }
 
-/// Take the plugin `name` off the `plugins` of every isolated team of the caller that may write
-/// plugins (read now), so a later plugin of that name is not granted to it. Administrators change
-/// no team. The error names the team still listing it.
-pub(super) async fn release(state: &AppState, caller: &Access, name: &str) -> Result<(), String> {
-    if caller.manages_every_plugin() {
+/// Check that `name` is not a foreign installed or team-granted plugin before an isolated member
+/// registers and claims a free name in the repository.
+pub(super) async fn check_not_foreign(
+    state: &AppState,
+    caller: &Access,
+    name: &str,
+) -> Result<(), ApiError> {
+    if caller.manages_every_plugin() || !caller.principal.is_isolated() {
         return Ok(());
     }
+    if caller.principal.grants.plugins.contains(name) {
+        return Ok(());
+    }
+    let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
+    let installed = state
+        .config
+        .plugins_dirs
+        .iter()
+        .chain(std::iter::once(&unpacked))
+        .any(|dir| {
+            std::fs::symlink_metadata(dir.join(name)).is_ok()
+                || std::fs::symlink_metadata(dir.join(format!("{name}.py"))).is_ok()
+                || std::fs::symlink_metadata(dir.join(format!("{name}.rs"))).is_ok()
+        });
+    if installed {
+        return Err(ApiError::new(
+            403,
+            format!(
+                "Plugin '{name}' is already installed on this server and belongs to another team."
+            ),
+        ));
+    }
+    let teams = state
+        .instance()
+        .get_teams()
+        .await
+        .map_err(|e| ApiError::exception("get_teams", e))?;
+    if teams
+        .iter()
+        .any(|team| team.granted_plugins().iter().any(|p| p == name))
+    {
+        return Err(ApiError::new(
+            403,
+            format!("Plugin '{name}' is already granted to another team."),
+        ));
+    }
+    Ok(())
+}
+
+/// Undo a completed [`release`] (best-effort rollback when deleting the registry row fails).
+pub(super) async fn restore_released(state: &AppState, previous: &[(String, Vec<String>)]) {
+    if previous.is_empty() {
+        return;
+    }
     let _edit = EDITS.lock().await;
+    for (team_name, plugins) in previous.iter().rev() {
+        if let Ok(Some(record)) = state.instance().get_team(team_name).await {
+            let _ = store(state, record, plugins).await;
+        }
+    }
+}
+
+/// Take the plugin `name` off the `plugins` of every isolated team of the caller that may write
+/// plugins (read now), so a later plugin of that name is not granted to it. Administrators change
+/// no team. If any team edit fails after earlier edits succeeded, the earlier edits are rolled
+/// back before returning the error. Returns the prior plugin lists of every modified team so the
+/// caller can roll back if a subsequent deletion step fails.
+pub(super) async fn release(
+    state: &AppState,
+    caller: &Access,
+    name: &str,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    if caller.manages_every_plugin() {
+        return Ok(Vec::new());
+    }
+    let _edit = EDITS.lock().await;
+    let mut modified: Vec<(String, Vec<String>)> = Vec::new();
     for team in writing_teams(caller) {
         let current = match state.instance().get_team(&team.name).await {
             Ok(Some(current)) => current,
             Ok(None) => continue,
-            Err(e) => return Err(format!("team '{}': {e}", team.name)),
+            Err(e) => {
+                rollback_locked(state, &modified).await;
+                return Err(format!("team '{}': {e}", team.name));
+            }
         };
         let plugins = current.granted_plugins();
         if !current.is_isolated()
@@ -99,10 +171,24 @@ pub(super) async fn release(state: &AppState, caller: &Access, name: &str) -> Re
         {
             continue;
         }
-        let kept: Vec<String> = plugins.into_iter().filter(|p| p != name).collect();
-        store(state, current, &kept)
-            .await
-            .map_err(|e| format!("team '{}': {e}", team.name))?;
+        let kept: Vec<String> = plugins
+            .iter()
+            .filter(|p| p.as_str() != name)
+            .cloned()
+            .collect();
+        if let Err(e) = store(state, current, &kept).await {
+            rollback_locked(state, &modified).await;
+            return Err(format!("team '{}': {e}", team.name));
+        }
+        modified.push((team.name.clone(), plugins));
     }
-    Ok(())
+    Ok(modified)
+}
+
+async fn rollback_locked(state: &AppState, modified: &[(String, Vec<String>)]) {
+    for (team_name, plugins) in modified.iter().rev() {
+        if let Ok(Some(record)) = state.instance().get_team(team_name).await {
+            let _ = store(state, record, plugins).await;
+        }
+    }
 }
