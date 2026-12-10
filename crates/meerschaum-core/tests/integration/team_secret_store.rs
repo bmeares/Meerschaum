@@ -15,7 +15,9 @@ fn rotate_restore_and_refuse_a_different_identity_or_key() {
     let value = b"{\n  \"unit\": \"synthetic_marker\"\n}\n";
     assert!(store.put(team, name, value).is_err());
     meerschaum_core::team_scope::write_private(&key, &"x".repeat(32)).unwrap();
+    store.admit_remote_team(team).unwrap();
     store.put(team, name, value).unwrap();
+    assert!(store.admit_remote_team(team).is_err());
     store.put(other, name, b"other-team").unwrap();
     assert_eq!(store.names(team).unwrap(), [name]);
     assert_eq!(store.values(team).unwrap()[name], value);
@@ -35,6 +37,7 @@ fn rotate_restore_and_refuse_a_different_identity_or_key() {
     assert_eq!(store.values(team).unwrap()[name], value);
     store.remove(team, name).unwrap();
     assert!(store.names(team).unwrap().is_empty());
+    store.admit_remote_team(team).unwrap();
 }
 
 #[test]
@@ -50,4 +53,33 @@ fn invalid_names_and_oversize_values_fail_before_persisting() {
     assert!(store.put(id, "name", &[0; 65537]).is_err());
     assert!(store.put(Uuid::nil(), "name", b"value").is_err());
     assert!(store.names(id).unwrap().is_empty());
+}
+
+#[test]
+fn concurrent_managers_preserve_each_name_and_rotation_at_capacity() {
+    let root = tempfile::tempdir().unwrap();
+    let key = root.path().join("key");
+    meerschaum_core::team_scope::write_private(&key, &"x".repeat(32)).unwrap();
+    let store = Store::new(&root.path().join("records"), &key);
+    let team = Uuid::new_v4();
+    std::thread::scope(|scope| {
+        for worker in 0..4 {
+            let store = &store;
+            scope.spawn(move || {
+                for slot in 0..16 {
+                    let name = format!("file{worker}_{slot}");
+                    store.put(team, &name, name.as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+    let values = store.values(team).unwrap();
+    assert_eq!(values.len(), 64);
+    assert!(values.iter().all(|(name, value)| value == name.as_bytes()));
+    assert!(store.put(team, "another", b"x").is_err());
+    store.put(team, "file0_0", b"new").unwrap();
+    assert_eq!(store.values(team).unwrap()["file0_0"], b"new");
+    fs::remove_file(key).unwrap();
+    store.delete_team(team).unwrap();
+    assert!(store.recorded_ids().unwrap().is_empty());
 }

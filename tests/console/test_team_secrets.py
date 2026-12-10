@@ -2,8 +2,10 @@
 import hashlib
 import json
 import os
+from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 import pytest
@@ -58,6 +60,10 @@ print(main.get_team({TEAM!r})['id'], main.get_team('Other')['id'])
     team_id, other_id = generated.stdout.strip().splitlines()[-1].split()
     db = server.root / 'team_scopes' / team_id / 'cache' / 'gauges.db'
     db.parent.mkdir(parents=True)
+    # The offline runner uses a preinstalled plugin environment.
+    version = f'python{sys.version_info.major}.{sys.version_info.minor}'
+    sites = db.parent.parent / 'venvs' / 'gauge_auth' / 'lib' / version / 'site-packages'
+    sites.mkdir(parents=True)
     server.env['MRSM_SQL_GAUGES'] = json.dumps({'flavor': 'sqlite', 'database': str(db), 'teams': [TEAM]})
     plugin = server.root / 'team_plugins' / 'gauge_auth'
     plugin.mkdir(parents=True)
@@ -93,10 +99,18 @@ assert instance.register_pipe(pipe)[0]
     mount = server.root / 'api' / 'team-secret-runtime'
     mount.mkdir(mode=0o700)
     # Only this API and its children see the mount. Namespace exit releases it.
-    server.start(('unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private',
-                  '--fork', '--kill-child', 'sh', '-ec',
-                  'mount -t tmpfs -o mode=0700,nodev,nosuid,noexec tmpfs "$1"; shift; exec "$@"',
-                  'team-secret-fixture', str(mount)))
+    # Keep the real user namespace so the API can verify administrator-owned runtime files.
+    # Drop privileges before installing the fixture environment or starting the API.
+    server.start((
+        'sudo', '-n', '/usr/bin/unshare', '--mount', '--propagation', 'private',
+        '/bin/sh', '-ec',
+        '/usr/bin/mount -t tmpfs -o "mode=0700,nodev,nosuid,noexec,uid=$2,gid=$3" tmpfs "$1"; '
+        'uid=$2; gid=$3; shift 3; exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" '
+        '--clear-groups -- /usr/bin/env -i "$@"',
+        'credential-fixture', str(mount), str(os.getuid()), str(os.getgid()),
+        *(key + '=' + value for key, value in server.env.items()
+          if key.startswith(('MRSM_', 'PYTHON')) or key in ('HOME', 'PATH', 'TMPDIR', 'LANG')),
+    ))
     return db, team_id
 
 
@@ -153,14 +167,20 @@ def test_isolated_team_secret_lifecycle(context, credential_server):
     assert other_response.ok, other_response.text()
     assert context.request.delete(url + NAME).status == 403
 
-    def run_job(name):
+    def run_job(name, expected=True):
         result = context.request.post(server.base_url + '/jobs/' + name, headers=headers[MEMBER], data=ARGS)
         assert result.ok and result.json()[0], result.text()
         props = _job_result(server, name)
         assert (props['owner'], props['team_scope']) == (MEMBER, team_id)
-        return props['result'][0]
+        logs = [path.read_text(errors='replace') for path in (server.root / 'logs').glob(name + '.log*')]
+        assert props['result'][0] is expected, (
+            props['result'][1], [log[-2500:] for log in logs]
+        )
 
-    assert run_job('first-credential-read')
+        if not expected:
+            assert any('Team credential unavailable' in log for log in logs)
+
+    run_job('first-credential-read')
     with sqlite3.connect(db) as conn:
         assert conn.execute('SELECT digest FROM checks').fetchall() == [(hashlib.sha256(FIRST).hexdigest(),)]
     tab.sign_out()
@@ -168,6 +188,10 @@ def test_isolated_team_secret_lifecycle(context, credential_server):
     session = next(c['value'] for c in context.cookies() if c['name'] == 'mrsm-session-id')
     terminal = _open_terminal(page, server.base_url, '/webterm/' + session)
     _focus_terminal(terminal)
+    with TemporaryDirectory() as local_dir:
+        source = Path(local_dir) / 'credential.json'
+        source.write_bytes(ROTATED)
+        _cli(server, 'register', NAME, '--file', str(source))
     _cli(server, 'register', NAME, '--file', '-', value=ROTATED)
     page.keyboard.type(' '.join(ARGS))
     page.keyboard.press('Enter')
@@ -178,6 +202,6 @@ def test_isolated_team_secret_lifecycle(context, credential_server):
         }
     _cli(server, 'delete', NAME)
     assert NAME.encode() not in _cli(server, 'show')
-    assert not run_job('deleted-credential-read')
+    run_job('deleted-credential-read', expected=False)
     assert not record.exists()
     assert all(value not in server.log_path.read_bytes() for value in (FIRST, ROTATED))
