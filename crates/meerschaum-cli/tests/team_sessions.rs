@@ -199,6 +199,13 @@ fn root_with_teams(root: &Path, plugins: &Path) -> Config {
     )
     .unwrap();
     std::fs::write(plugins.join("tpr_probe.py"), PLUGIN).unwrap();
+    // An ungranted plugin installed on the server: isolated teams must never list it in their
+    // manifest or create a virtual environment for it.
+    std::fs::write(
+        plugins.join("tpr_other.py"),
+        "__version__ = '0.0.1'\nrequired = []\n",
+    )
+    .unwrap();
     let other_job = root.join("jobs/other");
     std::fs::create_dir_all(&other_job).unwrap();
     std::fs::write(other_job.join("properties.json"), "{}").unwrap();
@@ -385,7 +392,8 @@ fn a_team_session_runs_python_with_the_teams_configuration_only() {
 
     // Its own environment is a copy of the server's, and what it installs at run time lands
     // there only.
-    let own_venv = std::path::PathBuf::from(first["venvs_dir"].as_str().unwrap()).join("tpr_probe");
+    let team_venvs_dir = std::path::PathBuf::from(first["venvs_dir"].as_str().unwrap());
+    let own_venv = team_venvs_dir.join("tpr_probe");
     assert!(
         own_venv.starts_with(root.path().join("team_scopes")),
         "{first}"
@@ -439,6 +447,39 @@ fn a_team_session_runs_python_with_the_teams_configuration_only() {
     let (same, lookup) = session.for_team(&scope, None, &config).unwrap();
     assert_eq!(lookup, TeamLookup::Warm);
     assert_eq!(probe(&same, &team_config)["pid"], first["pid"]);
+
+    // Warm the server's manifest (all server plugins), then build the team session's manifest:
+    // the team sees only its granted plugin and never creates venvs for ungranted server plugins,
+    // nor overwrites the server's manifest.
+    let server_manifest = session.python_manifest(&config).unwrap();
+    assert!(
+        server_manifest.plugins.contains_key("tpr_probe")
+            && server_manifest.plugins.contains_key("tpr_other"),
+        "server manifest: {:?}",
+        server_manifest.plugins.keys().collect::<Vec<_>>()
+    );
+    let team_manifest = same.python_manifest(&team_config).unwrap();
+    assert_eq!(
+        team_manifest.plugins.keys().collect::<Vec<_>>(),
+        vec!["tpr_probe"],
+        "team manifest leaked ungranted plugins"
+    );
+    let team_venv_names: Vec<String> = std::fs::read_dir(&team_venvs_dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert!(
+        !team_venv_names
+            .iter()
+            .any(|n| n == "tpr_other" || n == "other"),
+        "team scope created venvs for ungranted plugins: {team_venv_names:?}"
+    );
+    let server_manifest_after = session.refresh_manifest(&config).unwrap();
+    assert!(
+        server_manifest_after.plugins.contains_key("tpr_other"),
+        "team manifest overwrote server manifest"
+    );
 
     // Granted a connector: the old workers are retired; the new ones have it.
     wetlands.set_names("connectors", &["sql:shared".to_string()]);

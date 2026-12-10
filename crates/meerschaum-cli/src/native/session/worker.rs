@@ -7,6 +7,7 @@ use meerschaum_worker::manifest::{
 };
 use meerschaum_worker::{PoolConfig, WorkerPool};
 use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -362,6 +363,33 @@ impl Session {
         let mut guard = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         guard.validated = false;
         guard.generation = guard.generation.wrapping_add(1);
+        drop(guard);
+        if self.team.is_none() {
+            let team_sessions: Vec<Session> = self
+                .teams
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .map(|(_, session)| session.clone())
+                .collect();
+            for session in team_sessions {
+                session.invalidate_manifest();
+            }
+        }
+    }
+
+    /// Where this session caches its Python plugin manifest: an isolated team's session writes
+    /// into its own scope cache directory, never into the server's shared cache.
+    fn manifest_file(&self, root_dir: &Path) -> PathBuf {
+        if let Some(binding) = self.team() {
+            return binding
+                .files
+                .dir
+                .join(meerschaum_core::team_scope::sandbox::CACHE_DIR)
+                .join(meerschaum_worker::manifest::MANIFEST_FILE_NAME);
+        }
+        manifest_path(root_dir)
     }
 
     /// Validate the plugin trees now, rebuilding the manifest if a plugin changed.
@@ -408,11 +436,11 @@ impl Session {
         }
         if state.cached_only {
             let paths = config.paths();
-            let python =
-                read_cached_manifest_for(&manifest_path(&paths.root_dir), &paths.plugins_dirs)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
+            let manifest_file = self.manifest_file(&paths.root_dir);
+            let python = read_cached_manifest_for(&manifest_file, &paths.plugins_dirs)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             state.python = Some(Arc::new(python));
             state.natives = Some(Arc::new(NativePlugins::empty()));
             state.merged = Some(Arc::new(crate::completions::cached_manifest_for(
@@ -432,7 +460,7 @@ impl Session {
         }
         let paths = config.paths();
         let pool = self.pool(config);
-        let manifest_file = manifest_path(&paths.root_dir);
+        let manifest_file = self.manifest_file(&paths.root_dir);
         let previous = state.python.clone();
         let mut python_changed = state.merged.is_none();
         let entry_points =

@@ -71,8 +71,9 @@ def writable(venv: str) -> bool:
     environment), and writable by this user.
     """
     import meerschaum.config.paths as paths
+    from meerschaum._internal.team_scope import in_prepared_team_scope
     path = paths.VIRTENV_RESOURCES_PATH / venv
-    if os.environ.get('MRSM_TEAM_SANDBOX') and path.is_symlink():
+    if in_prepared_team_scope() and path.is_symlink():
         return False
     return os.access(path, os.W_OK) and os.access(config_path(venv), os.W_OK)
 

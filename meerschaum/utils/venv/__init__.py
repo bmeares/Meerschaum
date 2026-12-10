@@ -45,7 +45,8 @@ def _venvs_cache_path() -> pathlib.Path:
     """
     import os
     import meerschaum.config.paths as paths
-    if os.environ.get('MRSM_TEAM_SANDBOX') and os.environ.get('XDG_CACHE_HOME'):
+    from meerschaum._internal.team_scope import in_prepared_team_scope
+    if in_prepared_team_scope() and os.environ.get('XDG_CACHE_HOME'):
         path = pathlib.Path(os.environ['XDG_CACHE_HOME']) / 'mrsm_venvs'
         path.mkdir(parents=True, exist_ok=True)
         return path
@@ -93,12 +94,13 @@ def activate_venv(
     # remains a separate operation subject to the process's existing confinement.
     if os.environ.get('MRSM_API_EXECUTION') == '1':
         init_if_not_exists = False
-    ### 5.1: an isolated team's sandboxed process has virtual environments of its own
+    ### An isolated team's prepared process has virtual environments of its own
     ### (`MRSM_VENVS_DIR`, seeded from the server's): a missing one is not created merely to be
     ### activated (there is nothing in it); one made for another interpreter is upgraded.
+    from meerschaum._internal.team_scope import in_prepared_team_scope
     sandboxed_missing = (
         venv is not None
-        and bool(os.environ.get('MRSM_TEAM_SANDBOX'))
+        and in_prepared_team_scope()
         and not (venv_exists(venv, debug=debug) or _upgrade.config_path(venv).exists())
     )
     if venv is not None and init_if_not_exists and not sandboxed_missing:
