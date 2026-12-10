@@ -64,6 +64,23 @@ assert not upload('lake_gauge', b'VALUE = 7', replace=True)[0]
 assert not plugins.save_source('lake_gauge', 'lake_gauge.py', 'VALUE = 7', source_digest(b'VALUE = 3'), rights())[0]
 assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
 team_settings('Hill', plugins=[])
+team_settings('Lake', plugins_write=False)
+team_settings('Open', plugins_write=True, isolated='off')
+from meerschaum.api import get_api_connector
+from meerschaum.core import User
+catalog = get_api_connector()
+actor = User('mixed-author', instance=catalog)
+attrs = catalog.get_user_attributes(actor)
+attrs['primary_team'] = 'Open'
+assert catalog.set_user_attributes(actor, attrs)[0]
+assert plugins.new_plugin_choices(rights=rights_for_session(mixed))['directories'] == [str(shared)]
+assert not plugins.save_source('lake_gauge', 'lake_gauge.py', 'VALUE = 9', source_digest(b'VALUE = 3'),
+                               rights_for_session(mixed))[0]
+assert not plugins.upload_plugin([data_url(b'VALUE = 9')], ['reference.py'], 'reference', None, True,
+                                 rights_for_session(mixed))[0]
+assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
+assert (shared / 'reference.py').read_bytes() == b'VALUE = 7'
+team_settings('Lake', plugins_write=True)
 (shared / 'source_alias.py').symlink_to(store / 'linked.py')
 assert not create('linked', None)[0]
 assert not upload('linked', b'VALUE = 7')[0]

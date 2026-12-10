@@ -128,7 +128,9 @@ def claim_plugin(
             if expected_team is not None and team_object.id != expected_team[1]:
                 return False, 'The writing team changed. Reopen the plugin form.'
             from meerschaum.core.access import team_grants
-            listed = team_grants([(team, 'member')], [team_object], team)['plugins']
+            listed = attributes.get('plugins') or []
+            if not isinstance(listed, list):
+                listed = team_grants([(team, 'member')], [team_object], team)['plugins']
             if name not in listed:
                 attributes['plugins'] = listed + [name]
                 success, message = team_object.edit()
