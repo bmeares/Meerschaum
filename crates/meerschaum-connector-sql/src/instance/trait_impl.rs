@@ -200,6 +200,40 @@ fn fetch_args(query: &DataQuery) -> FetchArgs {
 
 #[async_trait]
 impl InstanceConnector for SqlConnector {
+    async fn update_existing_team_record(
+        &self,
+        id: uuid::Uuid,
+        team: &meerschaum_core::access::Team,
+    ) -> ConnectorResult<bool> {
+        use crate::driver::{
+            SqlParam,
+            params::{placeholder, typed_placeholder},
+        };
+        let pipe = self.bind_pipe(&self.get_teams_pipe()).await?;
+        let table = self.pipe_table_name(&pipe);
+        let id = SqlParam::Text(id.to_string());
+        let f = self.flavor();
+        let sql = format!(
+            "UPDATE {table} SET members={}, attributes={} WHERE team_id={} AND name={}",
+            placeholder(f, 1),
+            placeholder(f, 2),
+            typed_placeholder(f, 3, &id, "uuid"),
+            placeholder(f, 4),
+        );
+        let members = meerschaum_core::access::members_value(&team.members);
+        let params = [
+            self.json_param(members.as_map().expect("team members are a map")),
+            self.json_param(&team.attributes),
+            id,
+            SqlParam::Text(team.name.clone()),
+        ];
+        Ok(self
+            .exec_params_checked(&sql, &params)
+            .await
+            .map_err(super::be)?
+            == 1)
+    }
+
     async fn confirm_team_absence(&self, id: uuid::Uuid) -> ConnectorResult<bool> {
         let pipe = self.get_teams_pipe();
         let query = DataQuery {

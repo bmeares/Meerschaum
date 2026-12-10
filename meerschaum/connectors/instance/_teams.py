@@ -78,7 +78,8 @@ def edit_team(self, team: Any, debug: bool = False, **kwargs: Any) -> mrsm.Succe
     """
     from meerschaum import _core
     carrier, context = _carrier(self)
-    return tuple(_core.edit_team(carrier, context, _team_record(team), debug=debug))
+    return tuple(_core.edit_team(carrier, context, _team_record(team), debug=debug,
+                                 require_existing=kwargs.get('require_existing', False)))
 
 
 def delete_team(self, name: Any, debug: bool = False, **kwargs: Any) -> mrsm.SuccessTuple:

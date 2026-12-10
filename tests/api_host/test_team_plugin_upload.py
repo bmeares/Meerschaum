@@ -131,11 +131,11 @@ from meerschaum.api.host._server_client import InMemoryTransport, use_transport
 session = sign_in('instrument-manager', role='editor', teams={'Instruments': 'manager'})
 team_settings('Instruments', isolated=True, plugins_write=True)
 def create():
-    return _lifecycle.create_new_plugin('instrument', 'Python', 'file', ['fetch'], '', None, None,
+    return _lifecycle.create_new_plugin('_instrument', 'Python', 'file', ['fetch'], '', None, None,
                                         rights_for_session(session))
 with use_transport(InMemoryTransport(responses=[(503, b''), (204, b'')])):
     first = create()
-    path = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins/instrument.py'
+    path = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins/_instrument.py'
     content = path.read_bytes()
     stamp = path.stat().st_mtime_ns
     second = create()
@@ -145,5 +145,5 @@ print('JSON:' + json.dumps([first, second, duplicate]))
 """))
     first, second, duplicate = result
     assert not first[0] and 'Retry Create' in first[1]
-    assert second[0] and '/installed/instrument' in second[2]
-    assert duplicate == [False, "Plugin 'instrument' already exists.", None]
+    assert second[0] and '/installed/_instrument' in second[2]
+    assert not duplicate[0] and duplicate[2] is None

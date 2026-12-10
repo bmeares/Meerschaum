@@ -261,6 +261,13 @@ impl APIConnector {
     /// when they changed. A team's managers may add and remove its members; only
     /// administrators choose its managers and change its attributes.
     pub async fn edit_team(&self, team: &Team) -> SuccessTuple {
+        self.edit_team_with(team, false).await
+    }
+
+    pub(super) async fn edit_team_with(&self, team: &Team, require_existing: bool) -> SuccessTuple {
+        if require_existing && team.id.is_none() {
+            return SuccessTuple::fail("A conditional team edit requires a team ID.");
+        }
         let current = match self.get_team(&team.name).await {
             Ok(Some(t)) => t,
             Ok(None) => return SuccessTuple::fail(format!("Team '{}' does not exist.", team.name)),
@@ -308,9 +315,14 @@ impl APIConnector {
                 json_of(&Value::Map(team.attributes.clone())),
             );
         }
+        let mut path = format!("{TEAMS}/{}/edit", segment(&current.name));
+        if let (true, Some(id)) = (require_existing, team.id.as_deref()) {
+            path.push('/');
+            path.push_str(&segment(id));
+        }
         let r = self
             .patch(
-                &format!("{TEAMS}/{}/edit", segment(&current.name)),
+                &path,
                 RequestOptions {
                     body: Body::Json(Json::Object(body).to_string()),
                     ..Default::default()

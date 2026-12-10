@@ -19,6 +19,7 @@ flavor_tests!(locks_refuse_every_write, |c: Ctx| async move {
 
 flavor_tests!(teams_store, |c: Ctx| async move {
     meerschaum_connector::testing::check_teams(&c.conn, &tag(&c)).await;
+    meerschaum_connector::testing::check_conditional_team_edit(&c.conn, &tag(&c)).await;
 });
 
 flavor_tests!(exact_user_lookups, |c: Ctx| async move {

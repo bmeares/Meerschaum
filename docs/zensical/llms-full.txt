@@ -7167,6 +7167,7 @@ Every job started through the API records the caller as `owner` and their primar
 | `GET /teams`, `GET /teams/{name}` | List teams or inspect members and managers (`?counts=true` adds pipe/job counts). |
 | `POST /teams/{name}/register` | Create a team (admin). |
 | `PATCH /teams/{name}/edit` | Edit members (team manager or admin) and managers/attributes (admin). |
+| `PATCH /teams/{name}/edit/{id}` | Apply the same edit to an existing team UUID. Used when saving a console plugin grant. |
 | `POST /teams/{name}/rename`, `DELETE /teams/{name}/delete` | Rename or delete a team and update its pipes and jobs (admin). |
 | `GET /users/permissions`, `GET /users/{username}/permissions` | Read role, effective permissions, teams, and primary team. |
 | `PATCH /users/{username}/permissions` | Update role or explicit permissions (admin). |

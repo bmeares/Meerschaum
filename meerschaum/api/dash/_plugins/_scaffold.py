@@ -9,6 +9,10 @@ def _receipt(name):
     return paths.API_CONFIG_RESOURCES_PATH / 'plugin-authoring' / (name + '.pending-create')
 
 
+def pending_create(name):
+    return _receipt(name).is_file()
+
+
 def publish_created(name, team, source=None):
     """Keep a receipt until publication succeeds so Create can retry without writing the scaffold."""
     receipt = _receipt(name)
@@ -27,5 +31,9 @@ def retry_create(name, rights, conn, directory):
         store, team = authoring_target(rights, conn, name=name, existing=True)
         if store is not None and receipt.read_text(encoding='ascii') == team[1]:
             check_team_source(store, name, directory)
-            return publish_created(name, team)
+            from ._fs import existing_plugin_paths
+            if existing_plugin_paths(store, name):
+                return publish_created(name, team)
+            receipt.unlink()
+            raise ValueError('The pending scaffold no longer exists. Retry Create.')
     return False, f"Plugin '{name}' already exists.", None

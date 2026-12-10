@@ -233,9 +233,10 @@ class Team:
             'attributes': dict(self._attributes),
         }
 
-    def _write(self, debug: bool = False) -> mrsm.SuccessTuple:
+    def _write(self, debug: bool = False, *, require_existing: bool = False) -> mrsm.SuccessTuple:
         record = self.to_dict()
-        result = self.instance_connector.edit_team(record, debug=debug)
+        options = {'require_existing': True} if require_existing else {}
+        result = self.instance_connector.edit_team(record, debug=debug, **options)
         if result[0]:
             self._pending = False
         return result
@@ -298,10 +299,10 @@ class Team:
             self._loaded = True
         return result
 
-    def edit(self, debug: bool = False) -> mrsm.SuccessTuple:
-        """Save the team's members and attributes."""
+    def edit(self, debug: bool = False, *, require_existing: bool = False) -> mrsm.SuccessTuple:
+        """Save members and attributes. A conditional edit must update the existing team ID."""
         self._load(debug=debug)
-        return self._write(debug=debug)
+        return self._write(debug=debug, require_existing=require_existing)
 
     def rename(self, new_name: str, debug: bool = False) -> mrsm.SuccessTuple:
         """Rename the team (the pipes and jobs that name it follow)."""

@@ -91,6 +91,9 @@ host_package.mkdir()
 (host_package / 'data_reader.py').symlink_to(store / 'module_alias.py')
 assert not upload('module_alias', b'VALUE = 7')[0]
 assert not (store / 'module_alias.py').exists()
+(host_package / '__init__.py').unlink()
+assert not create('module_alias', None)[0]
+assert not (store / 'module_alias.py').exists()
 
 # Rollback both a new write and a replacement if the grant cannot be recorded.
 from unittest.mock import patch
