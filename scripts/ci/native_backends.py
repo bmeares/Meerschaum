@@ -58,6 +58,9 @@ TESTS = {
     'tx_pipe_writes_postgres': NativeTest(
         'meerschaum-cli', 'native_plugins_suite',
         'tx_pipe_writes::device_queue_tx_pipe_writes_serialize_across_two_secure_api_workers_on_postgres'),
+    'postgres_member_writes': NativeTest(
+        'meerschaum-server', 'routes_access_suite',
+        'postgres_member_writes::'),
     'valkey_first_user': NativeTest('meerschaum-connector-valkey', 'integration', 'valkey_first_user::'),
     'valkey_misc': NativeTest('meerschaum-connector-valkey', 'integration', 'valkey_misc::'),
     'pipeline_metadata_move': NativeTest('meerschaum-connector-valkey', 'integration',
@@ -208,6 +211,8 @@ def check_test_output(name, output):
     if name in ('team_execution', 'team_terminal_install') and 'SKIP team_execution:' in output:
         raise ValueError(f'A required live team check returned without running: {name}')
     if name == 'tx_pipe_writes_postgres' and 'skipping postgres tx_pipe_writes test:' in output:
+        raise ValueError(f'A required live SQL check returned without running: {name}')
+    if name == 'postgres_member_writes' and 'Skipping postgres_member_writes:' in output:
         raise ValueError(f'A required live SQL check returned without running: {name}')
 
 

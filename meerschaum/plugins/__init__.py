@@ -1626,7 +1626,7 @@ def get_plugins(*to_load, try_import: bool = True) -> Union[Tuple[Plugin], Plugi
 
 def sandboxed_plugins_names() -> Union[List[str], None]:
     """
-    In a process prepared for an isolated team's scope (5.1), the names of the team's own plugins
+    In a process prepared for an isolated team's scope, the names of the team's own plugins
     (its `MRSM_PLUGINS_DIR` links them); the shared plugins package names every team's, which the
     process cannot read. `None` in any other process.
     """

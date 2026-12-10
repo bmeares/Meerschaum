@@ -102,7 +102,7 @@ export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
 | Command | What happens for an isolated member |
 |---|---|
 | `mrsm register plugins my-plugin -r api:repo` | The plugin is recorded for your team: your primary team if it has `plugins_write`, else your first team that does. Without `plugins_write`, registration is refused. |
-| `mrsm install plugins my-plugin -r api:repo` | Installs any plugin your teams were granted or registered. Others answer `404`. |
+| `mrsm install plugins my-plugin -r api:repo` | Installs any plugin your teams were granted or registered. Others answer `404` when signed in (start the API with `--private` to also hide plugin archives from unauthenticated requests). |
 | `mrsm delete plugins my-plugin -r api:repo` | Deletes your plugin and takes it off your teams. |
 | `mrsm sync pipes -i api:repo` | Runs on your team's instance (requests without `instance` default to it). |
 | `mrsm register tokens -i api:repo` | Registers an API key with your own permissions, for CI or another machine. |

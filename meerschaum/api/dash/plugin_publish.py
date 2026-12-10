@@ -18,8 +18,9 @@ from meerschaum.api.dash._plugins._policy import PUBLISH_REFUSAL, PluginRights
 _AUTH_FIELDS = ('username', 'password', 'client_id', 'client_secret', 'api_key')
 _LOCK = threading.Lock()
 
-#: This server's repository, published to as the console session's user.
-THIS_SERVER = 'api:this_server'
+#: Synthetic repository choice for publishing to this server as the console session's user.
+#: Distinct from any configured `api:*` connector key so configured connectors stay visible.
+THIS_SERVER = '__this_server__'
 THIS_SERVER_LABEL = 'This server'
 #: How long the session's publishing bearer for `THIS_SERVER` lasts.
 THIS_SERVER_TOKEN_MINUTES = 5
@@ -75,7 +76,7 @@ def _this_server_connection(rights: PluginRights):
     ) if username else None
     if not url or not bearer:
         raise PublishError("This server's repository is unavailable.")
-    conn = APIConnector(THIS_SERVER.split(':', 1)[1], uri=url, api_key=str(bearer))
+    conn = APIConnector('this_server', uri=url, api_key=str(bearer))
     conn.connect_timeout = 10
     conn.timeout = 30
     return conn

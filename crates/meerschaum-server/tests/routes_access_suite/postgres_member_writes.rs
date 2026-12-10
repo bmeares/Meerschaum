@@ -114,6 +114,7 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let Some(uri) = pg_uri() else {
+        eprintln!("Skipping postgres_member_writes: MRSM_TEST_PG_URI is not set");
         return;
     };
     let tag = &uuid::Uuid::new_v4().simple().to_string()[..8];

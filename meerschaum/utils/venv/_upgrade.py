@@ -46,6 +46,9 @@ def interpreter_stale(venv: str) -> bool:
     version = (values.get('version_info') or values.get('version') or '').split('.')
     if version[:2] != [str(sys.version_info.major), str(sys.version_info.minor)]:
         return True
+    from meerschaum._internal.team_scope import in_prepared_team_scope
+    if not in_prepared_team_scope():
+        return False
     home = values.get('home')
     base = getattr(sys, '_base_executable', None) or sys.executable
     if not home or not base:
@@ -98,9 +101,10 @@ def install_requirements_if_upgraded(venv: str, debug: bool = False) -> None:
     an environment that is not an installed plugin's, or when installing on our own is disabled
     (`MRSM_NO_AUTO_INSTALL`).
     """
-    if venv not in upgraded:
+    try:
+        upgraded.remove(venv)
+    except KeyError:
         return
-    upgraded.discard(venv)
     from meerschaum.utils.packages import _auto_install_allowed, pip_install
     from meerschaum.utils.warnings import warn
     if venv == 'mrsm' or not _auto_install_allowed():

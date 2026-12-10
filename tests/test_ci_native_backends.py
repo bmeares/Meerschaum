@@ -91,6 +91,11 @@ def test_missing_or_foreign_native_executables_refuse_the_gate(tmp_path):
             'tx_pipe_writes_postgres',
             'skipping postgres tx_pipe_writes test: MRSM_TEST_PG_URI is not set\ntest result: ok. 1 passed;',
         )
+    with pytest.raises(ValueError, match='live SQL check returned without running'):
+        check_test_output(
+            'postgres_member_writes',
+            'Skipping postgres_member_writes: MRSM_TEST_PG_URI is not set\ntest result: ok. 1 passed;',
+        )
 
 
 def test_regressions_of_one_suite_share_its_executable(tmp_path):

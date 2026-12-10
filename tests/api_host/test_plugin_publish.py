@@ -210,8 +210,8 @@ out['label'] = 'This server' in dialog
 server.shutdown()
 print('JSON:' + json.dumps(out))
 '''))
-    assert out['member'] == ['api:this_server'], out
-    assert 'api:this_server' not in out['admin'], out
+    assert out['member'] == ['__this_server__'], out
+    assert '__this_server__' not in out['admin'], out
     assert out['status'] == [True, 'Ready to publish to this server.'], out
     assert out['published'] == [True, "Published 'tp_pub_gauge' to this server."], out
     assert out['login'][0] is False, out

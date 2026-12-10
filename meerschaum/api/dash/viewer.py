@@ -828,8 +828,10 @@ def viewer_for(username: Optional[str]) -> Viewer:
         user, user_type, attributes,
     )
     if not is_admin and grants.get('isolated', False):
+        if grants.get('plugins_write', False):
+            permissions = permissions | frozenset({'plugins:write', 'plugins:delete'})
         ### Actions and the terminal run with the server's credentials, outside the team's wall
-        ### (5.1: a team that runs code keeps them, as its own sandboxed processes).
+        ### (a team that runs code keeps them, as its own sandboxed processes).
         permissions = permissions - frozenset(core().withheld_permissions(grants))
     viewer = Viewer(
         username=str(username),
