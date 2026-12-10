@@ -3088,6 +3088,7 @@ dependencies = [
 name = "meerschaum-core"
 version = "5.2.4"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "blake2",
  "chrono",
@@ -3102,7 +3103,6 @@ dependencies = [
  "pbkdf2",
  "pep440_rs",
  "regex",
- "ring",
  "ripemd",
  "rustix",
  "seccompiler",

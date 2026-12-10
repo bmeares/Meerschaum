@@ -34,6 +34,7 @@ from meerschaum.core import Plugin, User
 from meerschaum.api.dash import debug
 from meerschaum.api.dash import access, teams as team_records
 from meerschaum.api.dash import team_setup
+from meerschaum.api.dash.team_widgets import team_badges, team_secrets_button
 
 USERS_PER_PAGE: int = 50
 USERS_GRID_COLUMNS: int = 3
@@ -841,14 +842,8 @@ def build_teams_table(
             items.append(dbc.DropdownMenuItem(
                 'Members', id={'type': 'team-action', 'action': 'members', 'index': name},
             ))
-        settings = team.get('attributes') or {}
-        placement = settings.get('execution') or {}
-        if (username in managers and settings.get('isolated') and settings.get('plugins_write')
-                and isinstance(placement, dict) and placement.get('mode', 'host') == 'host'):
-            items.append(html.Button(
-                'Secrets', className='dropdown-item', type='button',
-                **{'data-team-secret-manager': name},
-            ))
+        if (secret_button := team_secrets_button(team, username)) is not None:
+            items.append(secret_button)
         if is_admin and not team['builtin']:
             items += [
                 dbc.DropdownMenuItem(
@@ -895,18 +890,6 @@ def build_teams_table(
         ),
         className='console-table-scroll',
     )
-
-
-def team_badges(team: Dict[str, Any]) -> List[Any]:
-    """A team's settings at a glance: `isolated`, and its default instance."""
-    attributes = team.get('attributes', None) or {}
-    badges = []
-    if attributes.get('isolated', False) and not team.get('builtin'):
-        badges.append(dbc.Badge('isolated', color='warning', text_color='dark', class_name='ms-1'))
-    if attributes.get('instance', None):
-        badges.append(dbc.Badge(str(attributes['instance']), color='info', text_color='dark',
-                                class_name='ms-1 team-instance-badge'))
-    return badges
 
 
 def build_team_settings_fields(prefix: str) -> List[Any]:
