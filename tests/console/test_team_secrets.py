@@ -200,6 +200,7 @@ def test_isolated_team_secret_lifecycle(context, credential_server):
         assert set(conn.execute('SELECT digest FROM checks')) == {
             (hashlib.sha256(payload).hexdigest(),) for payload in (FIRST, ROTATED)
         }
+    _shot(page, 'team-secret-terminal')
     _cli(server, 'delete', NAME)
     assert NAME.encode() not in _cli(server, 'show')
     run_job('deleted-credential-read', expected=False)
