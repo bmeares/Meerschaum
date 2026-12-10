@@ -266,6 +266,9 @@ pub(super) fn core_token(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Tok
         Some(u) => Some(core_user(&u)?),
         None => None,
     };
+    // Defaults the caller left unchanged: registering sends none (the owner's own scopes).
+    let default_scopes = str_list(opt_attr(obj, "_default_scopes").as_ref())?
+        .is_some_and(|defaults| defaults == scopes);
     let user_id = match opt_attr(obj, "_user_id") {
         Some(u) => Some(py_to_core(&u)?),
         None => None,
@@ -288,8 +291,7 @@ pub(super) fn core_token(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<Tok
         user,
         user_id,
         scopes,
-        // A Python token always lists its scopes (its own defaults when none were given).
-        default_scopes: false,
+        default_scopes,
         is_valid: obj
             .getattr("is_valid")
             .and_then(|v| v.is_truthy())
