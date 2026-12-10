@@ -72,3 +72,23 @@ pub async fn verify(conn: &dyn InstanceConnector, store: &Store, enroll: bool) -
     }
     Ok(true)
 }
+
+/// Verify the original UUID on the paired catalog after a reported team deletion.
+pub async fn retire_deleted(
+    conn: &dyn InstanceConnector,
+    store: &Store,
+    id: Uuid,
+) -> io::Result<()> {
+    if !store.recorded_ids()?.contains(&id) {
+        return Ok(());
+    }
+    verify(conn, store, false).await?;
+    if !conn
+        .confirm_team_absence(id)
+        .await
+        .map_err(io::Error::other)?
+    {
+        return Err(io::Error::other("Team deletion could not be confirmed."));
+    }
+    store.delete_team(id)
+}

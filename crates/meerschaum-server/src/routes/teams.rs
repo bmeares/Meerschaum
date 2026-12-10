@@ -447,35 +447,30 @@ async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     if !res.success {
         return Err(ApiError::new(400, res.message));
     }
-    let credentials_retired = if let Some(id) = team
+    if let Some(id) = team
         .id
         .as_deref()
         .and_then(|value| uuid::Uuid::parse_str(value).ok())
     {
         let store = meerschaum_core::team_secrets::Store::for_root(&ctx.state.config.root_dir);
-        meerschaum_connector::team_secret_catalog::verify(
+        if let Err(error) = meerschaum_connector::team_secret_catalog::retire_deleted(
             ctx.state.instance().as_ref(),
             &store,
-            false,
+            id,
         )
         .await
-        .is_ok()
-            && tokio::task::spawn_blocking(move || store.delete_team(id))
-                .await
-                .is_ok_and(|r| r.is_ok())
-    } else {
-        true
-    };
+        {
+            tracing::error!(%error, "Could not confirm team credential retirement");
+            return Err(ApiError::unavailable(
+                "Team credential cleanup requires a confirmed deletion.",
+            ));
+        }
+    }
     let jobs = ctx.state.jobs.retag_team(&team.name, None).await;
     drop(edit_guard);
     // The team's Grafana organization is retired (best effort, outside the edit lock).
     let followed = ctx.state.team_events.deleted(&team).await;
-    if !credentials_retired {
-        tracing::error!("Credential cleanup failed for a deleted team");
-        return Err(ApiError::unavailable(
-            "Team deleted; credential cleanup requires operator attention.",
-        ));
-    }
+
     let mut fields = JsonMap::new();
     fields.insert("jobs".into(), json!(jobs));
     if let Err(note) = followed {

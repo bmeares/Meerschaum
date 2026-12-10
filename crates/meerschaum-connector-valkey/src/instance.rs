@@ -140,8 +140,8 @@ impl InstanceConnector for ValkeyConnector {
         let key = "team_id".to_string();
         let doc = [(key.clone(), meerschaum_kernel::Value::Str(id.to_string()))].into();
         let identity = crate::keys::get_document_key(&doc, &[key], None);
-        // A document and its set membership must both be absent. A missing table,
-        // failed GET, or undecodable index member cannot authorize destruction.
+        // The UUID document is authoritative. A normal clear leaves its serialized
+        // index member behind. Errors reading the document or catalog are never absence.
         if !self.pipe_exists(&pipe).await?
             || self
                 .get(&format!("{table}:indices:{identity}"))
@@ -153,7 +153,13 @@ impl InstanceConnector for ValkeyConnector {
         let members = self.backend.smembers(&table).await.map_err(be)?;
         for member in &members {
             match loads_doc(member)?.get("ix") {
-                Some(meerschaum_kernel::Value::Str(ix)) if ix != &identity => (),
+                Some(meerschaum_kernel::Value::Str(ix))
+                    if ix
+                        .strip_prefix("team_id-_")
+                        .is_some_and(|value| uuid::Uuid::parse_str(value).is_ok()) =>
+                {
+                    ()
+                }
                 _ => return Ok(false),
             }
         }
