@@ -61,7 +61,7 @@ pub fn teams_pipe(instance_keys: &str) -> Pipe {
 }
 
 /// A stored row as a team (`None` without a name).
-fn team_of_doc(doc: &Doc) -> Option<Team> {
+pub fn team_of_doc(doc: &Doc) -> Option<Team> {
     let mut map = Map::new();
     for key in ["team_id", "name", "members", "attributes"] {
         if let Some(v) = doc.get(key).filter(|v| !v.is_na()) {
@@ -236,10 +236,8 @@ pub async fn default_register_team<C: InstanceConnector + ?Sized>(
 
 /// The stored record a team update refers to: by id when it has one, else by name.
 fn find_stored<'a>(stored: &'a [Team], team: &Team) -> Option<&'a Team> {
-    if let Some(id) = team.id.as_deref()
-        && let Some(found) = stored.iter().find(|t| t.id.as_deref() == Some(id))
-    {
-        return Some(found);
+    if let Some(id) = team.id.as_deref() {
+        return stored.iter().find(|t| t.id.as_deref() == Some(id));
     }
     stored
         .iter()
@@ -252,6 +250,19 @@ pub async fn default_edit_team<C: InstanceConnector + ?Sized>(
     conn: &C,
     team: &Team,
 ) -> SuccessTuple {
+    edit_team_with(conn, team, None).await
+}
+
+pub(crate) async fn edit_team_with<C: InstanceConnector + ?Sized>(
+    conn: &C,
+    team: &Team,
+    expected: Option<&Team>,
+) -> SuccessTuple {
+    if expected
+        .is_some_and(|prior| prior.id.is_none() || prior.id != team.id || prior.name != team.name)
+    {
+        return SuccessTuple::fail("A conditional team edit requires a team ID.");
+    }
     let stored = match stored_teams(conn).await {
         Ok(t) => t,
         Err(e) => return SuccessTuple::fail(e.to_string()),
@@ -288,7 +299,18 @@ pub async fn default_edit_team<C: InstanceConnector + ?Sized>(
         return SuccessTuple::fail(error.to_string());
     }
     let pipe = conn.get_teams_pipe();
-    let res = pipe_ops::sync_docs(conn, &pipe, vec![doc_of_team(&record, team_id)], true).await;
+    let res = if let Some(prior) = expected {
+        match conn
+            .update_existing_team_record(team_id, prior, &record)
+            .await
+        {
+            Ok(true) => SuccessTuple::success(),
+            Ok(false) => SuccessTuple::fail("The team record changed before the edit."),
+            Err(error) => SuccessTuple::fail(error.to_string()),
+        }
+    } else {
+        pipe_ops::sync_docs(conn, &pipe, vec![doc_of_team(&record, team_id)], true).await
+    };
     if !res.success {
         return SuccessTuple::fail(format!("Failed to edit team '{name}':\n{}", res.message));
     }
@@ -656,4 +678,20 @@ pub async fn default_set_user_attributes<C: InstanceConnector + ?Sized>(
         ));
     }
     SuccessTuple::success()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identified_edit_never_falls_back_to_a_reused_team_name() {
+        let mut current = Team::new("Stations");
+        current.id = Some(Uuid::new_v4().to_string());
+        let mut stale = current.clone();
+        stale.id = Some(Uuid::new_v4().to_string());
+        let stored = [current];
+        assert!(find_stored(&stored, &stale).is_none());
+        assert!(find_stored(&stored, &Team::new("Stations")).is_some());
+    }
 }

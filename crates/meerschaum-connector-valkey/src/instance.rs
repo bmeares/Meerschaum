@@ -133,6 +133,41 @@ impl Connector for ValkeyConnector {
 
 #[async_trait]
 impl InstanceConnector for ValkeyConnector {
+    async fn update_existing_team_record(
+        &self,
+        id: uuid::Uuid,
+        prior: &meerschaum_core::access::Team,
+        team: &meerschaum_core::access::Team,
+    ) -> ConnectorResult<bool> {
+        let table = crate::keys::quote_table(&crate::pipes::pipe_target(&self.get_teams_pipe()));
+        let column = "team_id".to_string();
+        let identity = [(
+            column.clone(),
+            meerschaum_kernel::Value::Str(id.to_string()),
+        )]
+        .into();
+        let key = crate::keys::get_document_key(&identity, &[column], Some(&table));
+        let Some(previous) = self.get(&key).await? else {
+            return Ok(false);
+        };
+        let mut doc = loads_doc(&previous)?;
+        if meerschaum_connector::teams::team_of_doc(&doc).as_ref() != Some(prior) {
+            return Ok(false);
+        }
+        doc.insert(
+            "members".into(),
+            (&meerschaum_core::access::members_value(&team.members)).into(),
+        );
+        doc.insert(
+            "attributes".into(),
+            (&Value::Map(team.attributes.clone())).into(),
+        );
+        self.backend
+            .compare_and_set(&key, &previous, &crate::pyjson::serialize_document(&doc))
+            .await
+            .map_err(be)
+    }
+
     async fn confirm_team_absence(&self, id: uuid::Uuid) -> ConnectorResult<bool> {
         let pipe = self.get_teams_pipe();
         let target = crate::pipes::pipe_target(&pipe);

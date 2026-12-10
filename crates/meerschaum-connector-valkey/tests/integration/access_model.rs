@@ -19,6 +19,7 @@ async fn valkey_locks_teams_and_users() {
     let conn = ValkeyConnector::in_memory("rc15_access");
     meerschaum_connector::testing::check_locks(&conn, "vk").await;
     meerschaum_connector::testing::check_teams(&conn, "vk").await;
+    meerschaum_connector::testing::check_conditional_team_edit(&conn, "vk").await;
     meerschaum_connector::testing::check_user_lookups(&conn, "vk").await;
 }
 

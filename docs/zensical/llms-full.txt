@@ -6562,7 +6562,9 @@ No API restart is needed—just keep `api:permissions:instances:allow_multiple_i
 
 ## Plugins
 
-When `plugins_write` is enabled, team members can install from a repository, scaffold starter files, or upload `.py`, `.rs`, `.zip`, or `.tar.gz` archives under **Plugins → New plugin**. Uploaded plugins belong to that team.
+When `plugins_write` is enabled, team members can install from a repository, scaffold starter files, or upload `.py`, `.rs`, `.zip`, or `.tar.gz` archives under **Plugins → New plugin**. The console creates and uploads isolated teams' plugins under `<root>/team_plugins`. Members can edit source granted exclusively to their writing team. Across open and isolated teams, an administrator maintains source shared by multiple teams. They can run a granted server-installed plugin, and an administrator maintains its source.
+
+**Upgrading an existing API:** Before enabling team secrets, review the plugin directories configured for the shared host. A grant identifies which team can run a plugin. Use deployment records or the uploader's confirmation to establish who supplied the installed copy. With the API and affected jobs stopped, back up confirmed team uploads and move them to `<root>/team_plugins` under their existing names. Keep operator-maintained plugins in their configured directories. Record any unknown source in the private inventory and defer enabling credentials for the affected team until its origin is confirmed. Check the shared plugin namespace for stale links to moved files. Resolve conflicting copies before restarting the API, then sync a team pipe and verify its result.
 
 ### Working from your own CLI
 
@@ -7165,6 +7167,7 @@ Every job started through the API records the caller as `owner` and their primar
 | `GET /teams`, `GET /teams/{name}` | List teams or inspect members and managers (`?counts=true` adds pipe/job counts). |
 | `POST /teams/{name}/register` | Create a team (admin). |
 | `PATCH /teams/{name}/edit` | Edit members (team manager or admin) and managers/attributes (admin). |
+| `PATCH /teams/{name}/edit/{id}` | Apply the edit only if the team still matches the previously read `expected_record`. Used when saving a console plugin grant. |
 | `POST /teams/{name}/rename`, `DELETE /teams/{name}/delete` | Rename or delete a team and update its pipes and jobs (admin). |
 | `GET /users/permissions`, `GET /users/{username}/permissions` | Read role, effective permissions, teams, and primary team. |
 | `PATCH /users/{username}/permissions` | Update role or explicit permissions (admin). |
@@ -14130,6 +14133,8 @@ Source: https://meerschaum.io/changelog/v5/
 # Meerschaum 5
 
 ## 5.2.5 (unreleased)
+
+**Before enabling team secrets**, [review existing plugin placement](../reference/api-instance/teams.md#plugins). The console now creates and uploads isolated teams' plugins in the team store. [#325](https://github.com/bmeares/Meerschaum/issues/325)
 
 Host-placed isolated team jobs can import their team's granted Python plugins when a member clicks **Sync** on a pipe or starts a named job. After upgrading the API, restart affected long-running jobs so they receive the updated sandbox rules. [#313](https://github.com/bmeares/Meerschaum/issues/313)
 

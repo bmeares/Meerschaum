@@ -12,7 +12,7 @@
         const endpoint = '/teams/' + encodeURIComponent(team) + '/secrets';
         const dialog = document.createElement('dialog');
         dialog.id = 'team-secret-dialog';
-        dialog.className = 'bg-body text-body border rounded shadow p-4';
+        dialog.className = 'border rounded shadow p-4';
         dialog.setAttribute('aria-labelledby', 'team-secret-title');
         dialog.innerHTML = `
           <h4 id="team-secret-title"></h4>

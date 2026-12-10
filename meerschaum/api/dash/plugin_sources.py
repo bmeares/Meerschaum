@@ -15,6 +15,7 @@ import uuid
 
 from meerschaum.utils.typing import Any, Optional
 from meerschaum.api.dash._plugins import _lifecycle
+from meerschaum.api.dash._plugins._placement import can_edit_source
 from meerschaum.api.dash._plugins._policy import PluginRights
 
 
@@ -64,7 +65,7 @@ def build_source_browser(
 ):
     """
     A plugin's source: the file tree and the chosen file (`selected`, else the entry point).
-    Those who may author the plugin (`rights.can_author(name)`) can edit an installed plugin's files (`edit`
+    Those who may author the plugin (`can_edit_source(rights, name)`) can edit an installed plugin's files (`edit`
     opens `selected` for editing, as New plugin does); `notice` is shown above the files.
     """
     from dash import html, dcc
@@ -80,7 +81,7 @@ def build_source_browser(
     first = selected if selected in files else files[0]
     editing = (
         {'path': first, 'nonce': uuid.uuid4().hex}
-        if edit and kind == 'installed' and rights.can_author(name) else None
+        if edit and kind == 'installed' and can_edit_source(rights, name) else None
     )
     return html.Section([
         html.Div(html.H4('Source'), className='plugin-source-header'),

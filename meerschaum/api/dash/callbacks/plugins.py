@@ -29,6 +29,7 @@ import dash_bootstrap_components as dbc
 
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash._plugins import _lifecycle
+from meerschaum.api.dash._plugins._placement import can_edit_source
 from meerschaum.api.dash._plugins._archives import suggested_name
 from meerschaum.api.dash._plugins._policy import rights_for_session
 from meerschaum.api.dash.plugins import (
@@ -196,7 +197,7 @@ def show_plugin_source(selected, context, session):
     rights = rights_for_session(session)
     try:
         source, digest = _lifecycle.read_source_with_digest(kind, context.get('name'), selected, rights)
-        editable = kind == 'installed' and rights.can_author(context.get('name'))
+        editable = kind == 'installed' and can_edit_source(rights, context.get('name'))
         editing = context.get('edit')
         in_editor = bool(editable and isinstance(editing, dict) and editing.get('path') == selected)
         return source_preview(selected, source, digest=digest, editable=editable, editing=in_editor)
@@ -541,11 +542,12 @@ def open_new_plugin(new_clicks, cancel_clicks, session_data):
     keep = [no_update] * 12
     if ctx.triggered_id == 'plugins-new-cancel':
         return [False] + keep
-    refusal = rights_for_session(session_data).authoring_refusal()
+    rights = rights_for_session(session_data)
+    refusal = rights.authoring_refusal()
     if refusal:
         return [False] + keep[:-1] + [no_update]
     try:
-        choices = _lifecycle.new_plugin_choices()
+        choices = _lifecycle.new_plugin_choices(rights=rights)
     except Exception as e:
         return [True] + keep[:-1] + [_new_plugin_alert(f"New plugin is unavailable: {e}")]
     directories = choices.get('directories', [])

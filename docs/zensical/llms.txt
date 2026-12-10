@@ -94,7 +94,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Host-placed isolated team jobs can import their team's granted Python plugins when a member clicks Sync on a pipe or starts a named job. After upgrading the API, restart affected long-running jobs so
+- [v5](https://meerschaum.io/changelog/v5/): Before enabling team secrets, review existing plugin placement. The console now creates and uploads isolated teams' plugins in the team store. #325
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.

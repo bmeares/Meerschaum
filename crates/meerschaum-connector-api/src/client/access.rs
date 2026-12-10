@@ -261,6 +261,13 @@ impl APIConnector {
     /// when they changed. A team's managers may add and remove its members; only
     /// administrators choose its managers and change its attributes.
     pub async fn edit_team(&self, team: &Team) -> SuccessTuple {
+        self.edit_team_with(team, None).await
+    }
+
+    pub(super) async fn edit_team_with(&self, team: &Team, prior: Option<&Team>) -> SuccessTuple {
+        if prior.is_some() && team.id.is_none() {
+            return SuccessTuple::fail("A conditional team edit requires a team ID.");
+        }
         let current = match self.get_team(&team.name).await {
             Ok(Some(t)) => t,
             Ok(None) => return SuccessTuple::fail(format!("Team '{}' does not exist.", team.name)),
@@ -268,6 +275,18 @@ impl APIConnector {
             Err(e) => return SuccessTuple::fail(e.to_string()),
         };
         let mut body = serde_json::Map::new();
+        if let Some(prior) = prior {
+            if prior != &current {
+                return SuccessTuple::fail("The team record changed before the edit.");
+            }
+            body.insert("expected_record".into(), json_of(&prior.to_value()));
+        }
+        if let Some(id) = &team.id {
+            if current.id.as_ref() != Some(id) {
+                return SuccessTuple::fail("The team identity changed before the edit.");
+            }
+            body.insert("expected_team_id".into(), json!(id));
+        }
         if !current.is_everyone() {
             let added: Vec<&String> = team
                 .members
@@ -302,9 +321,14 @@ impl APIConnector {
                 json_of(&Value::Map(team.attributes.clone())),
             );
         }
+        let mut path = format!("{TEAMS}/{}/edit", segment(&current.name));
+        if let (true, Some(id)) = (prior.is_some(), team.id.as_deref()) {
+            path.push('/');
+            path.push_str(&segment(id));
+        }
         let r = self
             .patch(
-                &format!("{TEAMS}/{}/edit", segment(&current.name)),
+                &path,
                 RequestOptions {
                     body: Body::Json(Json::Object(body).to_string()),
                     ..Default::default()

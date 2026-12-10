@@ -6,6 +6,8 @@
 
 ### 5.2.5 (unreleased)
 
+**Before enabling team secrets**, [review existing plugin placement](https://meerschaum.io/reference/api-instance/teams/#plugins). The console now creates and uploads isolated teams' plugins in the team store. [#325](https://github.com/bmeares/Meerschaum/issues/325)
+
 Host-placed isolated team jobs can import their team's granted Python plugins when a member clicks **Sync** on a pipe or starts a named job. After upgrading the API, restart affected long-running jobs so they receive the updated sandbox rules. [#313](https://github.com/bmeares/Meerschaum/issues/313)
 
 After a successful console upload, an isolated team can use its new plugin in the next job from the same session. [#323](https://github.com/bmeares/Meerschaum/issues/323)

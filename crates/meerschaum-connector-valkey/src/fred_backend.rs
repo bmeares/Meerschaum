@@ -279,6 +279,23 @@ return 1
         Ok(())
     }
 
+    async fn compare_and_set(&self, key: &str, expected: &str, value: &str) -> BackendResult<bool> {
+        const REPLACE: &str = "if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]); return 1 end; return 0";
+        let result = self
+            .call(
+                "EVAL",
+                vec![
+                    REPLACE.into(),
+                    "1".into(),
+                    key.into(),
+                    expected.into(),
+                    value.into(),
+                ],
+            )
+            .await?;
+        Ok(to_i64(&result) == 1)
+    }
+
     async fn set_nx(&self, key: &str, value: &str) -> BackendResult<bool> {
         let v = self
             .call("SET", vec![key.into(), value.into(), "NX".into()])

@@ -20,7 +20,6 @@ import time
 import tomllib
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
-from urllib.parse import urlencode
 
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
@@ -29,6 +28,7 @@ from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional, Success
 from meerschaum.utils.warnings import warn
 import meerschaum.api.dash.viewer as viewer_model
 from meerschaum.api.dash._plugins._archives import (
+    _remove,
     decode_uploads,
     plan_upload,
     repository_source_files,
@@ -59,6 +59,9 @@ from meerschaum.api.dash._plugins._fs import (
     replace_file_cas,
     source_digest,
 )
+from meerschaum.api.dash._plugins._placement import (
+    authoring_lock, authoring_target, check_team_source, new_plugin_choices, plugin_url,
+)
 from meerschaum.api.dash._plugins._policy import (
     AUTHORING_ADMINS,
     MANAGE_REFUSAL,
@@ -72,12 +75,14 @@ from meerschaum.api.dash._plugins._policy import (
     may_manage_plugins,
     resolve_rights,
 )
+from meerschaum.api.dash._plugins._scaffold import pending_create, publish_created, retry_create
 from meerschaum.api.dash._plugins._teams import (
     ACTION_WORDS,
     _forget_viewers,
     _team_attributes,
     claim_plugin,
     release_plugin,
+    refresh_plugin_scope,
     runs_in_isolated_team,
     writing_team,
 )
@@ -89,9 +94,6 @@ THIS_SERVER_REPOSITORY: str = 'api:this_server'
 #: How long (minutes) an install job may read this server's plugins on a server that asks for
 #: credentials (`--private`).
 THIS_SERVER_TOKEN_MINUTES: int = 30
-
-#: The name New plugin words its packaging choices with until a name is typed.
-NEW_PLUGIN_PLACEHOLDER: str = 'my_plugin'
 
 #: How long (seconds) a repository's answer for a plugin's latest version is reused.
 REMOTE_VERSION_SECONDS: float = 15 * 60
@@ -545,7 +547,12 @@ def save_source(
             raise ValueError('The text is not valid UTF-8.') from None
         if len(data) > max_file_bytes:
             raise ValueError(f'Source files are limited to {max_file_bytes // 1024} KiB.')
-        with _save_lock:
+        with authoring_lock(name), _save_lock:
+            rights = rights.for_mutation(name)
+            store, _ = authoring_target(rights, name=name, existing=True)
+            if store is not None:
+                check_team_source(store, name)
+                plugins_dirs = [store]
             root, relative = installed_source_target(
                 name, selected, plugins_dirs, max_entries=max_entries, max_files=max_files,
             )
@@ -625,44 +632,6 @@ def source_tokens(path: str, source: str, *, max_token_runs: int = MAX_TOKEN_RUN
 # Creation, upload, description update, and action runs.
 ########################################################################################
 
-def new_plugin_choices(name: Optional[str] = None) -> Dict[str, Any]:
-    """
-    What New plugin offers, from `bootstrap plugins` itself (`_core.bootstrap_plugin_choices`):
-    `languages`, `features` (`[(key, label, example)]`), `default_features`, `packaging`
-    (`{language: [single file, package]}` for `name`) and `directories`.
-    """
-    from meerschaum import _core
-    name = str(name or '').strip() or NEW_PLUGIN_PLACEHOLDER
-    choices = dict(_core.bootstrap_plugin_choices(name))
-    features = []
-    for key, description in choices.get('features', []):
-        lines = [line.strip() for line in str(description).strip().splitlines() if line.strip()]
-        label = lines[0] if lines else str(key)
-        example = ' '.join(lines[1:]).strip()
-        if example.startswith('(') and example.endswith(')'):
-            example = example[1:-1]
-        features.append((str(key), label, example))
-    choices['features'] = features
-    return choices
-
-
-def plugin_url(
-    name: str,
-    source: Optional[str] = None,
-    edit: bool = False,
-    created: bool = False,
-) -> str:
-    """An installed plugin's page, with a file of its source (opened for editing when `edit`)."""
-    query = {}
-    if source:
-        query['file'] = source
-    if edit:
-        query['edit'] = '1'
-    if created:
-        query['created'] = '1'
-    return '/dash/plugins/installed/' + name + (('?' + urlencode(query)) if query else '')
-
-
 def create_new_plugin(
     name: Any,
     language: Any,
@@ -682,37 +651,46 @@ def create_new_plugin(
     refusal = rights.authoring_refusal()
     if refusal:
         return False, refusal, None
-    who = rights.viewer
     name = str(name or '').strip()
     if not name:
         return False, 'Enter the name of your new plugin.', None
     if not is_safe_plugin_name(name):
         return False, f"Invalid plugin name: '{name}' (use letters, digits, '_' and '-').", None
-    features = [str(feature) for feature in (features or []) if feature]
     try:
-        if name in discover_plugin_files() and not may_manage_plugin(who, name):
-            return False, foreign_plugin_message(name), None
+        with authoring_lock(name):
+            rights = rights.for_mutation()
+            who = rights.viewer
+            if pending_create(name, conn) or name in discover_plugin_files():
+                if not may_manage_plugin(who, name):
+                    return False, foreign_plugin_message(name), None
+                return retry_create(name, rights, conn, directory)
+            from meerschaum import _core
+            store, team = authoring_target(rights, conn, name=name)
+            if store is not None:
+                check_team_source(store, name, directory)
+                store.mkdir(mode=0o700, exist_ok=True)
+                directory = str(store)
+            success, message, created = _core.bootstrap_plugin(
+                name,
+                str(language or 'Python'),
+                packaging == 'package',
+                [str(feature) for feature in (features or []) if feature],
+                str(action or ''),
+                (str(dt_col).strip() or None) if dt_col else None,
+                (str(directory) if directory else None),
+                team_store=(store is not None),
+            )
+            if not success or not created:
+                return False, message, None
+            claimed, claim_message = claim_plugin(who, name, conn=conn, expected_target=(store, team), rights=rights)
+            if not claimed:
+                _remove(pathlib.Path(created['path']))
+                return False, claim_message, None
+            if store is not None:
+                return publish_created(name, team, created.get('source'))
+        return True, message, plugin_url(name, created.get('source'), edit=True, created=True)
     except Exception as e:
         return False, f"Failed to create plugin '{name}': {e}", None
-    try:
-        from meerschaum import _core
-        success, message, created = _core.bootstrap_plugin(
-            name,
-            str(language or 'Python'),
-            packaging == 'package',
-            features,
-            str(action or ''),
-            (str(dt_col).strip() or None) if dt_col else None,
-            (str(directory) if directory else None),
-        )
-    except Exception as e:
-        return False, f"Failed to create plugin '{name}': {e}", None
-    if not success or not created:
-        return False, message, None
-    claimed, claim_message = claim_plugin(who, name, conn=conn)
-    if not claimed:
-        message = f"{message} {claim_message}"
-    return True, message, plugin_url(name, created.get('source'), edit=True, created=True)
 
 
 def upload_plugin(
@@ -734,7 +712,6 @@ def upload_plugin(
     refusal = rights.authoring_refusal()
     if refusal:
         return False, refusal, None
-    who = rights.viewer
     try:
         plan = plan_upload(
             decode_uploads(contents, filenames, limit, max_files=max_files),
@@ -743,40 +720,54 @@ def upload_plugin(
             max_files=max_files,
         )
         name = plan['name']
-        directories = [str(path) for path in new_plugin_choices(name).get('directories', [])]
-        if not directories:
-            raise UploadError('This server has no plugins directory to upload to.')
-        directory = str(directory) if directory else directories[0]
-        if directory not in directories:
-            raise UploadError(f"'{directory}' is not one of the plugins directories.")
-        installed = discover_plugin_files().get(name)
-        taken = [
-            path for candidate in _plugin_directories()
-            for path in existing_plugin_paths(candidate, name)
-        ]
-        if installed or taken:
-            if not may_manage_plugin(who, name):
+        with authoring_lock(name):
+            rights = rights.for_mutation()
+            who = rights.viewer
+            taken = [
+                path for candidate in _plugin_directories()
+                for path in existing_plugin_paths(candidate, name)
+            ]
+            if taken and not rights.can_manage(name):
                 raise UploadError(foreign_plugin_message(name))
-            if replace is not True:
-                raise UploadError(
-                    f"Plugin '{name}' already exists. Tick Replace existing to overwrite it."
-                )
-            ### Replaced where it is, so no second copy shadows it from another directory.
-            homes = {str(path.parent) for path in taken}
-            if len(homes) > 1:
-                raise UploadError(f"Plugin '{name}' is in more than one plugins directory.")
-            if homes:
+            store, team = authoring_target(rights, conn, name=name, existing=bool(taken))
+            directories = ([str(store)] if store is not None else
+                           [str(path) for path in new_plugin_choices(name).get('directories', [])])
+            if not directories:
+                raise UploadError('This server has no plugins directory to upload to.')
+            directory = str(directory) if directory else directories[0]
+            if directory not in directories:
+                raise UploadError(f"'{directory}' is not one of the plugins directories.")
+            if taken:
+                if replace is not True:
+                    raise UploadError(
+                        f"Plugin '{name}' already exists. Tick Replace existing to overwrite it."
+                    )
+                ### Replaced where it is, so no second copy shadows it from another directory.
+                homes = {str(path.parent) for path in taken}
+                if len(homes) > 1:
+                    raise UploadError(f"Plugin '{name}' is in more than one plugins directory.")
                 directory = next(iter(homes))
-        write_plugin(plan, directory, replace=(replace is True))
+            if store is not None:
+                check_team_source(store, name, directory)
+                store.mkdir(mode=0o700, exist_ok=True)
+            def record_grant():
+                success, detail = claim_plugin(
+                    who, name, conn=conn, expected_target=(store, team), rights=rights, existing=bool(taken),
+                )
+                if not success:
+                    raise UploadError(detail)
+
+            write_plugin(plan, directory, replace=(replace is True), after_write=record_grant)
+        message = f"Uploaded plugin '{name}'."
+        if team is not None:
+            published, detail = refresh_plugin_scope(team[0])
+            if not published:
+                return False, f"{message} {detail}", None
+        return True, message, plugin_url(name)
     except UploadError as e:
         return False, str(e), None
     except Exception as e:
         return False, f"Failed to upload the plugin: {e}", None
-    message = f"Uploaded plugin '{name}'."
-    claimed, claim_message = claim_plugin(who, name, conn=conn, refresh_scope=True)
-    if not claimed:
-        return False, f"{message} {claim_message}", None
-    return True, message, plugin_url(name)
 
 
 def update_plugin_description(

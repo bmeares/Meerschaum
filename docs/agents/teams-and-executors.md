@@ -124,3 +124,5 @@ Rust suites run as `cargo test -p <crate> --test <suite> -- <module>::`.
 
 Sandbox tests need Linux with Landlock; kernel support decides which of them run (`mrsm doctor`
 prints what this host enforces).
+
+The console also places isolated team scaffolds and uploads in the ADR 0015 team store. See `meerschaum/api/dash/_plugins/_placement.py` for authoring checks.

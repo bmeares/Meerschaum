@@ -230,6 +230,9 @@ assert conn.register_pipe(pipe)[0]
         tab.login(user, PASSWORD, path='/dash/plugins')
         page.get_by_role('button', name='New plugin', exact=True).click()
         page.get_by_text('Upload files', exact=True).click()
+        assert page.locator('#plugins-new-directory option:enabled').evaluate_all(
+            '(options) => options.map(option => option.value)',
+        ) == [str(server.root / 'team_plugins')]
         page.locator('#plugins-upload-files input').set_input_files({
             'name': 'upload_gauge.py', 'mimeType': 'text/x-python', 'buffer': source.encode(),
         })
@@ -243,6 +246,8 @@ assert conn.register_pipe(pipe)[0]
     source = f"def fetch(pipe, **kw):\n    return [{{'id': '{payload}'}}]\n"
     tab = upload(page, 'gauge-manager', source)
     page.wait_for_url('**/upload_gauge**')
+    assert (server.root / 'team_plugins' / 'upload_gauge.py').read_text() == source
+    assert not (server.plugins / 'upload_gauge.py').exists()
     assert set(json.loads((scope / 'scope.json').read_text())['plugins']) == {'baseline', 'upload_gauge'}
     props = _job_result(server, _pipe_sync(tab, 'upload_gauge'))
     assert (props['owner'], props['team_scope'], props['result'][0]) == ('gauge-manager', team_id, True)

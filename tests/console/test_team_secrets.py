@@ -182,7 +182,14 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
     form.get_by_role('button', name='Save').click()
     form.get_by_text('Credential saved.', exact=True).wait_for()
     assert form.get_by_label('Or enter a value').input_value() == ''
+    assert 'dbc_dark' in page.locator('body').get_attribute('class').split()
+    for prop in ('color', 'backgroundColor'):
+        assert form.evaluate('(el, p) => getComputedStyle(el)[p]', prop) == page.locator(
+            'body').evaluate('(el, p) => getComputedStyle(el)[p]', prop)
+    assert form.get_by_role('status').evaluate('el => getComputedStyle(el).color') != form.evaluate(
+        'el => getComputedStyle(el).backgroundColor')
     _shot(form, 'team-secret-saved')
+    _shot(page, 'team-secret-saved-page')
     form.get_by_role('button', name='Close').click()
     names = _cli(server, 'show')
     assert NAME.encode() in names and FIRST not in names

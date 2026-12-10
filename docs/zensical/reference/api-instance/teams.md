@@ -89,7 +89,9 @@ No API restart is needed—just keep `api:permissions:instances:allow_multiple_i
 
 ## Plugins
 
-When `plugins_write` is enabled, team members can install from a repository, scaffold starter files, or upload `.py`, `.rs`, `.zip`, or `.tar.gz` archives under **Plugins → New plugin**. Uploaded plugins belong to that team.
+When `plugins_write` is enabled, team members can install from a repository, scaffold starter files, or upload `.py`, `.rs`, `.zip`, or `.tar.gz` archives under **Plugins → New plugin**. The console creates and uploads isolated teams' plugins under `<root>/team_plugins`. Members can edit source granted exclusively to their writing team. Across open and isolated teams, an administrator maintains source shared by multiple teams. They can run a granted server-installed plugin, and an administrator maintains its source.
+
+**Upgrading an existing API:** Before enabling team secrets, review the plugin directories configured for the shared host. A grant identifies which team can run a plugin. Use deployment records or the uploader's confirmation to establish who supplied the installed copy. With the API and affected jobs stopped, back up confirmed team uploads and move them to `<root>/team_plugins` under their existing names. Keep operator-maintained plugins in their configured directories. Record any unknown source in the private inventory and defer enabling credentials for the affected team until its origin is confirmed. Check the shared plugin namespace for stale links to moved files. Resolve conflicting copies before restarting the API, then sync a team pipe and verify its result.
 
 ### Working from your own CLI
 

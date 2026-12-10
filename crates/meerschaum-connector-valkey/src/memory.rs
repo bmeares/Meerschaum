@@ -329,6 +329,17 @@ impl ValkeyBackend for MemoryBackend {
         })
     }
 
+    async fn compare_and_set(&self, key: &str, expected: &str, value: &str) -> BackendResult<bool> {
+        self.fault("SET", key)?;
+        self.with(|m| match m.get_mut(key) {
+            Some((Entry::Str(s), _)) if s == expected => {
+                *s = value.to_string();
+                Ok(true)
+            }
+            _ => Ok(false),
+        })
+    }
+
     async fn set_nx(&self, key: &str, value: &str) -> BackendResult<bool> {
         self.fault("SET", key)?;
         self.with(|m| {

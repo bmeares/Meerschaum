@@ -8,6 +8,7 @@
 //! | `GET /teams/{name}` | `users:read` | anyone | One team (`team`); `?counts=true` adds its `pipes` and `jobs` counts |
 //! | `POST /teams/{name}/register` | `users:write` | administrators | A new team (`members`, `managers`, `attributes`; `adopt` to take a connector reserved for that name) |
 //! | `PATCH /teams/{name}/edit` | `users:write` | administrators; the team's managers for members | Change members (`members`, `add_members`, `remove_members`), `managers`, `attributes` |
+//! | `PATCH /teams/{name}/edit/{id}` | `users:write` | As for edit | Require the existing UUID at storage time |
 //! | `POST /teams/{name}/rename` | `users:write` | administrators | Rename (`{"name": new}`, `adopt`): in its pipes, saved Pipelines, primary teams, jobs and connector reservations too |
 //! | `DELETE /teams/{name}/delete` | `users:write` | administrators | Delete: its pipes, saved Pipelines and jobs move to Everyone (its Grafana organization and connector reservations are retired) |
 //!
@@ -46,6 +47,7 @@ pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
         .route("/teams/{name}", get(detail))
         .route("/teams/{name}/register", post(register))
         .route("/teams/{name}/edit", patch(edit))
+        .route("/teams/{name}/edit/{id}", patch(edit_existing))
         .route("/teams/{name}/rename", post(rename))
         .route("/teams/{name}/delete", delete(remove))
 }
@@ -288,6 +290,18 @@ pub async fn lock_edits() -> tokio::sync::OwnedMutexGuard<()> {
 }
 
 async fn edit(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
+    edit_team(ctx, name, None, body).await
+}
+
+async fn edit_existing(
+    ctx: Ctx,
+    Path((name, id)): Path<(String, String)>,
+    body: Body,
+) -> ApiResult {
+    edit_team(ctx, name, Some(id), body).await
+}
+
+async fn edit_team(ctx: Ctx, name: String, expected_id: Option<String>, body: Body) -> ApiResult {
     let caller = access::require(&ctx.state, &ctx.headers, &["users:write"]).await?;
     let body = json_body(body, ctx.state.config.limits.body).await?;
     let _edit = lock_edits().await;
@@ -302,6 +316,40 @@ async fn edit(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
             ),
         ));
     }
+    if expected_id
+        .as_ref()
+        .is_some_and(|id| Some(id) != team.id.as_ref())
+    {
+        return Err(ApiError::new(
+            409,
+            "The team identity changed before the edit.",
+        ));
+    }
+    if let Some(expected) = body.get("expected_team_id")
+        && (expected.as_str().is_none() || expected.as_str() != team.id.as_deref())
+    {
+        return Err(ApiError::new(
+            409,
+            "The team identity changed before the edit.",
+        ));
+    }
+    let prior = if expected_id.is_some() {
+        let original = body
+            .get("expected_record")
+            .and_then(|raw| Team::from_value(&to_core(raw)))
+            .ok_or_else(|| {
+                ApiError::new(400, "A conditional team edit requires the original record.")
+            })?;
+        if original != team {
+            return Err(ApiError::new(
+                409,
+                "The team record changed before the edit.",
+            ));
+        }
+        Some(original)
+    } else {
+        None
+    };
     let managers = names(&body, "managers")?;
     let new_attributes = attributes(&body)?;
     if !admin && (managers.is_some() || new_attributes.is_some()) {
@@ -369,7 +417,11 @@ async fn edit(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     if let Some(attrs) = new_attributes {
         team.attributes = attrs;
     }
-    let res = ctx.state.instance().edit_team(&team).await;
+    let res = if let Some(prior) = prior {
+        ctx.state.instance().edit_existing_team(&prior, &team).await
+    } else {
+        ctx.state.instance().edit_team(&team).await
+    };
     forget(&ctx.state);
     if !res.success {
         return Err(ApiError::new(400, res.message));

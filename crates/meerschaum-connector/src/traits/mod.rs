@@ -1397,6 +1397,28 @@ pub trait InstanceConnector: Connector {
         crate::teams::default_edit_team(self, team).await
     }
 
+    /// Edit only the named, identified record, never inserting it after a concurrent deletion.
+    async fn edit_existing_team(
+        &self,
+        prior: &meerschaum_core::access::Team,
+        team: &meerschaum_core::access::Team,
+    ) -> SuccessTuple {
+        crate::teams::edit_team_with(self, team, Some(prior)).await
+    }
+
+    /// Atomically update the identified team only while its record still matches the authorized snapshot.
+    async fn update_existing_team_record(
+        &self,
+        _id: uuid::Uuid,
+        _prior: &meerschaum_core::access::Team,
+        _team: &meerschaum_core::access::Team,
+    ) -> ConnectorResult<bool> {
+        Err(ConnectorError::NotImplemented(format!(
+            "Conditional team edits are unavailable on '{}' instances.",
+            self.connector_type()
+        )))
+    }
+
     /// Delete a team: its pipes and saved Pipelines move to Everyone. Everyone cannot be
     /// deleted.
     async fn delete_team(&self, name: &str) -> SuccessTuple {
