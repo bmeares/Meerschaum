@@ -353,6 +353,7 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
         .map_err(|message| ActionError::new("ExecutionUnavailable", message))?;
     // The isolated teams' scopes, recorded before the restart monitor starts their jobs
     // (with the team's configuration only), and kept current while the server runs.
+    let secret_store = meerschaum_core::team_secrets::Store::for_root(&config.root_dir);
     let team_scopes = {
         let backend = backend.clone();
         crate::team::scopes::TeamScopes::new(
@@ -633,6 +634,9 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
         )
         .await;
         supervisor.shutdown().await;
+        if let Err(error) = secret_store.stop() {
+            tracing::error!("Could not withdraw team credential files: {error}");
+        }
         // The web terminal's own tmux server, when this server started it.
         meerschaum_server::webterm::stop_owned_servers();
         result

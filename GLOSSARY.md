@@ -152,6 +152,8 @@ public v4 surface (`mrsm.jobs.Executor`, `--executor-keys`); qualify every other
 | `executor` modules | The main-API side (client, job catalog, contexts, stack, factory) and executor side of team executors | `crates/meerschaum-cli/src/executor/` (`client/`, `jobs/`, `profiles.rs`, `registry.rs`, `stack/`) |
 
 ## Teams and access
+**Team secret** — A named credential managed by an isolated team manager. Code running in the team's eligible sandbox can read the credential as a file. The management API lists saved names and accepts replacements.
+
 
 **Team**:
 A named group of users that owns pipes, jobs, connectors and plugins; every user is also in the

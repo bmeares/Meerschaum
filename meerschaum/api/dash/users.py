@@ -822,7 +822,7 @@ def build_teams_table(
     The teams: Team, Members, Managers and Pipes, with each team's `⋮` menu (Members for its
     managers and administrators; Rename and Delete for administrators, never for Everyone).
     """
-    _, _, is_admin = _viewer_fields(who)
+    _, username, is_admin = _viewer_fields(who)
     pipe_counts = pipe_counts or {}
     header = [html.Th('Team'), html.Th('Members'), html.Th('Managers'), html.Th('Pipes'),
               html.Th(html.Span('Actions', className='visually-hidden'))]
@@ -840,6 +840,14 @@ def build_teams_table(
         if may_manage_team(who, team):
             items.append(dbc.DropdownMenuItem(
                 'Members', id={'type': 'team-action', 'action': 'members', 'index': name},
+            ))
+        settings = team.get('attributes') or {}
+        placement = settings.get('execution') or {}
+        if (username in managers and settings.get('isolated') and settings.get('plugins_write')
+                and isinstance(placement, dict) and placement.get('mode', 'host') == 'host'):
+            items.append(html.Button(
+                'Secrets', className='dropdown-item', type='button',
+                **{'data-team-secret-manager': name},
             ))
         if is_admin and not team['builtin']:
             items += [

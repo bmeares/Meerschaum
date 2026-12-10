@@ -115,6 +115,13 @@ else:
     )
 
 
+def get_team_secret_path(name: str):
+    """Return the path to an isolated team's named credential inside its confined process."""
+    from pathlib import Path
+    from meerschaum import _core
+    return Path(_core.get_team_secret_path(name))
+
+
 __pdoc__ = {'gui': False, 'api': False, 'core': False, '_internal': False}
 __all__ = (
     "get_pipes",
@@ -124,6 +131,7 @@ __all__ = (
     "initialize_engine_metrics",
     "get_sync_statuses",
     "get_teams",
+    "get_team_secret_path",
     "get_connector",
     "get_config",
     "Pipe",

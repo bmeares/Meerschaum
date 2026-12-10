@@ -51,6 +51,22 @@ pub fn prepare_with(
     spec_file: &Path,
     required: bool,
 ) -> std::io::Result<Option<Prepared>> {
+    let root = config.paths().root_dir.clone();
+    let store = crate::team_secrets::Store::for_root(&root);
+    let credential_dir =
+        if scope.runs_code && !scope.open && !scope.deleted && scope.executor.is_none() {
+            match scope
+                .team_id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            {
+                Some(id) if !id.is_nil() => store.published_dir(id)?,
+                _ => None,
+            }
+        } else {
+            None
+        };
+    let required = required || credential_dir.is_some();
     let mut mode = Mode::from_config(config);
     if required {
         if mode == Mode::Off {
@@ -92,7 +108,7 @@ pub fn prepare_with(
         })?;
     }
     let paths = config.paths();
-    let root = paths.root_dir.clone();
+
     let key = scope.key();
     let scope_dir = super::scope_dir(&root, &key);
     super::create_private_dir(&scope_dir)?;
@@ -200,6 +216,12 @@ pub fn prepare_with(
     let user_base = crate::team_scope::user_base(&files.dir);
     let mut trusted = runtime::Runtime::prepare(&mut spec, &crate::process_env::vars())?;
     trusted.keep_user_base(&user_base);
+    if let Some(dir) = &credential_dir {
+        trusted.environment.push((
+            "MRSM_TEAM_SECRET_DIR".into(),
+            dir.to_string_lossy().into_owned(),
+        ));
+    }
     spec.runtime = Some(trusted);
     let mut extra = team_database_files(config, scope);
     // `uv` (outside the interpreter's prefix, as `~/.local/bin/uv` often is): a team's plugin code
@@ -218,6 +240,13 @@ pub fn prepare_with(
         }
     }
     spec.rules.extend(spec.allowed(extra).0);
+    if let Some(dir) = &credential_dir {
+        spec.rules.push(Rule::new(
+            dir,
+            Access::Read,
+            "this team's published credential files",
+        ));
+    }
     super::write_private(
         spec_file,
         &serde_json::to_string_pretty(&spec).map_err(std::io::Error::other)?,

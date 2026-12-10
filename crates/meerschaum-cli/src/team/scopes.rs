@@ -126,6 +126,11 @@ impl TeamScopes {
 
     /// Bring the records in line with the instance's teams (see the module documentation).
     pub async fn refresh(&self) -> Result<Refreshed, String> {
+        let secrets = meerschaum_core::team_secrets::Store::for_root(&self.root);
+        let mut previously_saved = secrets.recorded_ids().unwrap_or_else(|err| {
+            tracing::warn!(%err, "Could not enumerate team credential records");
+            BTreeSet::new()
+        });
         let teams = self
             .instance
             .get_teams()
@@ -138,6 +143,32 @@ impl TeamScopes {
             .get(&["meerschaum", "connectors"])
             .map(|v| v.to_map())
             .unwrap_or_default();
+        if secrets.configured().unwrap_or(true) {
+            for team in &teams {
+                let Some(id) = team
+                    .id
+                    .as_deref()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                    .filter(|id| !id.is_nil())
+                else {
+                    continue;
+                };
+                previously_saved.remove(&id);
+                let eligible = team.is_isolated()
+                    && team.may_write_plugins()
+                    && team
+                        .execution()
+                        .is_ok_and(|settings| !settings.mode.is_remote());
+                if let Err(err) = secrets.reconcile_team(id, eligible) {
+                    tracing::warn!(team = %id, %err, "Could not reconcile team credentials");
+                }
+            }
+            for deleted in previously_saved {
+                if let Err(err) = secrets.delete_team(deleted) {
+                    tracing::warn!(team = %deleted, %err, "Could not retire deleted team credentials");
+                }
+            }
+        }
         let mut out = Refreshed::default();
         let mut current: BTreeMap<String, TeamScope> = BTreeMap::new();
         let mut revoked_teams: BTreeSet<String> = BTreeSet::new();

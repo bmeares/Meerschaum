@@ -55,7 +55,7 @@ pub use crate::graph_plan::{
     GRAPH_PLAN_PATH, GraphBinding, GraphInstruction, GraphPlanReply, GraphPlanRequest,
     MAX_GRAPH_PLAN_BYTES,
 };
-pub use access::{PipeAccessInfo, UserAccess, UserTeam};
+pub use access::{PipeAccessInfo, SecretOperation, UserAccess, UserTeam};
 pub use engine::{EngineRunEventStream, FollowRunOptions};
 pub use jobs::LogsMonitor;
 mod log_channel;

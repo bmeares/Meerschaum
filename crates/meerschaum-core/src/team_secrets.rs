@@ -10,6 +10,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use uuid::Uuid;
 
+mod runtime;
+
 const MAX_NAMES: usize = 64;
 /// Maximum bytes accepted for one credential.
 pub const MAX_VALUE_BYTES: usize = 64 * 1024;
@@ -29,14 +31,26 @@ pub fn valid_name(name: &str) -> bool {
 /// Persistent host storage. The key is provisioned separately and is never regenerated here.
 pub struct Store {
     records: PathBuf,
+    mount: Option<PathBuf>,
     key_file: PathBuf,
 }
 
 impl Store {
+    /// The persistent store and separately provisioned key under the trusted API root.
+    pub fn for_root(root: &Path) -> Self {
+        let dir = root.join("api/team-secrets");
+        Self {
+            records: dir.join("records"),
+            key_file: dir.join("master.key"),
+            mount: Some(root.join("api/team-secret-runtime")),
+        }
+    }
+
     /// Construct a store from trusted host paths.
     pub fn new(records: &Path, key_file: &Path) -> Self {
         Self {
             records: records.into(),
+            mount: None,
             key_file: key_file.into(),
         }
     }
@@ -54,7 +68,8 @@ impl Store {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if metadata.mode() & 0o077 != 0 {
+            if metadata.mode() & 0o077 != 0 || metadata.uid() != rustix::process::geteuid().as_raw()
+            {
                 return Err(io::Error::other("The team secrets key must be owner-only."));
             }
         }
@@ -105,9 +120,10 @@ impl Store {
     ) -> io::Result<()> {
         let path = self.record(team)?;
         let key = self.key()?;
-        crate::team_scope::create_private_dir(&self.records)?;
-        let lock = crate::file_lock::open(path.with_extension("lock"))?;
-        lock.lock()?;
+        let _lock = self.team_lock(&path)?;
+        if let Some(mount) = &self.mount {
+            runtime::verify_mount(mount)?;
+        }
         let mut values = self.read(team, &path, &key)?;
         edit(&mut values)?;
         let mut nonce = [0; 12];
@@ -123,7 +139,12 @@ impl Store {
         let mut record = vec![RECORD_VERSION];
         record.extend_from_slice(&nonce);
         record.extend_from_slice(&bytes);
-        crate::team_scope::write_private(&path, &STANDARD.encode(record))
+        if values.is_empty() {
+            runtime::absent_ok(fs::remove_file(&path))?;
+        } else {
+            crate::team_scope::write_private(&path, &STANDARD.encode(record))?;
+        }
+        self.publish(team, &path, &values)
     }
 
     /// Read the authenticated bytes for delivery by the trusted host launcher.

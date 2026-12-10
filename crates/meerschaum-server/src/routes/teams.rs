@@ -19,6 +19,8 @@
 //! (`isolated`, `instance`, `connectors`, `plugins`, `plugins_write`, `database`, `grafana`): its
 //! members and administrators read them; nobody else does.
 
+mod secrets;
+
 use std::sync::{Arc, LazyLock};
 
 use axum::Router;
@@ -39,7 +41,8 @@ use crate::state::AppState;
 
 /// Register the teams routes (part of the `users` group).
 pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
-    app.route("/teams", get(list))
+    secrets::routes(app)
+        .route("/teams", get(list))
         .route("/teams/{name}", get(detail))
         .route("/teams/{name}/register", post(register))
         .route("/teams/{name}/edit", patch(edit))
