@@ -24,7 +24,9 @@ would run the team's code (`setup()`, package builds) with the server's authorit
    `mrsm_execution.origin: console_plugins`) owned by the member, with no `team`, so it is private to
    them and administrators. It runs `install plugins <name> -r api:this_server`. `api:this_server`
    holds a five-minute bearer of the member limited to `plugins:read`, so the download is only what
-   the member may read. `MRSM_PLUGIN_UNPACK=<name>` restricts the action to unpacking: the archive's
+   the member may read. `MRSM_PLUGIN_UNPACK=<name>` restricts the action to unpacking into
+   `<root>/team_plugins` (excluded from unsandboxed host plugin discovery and `.internal/plugins`,
+   linked only into authorized isolated teams' sandboxes): the archive's
    members are checked (no traversal, absolute paths or links, and size and entry caps), no virtual
    environment, packages or `setup()`, and native plugins (which need a build) are refused.
    Requirements install later inside the team sandbox (`install required`, `setup plugins`).
@@ -35,11 +37,13 @@ would run the team's code (`setup()`, package builds) with the server's authorit
    recognizes only a complete, printable request under 160 bytes outside other escape strings; a
    request split across writes is reassembled, anything else passes through untouched.
 3. **Same rights as the console.** The bridge reads the member's access fresh and applies the
-   console's install rule: plugin management (`plugins:read`, a team with `plugins_write`, and
-   non-administrators may act: no `--secure`), the plugin granted to their teams and present in this server's repository. An
-   ungranted and an unknown name get the same answer (`may not exist ... or may not be granted to
-   your team`). After a successful unpack the plugin is recorded for the member's writing team, as
-   the console does. Requests are limited per member (one at a time, five a minute).
+   console's install rule against the terminal's own team: plugin management (`plugins:read`, the
+   terminal's team has `plugins_write`, and non-administrators may act: no `--secure`), the plugin
+   granted to that team and present in this server's repository. An ungranted and an unknown name
+   get the same answer (`may not exist ... or may not be granted to your team`). After a successful
+   unpack the bridge revalidates the terminal's team authorization and marks that team's terminals
+   for refresh (it never adds new team grants). Requests are limited per member (one at a time,
+   five a minute).
 4. **Replies are inert.** The bridge answers by writing `OSC 7701 ; mrsm.reply ; <status> ; <hex message>`
    into the terminal's input, as a terminal answers a query. A reply that arrives after the CLI
    stopped waiting is hex text in a prompt, never a command.

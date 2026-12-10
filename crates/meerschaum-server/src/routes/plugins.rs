@@ -508,11 +508,11 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
             ));
         }
     };
-    // Release team grants before deleting the registry row and committing archive removal so a
-    // failed team edit leaves the plugin intact and retryable instead of orphaned with a stale
-    // grant.
-    let released = match teams::release(&ctx.state, &caller, &name).await {
-        Ok(released) => released,
+    // Release team grants while holding the team-plugin edit lock across registry deletion so
+    // concurrent edits cannot interleave and a failed delete can undo only this deletion's grant
+    // removal.
+    let release_guard = match teams::release_locked(&ctx.state, &caller, &name).await {
+        Ok(guard) => guard,
         Err(e) => {
             return Ok(tuple(
                 false,
@@ -522,10 +522,19 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     };
     let res = conn.delete_plugin(&plugin).await;
     if !res.success {
-        teams::restore_released(&ctx.state, &released).await;
+        if let Err(rollback_err) = release_guard.restore(&ctx.state, &name).await {
+            return Ok(tuple(
+                false,
+                format!(
+                    "{} (and failed to restore team grants: {rollback_err})",
+                    res.message
+                ),
+            ));
+        }
         return Ok(tuple_response(&res));
     }
     staged.commit();
+    drop(release_guard);
     Ok(tuple(
         true,
         format!("Successfully deleted plugin '{name}'."),

@@ -5,7 +5,7 @@
 //! replies go into the terminal's input, where they are inert text.
 //!
 //! - The member is the session's, never the request's: a request carries only a plugin name.
-//! - The plugin must be granted to the member's teams and stored on this server; an ungranted
+//! - The plugin must be granted to the terminal's team and stored on this server; an ungranted
 //!   and an unknown plugin get the same answer.
 //! - One install at a time per member, and at most [`PER_MINUTE`] requests a minute.
 //!

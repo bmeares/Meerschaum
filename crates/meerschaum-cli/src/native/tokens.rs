@@ -35,6 +35,16 @@ fn labels_and_ids(action: &[String]) -> (Vec<String>, Vec<Uuid>) {
     (labels, ids)
 }
 
+/// Whether `model` matches the caller-supplied `labels` or `ids` filter (empty filter matches all).
+fn matches_token_filter(model: &TokenModel, labels: &[String], ids: &[Uuid]) -> bool {
+    (labels.is_empty() && ids.is_empty())
+        || model.id.is_some_and(|id| ids.contains(&id))
+        || model
+            .label
+            .as_ref()
+            .is_some_and(|label| labels.contains(label))
+}
+
 fn expiration_str(model: &TokenModel) -> Option<String> {
     model.expiration.as_ref().map(datetime_isoformat)
 }
@@ -156,11 +166,7 @@ pub fn show_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         ))
         .map_err(|e| ActionError::new("Exception", e.to_string()))?
         .into_iter()
-        .filter(|t| {
-            (labels.is_empty() && ids.is_empty())
-                || t.id.is_some_and(|id| ids.contains(&id))
-                || t.label.as_ref().is_some_and(|label| labels.contains(label))
-        })
+        .filter(|t| matches_token_filter(t, &labels, &ids))
         .collect();
     let json_of = |rt: &mut Runtime<'_>, t: &TokenModel, expiration_first: bool| -> Value {
         let user = username(rt, &inst, t);
@@ -458,11 +464,7 @@ pub fn edit_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         ))
         .map_err(|e| ActionError::new("Exception", e.to_string()))?
         .into_iter()
-        .filter(|t| {
-            (labels.is_empty() && ids.is_empty())
-                || t.id.is_some_and(|id| ids.contains(&id))
-                || t.label.as_ref().is_some_and(|label| labels.contains(label))
-        })
+        .filter(|t| matches_token_filter(t, &labels, &ids))
         .collect();
     let mut num_edited = 0usize;
     for listed in tokens {
@@ -610,11 +612,7 @@ pub fn delete_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         ))
         .map_err(|e| ActionError::new("Exception", e.to_string()))?
         .into_iter()
-        .filter(|t| {
-            (labels.is_empty() && ids.is_empty())
-                || t.id.is_some_and(|id| ids.contains(&id))
-                || t.label.as_ref().is_some_and(|label| labels.contains(label))
-        })
+        .filter(|t| matches_token_filter(t, &labels, &ids))
         .collect();
     if tokens.is_empty() {
         return Ok(SuccessTuple::fail(format!(

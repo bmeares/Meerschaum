@@ -73,8 +73,7 @@ pub(super) fn install(
             continue;
         };
         let last = if first.status == Status::Accepted {
-            // Print progress with CR+LF safety (or temporarily disable raw only? No: keep echo
-            // off across the transition, write CRLF-safe info, then wait for completion).
+            // Keep raw mode active across the transition and write CRLF-safe progress.
             let mut msg = first.message.replace('\n', "\r\n");
             msg.push_str("\r\n");
             let _ = std::io::Write::write_all(&mut std::io::stdout(), msg.as_bytes());

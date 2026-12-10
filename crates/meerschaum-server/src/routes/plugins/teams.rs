@@ -2,6 +2,8 @@
 //! member's writing team, and taken off their teams when deleted (the console's `claim_plugin`
 //! and `release_plugin` in `meerschaum/api/dash/_plugins/_lifecycle.py`).
 
+use std::sync::{Arc, LazyLock};
+
 use meerschaum_core::access::{self as rules, TEAM_PLUGINS_ATTRIBUTE, Team};
 
 use crate::access::Access;
@@ -9,7 +11,8 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 /// One change of a team's `plugins` at a time on this server (each is a read, then a write).
-static EDITS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static EDITS: LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
 /// `403` for a walled-off caller whose teams may not write plugins: the repository would hide
 /// the plugin from its own author. Administrators and the open side publish as before.
@@ -80,6 +83,13 @@ pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<()
 
 /// Check that `name` is not a foreign installed or team-granted plugin before an isolated member
 /// registers and claims a free name in the repository.
+///
+/// Authority is bound to `writing_team(caller)` (the destination team that would receive the
+/// claim), never the union of all of the caller's teams:
+/// - If **any other team** lists `name`, refuse (`403`) so a member cannot hijack a shared plugin
+///   or escalate a read-only grant from one team into a different writing team.
+/// - If `name` is already installed on disk (`plugins_dirs` or `team_plugins`), permit it only
+///   when the destination writing team itself already lists `name`.
 pub(super) async fn check_not_foreign(
     state: &AppState,
     caller: &Access,
@@ -88,7 +98,30 @@ pub(super) async fn check_not_foreign(
     if caller.manages_every_plugin() || !caller.principal.is_isolated() {
         return Ok(());
     }
-    if caller.principal.grants.plugins.contains(name) {
+    let destination = writing_team(caller);
+    let teams = state
+        .instance()
+        .get_teams()
+        .await
+        .map_err(|e| ApiError::exception("get_teams", e))?;
+    let mut destination_has_name = false;
+    for team in &teams {
+        if !team.granted_plugins().iter().any(|p| p == name) {
+            continue;
+        }
+        if destination
+            .as_deref()
+            .is_some_and(|dest| rules::same_team(Some(&team.name), Some(dest)))
+        {
+            destination_has_name = true;
+        } else {
+            return Err(ApiError::new(
+                403,
+                format!("Plugin '{name}' is already granted to another team."),
+            ));
+        }
+    }
+    if destination_has_name {
         return Ok(());
     }
     let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
@@ -106,62 +139,77 @@ pub(super) async fn check_not_foreign(
         return Err(ApiError::new(
             403,
             format!(
-                "Plugin '{name}' is already installed on this server and belongs to another team."
+                "Plugin '{name}' is already installed on this server and is not granted to your \
+                 team."
             ),
-        ));
-    }
-    let teams = state
-        .instance()
-        .get_teams()
-        .await
-        .map_err(|e| ApiError::exception("get_teams", e))?;
-    if teams
-        .iter()
-        .any(|team| team.granted_plugins().iter().any(|p| p == name))
-    {
-        return Err(ApiError::new(
-            403,
-            format!("Plugin '{name}' is already granted to another team."),
         ));
     }
     Ok(())
 }
 
-/// Undo a completed [`release`] (best-effort rollback when deleting the registry row fails).
-pub(super) async fn restore_released(state: &AppState, previous: &[(String, Vec<String>)]) {
-    if previous.is_empty() {
-        return;
-    }
-    let _edit = EDITS.lock().await;
-    for (team_name, plugins) in previous.iter().rev() {
-        if let Ok(Some(record)) = state.instance().get_team(team_name).await {
-            let _ = store(state, record, plugins).await;
+/// Guard holding the team-plugin edit lock across [`release_locked`] and the subsequent registry
+/// deletion so concurrent edits cannot interleave and a failed delete can undo only this
+/// deletion's grant removal against each team's current plugin list.
+pub(super) struct ReleaseGuard {
+    _lock: tokio::sync::OwnedMutexGuard<()>,
+    released_teams: Vec<String>,
+}
+
+impl ReleaseGuard {
+    /// Re-add `name` to each team that [`release_locked`] modified, preserving any other plugins
+    /// on those teams. Returns `Err` listing any team whose grant could not be restored.
+    pub(super) async fn restore(self, state: &AppState, name: &str) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for team_name in self.released_teams.iter().rev() {
+            match state.instance().get_team(team_name).await {
+                Ok(Some(record)) => {
+                    let mut plugins = record.granted_plugins();
+                    if !plugins.iter().any(|listed| listed == name) {
+                        plugins.push(name.to_string());
+                        if let Err(e) = store(state, record, &plugins).await {
+                            errors.push(format!("team '{team_name}': {e}"));
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => errors.push(format!("team '{team_name}': {e}")),
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
         }
     }
 }
 
 /// Take the plugin `name` off the `plugins` of every isolated team of the caller that may write
-/// plugins (read now), so a later plugin of that name is not granted to it. Administrators change
-/// no team. If any team edit fails after earlier edits succeeded, the earlier edits are rolled
-/// back before returning the error. Returns the prior plugin lists of every modified team so the
-/// caller can roll back if a subsequent deletion step fails.
-pub(super) async fn release(
+/// plugins (read now), while holding the team-plugin edit lock until the returned [`ReleaseGuard`]
+/// is dropped or rolled back via [`ReleaseGuard::restore`]. Administrators change no team.
+pub(super) async fn release_locked(
     state: &AppState,
     caller: &Access,
     name: &str,
-) -> Result<Vec<(String, Vec<String>)>, String> {
+) -> Result<ReleaseGuard, String> {
+    let lock = EDITS.clone().lock_owned().await;
     if caller.manages_every_plugin() {
-        return Ok(Vec::new());
+        return Ok(ReleaseGuard {
+            _lock: lock,
+            released_teams: Vec::new(),
+        });
     }
-    let _edit = EDITS.lock().await;
-    let mut modified: Vec<(String, Vec<String>)> = Vec::new();
+    let mut released_teams: Vec<String> = Vec::new();
     for team in writing_teams(caller) {
         let current = match state.instance().get_team(&team.name).await {
             Ok(Some(current)) => current,
             Ok(None) => continue,
             Err(e) => {
-                rollback_locked(state, &modified).await;
-                return Err(format!("team '{}': {e}", team.name));
+                let guard = ReleaseGuard {
+                    _lock: lock,
+                    released_teams,
+                };
+                let rollback = guard.restore(state, name).await;
+                return Err(format_release_error(&team.name, &e.to_string(), rollback));
             }
         };
         let plugins = current.granted_plugins();
@@ -177,18 +225,24 @@ pub(super) async fn release(
             .cloned()
             .collect();
         if let Err(e) = store(state, current, &kept).await {
-            rollback_locked(state, &modified).await;
-            return Err(format!("team '{}': {e}", team.name));
+            let guard = ReleaseGuard {
+                _lock: lock,
+                released_teams,
+            };
+            let rollback = guard.restore(state, name).await;
+            return Err(format_release_error(&team.name, &e, rollback));
         }
-        modified.push((team.name.clone(), plugins));
+        released_teams.push(team.name.clone());
     }
-    Ok(modified)
+    Ok(ReleaseGuard {
+        _lock: lock,
+        released_teams,
+    })
 }
 
-async fn rollback_locked(state: &AppState, modified: &[(String, Vec<String>)]) {
-    for (team_name, plugins) in modified.iter().rev() {
-        if let Ok(Some(record)) = state.instance().get_team(team_name).await {
-            let _ = store(state, record, plugins).await;
-        }
+fn format_release_error(team: &str, err: &str, rollback: Result<(), String>) -> String {
+    match rollback {
+        Ok(()) => format!("team '{team}': {err}"),
+        Err(rb) => format!("team '{team}': {err} (rollback also failed: {rb})"),
     }
 }

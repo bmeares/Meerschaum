@@ -30,6 +30,7 @@ oracle = ["dep:oracle"]
 duckdb = ["dep:zip", "dep:fs4", "dep:reqwest", "dep:aws-lc-sys"]
 
 [dependencies]
+md-5 = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 meerschaum-core = { workspace = true }

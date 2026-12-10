@@ -436,16 +436,41 @@ async fn an_isolated_member_cannot_claim_a_foreign_installed_or_team_plugin() {
 
     // 2. A plugin granted to another team (Vault) cannot be claimed by Lab.
     let mut vault = f.instance.get_team("Vault").await.unwrap().unwrap();
-    vault.set_names("plugins", &["vault_only".to_string()]);
+    vault.set_names(
+        "plugins",
+        &["vault_only".to_string(), "shared_etl".to_string()],
+    );
     assert!(f.instance.edit_team(&vault).await.success);
 
+    // 3. A shared server-installed plugin granted to both Lab and Vault cannot be registered
+    //    (and thereby hijacked) by Lab alone.
+    std::fs::write(plugins_dir.join("shared_etl.py"), "VALUE = 2\n").unwrap();
+    let mut lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    lab.set_names("plugins", &["shared_etl".to_string()]);
+    assert!(f.instance.edit_team(&lab).await.success);
+
+    // 4. A caller belonging to both Annex (read-only) and Lab (writing) cannot escalate Annex's
+    //    grant into Lab by registering `annex_only`.
+    f.instance.seed_user("dual", "pw", None);
+    let mut annex = f.instance.get_team("Annex").await.unwrap().unwrap();
+    annex.add_member("dual", TeamRole::Member);
+    annex.set_names("plugins", &["annex_only".to_string()]);
+    assert!(f.instance.edit_team(&annex).await.success);
+    let mut lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    lab.add_member("dual", TeamRole::Member);
+    assert!(f.instance.edit_team(&lab).await.success);
+
     let lena = token(&f, "lena").await;
-    for name in ["server_only", "vault_only"] {
+    for name in ["server_only", "vault_only", "shared_etl"] {
         let r = publish(&f, &lena, name, "1.0", "hijack").await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{name}: {}", r.text());
         assert!(!registered(&f, name), "{name} was registered");
     }
-    assert!(team_plugins(&f, "Lab").await.is_empty());
+    let dual_tok = token(&f, "dual").await;
+    let r = publish(&f, &dual_tok, "annex_only", "1.0", "escalate").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "dual: {}", r.text());
+    assert!(!registered(&f, "annex_only"));
+    assert_eq!(team_plugins(&f, "Lab").await, vec!["shared_etl"]);
 }
 
 #[tokio::test]

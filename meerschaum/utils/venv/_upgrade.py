@@ -30,9 +30,9 @@ def config_path(venv: str) -> pathlib.Path:
 def interpreter_stale(venv: str) -> bool:
     """
     Whether the virtual environment `venv` was made for another interpreter than this one: its
-    `pyvenv.cfg` names another Python version, or its `home` does not hold this interpreter
-    (the Python it was made with was upgraded or moved since). `False` when it has no
-    `pyvenv.cfg`.
+    `pyvenv.cfg` names another Python minor version, or — inside a prepared team scope — its
+    `home` does not hold this interpreter (e.g. a seeded copy from another Python installation).
+    `False` when it has no `pyvenv.cfg`.
     """
     try:
         text = config_path(venv).read_text(encoding='utf-8', errors='replace')
