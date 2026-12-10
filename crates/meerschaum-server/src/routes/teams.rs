@@ -302,6 +302,14 @@ async fn edit(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
             ),
         ));
     }
+    if let Some(expected) = body.get("expected_team_id")
+        && (expected.as_str().is_none() || expected.as_str() != team.id.as_deref())
+    {
+        return Err(ApiError::new(
+            409,
+            "The team identity changed before the edit.",
+        ));
+    }
     let managers = names(&body, "managers")?;
     let new_attributes = attributes(&body)?;
     if !admin && (managers.is_some() || new_attributes.is_some()) {

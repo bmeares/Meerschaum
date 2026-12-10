@@ -120,3 +120,30 @@ print('JSON:' + json.dumps([results, sorted(team_plugins('overlap'))]))
     results, grants = out
     assert all(result[0] for result in results), results
     assert grants == ['baseline', 'east', 'west']
+
+
+def test_retry_create_only_publishes_the_existing_scaffold(sandbox, tmp_path):
+    root, _ = sandbox
+    result = extract_json(_run(root, tmp_path, ARCHIVES + """
+from meerschaum.api.dash._plugins import _lifecycle
+from meerschaum.api.dash._plugins._policy import rights_for_session
+from meerschaum.api.host._server_client import InMemoryTransport, use_transport
+session = sign_in('instrument-manager', role='editor', teams={'Instruments': 'manager'})
+team_settings('Instruments', isolated=True, plugins_write=True)
+def create():
+    return _lifecycle.create_new_plugin('instrument', 'Python', 'file', ['fetch'], '', None, None,
+                                        rights_for_session(session))
+with use_transport(InMemoryTransport(responses=[(503, b''), (204, b'')])):
+    first = create()
+    path = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins/instrument.py'
+    content = path.read_bytes()
+    stamp = path.stat().st_mtime_ns
+    second = create()
+    duplicate = create()
+    assert path.read_bytes() == content and path.stat().st_mtime_ns == stamp
+print('JSON:' + json.dumps([first, second, duplicate]))
+"""))
+    first, second, duplicate = result
+    assert not first[0] and 'Retry Create' in first[1]
+    assert second[0] and '/installed/instrument' in second[2]
+    assert duplicate == [False, "Plugin 'instrument' already exists.", None]

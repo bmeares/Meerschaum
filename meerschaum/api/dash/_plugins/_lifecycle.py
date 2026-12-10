@@ -75,6 +75,7 @@ from meerschaum.api.dash._plugins._policy import (
     may_manage_plugins,
     resolve_rights,
 )
+from meerschaum.api.dash._plugins._scaffold import publish_created, retry_create
 from meerschaum.api.dash._plugins._teams import (
     ACTION_WORDS,
     _forget_viewers,
@@ -662,7 +663,7 @@ def create_new_plugin(
             if name in discover_plugin_files():
                 if not may_manage_plugin(who, name):
                     return False, foreign_plugin_message(name), None
-                return False, f"Plugin '{name}' already exists.", None
+                return retry_create(name, rights, conn, directory)
             from meerschaum import _core
             store, team = authoring_target(rights, conn, name=name)
             if store is not None:
@@ -685,10 +686,8 @@ def create_new_plugin(
             if not claimed:
                 _remove(pathlib.Path(created['path']))
                 return False, claim_message, None
-        if store is not None:
-            published, detail = refresh_plugin_scope(team[0])
-            if not published:
-                return False, f"{message} {detail}", None
+            if store is not None:
+                return publish_created(name, team, created.get('source'))
         return True, message, plugin_url(name, created.get('source'), edit=True, created=True)
     except Exception as e:
         return False, f"Failed to create plugin '{name}': {e}", None
@@ -747,13 +746,14 @@ def upload_plugin(
                 homes = {str(path.parent) for path in taken}
                 if len(homes) > 1:
                     raise UploadError(f"Plugin '{name}' is in more than one plugins directory.")
-                if homes:
-                    directory = next(iter(homes))
+                directory = next(iter(homes))
             if store is not None:
                 check_team_source(store, name, directory)
                 store.mkdir(mode=0o700, exist_ok=True)
             def record_grant():
-                success, detail = claim_plugin(who, name, conn=conn, expected_team=team, rights=rights)
+                success, detail = claim_plugin(
+                    who, name, conn=conn, expected_team=team, rights=rights, existing=bool(taken),
+                )
                 if not success:
                     raise UploadError(detail)
 
