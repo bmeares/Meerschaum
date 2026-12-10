@@ -207,6 +207,15 @@ async fn save_value(ctx: &Ctx, audit: &mut Audit<'_>, name: &str, body: Body) ->
     }
     let original = manager(ctx, audit, true).await?;
     let actor = audit.actor.clone();
+    let value = body_bytes(body, Some(MAX_VALUE_BYTES)).await?;
+    let _team_edit = super::lock_edits().await;
+    let id = manager(ctx, audit, true).await?;
+    if original != id || actor != audit.actor {
+        return Err(ApiError::new(
+            409,
+            "The team or manager changed during upload.",
+        ));
+    }
     let selected = team_or_404(&ctx.state, audit.team).await?;
     if !selected.may_write_plugins()
         || !selected.execution().is_ok_and(|e| !e.mode.is_remote())
@@ -217,15 +226,6 @@ async fn save_value(ctx: &Ctx, audit: &mut Audit<'_>, name: &str, body: Body) ->
         return Err(ApiError::new(
             409,
             "Team credentials require enforced host Team execution.",
-        ));
-    }
-    let value = body_bytes(body, Some(MAX_VALUE_BYTES)).await?;
-    let _team_edit = super::lock_edits().await;
-    let id = manager(ctx, audit, true).await?;
-    if original != id || actor != audit.actor {
-        return Err(ApiError::new(
-            409,
-            "The team or manager changed during upload.",
         ));
     }
     execute(ctx, id, Operation::Replace(name.to_owned(), value)).await
