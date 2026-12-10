@@ -283,8 +283,9 @@ pub fn log_server_warnings() {
 
 /// Whether an event is a server warning: a Meerschaum crate's `WARN` / `ERROR` event.
 fn is_server_warning(metadata: &Metadata<'_>) -> bool {
-    *metadata.level() <= Level::WARN
-        && meerschaum_core::debug::is_meerschaum_target(metadata.target())
+    metadata.target() == "meerschaum_server::credential_audit"
+        || (*metadata.level() <= Level::WARN
+            && meerschaum_core::debug::is_meerschaum_target(metadata.target()))
 }
 
 /// Lets server warnings through once [`log_server_warnings`] was called (asked at every event,

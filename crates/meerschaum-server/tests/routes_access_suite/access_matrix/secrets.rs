@@ -30,7 +30,13 @@ async fn team_credential_management_rechecks_roles_and_scope() {
     data.attributes
         .insert("plugins_write".into(), Value::Bool(false));
     assert!(f.instance.edit_team(&data).await.success);
-    assert_eq!(get(&f, &mgr, uri).await.status, StatusCode::CONFLICT);
+    assert_eq!(get(&f, &mgr, uri).await.status, StatusCode::OK);
+    assert_eq!(
+        call(&f, "DELETE", &mgr, "/teams/Data/secrets/file", None)
+            .await
+            .status,
+        StatusCode::OK
+    );
     data.attributes
         .insert("plugins_write".into(), Value::Bool(true));
     data.remove_member("mia");

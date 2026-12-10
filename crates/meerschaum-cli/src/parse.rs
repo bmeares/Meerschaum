@@ -244,7 +244,7 @@ pub fn parse_arguments(sysargs: &[String], ctx: &DateContext) -> Result<ArgsMap,
         .map(Vec::as_slice)
         .unwrap_or_default();
     let saves_secret = matches!(action, [first, second, ..]
-        if first.as_str() == Some("register") && second.as_str() == Some("secrets"));
+        if first.as_str() == Some("register") && matches!(second.as_str(), Some("secret" | "secrets")));
     if action.first().and_then(PyValue::as_str) != Some("compose") {
         let mut restored: Vec<String> = Vec::new();
         for (dest, option_strings) in COMPOSE_OPTIONS {

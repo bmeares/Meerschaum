@@ -55,6 +55,7 @@ type RestartHook = Arc<dyn Fn(&[String]) -> (Vec<String>, BTreeSet<String>) + Se
 pub struct TeamScopes {
     session: Session,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    publisher: std::sync::Weak<meerschaum_core::team_secrets::Publisher>,
     instance: Arc<dyn InstanceConnector>,
     config: Arc<dyn Fn() -> Option<Config> + Send + Sync>,
     root: PathBuf,
@@ -102,6 +103,7 @@ impl TeamScopes {
         TeamScopes {
             session,
             refresh_lock: Default::default(),
+            publisher: Default::default(),
             instance,
             config,
             root,
@@ -109,6 +111,81 @@ impl TeamScopes {
             #[cfg(test)]
             restart_hook: None,
         }
+    }
+
+    /// Attach credential reconciliation to the active HTTP API publisher's lifetime.
+    pub fn with_publisher(
+        mut self,
+        publisher: Option<&Arc<meerschaum_core::team_secrets::Publisher>>,
+    ) -> Self {
+        self.publisher = publisher.map(Arc::downgrade).unwrap_or_default();
+        self
+    }
+
+    async fn reconcile_credentials(
+        &self,
+        store: &meerschaum_core::team_secrets::Store,
+        mut prior: BTreeSet<uuid::Uuid>,
+        teams: &[meerschaum_core::access::Team],
+        config: &Config,
+        connectors: &meerschaum_core::value::Map,
+    ) -> std::io::Result<()> {
+        use meerschaum_core::team_scope::sandbox::{Mode, cached_probe};
+        let local = matches!(self.instance.connector_type(), "sql" | "valkey");
+        for team in teams {
+            let Some(id) = team
+                .id
+                .as_deref()
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                .filter(|id| !id.is_nil())
+            else {
+                continue;
+            };
+            prior.remove(&id);
+            let eligible = team.is_isolated()
+                && team.may_write_plugins()
+                && team
+                    .execution()
+                    .is_ok_and(|settings| !settings.mode.is_remote())
+                && TeamScope::of(team, connectors)
+                    .check_host_execution(config)
+                    .is_ok()
+                && Mode::from_config(config) != Mode::Off
+                && cached_probe(Mode::RequireSockets, &self.root)
+                    .require_sockets_verdict()
+                    .is_ok();
+            if let Err(error) = store.reconcile_team(id, eligible) {
+                tracing::warn!(team = %id, %error, "Could not publish team credentials");
+                store.reconcile_team(id, false)?;
+            }
+        }
+        let catalog = self.instance.get_teams_pipe();
+        for id in prior {
+            // Withdraw on loss of visibility. Destruction requires an explicit zero-row
+            // result on the owning store; a filtered API listing never establishes deletion.
+            store.reconcile_team(id, false)?;
+            if !local || !matches!(self.instance.pipe_exists(&catalog).await, Ok(true)) {
+                continue;
+            }
+            let query = meerschaum_connector::DataQuery {
+                params: Some(
+                    [(
+                        "team_id".into(),
+                        meerschaum_core::value::Value::Str(id.to_string()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..Default::default()
+            };
+            if matches!(
+                self.instance.get_pipe_rowcount(&catalog, &query).await,
+                Ok(Some(0))
+            ) {
+                store.delete_team(id)?;
+            }
+        }
+        Ok(())
     }
 
     /// The keys of the scopes recorded under the root.
@@ -129,11 +206,24 @@ impl TeamScopes {
     /// Bring the records in line with the instance's teams (see the module documentation).
     pub async fn refresh(&self) -> Result<Refreshed, String> {
         let _refresh = self.refresh_lock.lock().await;
+        let publisher = self.publisher.upgrade();
+        let result = self.refresh_catalog(publisher.as_deref()).await;
+        if result.is_err()
+            && let Some(owner) = publisher
+            && let Err(error) = owner.suspend()
+        {
+            tracing::error!(%error, "Could not invalidate team credentials after a failed refresh");
+        }
+        result
+    }
+
+    async fn refresh_catalog(
+        &self,
+        publisher: Option<&meerschaum_core::team_secrets::Publisher>,
+    ) -> Result<Refreshed, String> {
         let secrets = meerschaum_core::team_secrets::Store::for_root(&self.root);
-        let mut previously_saved = secrets.recorded_ids().unwrap_or_else(|err| {
-            tracing::warn!(%err, "Could not enumerate team credential records");
-            BTreeSet::new()
-        });
+        // Snapshot before reading the catalog so a concurrent registration survives this refresh.
+        let saved = publisher.map(|owner| (owner, secrets.recorded_ids()));
         let teams = self
             .instance
             .get_teams()
@@ -146,37 +236,18 @@ impl TeamScopes {
             .get(&["meerschaum", "connectors"])
             .map(|v| v.to_map())
             .unwrap_or_default();
-        if secrets.configured().unwrap_or(true) {
-            for team in &teams {
-                let Some(id) = team
-                    .id
-                    .as_deref()
-                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                    .filter(|id| !id.is_nil())
-                else {
-                    continue;
-                };
-                previously_saved.remove(&id);
-                use meerschaum_core::team_scope::sandbox::{Mode, cached_probe};
-                let eligible = team.is_isolated()
-                    && team.may_write_plugins()
-                    && team
-                        .execution()
-                        .is_ok_and(|settings| !settings.mode.is_remote())
-                    && TeamScope::of(team, &connectors)
-                        .check_host_execution(&config)
-                        .is_ok()
-                    && Mode::from_config(&config) != Mode::Off
-                    && cached_probe(Mode::RequireSockets, &self.root)
-                        .require_sockets_verdict()
-                        .is_ok();
-                if let Err(err) = secrets.reconcile_team(id, eligible) {
-                    tracing::warn!(team = %id, %err, "Could not reconcile team credentials");
-                }
+        if let Some((owner, snapshot)) = saved {
+            let result = async {
+                let ids = snapshot?;
+                owner.resume()?;
+                self.reconcile_credentials(&secrets, ids, &teams, &config, &connectors)
+                    .await
             }
-            for deleted in previously_saved {
-                if let Err(err) = secrets.delete_team(deleted) {
-                    tracing::warn!(team = %deleted, %err, "Could not retire deleted team credentials");
+            .await;
+            if let Err(error) = result {
+                tracing::error!(%error, "Could not reconcile team credentials");
+                if let Err(error) = owner.suspend() {
+                    tracing::error!(%error, "Could not withdraw team credentials");
                 }
             }
         }

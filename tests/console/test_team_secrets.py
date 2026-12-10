@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 import pytest
 
@@ -21,6 +22,7 @@ MEMBER = 'gauge-reader'
 OTHER = 'other-gauge-manager'
 NAME = 'earth_engine'
 FIRST = b'{\n  "fixture": "first synthetic value"\n}\n'
+FROM_FILE = bytes([0, 255, 10, 65])
 ROTATED = b'{\n  "fixture": "second synthetic value"\n}\n'
 ARGS = ['sync', 'pipes', '-c', 'plugin:gauge_auth', '-m', 'checks', '-i', 'sql:gauges']
 
@@ -101,7 +103,7 @@ assert instance.register_pipe(pipe)[0]
     # Only this API and its children see the mount. Namespace exit releases it.
     # Keep the real user namespace so the API can verify administrator-owned runtime files.
     # Drop privileges before installing the fixture environment or starting the API.
-    server.start((
+    launcher = (
         'sudo', '-n', '/usr/bin/unshare', '--mount', '--propagation', 'private',
         '/bin/sh', '-ec',
         '/usr/bin/mount -t tmpfs -o "mode=0700,nodev,nosuid,noexec,uid=$2,gid=$3" tmpfs "$1"; '
@@ -110,8 +112,9 @@ assert instance.register_pipe(pipe)[0]
         'credential-fixture', str(mount), str(os.getuid()), str(os.getgid()),
         *(key + '=' + value for key, value in server.env.items()
           if key.startswith(('MRSM_', 'PYTHON')) or key in ('HOME', 'PATH', 'TMPDIR', 'LANG')),
-    ))
-    return db, team_id
+    )
+    server.start(launcher)
+    return db, team_id, other_id, launcher
 
 
 def _cli(server, action, *args, value=None):
@@ -127,9 +130,44 @@ def _cli(server, action, *args, value=None):
     return result.stdout
 
 
-def test_isolated_team_secret_lifecycle(context, credential_server):
+@pytest.fixture
+def member_context(browser):
+    with browser.new_context() as context:
+        yield context
+
+
+def _wait_for(check, message):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.1)
+    pytest.fail(message)
+
+
+def _check_insecure_console(context):
+    page = context.new_page()
+    origin = 'http://insecure.example.test'
+    requests = []
+    page.route(origin + '/**', lambda route: route.fulfill(
+        content_type='text/html', body='<button data-team-secret-manager="Gauges">Secrets</button>'))
+    page.on('request', lambda request: requests.append(request.url))
+    page.goto(origin)
+    script = Path(__file__).parents[2] / 'meerschaum/api/dash/assets/team-secrets.js'
+    page.add_script_tag(content=script.read_text())
+    page.get_by_text('Secrets', exact=True).click()
+    assert page.get_by_label('Credential file').is_disabled()
+    assert page.get_by_role('button', name='Save').is_disabled()
+    assert page.get_by_role('status').inner_text() == 'Team credentials require HTTPS.'
+    page.evaluate("document.querySelector('#team-secret-dialog form').requestSubmit()")
+    assert not any('/secrets' in url for url in requests)
+    page.close()
+
+
+def test_isolated_team_secret_lifecycle(context, member_context, credential_server):
+    _check_insecure_console(context)
     server = credential_server
-    db, team_id = _start(server)
+    db, team_id, other_id, launcher = _start(server)
     page = context.new_page()
     tab = Tab(page, server.base_url)
     tab.login(MANAGER, PASSWORD, path='/dash/teams')
@@ -180,29 +218,73 @@ def test_isolated_team_secret_lifecycle(context, credential_server):
         if not expected:
             assert any('Team credential unavailable' in log for log in logs)
 
+    # A new publisher must reconstruct its dedicated tmpfs from the store and key.
+    server.stop_process()
+    server.start(launcher, prepare=False)
+    for user in (MEMBER, USERNAME):
+        login = context.request.post(server.base_url + '/login', form={'username': user, 'password': PASSWORD})
+        assert login.ok
+        headers[user] = {'Authorization': 'Bearer ' + login.json()['access_token']}
     run_job('first-credential-read')
     with sqlite3.connect(db) as conn:
         assert conn.execute('SELECT digest FROM checks').fetchall() == [(hashlib.sha256(FIRST).hexdigest(),)]
-    tab.sign_out()
-    tab.login(MEMBER, PASSWORD, path='/dash')
-    session = next(c['value'] for c in context.cookies() if c['name'] == 'mrsm-session-id')
+    page = member_context.new_page()
+    Tab(page, server.base_url).login(MEMBER, PASSWORD, path='/dash')
+    session = next(c['value'] for c in member_context.cookies() if c['name'] == 'mrsm-session-id')
     terminal = _open_terminal(page, server.base_url, '/webterm/' + session)
     _focus_terminal(terminal)
     with TemporaryDirectory() as local_dir:
         source = Path(local_dir) / 'credential.json'
-        source.write_bytes(ROTATED)
+        source.write_bytes(FROM_FILE)
         _cli(server, 'register', NAME, '--file', str(source))
+    restarted = context.request.post(server.base_url + '/jobs/first-credential-read/start',
+                                     headers=headers[MEMBER])
+    assert restarted.ok and restarted.json()[0], restarted.text()
+    with sqlite3.connect(db) as conn:
+        _wait_for(lambda: (hashlib.sha256(FROM_FILE).hexdigest(),) in conn.execute('SELECT digest FROM checks'),
+                  'Restarted job did not consume the credential from the local file.')
     _cli(server, 'register', NAME, '--file', '-', value=ROTATED)
     page.keyboard.type(' '.join(ARGS))
     page.keyboard.press('Enter')
     _wait_for_text(terminal, 'Successfully synced pipes', timeout=120000)
     with sqlite3.connect(db) as conn:
         assert set(conn.execute('SELECT digest FROM checks')) == {
-            (hashlib.sha256(payload).hexdigest(),) for payload in (FIRST, ROTATED)
+            (hashlib.sha256(payload).hexdigest(),) for payload in (FIRST, FROM_FILE, ROTATED)
         }
     _shot(page, 'team-secret-terminal')
+
+    # An unavailable catalog cannot authorize ciphertext destruction. Wait for the
+    # actual published scope change, then restore this fixture's catalog and re-admit.
+    scope_file = db.parent.parent / 'scope.json'
+    def deleted_scope():
+        return bool(json.loads(scope_file.read_text()).get('deleted'))
+
+    with sqlite3.connect(server.root / 'w7console.db') as catalog:
+        catalog.execute('ALTER TABLE mrsm_teams RENAME TO offline_teams')
+        catalog.commit()
+        try:
+            _wait_for(deleted_scope, 'The server did not reconcile the unavailable team catalog.')
+            assert record.exists() and record.with_name(other_id).exists()
+        finally:
+            catalog.execute('ALTER TABLE offline_teams RENAME TO mrsm_teams')
+            catalog.commit()
+        _wait_for(lambda: not deleted_scope(), 'The restored team was not readmitted.')
+    run_job('restored-credential-read')
     _cli(server, 'delete', NAME)
     assert NAME.encode() not in _cli(server, 'show')
     run_job('deleted-credential-read', expected=False)
     assert not record.exists()
-    assert all(value not in server.log_path.read_bytes() for value in (FIRST, ROTATED))
+    other_record = record.with_name(other_id)
+    assert other_record.is_file()
+    retired = context.request.delete(server.base_url + '/teams/Other/delete', headers=headers[USERNAME])
+    assert retired.ok, retired.text()
+    assert not other_record.exists()
+    audit_log = server.log_path.read_bytes()
+    assert all(value not in audit_log for value in (FIRST, FROM_FILE, ROTATED))
+    events = [json.loads(line.split('Team credential audit ', 1)[1]) for line in
+              audit_log.decode(errors='replace').splitlines() if 'Team credential audit ' in line]
+    assert any(e['actor'] == MANAGER and e['operation'] == 'replace' and e['name'] == NAME
+               and e['status'] == 200 for e in events)
+    assert any(e['actor'] == MEMBER and e['team'] == TEAM and e['status'] == 404 for e in events)
+    assert any(e['actor'] == MANAGER and e['operation'] == 'list' for e in events)
+    assert any(e['actor'] == MANAGER and e['operation'] == 'delete' and e['status'] == 200 for e in events)

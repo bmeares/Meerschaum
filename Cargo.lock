@@ -3089,7 +3089,8 @@ name = "meerschaum-core"
 version = "5.2.4"
 dependencies = [
  "aws-lc-rs",
- "base64 0.22.1",
+ "aws-lc-sys 0.46.0",
+ "base64 0.23.1",
  "blake2",
  "chrono",
  "getrandom 0.4.3",

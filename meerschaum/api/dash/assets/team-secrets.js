@@ -1,6 +1,10 @@
 /* Credential bytes stay in this native form. No Dash callback receives its inputs. */
 (function () {
     'use strict';
+    const secureTransport = () => location.protocol === 'https:' || (
+        location.protocol === 'http:' && (location.hostname === 'localhost'
+            || location.hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(location.hostname))
+    );
     document.addEventListener('click', function (event) {
         const launcher = event.target.closest('[data-team-secret-manager]');
         if (!launcher || document.querySelector('#team-secret-dialog')) return;
@@ -41,6 +45,7 @@
         const initialPage = location.href;
         const current = () => launcher.isConnected && location.href === initialPage && currentTeamCookie() === initialTeam;
         async function request(url, options) {
+            if (!secureTransport()) throw new Error('Team credentials require HTTPS.');
             if (!current()) { dialog.close(); throw new Error('Team selection changed.'); }
             const response = await fetch(url, {
                 cache: 'no-store', credentials: 'same-origin', redirect: 'error',
@@ -56,6 +61,7 @@
             names.replaceChildren(...result.names.map(item => new Option(item, item)));
         }
         async function change(remove) {
+            if (!secureTransport()) { message.textContent = 'Team credentials require HTTPS.'; return; }
             if (!name.reportValidity()) return;
             const upload = file.files[0];
             if (!remove && Boolean(upload) === Boolean(value.value)) {
@@ -96,6 +102,11 @@
             if (launcher.isConnected) launcher.focus();
         }, {once: true});
         dialog.showModal();
+        if (!secureTransport()) {
+            form.querySelectorAll('input, button:not([data-close])').forEach(field => { field.disabled = true; });
+            message.textContent = 'Team credentials require HTTPS.';
+            return;
+        }
         refresh().catch(error => { message.textContent = error.message; });
     });
 })();

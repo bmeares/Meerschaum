@@ -203,7 +203,14 @@ pub const DENIED_SUBACTIONS: &[(&str, &[&str])] = &[
     // Non-administrators inspect connectors through the scoped API / console instead.
     (
         "show",
-        &["config", "connector", "environment", "log", "user"],
+        &[
+            "config",
+            "connector",
+            "environment",
+            "log",
+            "user",
+            "secret",
+        ],
     ),
     (
         "edit",
@@ -219,14 +226,30 @@ pub const DENIED_SUBACTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "delete",
-        &["config", "connector", "plugin", "user", "venv", "team"],
+        &[
+            "config",
+            "connector",
+            "plugin",
+            "user",
+            "venv",
+            "team",
+            "secret",
+        ],
     ),
     ("copy", &["connector"]),
     // Users and teams are the administrators': the server's `/teams` routes let a team's
     // managers change its members.
     (
         "register",
-        &["user", "pipe", "plugin", "token", "connector", "team"],
+        &[
+            "user",
+            "pipe",
+            "plugin",
+            "token",
+            "connector",
+            "team",
+            "secret",
+        ],
     ),
 ];
 
@@ -1129,6 +1152,10 @@ mod tests {
 
     #[test]
     fn subactions_match_singular_plural_and_case() {
+        // Credential management authenticates the caller on its dedicated routes.
+        for action in ["register", "show", "delete"] {
+            assert!(check_non_admin(&s(&[action, "secrets", "team"])).is_err());
+        }
         assert!(check_non_admin(&s(&["show", "Configs"])).is_err());
         assert!(check_non_admin(&s(&["show", "-i", "x", "environment"])).is_err());
         assert!(check_non_admin(&s(&["show", "--nopretty", "config"])).is_err());

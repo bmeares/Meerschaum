@@ -9,6 +9,35 @@ const GENERATION: &str = ".publisher";
 /// A live API process holds the mount lock. Each restart invalidates old readiness markers.
 pub struct Publisher {
     _lock: File,
+    store: Store,
+}
+
+impl Publisher {
+    /// Invalidate launch admission before withdrawing all projected files.
+    pub fn suspend(&self) -> io::Result<()> {
+        let mount = self.store.mount.as_ref().expect("publisher mount");
+        verify_mount(mount)?;
+        absent_ok(fs::remove_file(mount.join(GENERATION)))?;
+        self.store.withdraw_all()
+    }
+
+    /// Only a successful catalog refresh can resume publication after an outage.
+    pub fn resume(&self) -> io::Result<()> {
+        let mount = self.store.mount.as_ref().expect("publisher mount");
+        verify_mount(mount)?;
+        if !mount.join(GENERATION).try_exists()? {
+            write_bytes(mount, GENERATION, Uuid::new_v4().to_string().as_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        if let Err(error) = self.suspend() {
+            tracing::error!(%error, "Could not withdraw team credential files");
+        }
+    }
 }
 
 pub(super) fn absent_ok(result: io::Result<()>) -> io::Result<()> {
@@ -83,9 +112,12 @@ impl Store {
         let lock = File::open(mount)?;
         lock.try_lock()
             .map_err(|_| io::Error::other("Another API owns credential publication."))?;
-        write_bytes(mount, GENERATION, Uuid::new_v4().to_string().as_bytes())?;
-        self.withdraw_all()?;
-        Ok(Some(Publisher { _lock: lock }))
+        let publisher = Publisher {
+            _lock: lock,
+            store: self.clone(),
+        };
+        publisher.suspend()?;
+        Ok(Some(publisher))
     }
 
     pub(super) fn generation(&self, mount: &Path) -> io::Result<String> {
@@ -209,6 +241,16 @@ impl Store {
         }
     }
 
+    pub(super) fn withdraw_team(&self, team: Uuid) -> io::Result<()> {
+        if let Some(mount) = &self.mount
+            && mount.try_exists()?
+        {
+            verify_mount(mount)?;
+            clear(&mount.join(team.to_string()))?;
+        }
+        Ok(())
+    }
+
     /// Wipe a confirmed deleted team's record without requiring a working decryption key.
     pub fn delete_team(&self, team: Uuid) -> io::Result<()> {
         if !self.configured()? {
@@ -262,11 +304,6 @@ impl Store {
             return Err(io::Error::other("Team credentials require host execution."));
         }
         Ok(())
-    }
-
-    /// Remove published credentials in place when the trusted publisher stops.
-    pub fn stop(&self) -> io::Result<()> {
-        self.withdraw_all()
     }
 
     /// An admitted launcher can verify publication without opening the master key.

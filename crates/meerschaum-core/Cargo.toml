@@ -37,7 +37,7 @@ ripemd = { workspace = true }
 sm3 = { workspace = true }
 tempfile = "3"
 getrandom = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 aws-lc-rs = "1.19"
 # `dprint!` (`debug.rs`): debug output is a `tracing` event.
 tracing = { workspace = true }
@@ -54,6 +54,10 @@ libc = "0.2"
 # filter refuses to create them (pure Rust BPF, no libseccomp).
 seccompiler = "0.5.0"
 
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
+# The standalone plugin SDK also builds the core's credential encryption on Windows.
+aws-lc-sys = { version = "0.46", features = ["prebuilt-nasm"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["fs"] }

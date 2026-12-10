@@ -1,6 +1,6 @@
 # 0016. Isolated teams own named credential files
 
-Status: proposed for 5.2.5. See [the feature specification](https://github.com/bmeares/Meerschaum/issues/317).
+Status: proposed for 5.2.5. Sources: `meerschaum_core::team_secrets`, `meerschaum_server::routes::teams`, and [the feature specification](https://github.com/bmeares/Meerschaum/issues/317).
 
 ## Context
 

@@ -354,9 +354,14 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
     // The isolated teams' scopes, recorded before the restart monitor starts their jobs
     // (with the team's configuration only), and kept current while the server runs.
     let secret_store = meerschaum_core::team_secrets::Store::for_root(&config.root_dir);
-    let credential_publisher = secret_store
-        .start()
-        .map_err(|e| ActionError::new("CredentialRuntimeUnavailable", e.to_string()))?;
+    let credential_publisher = if stdio {
+        None
+    } else {
+        secret_store
+            .start()
+            .map_err(|e| ActionError::new("CredentialRuntimeUnavailable", e.to_string()))?
+            .map(Arc::new)
+    };
     let team_scopes = {
         let backend = backend.clone();
         crate::team::scopes::TeamScopes::new(
@@ -366,6 +371,7 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
             config.root_dir.clone(),
             Some(jobs_context.clone()),
         )
+        .with_publisher(credential_publisher.as_ref())
     };
     if let Err(error) = session.block_on(team_scopes.refresh()) {
         native::warn(
@@ -637,9 +643,6 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
         )
         .await;
         supervisor.shutdown().await;
-        if credential_publisher.is_some() && let Err(error) = secret_store.stop() {
-            tracing::error!("Could not withdraw team credential files: {error}");
-        }
         // The web terminal's own tmux server, when this server started it.
         meerschaum_server::webterm::stop_owned_servers();
         result

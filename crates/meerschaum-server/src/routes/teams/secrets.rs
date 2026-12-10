@@ -21,7 +21,41 @@ pub(super) fn routes(app: Router<AppState>) -> Router<AppState> {
         .route("/teams/{team}/secrets/{name}", put(save).delete(remove))
 }
 
-async fn manager(ctx: &Ctx, team_name: &str, write: bool) -> Result<(Uuid, String), ApiError> {
+struct Audit<'a> {
+    operation: &'static str,
+    team: &'a str,
+    name: Option<&'a str>,
+    actor: Option<String>,
+    id: Option<Uuid>,
+}
+
+impl<'a> Audit<'a> {
+    fn new(operation: &'static str, team: &'a str, name: Option<&'a str>) -> Self {
+        Self {
+            operation,
+            team,
+            name: name.filter(|name| valid_name(name)),
+            actor: None,
+            id: None,
+        }
+    }
+
+    fn finish(self, result: ApiResult) -> ApiResult {
+        let status = match &result {
+            Ok(response) => response.status(),
+            Err(error) => error.status,
+        };
+        let metadata = json!({
+            "actor": self.actor, "team": self.team, "team_id": self.id, "operation": self.operation,
+            "name": self.name, "status": status.as_u16(),
+        });
+        tracing::info!(target: "meerschaum_server::credential_audit", "Team credential audit {metadata}");
+        result
+    }
+}
+
+async fn manager(ctx: &Ctx, audit: &mut Audit<'_>, write: bool) -> Result<Uuid, ApiError> {
+    let team_name = audit.team;
     if ctx.state.config.no_auth {
         return Err(ApiError::new(403, "Team secrets require authentication."));
     }
@@ -86,6 +120,7 @@ async fn manager(ctx: &Ctx, team_name: &str, write: bool) -> Result<(Uuid, Strin
             )
         })
         .ok_or_else(|| ApiError::new(403, "A personal management credential is required."))?;
+    audit.actor = Some(username.to_owned());
     let team = team_or_404(&ctx.state, team_name).await?;
     if !caller.principal.permits_team(Some(&team.name))
         || team.role_of(username) != Some(TeamRole::Manager)
@@ -93,46 +128,46 @@ async fn manager(ctx: &Ctx, team_name: &str, write: bool) -> Result<(Uuid, Strin
     {
         return Err(ApiError::new(404, "Isolated team unavailable."));
     }
-    if !team.may_write_plugins() || !team.execution().is_ok_and(|e| !e.mode.is_remote()) {
-        return Err(ApiError::new(
-            409,
-            "Team credentials require host-placed Team execution.",
-        ));
-    }
     let id = team
         .id
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok())
         .filter(|id| !id.is_nil())
         .ok_or_else(|| ApiError::new(409, "Team secrets require a registered team ID."))?;
-    Ok((id, username.to_owned()))
+    audit.id = Some(id);
+    Ok(id)
 }
 
 enum Operation {
     List,
     Replace(String, bytes::Bytes),
-    Delete(String),
+    Delete(String, bool),
 }
 
-async fn execute(ctx: &Ctx, id: Uuid, actor: String, operation: Operation) -> ApiResult {
+async fn execute(ctx: &Ctx, id: Uuid, operation: Operation) -> ApiResult {
     let root = ctx.state.config.root_dir.clone();
     let result = tokio::task::spawn_blocking(move || {
         let store = Store::for_root(&root);
         match operation {
-            Operation::List => store.names(id).map(|names|
-                crate::envelope::ok_with("Team secret names.", "names", json!(names))),
+            Operation::List => store
+                .names(id)
+                .map(|names| crate::envelope::ok_with("Team secret names.", "names", json!(names))),
             Operation::Replace(name, bytes) => {
                 let result = store.put(id, &name, &bytes);
-                tracing::info!(%actor, team = %id, secret_name = %name, success = result.is_ok(), "Replace team credential");
                 result.map(|_| crate::envelope::ok("Credential saved.", Default::default()))
             }
-            Operation::Delete(name) => {
-                let result = store.remove(id, &name);
-                tracing::info!(%actor, team = %id, secret_name = %name, success = result.is_ok(), "Delete team credential");
+            Operation::Delete(name, eligible) => {
+                let result = if eligible {
+                    store.remove(id, &name)
+                } else {
+                    store.remove_withdrawn(id, &name)
+                };
                 result.map(|_| crate::envelope::ok("Credential removed.", Default::default()))
             }
         }
-    }).await.map_err(|_| ApiError::internal())?;
+    })
+    .await
+    .map_err(|_| ApiError::internal())?;
     let mut response = result.map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidInput => ApiError::new(400, "Invalid credential request."),
         _ => ApiError::unavailable("Team credential storage is unavailable."),
@@ -144,12 +179,23 @@ async fn execute(ctx: &Ctx, id: Uuid, actor: String, operation: Operation) -> Ap
 }
 
 async fn list(ctx: Ctx, Path(team): Path<String>) -> ApiResult {
-    let (id, actor) = manager(&ctx, &team, false).await?;
-    execute(&ctx, id, actor, Operation::List).await
+    let mut audit = Audit::new("list", &team, None);
+    let result = async {
+        let id = manager(&ctx, &mut audit, false).await?;
+        execute(&ctx, id, Operation::List).await
+    }
+    .await;
+    audit.finish(result)
 }
 
 async fn save(ctx: Ctx, Path((team, name)): Path<(String, String)>, body: Body) -> ApiResult {
-    if !valid_name(&name) {
+    let mut audit = Audit::new("replace", &team, Some(&name));
+    let result = save_value(&ctx, &mut audit, &name, body).await;
+    audit.finish(result)
+}
+
+async fn save_value(ctx: &Ctx, audit: &mut Audit<'_>, name: &str, body: Body) -> ApiResult {
+    if !valid_name(name) {
         return Err(ApiError::new(400, "Invalid credential name."));
     }
     if !ctx
@@ -159,11 +205,14 @@ async fn save(ctx: Ctx, Path((team, name)): Path<(String, String)>, body: Body) 
     {
         return Err(ApiError::new(415, "Send an application/octet-stream body."));
     }
-    let original = manager(&ctx, &team, true).await?;
-    let selected = team_or_404(&ctx.state, &team).await?;
-    if !crate::team_execution::status(&ctx.state, &selected)
-        .await
-        .available
+    let original = manager(ctx, audit, true).await?;
+    let actor = audit.actor.clone();
+    let selected = team_or_404(&ctx.state, audit.team).await?;
+    if !selected.may_write_plugins()
+        || !selected.execution().is_ok_and(|e| !e.mode.is_remote())
+        || !crate::team_execution::status(&ctx.state, &selected)
+            .await
+            .available
     {
         return Err(ApiError::new(
             409,
@@ -172,21 +221,32 @@ async fn save(ctx: Ctx, Path((team, name)): Path<(String, String)>, body: Body) 
     }
     let value = body_bytes(body, Some(MAX_VALUE_BYTES)).await?;
     let _team_edit = super::lock_edits().await;
-    let (id, actor) = manager(&ctx, &team, true).await?;
-    if original.0 != id || original.1 != actor {
+    let id = manager(ctx, audit, true).await?;
+    if original != id || actor != audit.actor {
         return Err(ApiError::new(
             409,
             "The team or manager changed during upload.",
         ));
     }
-    execute(&ctx, id, actor, Operation::Replace(name, value)).await
+    execute(ctx, id, Operation::Replace(name.to_owned(), value)).await
 }
 
 async fn remove(ctx: Ctx, Path((team, name)): Path<(String, String)>) -> ApiResult {
-    if !valid_name(&name) {
-        return Err(ApiError::new(400, "Invalid credential name."));
+    let mut audit = Audit::new("delete", &team, Some(&name));
+    let result = async {
+        if !valid_name(&name) {
+            return Err(ApiError::new(400, "Invalid credential name."));
+        }
+        let _team_edit = super::lock_edits().await;
+        let id = manager(&ctx, &mut audit, true).await?;
+        let selected = team_or_404(&ctx.state, &team).await?;
+        let eligible = selected.may_write_plugins()
+            && selected.execution().is_ok_and(|e| !e.mode.is_remote())
+            && crate::team_execution::status(&ctx.state, &selected)
+                .await
+                .available;
+        execute(&ctx, id, Operation::Delete(name.clone(), eligible)).await
     }
-    let _team_edit = super::lock_edits().await;
-    let (id, actor) = manager(&ctx, &team, true).await?;
-    execute(&ctx, id, actor, Operation::Delete(name)).await
+    .await;
+    audit.finish(result)
 }

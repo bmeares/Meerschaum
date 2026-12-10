@@ -30,6 +30,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// Persistent host storage. The key is provisioned separately and is never regenerated here.
+#[derive(Clone)]
 pub struct Store {
     records: PathBuf,
     mount: Option<PathBuf>,
@@ -117,14 +118,18 @@ impl Store {
     fn update(
         &self,
         team: Uuid,
+        publish: bool,
         edit: impl FnOnce(&mut Values) -> io::Result<()>,
     ) -> io::Result<()> {
         let path = self.record(team)?;
         let key = self.key()?;
         let _lock = self.team_lock(&path)?;
-        if let Some(mount) = &self.mount {
+        if publish && let Some(mount) = &self.mount {
             runtime::verify_mount(mount)?;
             self.generation(mount)?;
+        }
+        if !publish {
+            self.withdraw_team(team)?;
         }
         let mut values = self.read(team, &path, &key)?;
         edit(&mut values)?;
@@ -146,7 +151,10 @@ impl Store {
         } else {
             crate::team_scope::write_private(&path, &STANDARD.encode(record))?;
         }
-        self.publish(team, &path, &values)
+        if publish {
+            self.publish(team, &path, &values)?;
+        }
+        Ok(())
     }
 
     /// Read the authenticated bytes for delivery by the trusted host launcher.
@@ -167,7 +175,7 @@ impl Store {
                 "Invalid credential name or size.",
             ));
         }
-        self.update(team, |values| {
+        self.update(team, true, |values| {
             if values.len() >= MAX_NAMES && !values.contains_key(name) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -181,13 +189,22 @@ impl Store {
 
     /// Remove a named value. Repeated removal succeeds.
     pub fn remove(&self, team: Uuid, name: &str) -> io::Result<()> {
+        self.remove_name(team, name, true)
+    }
+
+    /// Remove ciphertext while keeping an ineligible team's running projections withdrawn.
+    pub fn remove_withdrawn(&self, team: Uuid, name: &str) -> io::Result<()> {
+        self.remove_name(team, name, false)
+    }
+
+    fn remove_name(&self, team: Uuid, name: &str, publish: bool) -> io::Result<()> {
         if !valid_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Invalid credential name.",
             ));
         }
-        self.update(team, |values| {
+        self.update(team, publish, |values| {
             values.remove(name);
             Ok(())
         })

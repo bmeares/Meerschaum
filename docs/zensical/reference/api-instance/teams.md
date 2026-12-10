@@ -133,7 +133,7 @@ mrsm setup plugins my-plugin
 
 A manager of an isolated, host-placed team with `plugins_write` can store credential files for its pipes. Everyone who can run code in that team's sandbox can read and copy its secrets, including from the team terminal.
 
-In **Users & Teams → Teams**, open the team's **⋮ → Secrets** menu. Enter a name, select the credential file, and click **Save**. Saving the same name rotates the value. **Delete** removes the file. The console lists names only.
+In **Users & Teams → Teams**, open the team's **⋮ → Secrets** menu. Enter a name, select the credential file, and click **Save**. Saving the same name rotates the value. **Delete** removes the file. The console lists names only. If the team moves to a remote executor or loses code execution, its managers can still list and delete the stored credentials. Remove them before starting remote Team jobs.
 
 With a configured HTTPS API connector, the same operations work from your local CLI:
 
@@ -192,7 +192,7 @@ A fresh file open sees a completed rotation. A running consumer may still hold a
           - /meerschaum/api/team-secret-runtime:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000
     ```
 
-3. Start the API with enforced host team execution. Back up `api/team-secrets/records` and the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore matching records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
+3. Start the API with enforced host team execution. Back up `api/team-secrets/records` and the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore the instance containing the original team IDs, then restore the matching records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
 
 A team rename preserves its credentials. Opening the team or revoking its code execution removes the published files. Deleting the team removes its encrypted record. If the master key is lost, stop the service and its team processes, unmount the runtime filesystem and recover from a matching backup. When recovery is impossible, discard the affected UUID records offline before provisioning a new key and registering replacement credentials.
 

@@ -20,10 +20,7 @@ def team_badges(team: Dict[str, Any]) -> List[Any]:
 def team_secrets_button(team: Dict[str, Any], username: Optional[str]) -> Any:
     """Show the editor only to an eligible team's manager."""
     settings = team.get('attributes') or {}
-    execution = settings.get('execution') or {}
-    if (team['members'].get(username) != 'manager' or not settings.get('isolated')
-        or not settings.get('plugins_write') or not isinstance(execution, dict)
-        or execution.get('mode', 'host') != 'host'):
+    if team['members'].get(username) != 'manager' or not settings.get('isolated'):
         return None
     return html.Button(
         'Secrets', className='dropdown-item', type='button',
