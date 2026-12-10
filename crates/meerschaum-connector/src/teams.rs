@@ -61,7 +61,7 @@ pub fn teams_pipe(instance_keys: &str) -> Pipe {
 }
 
 /// A stored row as a team (`None` without a name).
-fn team_of_doc(doc: &Doc) -> Option<Team> {
+pub fn team_of_doc(doc: &Doc) -> Option<Team> {
     let mut map = Map::new();
     for key in ["team_id", "name", "members", "attributes"] {
         if let Some(v) = doc.get(key).filter(|v| !v.is_na()) {
@@ -250,15 +250,17 @@ pub async fn default_edit_team<C: InstanceConnector + ?Sized>(
     conn: &C,
     team: &Team,
 ) -> SuccessTuple {
-    edit_team_with(conn, team, false).await
+    edit_team_with(conn, team, None).await
 }
 
 pub(crate) async fn edit_team_with<C: InstanceConnector + ?Sized>(
     conn: &C,
     team: &Team,
-    require_existing: bool,
+    expected: Option<&Team>,
 ) -> SuccessTuple {
-    if require_existing && team.id.is_none() {
+    if expected
+        .is_some_and(|prior| prior.id.is_none() || prior.id != team.id || prior.name != team.name)
+    {
         return SuccessTuple::fail("A conditional team edit requires a team ID.");
     }
     let stored = match stored_teams(conn).await {
@@ -297,8 +299,11 @@ pub(crate) async fn edit_team_with<C: InstanceConnector + ?Sized>(
         return SuccessTuple::fail(error.to_string());
     }
     let pipe = conn.get_teams_pipe();
-    let res = if require_existing {
-        match conn.update_existing_team_record(team_id, &record).await {
+    let res = if let Some(prior) = expected {
+        match conn
+            .update_existing_team_record(team_id, prior, &record)
+            .await
+        {
             Ok(true) => SuccessTuple::success(),
             Ok(false) => SuccessTuple::fail("The team record changed before the edit."),
             Err(error) => SuccessTuple::fail(error.to_string()),

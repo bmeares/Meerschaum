@@ -111,13 +111,16 @@ def claim_plugin(
         return False, MANAGE_REFUSAL
     try:
         with _plugin_grant_lock():
+            expected_record = None
             if expected_team is not None:
                 from ._placement import authoring_target
                 current = rights.for_mutation()
-                _, selected = authoring_target(current, conn, name=name, existing=existing)
+                catalog = (conn if conn is not None else get_api_connector()).get_teams()
+                _, selected = authoring_target(current, conn, name=name, existing=existing, records=catalog)
                 if selected != expected_team:
                     return False, 'The writing team changed. Reopen the plugin form.'
                 team = selected[0]
+                expected_record = next(record for record in catalog if record['id'] == selected[1])
             else:
                 team = writing_team(viewer, conn)
             if team is None:
@@ -136,7 +139,7 @@ def claim_plugin(
                 listed = normalized
             if name not in normalized:
                 attributes['plugins'] = listed + [name]
-                success, message = team_object.edit(require_existing=expected_team is not None)
+                success, message = team_object.edit(expected_record=expected_record)
                 if not success:
                     return False, f"Plugin '{name}' could not be recorded for team '{team}': {message}"
     except Exception as e:

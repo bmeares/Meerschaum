@@ -147,3 +147,27 @@ print('JSON:' + json.dumps([first, second, duplicate]))
     assert not first[0] and 'Retry Create' in first[1]
     assert second[0] and '/installed/_instrument' in second[2]
     assert not duplicate[0] and duplicate[2] is None
+
+
+def test_orphaned_create_does_not_reserve_a_plugin_name(sandbox, tmp_path):
+    root, _ = sandbox
+    result = extract_json(_run(root, tmp_path, ARCHIVES + """
+from meerschaum.api.dash._plugins import _lifecycle
+from meerschaum.api.dash._plugins._policy import rights_for_session
+from meerschaum.api.host._server_client import InMemoryTransport, use_transport
+first = sign_in('first-manager', role='editor', teams={'First': 'manager'})
+next_owner = sign_in('next-manager', role='editor', teams={'Next': 'manager'})
+for team in ('First', 'Next'):
+    team_settings(team, isolated=True, plugins_write=True)
+def create(session):
+    return _lifecycle.create_new_plugin('station', 'Python', 'file', ['fetch'], '', None, None,
+                                        rights_for_session(session))
+with use_transport(InMemoryTransport(responses=[(503, b''), (204, b'')])):
+    assert not create(first)[0]
+    path = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins/station.py'
+    path.unlink()
+    team_settings('First', plugins=[])
+    created = create(next_owner)
+print('JSON:' + json.dumps([created[0], path.is_file(), team_plugins('Next')]))
+"""))
+    assert result == [True, True, ['station']]

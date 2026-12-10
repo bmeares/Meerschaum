@@ -9,12 +9,13 @@ from meerschaum.api import get_api_connector
 from meerschaum.core.access import team_grants
 
 
-def authoring_target(rights, conn=None, *, name=None, existing=False):
+def authoring_target(rights, conn=None, *, name=None, existing=False, records=None):
     """Select the writing team by its current record and check exact grants before a write."""
     if rights.manages_everything:
         return None, None
     viewer = rights.viewer
-    records = (conn if conn is not None else get_api_connector()).get_teams()
+    if records is None:
+        records = (conn if conn is not None else get_api_connector()).get_teams()
     teams = list(viewer.own_teams)
     if viewer.primary_team in teams:
         teams.remove(viewer.primary_team)
