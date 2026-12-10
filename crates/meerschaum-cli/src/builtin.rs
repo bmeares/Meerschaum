@@ -850,14 +850,12 @@ pub fn python(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         nopretty = true;
     }
     // A team process may write only its own temporary directory (`TMPDIR`), never the root.
-    let team_tmp = (rt.env)(meerschaum_core::team_scope::TEAM_SCOPE_VAR)
-        .filter(|team| !team.trim().is_empty())
-        .map(|_| {
-            (rt.env)("TMPDIR")
-                .filter(|dir| !dir.trim().is_empty())
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-        });
+    let team_tmp = meerschaum_core::team_scope::scoped_team(|key| (rt.env)(key)).map(|_| {
+        (rt.env)("TMPDIR")
+            .filter(|dir| !dir.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    });
     let dir = match team_tmp {
         Some(dir) => dir,
         None => rt.config().paths().path("PYTHON_RESOURCES_PATH"),

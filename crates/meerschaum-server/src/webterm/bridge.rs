@@ -217,7 +217,7 @@ pub(super) async fn run(
     };
     let _guard = guard;
 
-    // 5.2.4: a console team terminal closes when its team loses a grant after this point
+    // A console team terminal closes when its team loses a grant after this point
     // (`team::revoke_team_terminals`); counted before the shell starts, so none is missed.
     let team_grants = match &mode {
         TermMode::Team(team) if !inner.is_executor() => {

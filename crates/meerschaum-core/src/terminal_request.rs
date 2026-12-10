@@ -1,4 +1,4 @@
-//! Terminal requests (5.2.4, [ADR 0015](../../../docs/adr/0015-team-terminals-request-plugin-installs-in-band.md)):
+//! Terminal requests ([ADR 0015](../../../docs/adr/0015-team-terminals-request-plugin-installs-in-band.md)):
 //! what the `mrsm` CLI in a team terminal writes into its own output for the terminal bridge, and
 //! what the bridge writes back into the terminal's input.
 //!

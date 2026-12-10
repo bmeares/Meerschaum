@@ -336,7 +336,7 @@ pub trait ActionsBackend: Send + Sync {
         Err("this server cannot start the team's processes".to_string())
     }
 
-    /// 5.2.4: run an unpack install ([`UnpackJob`], ADR 0015) as a local job and wait for it to
+    /// Run an unpack install ([`UnpackJob`], ADR 0015) as a local job and wait for it to
     /// end; its result. The default: this backend cannot.
     async fn run_plugin_unpack(&self, _job: UnpackJob) -> SuccessTuple {
         SuccessTuple::fail("This server cannot install plugins for its teams.")

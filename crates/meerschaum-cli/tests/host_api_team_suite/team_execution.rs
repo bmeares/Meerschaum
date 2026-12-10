@@ -684,7 +684,7 @@ async fn reads_plugin(term: &mut Term, tmp: &Path, plugin_file: &Path, probe: &s
         .to_string()
 }
 
-/// 5.2.4: a widened grant leaves open team terminals and jobs alone and applies to the next
+/// A widened grant leaves open team terminals and jobs alone and applies to the next
 /// terminal (a reattach included); a narrowed one ends the team's terminals, with the reason,
 /// and restarts its jobs. The administrator's terminal is unaffected.
 async fn grant_changes_reach_team_terminals_and_jobs(

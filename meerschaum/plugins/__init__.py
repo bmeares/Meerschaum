@@ -964,7 +964,7 @@ def sync_plugins_symlinks(debug: bool = False, warn: bool = True) -> None:
     import meerschaum.config.paths as paths
     from meerschaum.utils.locks import InterProcessLock
 
-    ### 5.1: an isolated team's process may only read the plugins' symlinks (the server and
+    ### An isolated team's process may only read the plugins' symlinks (the server and
     ### every other process keep them); it never rewrites the directory other teams share.
     import meerschaum.config._paths as native_paths
     if _in_prepared_team_scope() or native_paths._TEAM_SOURCE_NAMESPACE is not None:

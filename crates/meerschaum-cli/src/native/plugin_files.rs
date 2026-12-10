@@ -417,10 +417,10 @@ pub fn declared_version(text: &str) -> Result<Option<String>, String> {
 /// The largest regular member `extract_archive` writes (a plugin is source code).
 pub const MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
 
-/// The most members a plugin archive may hold (5.2.4).
+/// The most members a plugin archive may hold.
 pub const MAX_MEMBERS: usize = 10_000;
 
-/// The most bytes `extract_archive` writes for one archive (5.2.4).
+/// The most bytes `extract_archive` writes for one archive.
 pub const MAX_ARCHIVE_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// `safely_extract_tar(tarf, output_dir)` for a `.tar.gz`, streaming members to disk.

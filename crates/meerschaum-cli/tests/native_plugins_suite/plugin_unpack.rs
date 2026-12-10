@@ -1,4 +1,4 @@
-//! Unpack installs (5.2.4, ADR 0015): `install plugins <name> -r api:this_server` with
+//! Unpack installs (ADR 0015): `install plugins <name> -r api:this_server` with
 //! `MRSM_PLUGIN_UNPACK=<name>`, as the server's and the console's install job of an isolated
 //! team's member runs it. It only downloads and unpacks the archive: no virtual environment, no
 //! packages and no `setup()`; a native plugin is refused. `MRSM_PYTHON` points nowhere, so any

@@ -495,7 +495,7 @@ impl TmuxMux {
         })
     }
 
-    /// 5.2.4 terminal requests (ADR 0015): let this team server's panes pass a request through to
+    /// Terminal requests (ADR 0015): let this team server's panes pass a request through to
     /// the bridge (`allow-passthrough`, tmux 3.3 and later). It is applied on its own, so an older
     /// tmux that does not know the option still opens the terminal (without requests).
     pub(super) fn allow_passthrough(&self) -> bool {
@@ -694,7 +694,7 @@ pub(super) fn launch_team(
         shell.env.retain(|(k, _)| k != name);
         shell.env.push((name.into(), value.into()));
     }
-    // 5.2.4 terminal requests (ADR 0015): only the main server's bridge answers them (an
+    // Terminal requests (ADR 0015): only the main server's bridge answers them (an
     // executor's terminals do not check membership), and the CLI writes them for the bridge it
     // is told of (`MRSM_TERMINAL_BRIDGE`).
     let answers_requests = check_membership;
@@ -737,7 +737,7 @@ pub(super) fn launch_team(
     }
     team::end_team_sessions_except(&name, Some(&socket));
     mux.prepare_locked_server("team terminal's")?;
-    // 5.2.4: a session whose shell started under another team scope (a grant widened or revoked
+    // A session whose shell started under another team scope (a grant widened or revoked
     // since, or a session this process did not start) is not reattached: its sandbox cannot
     // change, so the terminal starts a fresh one.
     let stamp = check_membership.then(|| team::Stamp::of(team_name, &shell));

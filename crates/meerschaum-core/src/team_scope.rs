@@ -57,6 +57,12 @@ pub const INDEX_FILE: &str = "index.json";
 /// Set in a team-scoped process: the team's name. Informational (the configuration is what
 /// scopes the process); a process with it set skips the root's `patch_config/` directories.
 pub const TEAM_SCOPE_VAR: &str = "MRSM_TEAM_SCOPE";
+
+/// The team of a team-scoped process: [`TEAM_SCOPE_VAR`] read through `lookup`, unless it is
+/// unset or blank.
+pub fn scoped_team(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup(TEAM_SCOPE_VAR).filter(|team| !team.trim().is_empty())
+}
 /// The config directory variable.
 pub const CONFIG_DIR_VAR: &str = "MRSM_CONFIG_DIR";
 /// A job's own copy of its team's config directory (`jobs/<name>/.mrsm_team_config/`).
@@ -129,8 +135,8 @@ impl TeamScope {
         Ok(())
     }
 
-    /// Whether `next` takes away a connector or a plugin this scope grants (5.2.4: what restarts
-    /// the team's jobs and ends its terminals). A widened grant is not a revocation.
+    /// Whether `next` takes away a connector or a plugin this scope grants (what restarts the
+    /// team's jobs and ends its terminals). A widened grant is not a revocation.
     pub fn revokes(&self, next: &TeamScope) -> bool {
         self.connectors.iter().any(|k| !next.connectors.contains(k))
             || self.plugins.iter().any(|p| !next.plugins.contains(p))
