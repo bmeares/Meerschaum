@@ -263,6 +263,18 @@ if _TEAM_SOURCE_NAMESPACE is not None:
     paths['PLUGINS_RESOURCES_PATH'] = _team_source_package.as_posix()
     paths['PLUGINS_INTERNAL_LOCK_PATH'] = (_team_source_package.parent / 'plugins.lock').as_posix()
     paths['PLUGINS_PACKAGES_INTERNAL_PATH'] = (_team_source_cache / 'packaged_plugins').as_posix()
+elif (
+    (os.environ.get('MRSM_TEAM_SANDBOX') or os.environ.get('MRSM_TEAM_SCOPE'))
+    and len(PLUGINS_DIR_PATHS) == 1
+    and PLUGINS_DIR_PATHS[0].name == 'plugins'
+    and (PLUGINS_DIR_PATHS[0].parent / 'package' / 'plugins' / '__init__.py').exists()
+):
+    ### In a prepared team scope, import plugins from the team's own private plugins package
+    ### (`team_scopes/<key>/package/plugins`) rather than `<root>/.internal/plugins`, so unpacked
+    ### team plugins stay isolated from the server's shared plugins package.
+    paths['PLUGINS_RESOURCES_PATH'] = (
+        PLUGINS_DIR_PATHS[0].parent / 'package' / 'plugins'
+    ).as_posix()
 
 def set_root(root: Union[Path, str]):
     """Modify the value of `ROOT_DIR_PATH`."""

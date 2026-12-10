@@ -55,7 +55,11 @@ fn an_unpack_install_places_the_plugin_and_runs_none_of_its_code() {
             == 1,
         "{text}"
     );
-    assert!(home.plugins.join("gauge/__init__.py").is_file(), "{text}");
+    assert!(
+        home.root.join("team_plugins/gauge/__init__.py").is_file(),
+        "{text}"
+    );
+    assert!(!home.plugins.join("gauge").exists(), "{text}");
     // No `setup()`, no virtual environment, no packages.
     assert!(!marker.exists(), "{text}");
     assert!(!home.root.join("venvs/gauge").exists(), "{text}");
@@ -129,10 +133,29 @@ fn an_unpack_install_installs_only_the_plugin_it_names_from_this_server() {
             text.contains("This install may only unpack plugin 'gauge' from 'api:this_server'."),
             "{args:?}: {text}"
         );
+        assert!(!home.plugins.join("gauge").exists());
+        assert!(!home.plugins.join("other").exists());
+        assert!(!home.root.join("team_plugins/gauge").exists());
+    }
+    // Blank or whitespace `MRSM_PLUGIN_UNPACK` must fail closed, never fall back to a full install.
+    for blank in ["", "   "] {
+        let run = unpack(
+            &home,
+            &repo,
+            blank,
+            &["install", "plugins", "gauge", "-r", "api:this_server"],
+        );
+        let text = run.flat();
+        assert!(!run.success, "blank={blank:?}: {text}");
+        assert!(
+            text.contains("This install may only unpack plugin"),
+            "blank={blank:?}: {text}"
+        );
     }
     assert!(repo.requests().is_empty(), "{:?}", repo.requests());
     assert!(!home.plugins.join("gauge").exists());
     assert!(!home.plugins.join("other").exists());
+    assert!(!home.root.join("team_plugins/gauge").exists());
 }
 
 #[test]

@@ -390,7 +390,10 @@ fn run_unpack_job(
     job: meerschaum_server::backends::UnpackJob,
 ) -> SuccessTuple {
     use meerschaum_jobs::{Job, JobOptions, Status};
-    let team = job.properties.get("team").and_then(|team| team.as_str());
+    let team = job
+        .properties
+        .get(meerschaum_core::job_access::TEAM_KEY)
+        .and_then(|team| team.as_str());
     if let Err(refusal) = meerschaum_core::plugin_unpack::check_job(&job.sysargs, &job.env, team) {
         return SuccessTuple::fail(refusal);
     }
@@ -406,6 +409,7 @@ fn run_unpack_job(
     };
     let started = local.start();
     if !started.success {
+        let _ = local.delete();
         return started;
     }
     let began = std::time::Instant::now();

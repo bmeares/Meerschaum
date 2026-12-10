@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, Optional, SuccessTuple, Tuple
+from meerschaum.utils.warnings import warn
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import viewer as viewer_model
 from meerschaum.api.dash._plugins._fs import is_safe_plugin_name
@@ -54,6 +55,28 @@ def _forget_viewers() -> None:
         viewer_model.forget()
     except Exception:
         pass
+
+
+def runs_in_isolated_team(viewer: Any, conn: Any = None) -> bool:
+    """
+    Whether `viewer` is a non-administrator whose console runs belong to an isolated team (their
+    primary team). Their installs only unpack (ADR 0015): the run is outside that team's sandbox,
+    so it may run none of the plugin's code. A team whose settings cannot be read counts as
+    isolated.
+    """
+    if viewer is None or manages_everything(viewer):
+        return False
+    if getattr(viewer, 'real_is_isolated', False):
+        return True
+    team = getattr(viewer, 'primary_team', None)
+    if not team or team == viewer_model.EVERYONE:
+        return False
+    try:
+        _, attributes = _team_attributes(team, conn)
+    except Exception as e:
+        warn(f"Could not read the settings of team '{team}', so plugins install by unpacking: {e}")
+        return True
+    return attributes is not None and attributes.get('isolated', False) is True
 
 
 def claim_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:

@@ -280,8 +280,13 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
         "the team's configuration directory",
     ));
     rules.push(Rule::new(inputs.spec_file, Access::Read, "these rules"));
+    let unpacked_dir = crate::plugin_unpack::unpacked_plugins_dir(root);
     for plugin in inputs.plugins.iter().filter(|p| plain_name(p)) {
-        for dir in inputs.plugins_dirs {
+        for dir in inputs
+            .plugins_dirs
+            .iter()
+            .chain(std::iter::once(&unpacked_dir))
+        {
             for name in [plugin.clone(), format!("{plugin}.py")] {
                 rules.push(Rule::new(dir.join(name), Access::Read, "the team's plugin"));
             }
@@ -299,6 +304,17 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
             view,
             Access::Read,
             "the team's plugins directory (links)",
+        ));
+        let team_pkg_parent = inputs.files.dir.join("package");
+        rules.push(Rule::new(
+            &team_pkg_parent,
+            Access::List,
+            "the team's plugins package parent (names only)",
+        ));
+        rules.push(Rule::new(
+            team_pkg_parent.join("plugins"),
+            Access::Read,
+            "the team's plugins package (links)",
         ));
     }
     let internal = root.join(".internal");
@@ -343,6 +359,7 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
         root.join("config"),
         root.join("jobs"),
         root.join(super::SCOPES_DIR),
+        unpacked_dir,
         inputs.venvs_dir.to_path_buf(),
     ];
     protected.extend(inputs.plugins_dirs.iter().cloned());

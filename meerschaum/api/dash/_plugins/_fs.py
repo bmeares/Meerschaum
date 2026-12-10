@@ -362,7 +362,11 @@ def _plugin_directories(plugins_dirs: Optional[Iterable[Any]] = None) -> List[pa
     if plugins_dirs is not None:
         return [pathlib.Path(d) for d in plugins_dirs]
     import meerschaum.config.paths as paths
-    return [pathlib.Path(d) for d in paths.PLUGINS_DIR_PATHS]
+    dirs = [pathlib.Path(d) for d in paths.PLUGINS_DIR_PATHS]
+    unpacked = paths.ROOT_DIR_PATH / 'team_plugins'
+    if unpacked not in dirs:
+        dirs.append(unpacked)
+    return dirs
 
 
 def plugin_paths(directory: pathlib.Path, name: str) -> List[pathlib.Path]:

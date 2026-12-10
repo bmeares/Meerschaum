@@ -18,7 +18,7 @@
 //!   next call anyway).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,6 +57,28 @@ pub struct TeamScopes {
     jobs: Option<JobsContext>,
 }
 
+/// Checkpoint file owned exclusively by [`TeamScopes::refresh`] so concurrent
+/// [`Session::for_team`] updates to `scope.json` never mask a pending revocation.
+const REFRESH_CHECKPOINT_FILE: &str = "refresh_checkpoint.json";
+
+fn read_checkpoint(root: &Path, key: &str) -> Option<TeamScope> {
+    let path = ts::scope_dir(root, key).join(REFRESH_CHECKPOINT_FILE);
+    if let Ok(text) = std::fs::read_to_string(&path)
+        && let Ok(scope) = serde_json::from_str::<TeamScope>(&text)
+    {
+        return Some(scope);
+    }
+    read_scope_record(root, key)
+}
+
+fn write_checkpoint(root: &Path, scope: &TeamScope) -> std::io::Result<()> {
+    let dir = ts::scope_dir(root, &scope.key());
+    ts::create_private_dir(&dir)?;
+    let path = dir.join(REFRESH_CHECKPOINT_FILE);
+    let json = serde_json::to_string_pretty(scope).map_err(std::io::Error::other)?;
+    ts::write_private(&path, &json)
+}
+
 impl TeamScopes {
     /// The scopes of the teams of `instance`, recorded under `root`; `config` builds the
     /// server's configuration (read fresh each time); `jobs` is the root's jobs (to restart).
@@ -83,7 +105,10 @@ impl TeamScopes {
         };
         entries
             .flatten()
-            .filter(|e| e.path().join(ts::SCOPE_FILE).is_file())
+            .filter(|e| {
+                e.path().join(ts::SCOPE_FILE).is_file()
+                    || e.path().join(REFRESH_CHECKPOINT_FILE).is_file()
+            })
             .filter_map(|e| e.file_name().into_string().ok())
             .collect()
     }
@@ -105,6 +130,7 @@ impl TeamScopes {
         let mut out = Refreshed::default();
         let mut current: BTreeMap<String, TeamScope> = BTreeMap::new();
         let mut revoked_teams: BTreeSet<String> = BTreeSet::new();
+        let mut pending_checkpoints: Vec<TeamScope> = Vec::new();
         for team in teams.iter().filter(|t| !t.is_everyone()) {
             let scope = if team.is_isolated() {
                 TeamScope::of(team, &connectors)
@@ -112,23 +138,26 @@ impl TeamScopes {
                 TeamScope::opened(team)
             };
             let key = scope.key();
-            let previous = read_scope_record(&self.root, &key);
+            let previous = read_checkpoint(&self.root, &key);
             if !team.is_isolated() && previous.is_none() {
                 continue;
             }
             if team.is_isolated() {
                 out.isolated.push(key.clone());
             }
-            if previous.as_ref() != Some(&scope) {
+            if read_scope_record(&self.root, &key).as_ref() != Some(&scope) {
                 write_scope_record(&self.root, &scope).map_err(|e| e.to_string())?;
             }
-            if let Some(previous) = previous
+            if let Some(previous) = &previous
                 && !previous.open
                 && team.is_isolated()
                 && previous.revokes(&scope)
             {
                 out.revoked.push(key.clone());
-                revoked_teams.extend([previous.team, scope.team.clone()]);
+                revoked_teams.extend([previous.team.clone(), scope.team.clone()]);
+            }
+            if previous.as_ref() != Some(&scope) {
+                pending_checkpoints.push(scope.clone());
             }
             current.insert(key, scope);
         }
@@ -136,7 +165,7 @@ impl TeamScopes {
             if current.contains_key(&key) {
                 continue;
             }
-            let Some(previous) = read_scope_record(&self.root, &key) else {
+            let Some(previous) = read_checkpoint(&self.root, &key) else {
                 continue;
             };
             if previous.deleted {
@@ -144,6 +173,7 @@ impl TeamScopes {
             }
             let deleted = TeamScope::deleted(&previous.team, previous.team_id.as_deref());
             write_scope_record(&self.root, &deleted).map_err(|e| e.to_string())?;
+            pending_checkpoints.push(deleted);
             if !previous.open {
                 out.revoked.push(key.clone());
                 revoked_teams.insert(previous.team);
@@ -168,6 +198,9 @@ impl TeamScopes {
         }
         if !out.revoked.is_empty() {
             out.restarted = self.restart_jobs(&out.revoked).await;
+        }
+        for scope in &pending_checkpoints {
+            write_checkpoint(&self.root, scope).map_err(|e| e.to_string())?;
         }
         Ok(out)
     }
@@ -204,5 +237,77 @@ impl TeamScopes {
         })
         .await
         .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerschaum_connector_sql::SqlConnector;
+    use meerschaum_connector_sql::uri::ConnectionSpec;
+    use meerschaum_core::access::Team;
+    use meerschaum_core::config::ConfigOptions;
+    use meerschaum_core::{Map, Value};
+
+    #[test]
+    fn refresh_detects_revocation_after_concurrent_scope_record_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let plugins = dir.path().join("plugins");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&plugins).unwrap();
+        let db = dir.path().join("instance.sqlite");
+        let spec =
+            ConnectionSpec::from_uri(&format!("sqlite:///{}", db.display()), Some("main"), None)
+                .unwrap();
+        let session = Session::new();
+        session.block_on(async {
+            let instance: Arc<dyn InstanceConnector> =
+                Arc::new(SqlConnector::connect("main", spec).await.unwrap());
+            let mut lab = Team::new("Lab");
+            lab.attributes.insert("isolated".into(), Value::Bool(true));
+            lab.set_names("plugins", &["gauge".to_string()]);
+            assert!(instance.register_team(&mut lab).await.success);
+
+            let root_for_cfg = root.clone();
+            let plugins_for_cfg = plugins.clone();
+            let scopes = TeamScopes::new(
+                session.clone(),
+                instance.clone(),
+                Arc::new(move || {
+                    Config::new(ConfigOptions::with_env(vec![
+                        ("MRSM_ROOT_DIR".into(), root_for_cfg.display().to_string()),
+                        (
+                            "MRSM_PLUGINS_DIR".into(),
+                            plugins_for_cfg.display().to_string(),
+                        ),
+                    ]))
+                    .ok()
+                }),
+                root.clone(),
+                None,
+            );
+
+            let initial = scopes.refresh().await.unwrap();
+            assert_eq!(initial.isolated.len(), 1);
+            assert!(initial.revoked.is_empty());
+            let key = initial.isolated[0].clone();
+
+            // Revoke `gauge` in the instance, then simulate a concurrent `Session::for_team`
+            // overwriting `scope.json` with the narrowed scope before `TeamScopes::refresh` runs.
+            let mut updated = instance.get_team("Lab").await.unwrap().unwrap();
+            updated.set_names("plugins", &[]);
+            assert!(instance.edit_team(&updated).await.success);
+            let narrowed = TeamScope::of(&updated, &Map::new());
+            write_scope_record(&root, &narrowed).unwrap();
+            assert_eq!(read_scope_record(&root, &key).as_ref(), Some(&narrowed));
+
+            let refreshed = scopes.refresh().await.unwrap();
+            assert_eq!(
+                refreshed.revoked,
+                vec![key],
+                "refresh must still detect revocation after scope.json was updated concurrently"
+            );
+        });
     }
 }

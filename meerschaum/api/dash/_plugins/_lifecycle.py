@@ -73,6 +73,7 @@ from meerschaum.api.dash._plugins._teams import (
     _team_attributes,
     claim_plugin,
     release_plugin,
+    runs_in_isolated_team,
     writing_team,
 )
 
@@ -838,7 +839,8 @@ def plugins_read_token(username: str, minutes: int = THIS_SERVER_TOKEN_MINUTES) 
 
 def this_server_env(username: Optional[str] = None) -> Dict[str, str]:
     """
-    The environment that makes `api:this_server` this server (for an install job).
+    The environment that makes `api:this_server` this server (for an install job). On a
+    `--private` server it also carries a 30-minute `plugins:read` token of `username`.
     """
     from meerschaum.api import no_auth, private
     from meerschaum.api.host._server_client import server_url
@@ -882,28 +884,6 @@ def plugin_action_sysargs(
     return ['install', 'plugins', name, '-r', repository] + force, env, ''
 
 
-def runs_in_isolated_team(viewer: Any, conn: Any = None) -> bool:
-    """
-    Whether `viewer` is a non-administrator whose console runs belong to an isolated team (their
-    primary team). Their installs only unpack (ADR 0015): the run is outside that team's sandbox,
-    so it may run none of the plugin's code. A team whose settings cannot be read counts as
-    isolated.
-    """
-    if viewer is None or manages_everything(viewer):
-        return False
-    if getattr(viewer, 'real_is_isolated', False):
-        return True
-    team = getattr(viewer, 'primary_team', None)
-    if not team or team == viewer_model.EVERYONE:
-        return False
-    try:
-        _, attributes = _team_attributes(team, conn)
-    except Exception as e:
-        warn(f"Could not read the settings of team '{team}', so plugins install by unpacking: {e}")
-        return True
-    return attributes is not None and attributes.get('isolated', False) is True
-
-
 def start_plugin_run(
     sysargs: List[str],
     username: Optional[str],
@@ -925,20 +905,36 @@ def start_plugin_run(
     }
     properties = {'mrsm_execution': {**(execution or {}), **record}}
     env = dict(env or {})
+    env.pop('MRSM_PLUGIN_UNPACK', None)
     if username:
         from meerschaum.jobs import ownership_properties
         viewer = viewer_model.viewer_for(username)
+        unpack = False
         if sysargs[:2] == ['install', 'plugins'] and runs_in_isolated_team(viewer):
             plugin = sysargs[2] if len(sysargs) > 2 else ''
-            if sysargs[3:5] != ['-r', THIS_SERVER_REPOSITORY] or sysargs[5:] not in ([], ['--force']):
+            if (
+                not is_safe_plugin_name(plugin)
+                or sysargs[3:5] != ['-r', THIS_SERVER_REPOSITORY]
+                or sysargs[5:] not in ([], ['--force'])
+            ):
                 return (
                     False,
                     f"Plugin '{plugin}' can only be installed from this server's repository "
                     "for your team.",
                 ), None
             env['MRSM_PLUGIN_UNPACK'] = plugin
+            from meerschaum.api import no_auth
+            from meerschaum.api.host._server_client import server_url
+            url = server_url()
+            if url and not no_auth:
+                key = 'MRSM_API_' + THIS_SERVER_REPOSITORY.split(':', 1)[1].upper()
+                env[key] = json.dumps({
+                    'uri': url,
+                    'api_key': plugins_read_token(username, minutes=5),
+                })
+            unpack = True
         ### The run is the user's, in their primary team; an unpack install's has none.
-        team = None if env.get('MRSM_PLUGIN_UNPACK') else viewer.primary_team
+        team = None if unpack else viewer.primary_team
         properties.update(ownership_properties(username, team))
     try:
         job = Job(name, sysargs, env=(env or None), executor_keys='local', _properties=properties)

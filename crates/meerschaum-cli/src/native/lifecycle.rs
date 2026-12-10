@@ -97,10 +97,10 @@ enum InstallMode {
 
 impl InstallMode {
     fn of(rt: &Runtime<'_>) -> InstallMode {
-        match (rt.env)(meerschaum_core::plugin_unpack::ENV_VAR)
-            .filter(|name| !name.trim().is_empty())
-        {
-            Some(name) => InstallMode::Unpack(name),
+        // Any set `MRSM_PLUGIN_UNPACK` (even blank or whitespace) enters unpack mode so a
+        // malformed value fails closed instead of falling back to a full unsandboxed install.
+        match (rt.env)(meerschaum_core::plugin_unpack::ENV_VAR) {
+            Some(name) => InstallMode::Unpack(name.trim().to_string()),
             None => InstallMode::Full,
         }
     }
@@ -114,6 +114,7 @@ impl Context {
     fn new(rt: &mut Runtime<'_>, args: &ArgsMap) -> Context {
         let env = PipEnv::new(rt);
         let paths = rt.config().paths();
+        let mode = InstallMode::of(rt);
         let temp_dir = paths
             .get("PLUGINS_TEMP_RESOURCES_PATH")
             .map(|p| PathBuf::from(p.as_posix()))
@@ -127,9 +128,16 @@ impl Context {
         let updates_cache = paths
             .get("PLUGIN_UPDATES_CACHE_PATH")
             .map(|p| PathBuf::from(p.as_posix()));
+        let plugins_dirs = if mode.unpacks() {
+            vec![meerschaum_core::plugin_unpack::unpacked_plugins_dir(
+                &paths.root_dir,
+            )]
+        } else {
+            paths.plugins_dirs.clone()
+        };
         Context {
             env,
-            plugins_dirs: paths.plugins_dirs.clone(),
+            plugins_dirs,
             temp_dir,
             updates_cache,
             origins_filename: static_config().plugins.origins_filename.clone(),
@@ -137,7 +145,7 @@ impl Context {
             force: flag(args, "force"),
             connector_download: false,
             separator: repo_separator(),
-            mode: InstallMode::of(rt),
+            mode,
         }
     }
 }
@@ -1304,8 +1312,9 @@ pub fn install_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let ctx = Context::new(rt, args);
     if let InstallMode::Unpack(unpack) = &ctx.mode {
         use meerschaum_core::plugin_unpack::REPOSITORY;
+        use meerschaum_core::terminal_request::is_plugin_name;
         let keys = super::show::repo_keys(args, rt)?;
-        if action != [unpack.clone()] || keys != REPOSITORY {
+        if !is_plugin_name(unpack) || action != [unpack.clone()] || keys != REPOSITORY {
             return Ok(SuccessTuple::fail(format!(
                 "This install may only unpack plugin '{unpack}' from '{REPOSITORY}'."
             )));

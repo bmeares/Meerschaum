@@ -380,14 +380,13 @@ impl Session {
     }
 
     /// Where this session caches its Python plugin manifest: an isolated team's session writes
-    /// into its own scope cache directory, never into the server's shared cache.
+    /// into a host-only cache directory outside the team's writable sandbox paths so team code
+    /// cannot redirect host manifest writes through a symlink.
     fn manifest_file(&self, root_dir: &Path) -> PathBuf {
         if let Some(binding) = self.team() {
-            return binding
-                .files
-                .dir
-                .join(meerschaum_core::team_scope::sandbox::CACHE_DIR)
-                .join(meerschaum_worker::manifest::MANIFEST_FILE_NAME);
+            let dir = root_dir.join(".cache").join("team_manifests");
+            let _ = meerschaum_core::team_scope::create_private_dir(&dir);
+            return dir.join(format!("{}.json", binding.scope.key()));
         }
         manifest_path(root_dir)
     }

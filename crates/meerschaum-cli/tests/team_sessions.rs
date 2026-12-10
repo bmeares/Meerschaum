@@ -464,6 +464,25 @@ fn a_team_session_runs_python_with_the_teams_configuration_only() {
         vec!["tpr_probe"],
         "team manifest leaked ungranted plugins"
     );
+    // Host-managed team manifest cache must sit outside the team's writable cache directory.
+    let team_cache_manifest = root
+        .path()
+        .join("team_scopes")
+        .join(scope.key())
+        .join(meerschaum_core::team_scope::sandbox::CACHE_DIR)
+        .join(meerschaum_worker::manifest::MANIFEST_FILE_NAME);
+    assert!(
+        !team_cache_manifest.exists(),
+        "host wrote team manifest inside team-writable cache: {}",
+        team_cache_manifest.display()
+    );
+    assert!(
+        root.path()
+            .join(".cache/team_manifests")
+            .join(format!("{}.json", scope.key()))
+            .is_file(),
+        "host-only team manifest cache missing"
+    );
     let team_venv_names: Vec<String> = std::fs::read_dir(&team_venvs_dir)
         .unwrap()
         .flatten()

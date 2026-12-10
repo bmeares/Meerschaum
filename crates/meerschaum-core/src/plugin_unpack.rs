@@ -8,8 +8,19 @@
 //! environment, no packages, no `setup()`, and native plugins (which need a build) are refused.
 //! The job has an owner and no `team`, so it is not team-scoped and is private to its owner.
 
+use std::path::{Path, PathBuf};
+
 /// Restricts `install plugins` to unpacking the plugin it names.
 pub const ENV_VAR: &str = "MRSM_PLUGIN_UNPACK";
+
+/// Subdirectory under `<root>/` where unpacked team plugins are stored, outside the
+/// server's shared `plugins/` directory so unsandboxed host discovery never imports them.
+pub const UNPACKED_DIR: &str = "team_plugins";
+
+/// Directory where unpack installs place isolated-team plugins (`<root>/team_plugins`).
+pub fn unpacked_plugins_dir(root_dir: &Path) -> PathBuf {
+    root_dir.join(UNPACKED_DIR)
+}
 
 /// The repository of an unpack install: this server (the console's `THIS_SERVER_REPOSITORY`).
 pub const REPOSITORY: &str = "api:this_server";

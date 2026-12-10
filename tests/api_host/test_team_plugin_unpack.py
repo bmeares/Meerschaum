@@ -93,6 +93,7 @@ properties = job.daemon.properties
 viewer = rights_for_session(member).viewer
 reconciled = _lifecycle.reconcile_plugin_run(job_name, viewer)
 dest = pathlib.Path(os.environ['MRSM_PLUGINS_DIR'])
+unpacked = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins'
 out = {
     'run': run,
     'status': job.status,
@@ -101,7 +102,8 @@ out = {
     'team': properties.get('team'),
     'unpack': (job.env or {}).get('MRSM_PLUGIN_UNPACK'),
     'reconciled': [reconciled.get('status'), reconciled.get('success')],
-    'installed': (dest / 'tp_un_gauge' / '__init__.py').is_file(),
+    'installed': (unpacked / 'tp_un_gauge' / '__init__.py').is_file(),
+    'in_host_plugins': (dest / 'tp_un_gauge').exists(),
     'setup_ran': marker.exists(),
     'venv': (pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'venvs' / 'tp_un_gauge').exists(),
     'requests': requests,
@@ -119,8 +121,9 @@ print('JSON:' + json.dumps(out))
     assert out['team'] is None
     assert out['unpack'] == 'tp_un_gauge'
     assert out['reconciled'] == ['done', True]
-    ### The plugin is in place, and none of its code ran.
+    ### The plugin is in the team-only unpacked dir (never host plugins), and none of its code ran.
     assert out['installed'] is True
+    assert out['in_host_plugins'] is False
     assert out['setup_ran'] is False
     assert out['venv'] is False
     assert ['GET', '/plugins/tp_un_gauge'] in out['requests']
@@ -136,12 +139,20 @@ def test_an_install_unpacks_whenever_the_members_runs_belong_to_an_isolated_team
     """
     root, plugins = plugins_dir
     out = extract_json(_run(root, plugins, '''
-import json
+import json, os, time
+import jwt
 import meerschaum.jobs
 from meerschaum.core import User
 from meerschaum.api import get_api_connector
+from meerschaum.api._oauth2 import manager
+from meerschaum.api.host import HOST_CONFIG_ENV
 from meerschaum.api.dash import access
 from meerschaum.api.dash._plugins import _lifecycle
+
+os.environ[HOST_CONFIG_ENV] = json.dumps({
+    **json.loads(os.environ.get(HOST_CONFIG_ENV) or '{}'),
+    'server_url': 'http://127.0.0.1:1',
+})
 
 started = []
 
@@ -175,14 +186,22 @@ results = [
     _lifecycle.start_plugin_run(['install', 'plugins', 'tp_mx_gauge', '-r', 'api:elsewhere'], 'tp-mx-iso')[0],
     _lifecycle.start_plugin_run(install, 'tp-mx-open-first')[0],
 ]
-print('JSON:' + json.dumps({'results': [list(r) for r in results], 'started': started}))
+conn_spec = json.loads(started[0]['env']['MRSM_API_THIS_SERVER'])
+claims = jwt.decode(conn_spec['api_key'], manager.secret, algorithms=[manager.algorithm])
+print('JSON:' + json.dumps({
+    'results': [list(r) for r in results],
+    'started': started,
+    'unpack_claims': [claims['sub'], claims['scopes'], (claims['exp'] - time.time()) / 60],
+}))
 '''))
     results, started = out['results'], out['started']
     assert [ok for ok, _ in results] == [True, True, False, True], results
     assert "only be installed from this server" in results[2][1]
-    ### The isolated primary team: unpack installs, with no team.
+    ### The isolated primary team: unpack installs, with no team, carrying a 5-min plugins:read bearer.
     assert [run['env'].get('MRSM_PLUGIN_UNPACK') for run in started[:2]] == ['tp_mx_gauge'] * 2
     assert [run['team'] for run in started[:2]] == [None, None]
+    sub, scopes, minutes = out['unpack_claims']
+    assert sub == 'tp-mx-iso' and scopes == ['plugins:read'] and 4 < minutes <= 5, out['unpack_claims']
     ### The open primary team: the install runs as before, in that team.
     assert 'MRSM_PLUGIN_UNPACK' not in started[2]['env']
     assert started[2]['team'] == 'tp-mx-open'

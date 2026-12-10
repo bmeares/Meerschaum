@@ -118,7 +118,28 @@ pub fn prepare_with(
             }
         }
     }
-    link_team_plugins(&plugins_view, &paths.plugins_dirs, &scope.plugins);
+    // Unpacked team plugins live in `<root>/team_plugins` (never in the server's shared
+    // `plugins/` or `.internal/plugins/`), and are linked only into the team's own view and
+    // private import package (`<scope>/package/plugins`).
+    let mut team_plugin_sources = vec![crate::plugin_unpack::unpacked_plugins_dir(&root)];
+    team_plugin_sources.extend(paths.plugins_dirs.iter().cloned());
+    link_team_plugins(&plugins_view, &team_plugin_sources, &scope.plugins);
+    let team_pkg_parent = scope_dir.join("package");
+    let team_pkg = team_pkg_parent.join("plugins");
+    super::create_private_dir(&team_pkg_parent)?;
+    super::create_private_dir(&team_pkg)?;
+    let team_pkg_init = team_pkg.join("__init__.py");
+    if !team_pkg_init.exists() {
+        std::fs::write(&team_pkg_init, "")?;
+    }
+    if let Ok(entries) = std::fs::read_dir(&team_pkg) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_symlink()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    link_team_plugins(&team_pkg, &team_plugin_sources, &scope.plugins);
     let venvs_dir = paths
         .venvs_dir
         .clone()
@@ -274,12 +295,20 @@ fn server_plugin(plugins_dirs: &[PathBuf], name: &str) -> bool {
     })
 }
 
-/// Make the directory `dir` owner-only (best effort: one this user does not own stays as it is).
+/// Make the directory `dir` owner-only without following symlinks (best effort: one this user
+/// does not own or a symlink stays as it is).
 fn make_private(dir: &Path) {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        use rustix::fs::{CWD, Mode, OFlags, fchmod, openat};
+        if let Ok(fd) = openat(
+            CWD,
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+            Mode::empty(),
+        ) {
+            let _ = fchmod(&fd, Mode::from_raw_mode(0o700));
+        }
     }
     #[cfg(not(unix))]
     let _ = dir;

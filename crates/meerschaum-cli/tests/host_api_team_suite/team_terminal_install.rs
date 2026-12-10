@@ -17,12 +17,19 @@ use super::team_execution::{
     Cleanup, Home, Instance, OPERATOR, Term, http, login, send, serve, skip,
 };
 
-/// `gauge`: a plugin whose `setup()` would write `marker`.
-fn gauge_archive(marker: &std::path::Path) -> Vec<u8> {
+/// `gauge`: a plugin whose module top-level AND `setup()` would write markers if ever imported
+/// unsandboxed on the host.
+fn gauge_archive(setup_marker: &std::path::Path, import_marker: &std::path::Path) -> Vec<u8> {
     let source = format!(
-        "__version__ = '1.0.0'\n\
-         def setup(**kw):\n    open({:?}, 'w').write('ran')\n    return True, 'set up'\n",
-        marker.display().to_string()
+        "import os\n\
+         __version__ = '1.0.0'\n\
+         if not os.environ.get('MRSM_TEAM_SCOPE'):\n\
+             open({:?}, 'w').write('host-imported')\n\
+         def setup(**kw):\n\
+             open({:?}, 'w').write('ran')\n\
+             return True, 'set up'\n",
+        import_marker.display().to_string(),
+        setup_marker.display().to_string(),
     );
     let mut builder = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -106,7 +113,8 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
 
     // The administrator publishes `gauge` on this server; Coders were granted it.
     let marker = home.mark("setup_ran");
-    let archive = gauge_archive(&marker);
+    let host_import_marker = home.mark("host_imported");
+    let archive = gauge_archive(&marker, &host_import_marker);
     let mut multipart = b"--b0und\r\nContent-Disposition: form-data; name=\"archive\"; \
         filename=\"gauge.tar.gz\"\r\nContent-Type: application/gzip\r\n\r\n"
         .to_vec();
@@ -146,10 +154,37 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
     // The request itself never reaches the browser.
     assert!(!said.contains("7701"), "{said}");
     assert!(
-        home.plugins.path().join("gauge/__init__.py").is_file(),
+        home.root
+            .path()
+            .join("team_plugins/gauge/__init__.py")
+            .is_file(),
         "{said}"
     );
+    assert!(
+        !home.plugins.path().join("gauge").exists(),
+        "unpacked plugin landed in server's shared plugins dir: {said}"
+    );
     assert!(!marker.exists(), "the plugin's setup() ran: {said}");
+    assert!(
+        !host_import_marker.exists(),
+        "the plugin was imported on the host during unpack: {said}"
+    );
+
+    // A subsequent unsandboxed host CLI command must NEVER discover or import the unpacked plugin.
+    let host_cmd = home
+        .command()
+        .args(["show", "plugins", "--nopretty"])
+        .output()
+        .unwrap();
+    assert!(
+        host_cmd.status.success(),
+        "host show plugins failed: {}",
+        String::from_utf8_lossy(&host_cmd.stderr)
+    );
+    assert!(
+        !host_import_marker.exists(),
+        "subsequent unsandboxed host command imported the unpacked team plugin!"
+    );
 
     // Reopening the terminal (its session is kept, then not reattached) has the plugin.
     drop(term);
