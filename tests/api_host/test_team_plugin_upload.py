@@ -34,7 +34,7 @@ print('JSON:' + json.dumps([first, grants, second, refused, [
     assert 'was saved' in first[1] and 'scope refresh failed' in first[1]
     assert grants == ['station']
     assert second == [True, "Uploaded plugin 'station'.", '/dash/plugins/installed/station']
-    assert refused == [False, "Uploaded plugin 'station'. Grant could not be recorded.", None]
+    assert refused == [False, "Grant could not be recorded.", None]
     assert calls == [['POST', '/_mrsm/team-scopes/refresh', True, True]] * 2
 
 

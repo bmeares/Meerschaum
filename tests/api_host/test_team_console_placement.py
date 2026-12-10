@@ -55,6 +55,33 @@ assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
 mixed = sign_in('mixed-author', role='editor', teams={'Open': 'member', 'Lake': 'member'})
 team_settings('Open', isolated=False, plugins_write=False)
 assert plugins.new_plugin_choices(rights=rights_for_session(mixed))['directories'] == [str(store)]
+# An accepted grant for execution may be shared across teams.
+team_settings('Hill', plugins_write=True, isolated=True, plugins=['lake_gauge', 'reserved_item'])
+assert not create('reserved_item', None)[0]
+assert not upload('reserved_item', b'VALUE = 7')[0]
+assert not (store / 'reserved_item.py').exists()
+assert not upload('lake_gauge', b'VALUE = 7', replace=True)[0]
+assert not plugins.save_source('lake_gauge', 'lake_gauge.py', 'VALUE = 7', source_digest(b'VALUE = 3'), rights())[0]
+assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
+team_settings('Hill', plugins=[])
+(shared / 'source_alias.py').symlink_to(store / 'linked.py')
+assert not create('linked', None)[0]
+assert not upload('linked', b'VALUE = 7')[0]
+assert not (store / 'linked.py').exists()
+
+# Rollback both a new write and a replacement if the grant cannot be recorded.
+from unittest.mock import patch
+with patch.object(plugins, 'claim_plugin', return_value=(False, 'Grant failed.')):
+    assert not upload('failed_new', b'VALUE = 7')[0]
+    assert not create('failed_create', None)[0]
+    assert not upload('lake_gauge', b'VALUE = 8', replace=True)[0]
+assert not (store / 'failed_new.py').exists() and not (store / 'failed_create.py').exists()
+assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
+cached = rights()
+team_settings('Lake', plugins_write=False)
+assert not plugins.save_source('lake_gauge', 'lake_gauge.py', 'VALUE = 8', source_digest(b'VALUE = 3'), cached)[0]
+assert (store / 'lake_gauge.py').read_bytes() == b'VALUE = 3'
+team_settings('Lake', plugins_write=True)
 print('JSON:' + json.dumps(sorted(team_plugins('Lake'))))
 """))
     assert result == ['lake_created', 'lake_gauge', 'lake_native', 'reference']

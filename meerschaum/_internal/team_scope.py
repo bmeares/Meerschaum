@@ -395,3 +395,16 @@ def hello_report() -> Optional[Dict[str, Any]]:
         from meerschaum._internal import team_sandbox
         report['sandbox'] = team_sandbox.report() or team_sandbox.boot()
     return report
+
+
+def has_prepared_plugin_source(plugin) -> bool:
+    """Whether this team can import its granted source before a private venv exists."""
+    import os
+    from meerschaum.config._paths import _TEAM_SOURCE_NAMESPACE
+    if _TEAM_SOURCE_NAMESPACE is not None:
+        return plugin.name in _TEAM_SOURCE_NAMESPACE['names']
+    return (
+        in_prepared_team_scope()
+        and os.environ.get('MRSM_API_EXECUTION') != '1'
+        and plugin.__file__ is not None
+    )
