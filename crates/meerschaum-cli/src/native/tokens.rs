@@ -148,13 +148,20 @@ pub fn show_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let action = words(args, "action");
     let (labels, ids) = labels_and_ids(&action);
     let sess = session(rt);
-    let tokens = sess
+    let tokens: Vec<_> = sess
         .block_on(inst.conn().get_tokens(
             None,
             (!labels.is_empty()).then_some(labels.as_slice()),
             (!ids.is_empty()).then_some(ids.as_slice()),
         ))
-        .map_err(|e| ActionError::new("Exception", e.to_string()))?;
+        .map_err(|e| ActionError::new("Exception", e.to_string()))?
+        .into_iter()
+        .filter(|t| {
+            (labels.is_empty() && ids.is_empty())
+                || t.id.is_some_and(|id| ids.contains(&id))
+                || t.label.as_ref().is_some_and(|label| labels.contains(label))
+        })
+        .collect();
     let json_of = |rt: &mut Runtime<'_>, t: &TokenModel, expiration_first: bool| -> Value {
         let user = username(rt, &inst, t);
         let mut m = meerschaum_core::value::Map::new();
@@ -443,13 +450,20 @@ pub fn edit_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let inst = super::get_instance(args, rt)?;
     let sess = session(rt);
     let (labels, ids) = labels_and_ids(&action);
-    let tokens = sess
+    let tokens: Vec<_> = sess
         .block_on(inst.conn().get_tokens(
             None,
             (!labels.is_empty()).then_some(labels.as_slice()),
             (!ids.is_empty()).then_some(ids.as_slice()),
         ))
-        .map_err(|e| ActionError::new("Exception", e.to_string()))?;
+        .map_err(|e| ActionError::new("Exception", e.to_string()))?
+        .into_iter()
+        .filter(|t| {
+            (labels.is_empty() && ids.is_empty())
+                || t.id.is_some_and(|id| ids.contains(&id))
+                || t.label.as_ref().is_some_and(|label| labels.contains(label))
+        })
+        .collect();
     let mut num_edited = 0usize;
     for listed in tokens {
         let model = match listed.id {
@@ -588,13 +602,20 @@ pub fn delete_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let inst = super::get_instance(args, rt)?;
     let sess = session(rt);
     let (labels, ids) = labels_and_ids(&action);
-    let tokens = sess
+    let tokens: Vec<_> = sess
         .block_on(inst.conn().get_tokens(
             None,
             (!labels.is_empty()).then_some(labels.as_slice()),
             (!ids.is_empty()).then_some(ids.as_slice()),
         ))
-        .map_err(|e| ActionError::new("Exception", e.to_string()))?;
+        .map_err(|e| ActionError::new("Exception", e.to_string()))?
+        .into_iter()
+        .filter(|t| {
+            (labels.is_empty() && ids.is_empty())
+                || t.id.is_some_and(|id| ids.contains(&id))
+                || t.label.as_ref().is_some_and(|label| labels.contains(label))
+        })
+        .collect();
     if tokens.is_empty() {
         return Ok(SuccessTuple::fail(format!(
             "No tokens matching {} on instance '{}'.",

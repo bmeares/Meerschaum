@@ -128,7 +128,19 @@ class Token:
         if self.user is None:
             return False, "Cannot register a token without a user."
 
-        return self.instance_connector.register_token(self, debug=debug)
+        res = self.instance_connector.register_token(self, debug=debug)
+        if (
+            res[0]
+            and getattr(self.instance_connector, 'type', None) == 'api'
+            and self._default_scopes is not None
+            and self.scopes == self._default_scopes
+            and self.id is not None
+        ):
+            try:
+                self.scopes = self.instance_connector.get_token_scopes(self, debug=debug)
+            except Exception:
+                pass
+        return res
 
     def edit(self, debug: bool = False) -> mrsm.SuccessTuple:
         """

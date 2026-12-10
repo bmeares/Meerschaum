@@ -642,9 +642,38 @@ impl InstanceConnector for APIConnector {
         &self,
         _user: Option<&User>,
         labels: Option<&[String]>,
-        _ids: Option<&[Uuid]>,
+        ids: Option<&[Uuid]>,
     ) -> ConnectorResult<Vec<TokenModel>> {
-        APIConnector::get_tokens(self, labels).await
+        match (labels, ids) {
+            (None, Some(ids)) => {
+                let mut out = Vec::with_capacity(ids.len());
+                let mut seen = std::collections::HashSet::new();
+                for id in ids {
+                    if !seen.insert(*id) {
+                        continue;
+                    }
+                    if let Some(model) = self.get_token_model(Some(*id)).await? {
+                        out.push(model);
+                    }
+                }
+                Ok(out)
+            }
+            (Some(labels), Some(ids)) => {
+                let mut out = APIConnector::get_tokens(self, Some(labels)).await?;
+                let mut seen: std::collections::HashSet<Uuid> =
+                    out.iter().filter_map(|m| m.id).collect();
+                for id in ids {
+                    if !seen.insert(*id) {
+                        continue;
+                    }
+                    if let Some(model) = self.get_token_model(Some(*id)).await? {
+                        out.push(model);
+                    }
+                }
+                Ok(out)
+            }
+            (labels, None) => APIConnector::get_tokens(self, labels).await,
+        }
     }
 
     async fn get_token_model(&self, token_id: &Uuid) -> ConnectorResult<Option<TokenModel>> {

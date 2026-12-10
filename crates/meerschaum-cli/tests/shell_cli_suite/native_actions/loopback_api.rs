@@ -441,7 +441,24 @@ fn a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance() {
     assert!(line.contains("\"pipes:read\""), "{line}");
     assert!(!line.contains("\"users:register\""), "{line}");
 
-    // `delete tokens` revokes it.
+    // Register a second token so UUID deletion proves it only deletes the requested token.
+    let keep = api(&["register", "tokens", "--name", "keep-tok"]);
+    assert_eq!(keep.code, 0, "{}", keep.text);
+    let listed = api(&["show", "tokens", "--nopretty"]);
+    let bobtok_id = listed
+        .text
+        .lines()
+        .find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            if v["label"] == "bobtok" {
+                v["id"].as_str().map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| panic!("no token bobtok id: {}", listed.text));
+
+    // `delete tokens` refuses empty input and an unknown UUID without touching existing tokens.
     let nothing = api(&["delete", "tokens", "-y"]);
     assert_eq!(nothing.code, 1, "{}", nothing.text);
     assert!(
@@ -451,7 +468,34 @@ fn a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance() {
         "{}",
         nothing.text
     );
-    let deleted = api(&["delete", "tokens", "bobtok", "-y"]);
+    let missing_uuid = "00000000-0000-4000-8000-000000000099";
+    let missing = api(&["delete", "tokens", missing_uuid, "-y"]);
+    assert_eq!(missing.code, 1, "{}", missing.text);
+    let still_both = api(&["show", "tokens", "--nopretty"]);
+    assert!(
+        still_both.text.contains("bobtok") && still_both.text.contains("keep-tok"),
+        "unknown UUID delete removed existing tokens: {}",
+        still_both.text
+    );
+
+    // Deleting one token by UUID removes only that token and preserves `keep-tok`.
+    let deleted_by_id = api(&["delete", "tokens", &bobtok_id, "-y"]);
+    assert_eq!(deleted_by_id.code, 0, "{}", deleted_by_id.text);
+    assert!(
+        deleted_by_id.text.contains("Successfully deleted 1 token."),
+        "{}",
+        deleted_by_id.text
+    );
+    let after_id = api(&["show", "tokens", "--nopretty"]);
+    assert!(!after_id.text.contains("bobtok"), "{}", after_id.text);
+    assert!(
+        after_id.text.contains("keep-tok"),
+        "deleting bobtok by UUID deleted keep-tok too: {}",
+        after_id.text
+    );
+
+    // Deleting by label removes the remaining token.
+    let deleted = api(&["delete", "tokens", "keep-tok", "-y"]);
     assert_eq!(deleted.code, 0, "{}", deleted.text);
     assert!(
         deleted.text.contains("Successfully deleted 1 token."),
@@ -459,7 +503,7 @@ fn a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance() {
         deleted.text
     );
     let after = api(&["show", "tokens", "--nopretty"]);
-    assert!(!after.text.contains("bobtok"), "{}", after.text);
+    assert!(!after.text.contains("keep-tok"), "{}", after.text);
 }
 
 #[test]
