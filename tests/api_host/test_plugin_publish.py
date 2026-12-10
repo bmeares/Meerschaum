@@ -132,3 +132,113 @@ print('JSON:' + json.dumps({'saved': conn.api_key == 'fixture-key',
                           'scheme': conn.login_scheme}))
 '''))
     assert fresh == {'saved': True, 'scheme': 'api_key'}
+
+
+THIS_SERVER_PUBLISH = '''
+import base64, http.server, json, os, threading, uuid
+from meerschaum.api.host import HOST_CONFIG_ENV
+from meerschaum.api.dash import plugin_publish as publish
+from meerschaum.api.dash._plugins._policy import rights_for_session
+
+TEAMS_CODE
+
+posts = []
+answer = {'body': b'[true, "Success"]'}
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply(404, b'{"detail": "Not Found"}')
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        bearer = (self.headers.get('Authorization') or '').split(' ', 1)[-1]
+        payload = bearer.split('.')[1] if bearer.count('.') == 2 else ''
+        claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4))) if payload else {}
+        posts.append({'path': self.path.split('?', 1)[0], 'sub': claims.get('sub'), 'scopes': claims.get('scopes')})
+        self.reply(200, answer['body'])
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+os.environ[HOST_CONFIG_ENV] = json.dumps({
+    **json.loads(os.environ.get(HOST_CONFIG_ENV) or '{}'),
+    'server_url': 'http://127.0.0.1:%d' % server.server_address[1],
+})
+'''
+
+
+def test_an_isolated_member_publishes_to_this_server_as_their_session(plugins_dir):
+    """
+    A member of an isolated team whose team grants no API connector publishes to this server's
+    repository as their console session: no connector or credentials, the upload carries a
+    bearer of theirs, and the server's answer (its ownership refusal included) is shown. Other
+    viewers' choices are unchanged.
+    """
+    from tests.api_host.test_team_plugins import TEAMS
+    root, plugins = plugins_dir
+    (plugins / 'tp_pub_gauge.py').write_text('"""Gauge."""\n__version__ = "1.0"\n')
+    out = extract_json(_run(root, plugins, THIS_SERVER_PUBLISH.replace('TEAMS_CODE', TEAMS) + '''
+member = sign_in('tp-pub-member', role='editor', teams={'tp-pub-lab': 'member'})
+team_settings('tp-pub-lab', isolated=True, plugins_write=True, plugins=['tp_pub_gauge'])
+admin = sign_in('tp-pub-admin', user_type='admin')
+context = {'name': 'tp_pub_gauge', 'nonce': str(uuid.uuid4())}
+rights = rights_for_session(member)
+session_id = member['session-id']
+out = {
+    'member': publish.repositories(rights, 'tp_pub_gauge'),
+    'admin': publish.repositories(rights_for_session(admin), 'tp_pub_gauge'),
+    'status': list(publish.repository_status(context, publish.THIS_SERVER, rights, session_id)),
+    'published': list(publish.publish(context, publish.THIS_SERVER, rights, session_id)),
+    'login': list(publish.login_repository(
+        context, publish.THIS_SERVER, rights, session_id, 'api_key', '', '', '', '', 'k',
+    )[:2]),
+}
+answer['body'] = b'[false, "User \\'tp-pub-member\\' cannot edit plugin \\'tp_pub_gauge\\'."]'
+out['refused'] = list(publish.publish(context, publish.THIS_SERVER, rights, session_id))
+out['posts'] = posts
+dialog = str(publish.build_publish_dialog('tp_pub_gauge', None, rights))
+out['label'] = 'This server' in dialog
+server.shutdown()
+print('JSON:' + json.dumps(out))
+'''))
+    assert out['member'] == ['api:this_server'], out
+    assert 'api:this_server' not in out['admin'], out
+    assert out['status'] == [True, 'Ready to publish to this server.'], out
+    assert out['published'] == [True, "Published 'tp_pub_gauge' to this server."], out
+    assert out['login'][0] is False, out
+    assert out['refused'] == [False, "User 'tp-pub-member' cannot edit plugin 'tp_pub_gauge'."], out
+    assert [post['path'] for post in out['posts']] == ['/plugins/tp_pub_gauge'] * 2, out
+    assert {post['sub'] for post in out['posts']} == {'tp-pub-member'}, out
+    assert 'plugins:write' in out['posts'][0]['scopes'], out
+    assert out['label'] is True
+
+
+def test_secure_mode_offers_no_repository_to_members(plugins_dir):
+    """Under `--secure`, members manage no plugins, so this server is not offered either."""
+    from tests.api_host.test_team_plugins import TEAMS
+    root, plugins = plugins_dir
+    (plugins / 'tp_sec_gauge.py').write_text('VALUE = 1\n')
+    out = extract_json(_run(root, plugins, THIS_SERVER_PUBLISH.replace('TEAMS_CODE', TEAMS) + '''
+member = sign_in('tp-sec-member', role='editor', teams={'tp-sec-lab': 'member'})
+team_settings('tp-sec-lab', isolated=True, plugins_write=True, plugins=['tp_sec_gauge'])
+context = {'name': 'tp_sec_gauge', 'nonce': str(uuid.uuid4())}
+rights = rights_for_session(member)
+print('JSON:' + json.dumps({
+    'repositories': publish.repositories(rights, 'tp_sec_gauge'),
+    'published': list(publish.publish(context, publish.THIS_SERVER, rights, member['session-id'])),
+    'posts': posts,
+}))
+server.shutdown()
+''', host_config={'mrsm_instance': 'sql:apihosttest', 'webterm': True, 'actions_non_admin': False}))
+    assert out['repositories'] == [], out
+    assert out['published'][0] is False, out
+    assert out['posts'] == [], out

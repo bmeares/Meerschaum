@@ -975,11 +975,11 @@ def plugin_action_sysargs(
     return ['install', 'plugins', name, '-r', repository] + force, env, ''
 
 
-def installs_by_unpacking(viewer: Any, conn: Any = None) -> bool:
+def runs_in_isolated_team(viewer: Any, conn: Any = None) -> bool:
     """
-    Whether `viewer`'s console installs only unpack (ADR 0015): a non-administrator whose runs
-    belong to an isolated team (their primary team), so an install runs outside that team's
-    sandbox and may run none of the plugin's code. A team whose settings cannot be read counts as
+    Whether `viewer` is a non-administrator whose console runs belong to an isolated team (their
+    primary team). Their installs only unpack (ADR 0015): the run is outside that team's sandbox,
+    so it may run none of the plugin's code. A team whose settings cannot be read counts as
     isolated.
     """
     if viewer is None or manages_everything(viewer):
@@ -1006,7 +1006,7 @@ def start_plugin_run(
     """
     Run a plugin action as one of the console's runs (`execute-*` job owned by `username`).
     An install for a member of an isolated team is an unpack install from this server
-    ([`installs_by_unpacking`]): their own run, with no team.
+    ([`runs_in_isolated_team`]): their own run, with no team.
     """
     from meerschaum.jobs import Job
     name = 'execute-' + uuid.uuid4().hex[:8]
@@ -1021,7 +1021,7 @@ def start_plugin_run(
     if username:
         from meerschaum.jobs import ownership_properties
         viewer = viewer_model.viewer_for(username)
-        if sysargs[:2] == ['install', 'plugins'] and installs_by_unpacking(viewer):
+        if sysargs[:2] == ['install', 'plugins'] and runs_in_isolated_team(viewer):
             plugin = sysargs[2] if len(sysargs) > 2 else ''
             if sysargs[3:5] != ['-r', THIS_SERVER_REPOSITORY] or sysargs[5:] not in ([], ['--force']):
                 return (
