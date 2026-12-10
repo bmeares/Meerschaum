@@ -14062,6 +14062,10 @@ Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
 
+## 5.2.5 (unreleased)
+
+Host-placed isolated team jobs can import their team's granted Python plugins when a member clicks **Sync** on a pipe or starts a named job. After upgrading the API, restart affected long-running jobs so they receive the updated sandbox rules. [#313](https://github.com/bmeares/Meerschaum/issues/313)
+
 ## 5.2.4
 
 End-to-end isolated-team fixes for non-administrator members across the local CLI (`-i api:...`), team web terminals, and the web console ([#298](https://github.com/bmeares/Meerschaum/issues/298)).
