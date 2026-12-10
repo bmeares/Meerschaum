@@ -150,6 +150,16 @@ impl TeamScopes {
             if team.is_isolated() {
                 out.isolated.push(key.clone());
             }
+            // Before overwriting `scope.json` on the first refresh after upgrade (no checkpoint
+            // yet), persist `previous` as the initial checkpoint so a failed job restart/stop
+            // still sees the pending revocation on the next refresh instead of reading the
+            // already-narrowed `scope.json`.
+            if !has_checkpoint
+                && let Some(prev) = &previous
+                && prev != &scope
+            {
+                write_checkpoint(&self.root, prev).map_err(|e| e.to_string())?;
+            }
             if read_scope_record(&self.root, &key).as_ref() != Some(&scope) {
                 write_scope_record(&self.root, &scope).map_err(|e| e.to_string())?;
             }
@@ -170,14 +180,18 @@ impl TeamScopes {
             if current.contains_key(&key) {
                 continue;
             }
+            let has_checkpoint = checkpoint_path(&self.root, &key).is_file();
             let Some(previous) = read_checkpoint(&self.root, &key) else {
                 continue;
             };
             if previous.deleted {
-                if !checkpoint_path(&self.root, &key).is_file() {
+                if !has_checkpoint {
                     pending_checkpoints.push((key.clone(), previous));
                 }
                 continue;
+            }
+            if !has_checkpoint {
+                write_checkpoint(&self.root, &previous).map_err(|e| e.to_string())?;
             }
             let deleted = TeamScope::deleted(&previous.team, previous.team_id.as_deref());
             write_scope_record(&self.root, &deleted).map_err(|e| e.to_string())?;
@@ -262,6 +276,10 @@ impl TeamScopes {
                 if outcome.success {
                     restarted.push(name);
                 } else {
+                    tracing::warn!(
+                        "Could not restart/stop job '{name}' for revoked team scope '{key}': {}",
+                        outcome.message
+                    );
                     failed_keys.insert(key);
                 }
             }
@@ -407,6 +425,72 @@ mod tests {
 
             let second = scopes.refresh().await.unwrap();
             assert_eq!(second.revoked, vec![key]);
+        });
+    }
+
+    #[test]
+    fn first_refresh_after_upgrade_persists_prior_checkpoint_before_scope_overwrite() {
+        // When upgrading with a pre-existing `scope.json` and no `refresh_checkpoint.json`,
+        // deleting a team whose revocation fails to advance must leave `refresh_checkpoint.json`
+        // holding the prior scope rather than losing the revocation behind the new `scope.json`.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let plugins = dir.path().join("plugins");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&plugins).unwrap();
+        let db = dir.path().join("instance.sqlite");
+        let spec =
+            ConnectionSpec::from_uri(&format!("sqlite:///{}", db.display()), Some("main"), None)
+                .unwrap();
+        let session = Session::new();
+        session.block_on(async {
+            let instance: Arc<dyn InstanceConnector> =
+                Arc::new(SqlConnector::connect("main", spec).await.unwrap());
+            let mut lab = Team::new("Lab");
+            lab.attributes.insert("isolated".into(), Value::Bool(true));
+            lab.set_names("plugins", &["gauge".to_string()]);
+            assert!(instance.register_team(&mut lab).await.success);
+            let loaded = instance.get_team("Lab").await.unwrap().unwrap();
+            let old_scope = TeamScope::of(&loaded, &Map::new());
+            let key = old_scope.key();
+            write_scope_record(&root, &old_scope).unwrap();
+            assert!(!checkpoint_path(&root, &key).is_file());
+
+            // Revoke before the very first refresh runs, then delete the team.
+            let mut updated = instance.get_team("Lab").await.unwrap().unwrap();
+            updated.set_names("plugins", &[]);
+            assert!(instance.edit_team(&updated).await.success);
+
+            let root_for_cfg = root.clone();
+            let plugins_for_cfg = plugins.clone();
+            let scopes = TeamScopes::new(
+                session.clone(),
+                instance.clone(),
+                Arc::new(move || {
+                    Config::new(ConfigOptions::with_env(vec![
+                        ("MRSM_ROOT_DIR".into(), root_for_cfg.display().to_string()),
+                        (
+                            "MRSM_PLUGINS_DIR".into(),
+                            plugins_for_cfg.display().to_string(),
+                        ),
+                    ]))
+                    .ok()
+                }),
+                root.clone(),
+                None,
+            );
+
+            let first = scopes.refresh().await.unwrap();
+            assert_eq!(first.revoked, vec![key.clone()]);
+            assert!(checkpoint_path(&root, &key).is_file());
+
+            // Simulate an upgraded deleted team (pre-existing scope.json, no checkpoint, team gone).
+            std::fs::remove_file(checkpoint_path(&root, &key)).unwrap();
+            write_scope_record(&root, &old_scope).unwrap();
+            assert!(instance.delete_team("Lab").await.success);
+            let del = scopes.refresh().await.unwrap();
+            assert_eq!(del.revoked, vec![key.clone()]);
+            assert!(read_checkpoint(&root, &key).is_some_and(|s| s.deleted));
         });
     }
 }

@@ -22,6 +22,13 @@ from meerschaum.api.dash._plugins._policy import (
     may_manage_plugins,
 )
 
+ACTION_WORDS: Dict[str, Tuple[str, str, str]] = {
+    'install': ('Installing', 'Installed', 'install'),
+    'reinstall': ('Reinstalling', 'Reinstalled', 'reinstall'),
+    'update': ('Updating', 'Updated', 'update'),
+    'uninstall': ('Uninstalling', 'Uninstalled', 'uninstall'),
+}
+
 
 def _team_attributes(team: str, conn: Any = None) -> Tuple[Any, Optional[Dict[str, Any]]]:
     """A team and its attributes read now (`None` when the team does not exist)."""

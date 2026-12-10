@@ -40,8 +40,11 @@ from meerschaum.api.dash._plugins._fs import (
     MAX_FILE_BYTES,
     MAX_FILES,
     MAX_SCAN_BYTES,
+    MAX_TOKEN_RUNS,
     MAX_UPLOAD_BYTES,
+    SOURCE_MODES,
     SourceChanged,
+    TOKEN_STYLES,
     UploadError,
     _plugin_directories,
     _save_lock,
@@ -70,6 +73,7 @@ from meerschaum.api.dash._plugins._policy import (
     resolve_rights,
 )
 from meerschaum.api.dash._plugins._teams import (
+    ACTION_WORDS,
     _forget_viewers,
     _team_attributes,
     claim_plugin,
@@ -97,29 +101,6 @@ REMOTE_VERSION_TIMEOUT_SECONDS: float = 5.0
 
 #: At most this many repository requests run at once, process-wide.
 REMOTE_VERSION_WORKERS: int = 4
-
-ACTION_WORDS: Dict[str, Tuple[str, str, str]] = {
-    'install': ('Installing', 'Installed', 'install'),
-    'reinstall': ('Reinstalling', 'Reinstalled', 'reinstall'),
-    'update': ('Updating', 'Updated', 'update'),
-    'uninstall': ('Uninstalling', 'Uninstalled', 'uninstall'),
-}
-
-#: The source viewer's language per suffix (Pygments lexer names).
-SOURCE_MODES: Dict[str, str] = {
-    '.py': 'python', '.rs': 'rust', '.toml': 'toml', '.json': 'json', '.yaml': 'yaml',
-    '.yml': 'yaml', '.sql': 'sql', '.md': 'markdown', '.txt': 'text',
-}
-
-#: Token classes (`source-token-<name>`), most specific first.
-TOKEN_STYLES = (
-    ('Comment', 'comment'), ('Keyword', 'keyword'), ('Name.Function', 'function'),
-    ('Name.Class', 'class'), ('Name.Builtin', 'builtin'), ('Name.Decorator', 'decorator'),
-    ('Literal.String', 'string'), ('Literal.Number', 'number'), ('Operator', 'operator'),
-)
-
-#: At most this many highlighted runs per file.
-MAX_TOKEN_RUNS: int = 60000
 
 _remote_versions: Dict[Tuple[str, str], Tuple[float, Optional[str]]] = {}
 _remote_versions_lock = threading.Lock()
@@ -929,7 +910,10 @@ def start_plugin_run(
             url = server_url()
             if url and not no_auth:
                 key = 'MRSM_API_' + THIS_SERVER_REPOSITORY.split(':', 1)[1].upper()
-                env[key] = json.dumps({'uri': url, 'api_key': plugins_read_token(username, minutes=5)})
+                env[key] = json.dumps({
+                    'uri': url,
+                    'api_key': plugins_read_token(username, minutes=5),
+                })
             unpack = True
             properties['mrsm_execution']['unpack'] = True
         ### The run is the user's, in their primary team; an unpack install's has none.
@@ -1005,8 +989,15 @@ def reconcile_plugin_run(
         record = plugin_run_record(job, viewer.username) if exists else None
         exists = exists and record is not None
         if exists:
-            props = (job.daemon.properties if hasattr(job, 'daemon') else job.get_daemon_properties()) or {}
-            is_unpack = bool((props.get('mrsm_execution') or {}).get('unpack')) or bool((getattr(job, 'env', None) or {}).get('MRSM_PLUGIN_UNPACK'))
+            props = (
+                job.daemon.properties
+                if hasattr(job, 'daemon')
+                else job.get_daemon_properties()
+            ) or {}
+            is_unpack = (
+                bool((props.get('mrsm_execution') or {}).get('unpack'))
+                or bool((getattr(job, 'env', None) or {}).get('MRSM_PLUGIN_UNPACK'))
+            )
         status = job.status if exists else 'stopped'
         result = job.result if exists else (False, 'The job went away.')
     except Exception as e:
@@ -1018,7 +1009,11 @@ def reconcile_plugin_run(
     plugin = record.get('plugin') or fallback_plugin
     done, verb = ACTION_WORDS.get(action, ACTION_WORDS['install'])[1:]
     success = bool(result and result[0])
-    message = f"{done} plugin '{plugin}'." if success else f"Failed to {verb} plugin '{plugin}'."
+    message = (
+        f"{done} plugin '{plugin}'."
+        if success
+        else f"Failed to {verb} plugin '{plugin}'."
+    )
     recorded: Optional[bool] = None
     if success and record and not rights.manages_everything:
         if action == 'uninstall':

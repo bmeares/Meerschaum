@@ -29,6 +29,16 @@ MAX_PATH_BYTES: int = 1024
 MAX_PATH_PARTS: int = 32
 TEXT_SUFFIXES = frozenset({'.py', '.rs', '.toml', '.md', '.txt', '.json', '.yaml', '.yml', '.sql'})
 SKIP_PARTS = frozenset({'__pycache__', 'target', 'node_modules', '.git', '.venv', 'venv'})
+SOURCE_MODES: Dict[str, str] = {
+    '.py': 'python', '.rs': 'rust', '.toml': 'toml', '.json': 'json', '.yaml': 'yaml',
+    '.yml': 'yaml', '.sql': 'sql', '.md': 'markdown', '.txt': 'text',
+}
+TOKEN_STYLES = (
+    ('Comment', 'comment'), ('Keyword', 'keyword'), ('Name.Function', 'function'),
+    ('Name.Class', 'class'), ('Name.Builtin', 'builtin'), ('Name.Decorator', 'decorator'),
+    ('Literal.String', 'string'), ('Literal.Number', 'number'), ('Operator', 'operator'),
+)
+MAX_TOKEN_RUNS: int = 60000
 
 #: Upload bounds & filtering.
 MAX_UPLOAD_BYTES: int = 128 * 1024 * 1024

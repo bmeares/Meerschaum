@@ -300,13 +300,9 @@ def publish(context, repository, rights, session_id, browser=None):
         if repository != THIS_SERVER and not _authenticated(conn):
             return False, 'Sign in to this repository before publishing.'
         from meerschaum import _core
-        import pathlib
-        plugin_path = context.get('path')
-        if not plugin_path:
-            from meerschaum.api.dash._plugins._fs import discover_plugin_files
-            plugin_path = (discover_plugin_files().get(context['name']) or {}).get('path')
-        plugin_dir = str(pathlib.Path(plugin_path).parent) if plugin_path else None
-        package = _core.plugin_archive(context['name'], directory=plugin_dir)
+        from meerschaum.api.dash._plugins._fs import installed_plugin_location
+        plugin_root, _, _ = installed_plugin_location(context['name'])
+        package = _core.plugin_archive(context['name'], directory=str(plugin_root))
         plugin = SimpleNamespace(name=context['name'], version=package['version'], attributes={})
         previous = conn.get_plugin_attributes(plugin)
         description = (previous or {}).get('description') or package['description']

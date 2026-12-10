@@ -249,6 +249,9 @@ pub(crate) fn run(runtime: &mut crate::dispatch::Runtime<'_>) -> Result<Vec<u8>,
                             found = Some((OsString::from(filename), path));
                         }
                     }
+                    if found.is_some() {
+                        break;
+                    }
                 }
                 selected.push(found.ok_or("The approved registration source is missing.")?);
             }

@@ -143,6 +143,7 @@ from meerschaum.api.dash._plugins._policy import rights_for_session
 TEAMS_CODE
 
 posts = []
+post_bodies = []
 answer = {'body': b'[true, "Success"]'}
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -160,7 +161,8 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.reply(404, b'{"detail": "Not Found"}')
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        post_bodies.append(raw)
         bearer = (self.headers.get('Authorization') or '').split(' ', 1)[-1]
         payload = bearer.split('.')[1] if bearer.count('.') == 2 else ''
         claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4))) if payload else {}
@@ -245,23 +247,56 @@ server.shutdown()
 
 
 def test_isolated_member_can_publish_an_unpacked_team_plugin(plugins_dir):
-    """A plugin unpacked only into `<root>/team_plugins` (never in host `plugins/`) can be published."""
+    """
+    A plugin unpacked only into `<root>/team_plugins` (never in host `plugins/`) can be published,
+    and a browser-forged `context['path']` pointing outside the plugin directories is ignored by
+    Publish and rejected by `_core.plugin_archive`.
+    """
     from tests.api_host.test_team_plugins import TEAMS
     root, plugins = plugins_dir
     team_plugins = root / 'team_plugins'
     team_plugins.mkdir(parents=True, exist_ok=True)
     (team_plugins / 'tp_unpacked_pub.py').write_text("__version__ = '0.2.0'\nVALUE = 42\n")
     assert not (plugins / 'tp_unpacked_pub.py').exists()
-    out = extract_json(_run(root, plugins, THIS_SERVER_PUBLISH.replace('TEAMS_CODE', TEAMS) + '''
-member = sign_in('tp-unp-member', role='editor', teams={'tp-unp-lab': 'member'})
+    secret_file = root / 'secret_outside.txt'
+    secret_file.write_text('TOP_SECRET_CREDENTIAL_DO_NOT_LEAK\n')
+    outside_dir = root / 'outside_attack'
+    outside_dir.mkdir(parents=True, exist_ok=True)
+    forged_link = outside_dir / 'tp_unpacked_pub.py'
+    forged_link.symlink_to(secret_file)
+    out = extract_json(_run(root, plugins, THIS_SERVER_PUBLISH.replace('TEAMS_CODE', TEAMS) + f'''
+import io, tarfile
+from meerschaum import _core
+member = sign_in('tp-unp-member', role='editor', teams={{'tp-unp-lab': 'member'}})
 team_settings('tp-unp-lab', isolated=True, plugins_write=True, plugins=['tp_unpacked_pub'])
-context = {'name': 'tp_unpacked_pub', 'nonce': str(uuid.uuid4())}
+context = {{
+    'name': 'tp_unpacked_pub',
+    'nonce': str(uuid.uuid4()),
+    'path': {str(forged_link)!r},
+}}
 rights = rights_for_session(member)
-print('JSON:' + json.dumps({
-    'published': list(publish.publish(context, publish.THIS_SERVER, rights, member['session-id'])),
+published = list(publish.publish(context, publish.THIS_SERVER, rights, member['session-id']))
+direct_err = None
+try:
+    _core.plugin_archive('tp_unpacked_pub', directory={str(outside_dir)!r})
+except ValueError as exc:
+    direct_err = str(exc)
+### Inspect the actual gzip archive uploaded by `publish.publish(...)` above.
+raw_post = post_bodies[0]
+gz_start = raw_post.index(b'\\x1f\\x8b')
+gz_end = raw_post.rindex(b'\\r\\n--')
+with tarfile.open(fileobj=io.BytesIO(raw_post[gz_start:gz_end]), mode='r:gz') as tf:
+    contents = {{m.name: tf.extractfile(m).read().decode('utf-8') for m in tf.getmembers() if m.isfile()}}
+print('JSON:' + json.dumps({{
+    'published': published,
     'posts': posts,
-}))
+    'direct_err': direct_err,
+    'contents': contents,
+}}))
 server.shutdown()
 ''', host_config={'mrsm_instance': 'sql:apihosttest', 'webterm': True, 'actions_non_admin': True}))
     assert out['published'] == [True, "Published 'tp_unpacked_pub' to this server."], out
     assert len(out['posts']) == 1 and out['posts'][0]['path'] == '/plugins/tp_unpacked_pub', out
+    assert out['direct_err'] and 'outside' in out['direct_err'], out
+    assert all('TOP_SECRET_CREDENTIAL_DO_NOT_LEAK' not in v for v in out['contents'].values()), out
+    assert any('VALUE = 42' in v for v in out['contents'].values()), out

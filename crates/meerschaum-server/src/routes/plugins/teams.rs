@@ -2,17 +2,11 @@
 //! member's writing team, and taken off their teams when deleted (the console's `claim_plugin`
 //! and `release_plugin` in `meerschaum/api/dash/_plugins/_lifecycle.py`).
 
-use std::sync::{Arc, LazyLock};
-
 use meerschaum_core::access::{self as rules, TEAM_PLUGINS_ATTRIBUTE, Team};
 
 use crate::access::Access;
 use crate::error::ApiError;
 use crate::state::AppState;
-
-/// One change of a team's `plugins` at a time on this server (each is a read, then a write).
-static EDITS: LazyLock<Arc<tokio::sync::Mutex<()>>> =
-    LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
 /// `403` for a walled-off caller whose teams may not write plugins: the repository would hide
 /// the plugin from its own author. Administrators and the open side publish as before.
@@ -66,7 +60,7 @@ async fn store(state: &AppState, mut team: Team, plugins: &[String]) -> Result<(
 /// Add the plugin `name` to the `plugins` of `team` (read now; nothing changes when it is
 /// listed already).
 pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<(), String> {
-    let _edit = EDITS.lock().await;
+    let _edit = super::super::teams::lock_edits().await;
     let record = state
         .instance()
         .get_team(team)
@@ -81,19 +75,22 @@ pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<()
     store(state, record, &plugins).await
 }
 
-/// Check that `name` is not a foreign installed or team-granted plugin before an isolated member
-/// registers and claims a free name in the repository.
+/// Check that registering or republishing `name` will not claim a foreign installed or
+/// team-granted plugin into `writing_team(caller)`.
 ///
 /// Authority is bound to `writing_team(caller)` (the destination team that would receive the
 /// claim), never the union of all of the caller's teams:
-/// - If **any other team** lists `name`, refuse (`403`) so a member cannot hijack a shared plugin
-///   or escalate a read-only grant from one team into a different writing team.
-/// - If `name` is already installed on disk (`plugins_dirs` or `team_plugins`), permit it only
-///   when the destination writing team itself already lists `name`.
-pub(super) async fn check_not_foreign(
+/// - For a new registry row (`is_new == true`): refuse (`403`) if any other team lists `name`,
+///   or if `name` is already installed on disk (`plugins_dirs` or `team_plugins`) and the
+///   destination writing team does not already list `name`.
+/// - For a republish by the existing owner (`is_new == false`): if the destination writing team
+///   already lists `name`, `claim` is a no-op (`Ok`); otherwise refuse (`403`) if any other team
+///   lists `name` so switching writing teams cannot spread a plugin grant across teams.
+pub(super) async fn check_claim_allowed(
     state: &AppState,
     caller: &Access,
     name: &str,
+    is_new: bool,
 ) -> Result<(), ApiError> {
     if caller.manages_every_plugin() || !caller.principal.is_isolated() {
         return Ok(());
@@ -105,6 +102,7 @@ pub(super) async fn check_not_foreign(
         .await
         .map_err(|e| ApiError::exception("get_teams", e))?;
     let mut destination_has_name = false;
+    let mut other_team_has_name = false;
     for team in &teams {
         if !team.granted_plugins().iter().any(|p| p == name) {
             continue;
@@ -115,13 +113,19 @@ pub(super) async fn check_not_foreign(
         {
             destination_has_name = true;
         } else {
-            return Err(ApiError::new(
-                403,
-                format!("Plugin '{name}' is already granted to another team."),
-            ));
+            other_team_has_name = true;
         }
     }
-    if destination_has_name {
+    if !is_new && destination_has_name {
+        return Ok(());
+    }
+    if other_team_has_name {
+        return Err(ApiError::new(
+            403,
+            format!("Plugin '{name}' is already granted to another team."),
+        ));
+    }
+    if destination_has_name || !is_new {
         return Ok(());
     }
     let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
@@ -191,7 +195,7 @@ pub(super) async fn release_locked(
     caller: &Access,
     name: &str,
 ) -> Result<ReleaseGuard, String> {
-    let lock = EDITS.clone().lock_owned().await;
+    let lock = super::super::teams::lock_edits().await;
     if caller.manages_every_plugin() {
         return Ok(ReleaseGuard {
             _lock: lock,

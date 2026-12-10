@@ -194,9 +194,7 @@ async fn register_archive(
             format!("User '{}' cannot edit plugin '{name}'.", user.username),
         ));
     }
-    if plugin_user_id.is_none() {
-        teams::check_not_foreign(&state, &caller, &name).await?;
-    }
+    teams::check_claim_allowed(&state, &caller, &name, plugin_user_id.is_none()).await?;
     let path = archive_path(&state, &name);
     if let Some(target) = target {
         let Some(owner) = plugin_user_id.as_ref() else {

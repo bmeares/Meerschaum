@@ -471,6 +471,50 @@ async fn an_isolated_member_cannot_claim_a_foreign_installed_or_team_plugin() {
     assert_eq!(r.status, StatusCode::FORBIDDEN, "dual: {}", r.text());
     assert!(!registered(&f, "annex_only"));
     assert_eq!(team_plugins(&f, "Lab").await, vec!["shared_etl"]);
+
+    // 5. An existing owner who switches writing teams cannot spread a plugin grant from Lab into
+    //    Vault by republishing while Lab still lists the plugin.
+    let r = publish(&f, &lena, "owned_lab", "1.0", "v1").await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert!(
+        team_plugins(&f, "Lab")
+            .await
+            .iter()
+            .any(|p| p == "owned_lab")
+    );
+    let mut vault = f.instance.get_team("Vault").await.unwrap().unwrap();
+    vault.add_member("lena", TeamRole::Member);
+    assert!(f.instance.edit_team(&vault).await.success);
+    let lena_user = meerschaum_core::users::User::new("lena", None);
+    let mut attrs = f
+        .instance
+        .get_user_attributes(&lena_user)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    attrs.insert(
+        "primary_team".into(),
+        meerschaum_core::Value::Str("Vault".into()),
+    );
+    assert!(
+        f.instance
+            .set_user_attributes(&lena_user, &attrs)
+            .await
+            .success
+    );
+    let r = publish(&f, &lena, "owned_lab", "1.1", "v2").await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "republish across teams: {}",
+        r.text()
+    );
+    assert!(
+        !team_plugins(&f, "Vault")
+            .await
+            .iter()
+            .any(|p| p == "owned_lab")
+    );
 }
 
 #[tokio::test]

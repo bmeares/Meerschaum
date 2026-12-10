@@ -386,17 +386,10 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
 /// the team write the server's copy); the file system may share blocks copy-on-write. Bytecode
 /// caches are left out, and a symbolic link into `shared` points into the copy. The copy is
 /// owner-only, and nothing in it is writable by the group or others, however loose the server's
-/// copy is. It is made beside `private` and renamed into place, so a team process never sees
-/// half of one.
+/// copy is. It is staged inside `staging_root` (a host-only directory on the same filesystem as
+/// `private`, never writable by the team sandbox) before being renamed into place, so a team
+/// process never sees half of one.
 /// `Ok(false)`: nothing to copy (no `shared`, or `private` exists).
-pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
-    let parent = private.parent().unwrap_or(Path::new("."));
-    seed_team_venv_in(shared, private, parent)
-}
-
-/// Same as [`seed_team_venv`], staging the copy inside `staging_root` (a host-only directory on
-/// the same filesystem as `private`, never writable by the team sandbox) before renaming the
-/// finished directory into `private`.
 pub(crate) fn seed_team_venv_in(
     shared: &Path,
     private: &Path,
@@ -437,7 +430,7 @@ pub(crate) fn seed_team_venv_in(
     placed.map(|()| true)
 }
 
-/// Copy the directory `from` to `to` (see [`seed_team_venv`]): files by content, links as links
+/// Copy the directory `from` to `to` (see [`seed_team_venv_in`]): files by content, links as links
 /// (an absolute link under `shared` pointing under `private` instead), `__pycache__` skipped.
 fn copy_tree(from: &Path, to: &Path, shared: &Path, private: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
@@ -477,7 +470,7 @@ fn copy_tree(from: &Path, to: &Path, shared: &Path, private: &Path) -> std::io::
     Ok(())
 }
 
-/// `permissions` without the group's and others' write bits ([`seed_team_venv`]).
+/// `permissions` without the group's and others' write bits ([`seed_team_venv_in`]).
 fn without_shared_writes(permissions: std::fs::Permissions) -> std::fs::Permissions {
     #[cfg(unix)]
     {

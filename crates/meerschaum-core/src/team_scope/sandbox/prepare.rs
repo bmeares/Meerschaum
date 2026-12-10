@@ -236,7 +236,7 @@ pub fn prepare_with(
 
 /// The team's own virtual environments directory `team` (created owner-only): a link to the
 /// server's shared `mrsm` environment (read-only to the team), and a copy of the server's
-/// environment of each of the team's `plugins` that it does not have yet ([`seed_team_venv`]).
+/// environment of each of the team's `plugins` that it does not have yet ([`seed_team_venv_in`]).
 /// A copy that fails is left out (the team's code installs what it needs at run time).
 ///
 /// The directory holds the team's plugins' environments only: one named after a plugin of the
