@@ -316,6 +316,11 @@ fn connect_native_lazy(spec: &ConnectionSpec) -> Result<Pool> {
     }
 }
 
+/// The connections of the scoped PostgreSQL-family writer pool (at most the ordinary pool's
+/// size): every API mutation of a non-administrator and their data syncs write through it, so a
+/// second slot keeps one long write from blocking every other member's.
+const SCOPED_POSTGRES_WRITERS: u32 = 2;
+
 /// A pooled connection to one database.
 #[derive(Clone)]
 pub struct SqlDriver {
@@ -640,12 +645,16 @@ impl SqlDriver {
             _ => None,
         };
         let scoped_postgres_pool = match &pool {
-            // As many writers as readers: scoped writes are every non-administrator's
-            // API mutation and data sync, so one slot would serialize them all.
+            // A few writers beside the readers, never as many: each is a database
+            // connection on top of the ordinary pool's.
             Pool::Postgres(readers) => Some(
                 ping_idle_connections(
                     sqlx::postgres::PgPoolOptions::new()
-                        .max_connections(readers.options().get_max_connections().max(1))
+                        .max_connections(
+                            SCOPED_POSTGRES_WRITERS
+                                .min(readers.options().get_max_connections())
+                                .max(1),
+                        )
                         .min_connections(0),
                 )
                 .acquire_timeout(readers.options().get_acquire_timeout())

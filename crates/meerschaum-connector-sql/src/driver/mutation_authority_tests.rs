@@ -329,3 +329,24 @@ async fn postgres_scoped_writes_are_rechecked_at_commit() {
         std::panic::resume_unwind(error.into_panic());
     }
 }
+
+#[tokio::test]
+async fn the_scoped_postgres_writer_pool_stays_small() {
+    for (pool_size, writers) in [
+        (1, 1),
+        (5, SCOPED_POSTGRES_WRITERS),
+        (40, SCOPED_POSTGRES_WRITERS),
+    ] {
+        let mut spec = ConnectionSpec::from_uri(
+            "postgresql://user:pass@127.0.0.1:9/db",
+            Some("scoped_writers"),
+            None,
+        )
+        .unwrap();
+        spec.pool_size = pool_size;
+        spec.max_overflow = 0;
+        let driver = SqlDriver::connect_lazy(&spec).unwrap();
+        let pool = driver.scoped_postgres_pool.as_ref().unwrap();
+        assert_eq!(pool.options().get_max_connections(), writers, "{pool_size}");
+    }
+}
