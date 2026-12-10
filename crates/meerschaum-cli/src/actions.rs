@@ -100,6 +100,9 @@ pub const V5_ONLY_SUBACTIONS: &[(&str, &str)] = &[
     ("register", "teams"),
     ("edit", "teams"),
     ("delete", "teams"),
+    ("show", "secrets"),
+    ("register", "secrets"),
+    ("delete", "secrets"),
     // Revoking a token from the CLI.
     ("delete", "tokens"),
     // A team with its own database, grants and Grafana organization.
