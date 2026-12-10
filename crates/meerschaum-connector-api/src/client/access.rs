@@ -510,70 +510,6 @@ impl APIConnector {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn response(status: u16, body: &str) -> ApiResponse {
-        ApiResponse {
-            status,
-            content_type: "application/json".into(),
-            bytes: body.as_bytes().to_vec(),
-        }
-    }
-
-    #[test]
-    fn an_older_server_is_told_apart_from_a_missing_team() {
-        assert!(missing_route(&response(404, r#"{"detail": "Not Found"}"#)));
-        assert!(missing_route(&response(405, "")));
-        assert!(!missing_route(&response(
-            404,
-            r#"{"success": false, "message": "Team 'x' does not exist."}"#
-        )));
-        let old = change_tuple(Ok(response(404, r#"{"detail": "Not Found"}"#)), "lock it");
-        assert!(!old.success && old.message.contains("older than 5.0.0rc15"));
-        let refused = change_tuple(
-            Ok(response(
-                403,
-                r#"{"success": false, "message": "Only administrators may create teams."}"#,
-            )),
-            "x",
-        );
-        assert_eq!(
-            (refused.success, refused.message.as_str()),
-            (false, "Only administrators may create teams.")
-        );
-        let done = change_tuple(
-            Ok(response(
-                200,
-                r#"{"success": true, "message": "Locked it."}"#,
-            )),
-            "x",
-        );
-        assert!(done.success && done.message == "Locked it.");
-    }
-
-    #[test]
-    fn user_rows_parse() {
-        let row: UserAccess = serde_json::from_str(
-            r#"{"username": "a", "user_id": "1", "user_type": null, "role": "editor",
-                "permissions": ["pipes:read"], "explicit": false,
-                "teams": [{"name": "Everyone", "role": "member"}, {"name": "data", "role": "manager"}],
-                "primary_team": "data", "email": null}"#,
-        )
-        .unwrap();
-        assert_eq!(row.role(), Role::Editor);
-        assert_eq!(
-            row.team_roles(),
-            vec![
-                ("Everyone".to_string(), TeamRole::Member),
-                ("data".to_string(), TeamRole::Manager)
-            ]
-        );
-        assert!(row.email.is_none());
-    }
-}
-
 /// A team-manager operation. Credential bytes never appear in an HTTP error or debug output.
 pub enum SecretOperation {
     /// List names.
@@ -669,5 +605,69 @@ impl APIConnector {
                 })
                 .ok_or_else(|| "Invalid team secret names.".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(status: u16, body: &str) -> ApiResponse {
+        ApiResponse {
+            status,
+            content_type: "application/json".into(),
+            bytes: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn an_older_server_is_told_apart_from_a_missing_team() {
+        assert!(missing_route(&response(404, r#"{"detail": "Not Found"}"#)));
+        assert!(missing_route(&response(405, "")));
+        assert!(!missing_route(&response(
+            404,
+            r#"{"success": false, "message": "Team 'x' does not exist."}"#
+        )));
+        let old = change_tuple(Ok(response(404, r#"{"detail": "Not Found"}"#)), "lock it");
+        assert!(!old.success && old.message.contains("older than 5.0.0rc15"));
+        let refused = change_tuple(
+            Ok(response(
+                403,
+                r#"{"success": false, "message": "Only administrators may create teams."}"#,
+            )),
+            "x",
+        );
+        assert_eq!(
+            (refused.success, refused.message.as_str()),
+            (false, "Only administrators may create teams.")
+        );
+        let done = change_tuple(
+            Ok(response(
+                200,
+                r#"{"success": true, "message": "Locked it."}"#,
+            )),
+            "x",
+        );
+        assert!(done.success && done.message == "Locked it.");
+    }
+
+    #[test]
+    fn user_rows_parse() {
+        let row: UserAccess = serde_json::from_str(
+            r#"{"username": "a", "user_id": "1", "user_type": null, "role": "editor",
+                "permissions": ["pipes:read"], "explicit": false,
+                "teams": [{"name": "Everyone", "role": "member"}, {"name": "data", "role": "manager"}],
+                "primary_team": "data", "email": null}"#,
+        )
+        .unwrap();
+        assert_eq!(row.role(), Role::Editor);
+        assert_eq!(
+            row.team_roles(),
+            vec![
+                ("Everyone".to_string(), TeamRole::Member),
+                ("data".to_string(), TeamRole::Manager)
+            ]
+        );
+        assert!(row.email.is_none());
     }
 }

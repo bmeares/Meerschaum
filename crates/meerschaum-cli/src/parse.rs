@@ -238,15 +238,19 @@ pub fn parse_arguments(sysargs: &[String], ctx: &DateContext) -> Result<ArgsMap,
 
     // PARITY: native Compose keeps its flags registered for every action; v4 gives them back to
     // other actions as sub-arguments instead of stealing `-v` / `--file` (`_parse_arguments.py`).
-    let first_action = args
+    let action = args
         .get("action")
         .and_then(PyValue::as_list)
-        .filter(|l| !l.is_empty())
-        .map(|l| l[0].clone())
-        .unwrap_or(PyValue::None);
-    if first_action.as_str() != Some("compose") {
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let saves_secret = matches!(action, [first, second, ..]
+        if first.as_str() == Some("register") && second.as_str() == Some("secrets"));
+    if action.first().and_then(PyValue::as_str) != Some("compose") {
         let mut restored: Vec<String> = Vec::new();
         for (dest, option_strings) in COMPOSE_OPTIONS {
+            if *dest == "file" && saves_secret {
+                continue;
+            }
             if !args.get(*dest).is_some_and(PyValue::is_truthy) {
                 continue;
             }
