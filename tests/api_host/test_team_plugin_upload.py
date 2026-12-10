@@ -160,17 +160,20 @@ next_owner = sign_in('next-manager', role='editor', teams={'Next': 'manager'})
 for team in ('First', 'Next'):
     team_settings(team, isolated=True, plugins_write=True)
 def create(session):
-    return _lifecycle.create_new_plugin('station', 'Python', 'file', ['fetch'], '', None, None,
+    return _lifecycle.create_new_plugin('orphan_sensor', 'Python', 'file', ['fetch'], '', None, None,
                                         rights_for_session(session))
 with use_transport(InMemoryTransport(responses=[(503, b''), (204, b'')])):
-    assert not create(first)[0]
-    path = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins/station.py'
+    pending = create(first)
+    assert not pending[0] and 'Retry Create' in pending[1], pending
+    assert team_plugins('First') == ['orphan_sensor']
+    path = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins/orphan_sensor.py'
     path.unlink()
     team_settings('First', plugins=[])
     created = create(next_owner)
+    assert created[0], created
 print('JSON:' + json.dumps([created[0], path.is_file(), team_plugins('Next')]))
 """))
-    assert result == [True, True, ['station']]
+    assert result == [True, True, ['orphan_sensor']]
 
 
 def test_grants_use_the_authorized_record_and_source_directory(sandbox, tmp_path):
