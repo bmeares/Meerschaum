@@ -390,7 +390,7 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     else {
         return Err(ApiError::new(400, "Give the team's new `name`."));
     };
-    let _edit = lock_edits().await;
+    let edit_guard = lock_edits().await;
     let team = team_or_404(&ctx.state, &name).await?;
     if !meerschaum_core::access::same_team(Some(&team.name), Some(&new_name))
         && ctx
@@ -409,13 +409,13 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
         .rename_team(&team.name, &new_name)
         .await;
     forget(&ctx.state);
-    drop(_edit);
     if !res.success {
         return Err(ApiError::new(400, res.message));
     }
     let jobs = ctx.state.jobs.retag_team(&team.name, Some(&new_name)).await;
     let renamed = team_or_404(&ctx.state, &new_name).await?;
-    // The team's Grafana organization follows (best effort).
+    drop(edit_guard);
+    // The team's Grafana organization follows (best effort, outside the edit lock).
     let followed = ctx.state.team_events.renamed(&renamed, &team.name).await;
     let mut fields = JsonMap::new();
     fields.insert("team".into(), team_json(&renamed));
@@ -429,7 +429,7 @@ async fn rename(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
 async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     let caller = access::require(&ctx.state, &ctx.headers, &["users:write"]).await?;
     require_admin(&caller, "delete teams")?;
-    let _edit = lock_edits().await;
+    let edit_guard = lock_edits().await;
     let team = team_or_404(&ctx.state, &name).await?;
     if team.is_everyone() {
         return Err(ApiError::new(
@@ -439,12 +439,12 @@ async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     }
     let res = ctx.state.instance().delete_team(&team.name).await;
     forget(&ctx.state);
-    drop(_edit);
     if !res.success {
         return Err(ApiError::new(400, res.message));
     }
     let jobs = ctx.state.jobs.retag_team(&team.name, None).await;
-    // The team's Grafana organization is retired (best effort).
+    drop(edit_guard);
+    // The team's Grafana organization is retired (best effort, outside the edit lock).
     let followed = ctx.state.team_events.deleted(&team).await;
     let mut fields = JsonMap::new();
     fields.insert("jobs".into(), json!(jobs));

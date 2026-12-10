@@ -264,7 +264,8 @@ async fn register_archive(
     let is_new = previous.is_none();
     if res.success
         && let Some(team) = claim_team
-        && let Err(e) = teams::claim_checked(&state, &team, &name, is_new).await
+        && let Err(e) =
+            teams::claim_checked(&state, &caller.principal.username, &team, &name, is_new).await
     {
         let archive_res = artifacts::restore(&path, backup);
         restore_registration(conn.as_ref(), previous, &plugin).await?;

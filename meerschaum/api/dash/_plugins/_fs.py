@@ -392,9 +392,9 @@ def existing_plugin_paths(directory: pathlib.Path, name: str) -> List[pathlib.Pa
 def discover_plugin_files(plugins_dirs: Optional[Iterable[Any]] = None) -> Dict[str, Dict[str, Any]]:
     """
     The plugins in the plugins directories, first directory first: `{name: {kind, layout, path}}`
-    (`kind` is `Python` or `Rust`; `layout` is `file`, `package` or `directory`). A Rust plugin
-    is a `<name>.rs` file or a directory with a `plugin.toml`, and replaces a Python plugin of
-    the same name.
+    (`kind` is `Python` or `Rust`; `layout` is `file`, `package` or `directory`). Within the same
+    directory, a Rust plugin (`<name>.rs` or a directory with `plugin.toml`) replaces a Python
+    plugin of the same name.
     """
     found: Dict[str, Dict[str, Any]] = {}
     for directory in _plugin_directories(plugins_dirs):

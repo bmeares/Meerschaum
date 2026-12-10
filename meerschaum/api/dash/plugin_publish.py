@@ -301,8 +301,11 @@ def publish(context, repository, rights, session_id, browser=None):
             return False, 'Sign in to this repository before publishing.'
         from meerschaum import _core
         from meerschaum.api.dash._plugins._fs import installed_plugin_location
-        plugin_root, _, _ = installed_plugin_location(context['name'])
-        package = _core.plugin_archive(context['name'], directory=str(plugin_root))
+        try:
+            plugin_root, _, _ = installed_plugin_location(context['name'])
+            package = _core.plugin_archive(context['name'], directory=str(plugin_root))
+        except ValueError as exc:
+            raise PublishError(str(exc)) from None
         plugin = SimpleNamespace(name=context['name'], version=package['version'], attributes={})
         previous = conn.get_plugin_attributes(plugin)
         description = (previous or {}).get('description') or package['description']
@@ -319,7 +322,7 @@ def publish(context, repository, rights, session_id, browser=None):
         if conn._token:
             secrets.append(conn._token)
         return False, scrub(str(message), secrets)[:1000]
-    except (PublishError, PermissionError, ValueError) as exc:
+    except (PublishError, PermissionError) as exc:
         # These local errors contain no entered credentials.
         return False, str(exc)
     except Exception:

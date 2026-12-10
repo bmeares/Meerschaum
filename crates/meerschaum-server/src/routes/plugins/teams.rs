@@ -57,12 +57,29 @@ async fn store(state: &AppState, mut team: Team, plugins: &[String]) -> Result<(
     Ok(())
 }
 
+/// Whether `name` is already installed on disk in any configured `plugins_dirs` or `<root>/team_plugins`.
+fn installed_on_disk(state: &AppState, name: &str) -> bool {
+    let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
+    state
+        .config
+        .plugins_dirs
+        .iter()
+        .chain(std::iter::once(&unpacked))
+        .any(|dir| {
+            std::fs::symlink_metadata(dir.join(name)).is_ok()
+                || std::fs::symlink_metadata(dir.join(format!("{name}.py"))).is_ok()
+                || std::fs::symlink_metadata(dir.join(format!("{name}.rs"))).is_ok()
+        })
+}
+
 /// Add the plugin `name` to the `plugins` of `team` under the shared team-edit lock,
-/// revalidating under that same lock that `team` still exists, is isolated with `plugins_write`,
-/// and that claiming `name` does not violate foreign/shared-team plugin rules (preventing a
-/// concurrent admin revocation between pre-check and commit from being silently undone).
+/// revalidating under that same lock that `team` still exists, `username` is still a member,
+/// `team` is isolated with `plugins_write`, and claiming `name` does not violate foreign/shared
+/// or installed-on-disk plugin rules (preventing a concurrent admin revocation or membership
+/// removal between pre-check and commit from being silently undone).
 pub(super) async fn claim_checked(
     state: &AppState,
+    username: &str,
     team: &str,
     name: &str,
     is_new: bool,
@@ -90,6 +107,11 @@ pub(super) async fn claim_checked(
     if !record.is_isolated() || !record.may_write_plugins() {
         return Err(format!("Team '{team}' may not write plugins."));
     }
+    if record.role_of(username).is_none() {
+        return Err(format!(
+            "User '{username}' is no longer a member of team '{team}'."
+        ));
+    }
     let mut plugins = record.granted_plugins();
     if plugins.iter().any(|listed| listed == name) {
         if is_new && other_team_has_name {
@@ -102,6 +124,12 @@ pub(super) async fn claim_checked(
     if other_team_has_name {
         return Err(format!(
             "Plugin '{name}' is already granted to another team."
+        ));
+    }
+    if is_new && installed_on_disk(state, name) {
+        return Err(format!(
+            "Plugin '{name}' is already installed on this server and is not granted to team \
+             '{team}'."
         ));
     }
     plugins.push(name.to_string());
@@ -161,18 +189,7 @@ pub(super) async fn check_claim_allowed(
     if destination_has_name || !is_new {
         return Ok(());
     }
-    let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
-    let installed = state
-        .config
-        .plugins_dirs
-        .iter()
-        .chain(std::iter::once(&unpacked))
-        .any(|dir| {
-            std::fs::symlink_metadata(dir.join(name)).is_ok()
-                || std::fs::symlink_metadata(dir.join(format!("{name}.py"))).is_ok()
-                || std::fs::symlink_metadata(dir.join(format!("{name}.rs"))).is_ok()
-        });
-    if installed {
+    if installed_on_disk(state, name) {
         return Err(ApiError::new(
             403,
             format!(
@@ -281,5 +298,89 @@ fn format_release_error(team: &str, err: &str, rollback: Result<(), String>) -> 
     match rollback {
         Ok(()) => format!("team '{team}': {err}"),
         Err(rb) => format!("team '{team}': {err} (rollback also failed: {rb})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use meerschaum_connector::InstanceConnector;
+    use meerschaum_connector_sql::SqlConnector;
+    use meerschaum_connector_sql::uri::ConnectionSpec;
+    use meerschaum_core::Value;
+    use meerschaum_core::access::TeamRole;
+
+    use crate::config::ServerConfig;
+
+    #[tokio::test]
+    async fn claim_checked_refuses_revoked_installed_plugin_and_removed_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(plugins_dir.join("installed_only.py"), "VALUE = 1\n").unwrap();
+
+        let mut cfg = ServerConfig::for_root("sql:main", dir.path());
+        cfg.plugins_dirs = vec![plugins_dir];
+        let db = dir.path().join("instance.sqlite");
+        let spec =
+            ConnectionSpec::from_uri(&format!("sqlite:///{}", db.display()), Some("main"), None)
+                .unwrap();
+        let instance: Arc<dyn InstanceConnector> =
+            Arc::new(SqlConnector::connect("main", spec).await.unwrap());
+        let mut lena = meerschaum_core::users::User::new("lena", Some("pw"));
+        assert!(instance.register_user(&mut lena).await.success);
+        let mut lab = Team::new("Lab");
+        lab.add_member("lena", TeamRole::Member);
+        lab.attributes.insert("isolated".into(), Value::Bool(true));
+        lab.attributes
+            .insert("plugins_write".into(), Value::Bool(true));
+        assert!(instance.register_team(&mut lab).await.success);
+        let state = AppState::builder(cfg, instance.clone()).build().unwrap();
+
+        // 1. Sole grant to an installed plugin was revoked before claim_checked acquired lock.
+        let err = claim_checked(&state, "lena", "Lab", "installed_only", true)
+            .await
+            .expect_err("must refuse re-granting an installed plugin whose grant was revoked");
+        assert!(err.contains("already installed"), "{err}");
+        assert!(
+            instance
+                .get_team("Lab")
+                .await
+                .unwrap()
+                .unwrap()
+                .granted_plugins()
+                .is_empty()
+        );
+
+        // 2. Publisher was removed from Lab before claim_checked acquired lock.
+        let err = claim_checked(&state, "former_member", "Lab", "brand_new", true)
+            .await
+            .expect_err("must refuse claiming into a team the caller no longer belongs to");
+        assert!(err.contains("no longer a member"), "{err}");
+        assert!(
+            instance
+                .get_team("Lab")
+                .await
+                .unwrap()
+                .unwrap()
+                .granted_plugins()
+                .is_empty()
+        );
+
+        // 3. Current member claiming a fresh unregistered/uninstalled plugin succeeds.
+        claim_checked(&state, "lena", "Lab", "brand_new", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            instance
+                .get_team("Lab")
+                .await
+                .unwrap()
+                .unwrap()
+                .granted_plugins(),
+            vec!["brand_new"]
+        );
     }
 }
