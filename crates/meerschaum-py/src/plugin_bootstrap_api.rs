@@ -51,7 +51,7 @@ pub fn bootstrap_plugin_choices<'py>(py: Python<'py>, name: &str) -> PyResult<Bo
 /// `created` is `{path, files, edit, source}` (`source`: the file to edit, relative to the
 /// plugin, as the console's source view names it), or `None` when nothing was written.
 #[pyfunction]
-#[pyo3(signature = (name, language, package, features, action = String::new(), dt_col = None, directory = None))]
+#[pyo3(signature = (name, language, package, features, action = String::new(), dt_col = None, directory = None, *, team_store = false))]
 #[allow(clippy::too_many_arguments)]
 pub fn bootstrap_plugin<'py>(
     py: Python<'py>,
@@ -62,6 +62,7 @@ pub fn bootstrap_plugin<'py>(
     action: String,
     dt_col: Option<String>,
     directory: Option<String>,
+    team_store: bool,
 ) -> PyResult<(bool, String, Option<Bound<'py, PyDict>>)> {
     let Some(language) = LANGUAGES
         .iter()
@@ -73,7 +74,19 @@ pub fn bootstrap_plugin<'py>(
             None,
         ));
     };
-    let dirs = plugins_dirs(py)?;
+    let mut dirs = plugins_dirs(py)?;
+    if team_store {
+        let root = crate::facade::merged_config(py)?.paths().root_dir.clone();
+        let store = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&root);
+        if directory.as_deref().map(std::path::Path::new) != Some(store.as_path()) {
+            return Ok((
+                false,
+                "Choose the team plugin store for this plugin.".into(),
+                None,
+            ));
+        }
+        dirs.push(store);
+    }
     let target = match directory {
         None => dirs.first().cloned(),
         Some(chosen) => dirs

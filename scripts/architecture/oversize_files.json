@@ -4,7 +4,7 @@
  "crates/meerschaum-core/src/yaml/scanner.rs": 1743,
  "crates/meerschaum-plugin/src/single_file/runtime.rs": 2359,
  "meerschaum/_internal/docs/index.py": 1009,
- "meerschaum/api/dash/_plugins/_lifecycle.py": 1032,
+ "meerschaum/api/dash/_plugins/_lifecycle.py": 1027,
  "meerschaum/api/dash/callbacks/dashboard.py": 1411,
  "meerschaum/api/dash/callbacks/jobs.py": 1399,
  "meerschaum/api/dash/callbacks/pipeline_management.py": 1071,
