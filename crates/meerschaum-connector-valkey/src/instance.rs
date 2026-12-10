@@ -156,10 +156,7 @@ impl InstanceConnector for ValkeyConnector {
                 Some(meerschaum_kernel::Value::Str(ix))
                     if ix
                         .strip_prefix("team_id-_")
-                        .is_some_and(|value| uuid::Uuid::parse_str(value).is_ok()) =>
-                {
-                    ()
-                }
+                        .is_some_and(|value| uuid::Uuid::parse_str(value).is_ok()) => {}
                 _ => return Ok(false),
             }
         }
