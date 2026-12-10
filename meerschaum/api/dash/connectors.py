@@ -35,8 +35,11 @@ def default_instance_keys(viewer: Any = None) -> str:
     from meerschaum.api.dash.engine import display_instance_keys
     try:
         return display_instance_keys(viewer=viewer)
-    except Exception:
+    except Exception as e:
         from meerschaum.api import get_api_connector
         from meerschaum.api.dash.viewer import current_viewer
+        from meerschaum.utils.warnings import warn
         viewer = viewer if viewer is not None else current_viewer()
-        return str(getattr(viewer, 'default_instance', None) or get_api_connector())
+        fallback = str(getattr(viewer, 'default_instance', None) or get_api_connector())
+        warn(f"Could not read the console's instance, so it uses '{fallback}': {e}", stack=False)
+        return fallback

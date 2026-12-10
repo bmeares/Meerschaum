@@ -115,3 +115,26 @@ print('JSON:' + json.dumps(out, default=str))
             'instance_dropdown',
         ):
             assert got[fallback] == keys, (who, fallback, got)
+
+
+def test_an_unreadable_console_instance_falls_back_and_says_why(sandbox):
+    """
+    When the console's global instance cannot be read, the default falls back to the viewer's
+    team instance (else the API's own) and warns with the cause instead of hiding it.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SEED + '''
+import meerschaum.utils.warnings
+from meerschaum.api.dash import connectors, engine
+
+def broken(viewer=None):
+    raise RuntimeError('the instance cookie is unreadable')
+
+caught = []
+engine.display_instance_keys = broken
+meerschaum.utils.warnings.warn = lambda *args, **kwargs: caught.append(' '.join(map(str, args)))
+keys = connectors.default_instance_keys(viewer=None)
+print('JSON:' + json.dumps({'keys': keys, 'instance': INSTANCE, 'warnings': caught}))
+'''))
+    assert out['keys'] == out['instance'], out
+    assert any('the instance cookie is unreadable' in w for w in out['warnings']), out
