@@ -125,7 +125,7 @@ pub fn prepare_with(
     let mut team_plugin_sources = paths.plugins_dirs.clone();
     team_plugin_sources.push(crate::plugin_unpack::unpacked_plugins_dir(&root));
     link_team_plugins(&plugins_view, &team_plugin_sources, &scope.plugins);
-    let team_pkg_parent = scope_dir.join("package");
+    let team_pkg_parent = plugins_package_parent(&plugins_view);
     let team_pkg = team_pkg_parent.join("plugins");
     super::create_private_dir(&team_pkg_parent)?;
     super::create_private_dir(&team_pkg)?;

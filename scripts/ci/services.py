@@ -307,6 +307,7 @@ def validate(args):
 
 def verify_results(shard, path):
     required = {
+        'core': [('tests.console.test_team_plugin_sync', 'test_team_plugin_sync_from_detail_and_terminal')],
         'mssql-valkey': [('tests.console.test_member_token', 'test_member_token_lifecycle')],
         'postgres': [('tests.test_sql', f'test_postgis_existing_row_updates_z[{flavor}]')
                      for flavor in ('postgis', 'timescaledb_ha')],

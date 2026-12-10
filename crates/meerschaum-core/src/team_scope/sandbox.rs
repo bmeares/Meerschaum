@@ -94,12 +94,19 @@ mod probe;
 mod spec;
 mod support;
 
+/// The private Python import package is a sibling of the team's plugin view. A job's
+/// configuration directory may be elsewhere.
+fn plugins_package_parent(plugins_view: &Path) -> PathBuf {
+    plugins_view.with_file_name("package")
+}
+
 pub use enforcement::{
     Report, current, deny_inbound_network, deny_network, enforce, enforce_from_env, is_native_api,
     with_api_transport,
 };
 pub use prepare::{Prepared, apply_env, prepare, prepare_with, team_job_dirs, team_tmp_dir};
 pub use probe::{PROBE_ARG, cached_probe, probe_if_requested, probe_team_process};
+
 pub(crate) use spec::seed_team_venv_in;
 pub use spec::{
     Access, Rule, SYSTEM_RULES, Spec, SpecInputs, build_spec, canary_path, ensure_canary, lexical,
