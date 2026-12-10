@@ -309,6 +309,7 @@ def verify_results(shard, path):
     required = {
         'core': [
             ('tests.console.test_team_plugin_sync', 'test_team_plugin_sync_from_detail_and_terminal'),
+            ('tests.console.test_team_plugin_sync', 'test_first_sync_after_plugin_upload'),
             ('tests.console.test_team_secrets', 'test_isolated_team_secret_lifecycle'),
         ],
         'mssql-valkey': [('tests.console.test_member_token', 'test_member_token_lifecycle')],

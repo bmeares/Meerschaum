@@ -12,7 +12,6 @@ use axum::{
     extract::{Path, State},
     response::{Html, IntoResponse, Response},
 };
-use meerschaum_server::mcp::federation::{TOKEN_CLAIM, TOKEN_HEADER};
 
 /// Trusted plugin HTML, a native handler, rendered into a fragment for the Dash console.
 #[derive(Clone)]
@@ -77,20 +76,8 @@ pub(crate) fn routes(
         .route("/_mrsm/native-pages/{*path}", get(fragment)))
 }
 
-/// Whether the request carries the host's internal token.
-fn internal(state: &WebState, headers: &HeaderMap) -> bool {
-    let token = headers
-        .get(TOKEN_HEADER)
-        .or_else(|| headers.get(header::AUTHORIZATION))
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
-    token
-        .and_then(|t| auth::jwt_decode(t, state.server.secret(), chrono::Utc::now()).ok())
-        .is_some_and(|claims| claims.get(TOKEN_CLAIM).and_then(Json::as_str) == Some("mcp"))
-}
-
 async fn list(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    if !internal(&state, &headers) {
+    if !internal_host(&state, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let pages: Vec<Json> = state
@@ -117,7 +104,7 @@ async fn fragment(
     Path(path): Path<String>,
     uri: axum::http::Uri,
 ) -> Response {
-    if !internal(&state, &headers) {
+    if !internal_host(&state, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let path = path.trim_matches('/');

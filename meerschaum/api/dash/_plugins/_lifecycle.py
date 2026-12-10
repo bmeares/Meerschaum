@@ -773,9 +773,9 @@ def upload_plugin(
     except Exception as e:
         return False, f"Failed to upload the plugin: {e}", None
     message = f"Uploaded plugin '{name}'."
-    claimed, claim_message = claim_plugin(who, name, conn=conn)
+    claimed, claim_message = claim_plugin(who, name, conn=conn, refresh_scope=True)
     if not claimed:
-        message += ' ' + claim_message
+        return False, f"{message} {claim_message}", None
     return True, message, plugin_url(name)
 
 

@@ -321,6 +321,13 @@ impl AppState {
         &self.0.access_cache
     }
 
+    /// Discard access decisions derived from the team catalog after it changes.
+    pub fn invalidate_team_access(&self) {
+        self.access_cache().forget_identities();
+        self.team_execution_probes.clear();
+        self.access_cache().forget_pipes();
+    }
+
     /// Record that `GET /logs/{name}/stream` is served (`meerschaum-web` mounts it).
     pub fn mark_log_stream_served(&self) {
         self.0

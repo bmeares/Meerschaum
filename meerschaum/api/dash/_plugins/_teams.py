@@ -86,7 +86,9 @@ def runs_in_isolated_team(viewer: Any, conn: Any = None) -> bool:
     return attributes is not None and attributes.get('isolated', False) is True
 
 
-def claim_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
+def claim_plugin(
+    viewer: Any, name: Any, conn: Any = None, *, refresh_scope: bool = False,
+) -> SuccessTuple:
     """
     Record the plugin `name`, which `viewer` just installed, created or uploaded, as their
     team's (`writing_team`: its `plugins` attribute, read fresh), so its plugin managers manage
@@ -116,6 +118,18 @@ def claim_plugin(viewer: Any, name: Any, conn: Any = None) -> SuccessTuple:
         return False, f"Plugin '{name}' could not be recorded for your team: {e}"
     finally:
         _forget_viewers()
+    if refresh_scope:
+        from meerschaum.api.host._server_client import InternalHostAuth, get_client
+        client = get_client()
+        if client.available:
+            try:
+                response = client.request(
+                    'POST', '/_mrsm/team-scopes/refresh', auth=InternalHostAuth(), max_bytes=4096,
+                )
+                if response.status != 204:
+                    raise RuntimeError(f"HTTP {response.status}")
+            except Exception as e:
+                return False, f"The grant for team '{team}' was saved but its scope refresh failed: {e}"
     return True, f"Plugin '{name}' belongs to team '{team}'."
 
 
