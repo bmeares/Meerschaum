@@ -83,7 +83,7 @@ impl Controller {
                 .map(Some);
         }
         let caller_for_sources = caller.clone();
-        let directories = self.config()?.paths().plugins_dirs.clone();
+        let directories = crate::executor::host_jobs::team_plugin_dirs(self.config()?.paths());
         let sources = tokio::task::spawn_blocking(move || {
             crate::executor::host_jobs::plugin_sources(&caller_for_sources, &directories)
                 .map(|(_, names)| names)
@@ -117,7 +117,7 @@ impl Controller {
         let host = host.clone();
         let caller = caller.clone();
         let root = self.root.clone();
-        let directories = self.config()?.paths().plugins_dirs.clone();
+        let directories = crate::executor::host_jobs::team_plugin_dirs(self.config()?.paths());
         let names = operation
             .catalog
             .plugins

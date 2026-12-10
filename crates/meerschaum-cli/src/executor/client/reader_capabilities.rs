@@ -167,7 +167,7 @@ impl Controller {
         Ok(Inputs {
             root: self.root.clone(),
             archives: self.state()?.config.plugins_archives_path.clone(),
-            directories: self.config()?.paths().plugins_dirs.clone(),
+            directories: crate::executor::host_jobs::team_plugin_dirs(self.config()?.paths()),
             caller,
             team,
             generation: identity.grant.generation,

@@ -121,7 +121,7 @@ impl HostJobs {
             return Err("A host API job requires the API-only job profile.".into());
         }
         let mut base = filtered_base_for_operation(state, caller, accepted_instances)?;
-        let (sources, grants) = plugin_sources(caller, &config.paths().plugins_dirs)?;
+        let (sources, grants) = plugin_sources(caller, &team_plugin_dirs(config.paths()))?;
         let snapshot = crate::executor::plugin_files::Store::new(&state.config.root_dir)?
             .snapshot(&sources, None)?;
         let hashes = &snapshot.hashes;
@@ -310,6 +310,18 @@ fn filtered_base_for_operation(
             ("connectors".into(), Value::Map(connectors)),
         ])),
     )]))
+}
+
+/// Plugin source directories for isolated-team executors: configured server `plugins_dirs`
+/// first, followed by `<root>/team_plugins` (unpacked team plugins) so unpacked plugins are
+/// delivered to team executors without shadowing host-installed plugins.
+pub(crate) fn team_plugin_dirs(paths: meerschaum_core::config::Paths) -> Vec<PathBuf> {
+    let mut dirs = paths.plugins_dirs;
+    let unpacked = meerschaum_core::plugin_unpack::unpacked_plugins_dir(&paths.root_dir);
+    if !dirs.iter().any(|d| d == &unpacked) {
+        dirs.push(unpacked);
+    }
+    dirs
 }
 
 /// Host-selected read-only sources, resolved without manifest discovery or imports. Entry

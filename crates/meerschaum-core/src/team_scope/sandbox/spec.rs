@@ -390,15 +390,27 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
 /// half of one.
 /// `Ok(false)`: nothing to copy (no `shared`, or `private` exists).
 pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
+    let parent = private.parent().unwrap_or(Path::new("."));
+    seed_team_venv_in(shared, private, parent)
+}
+
+/// Same as [`seed_team_venv`], staging the copy inside `staging_root` (a host-only directory on
+/// the same filesystem as `private`, never writable by the team sandbox) before renaming the
+/// finished directory into `private`.
+pub(crate) fn seed_team_venv_in(
+    shared: &Path,
+    private: &Path,
+    staging_root: &Path,
+) -> std::io::Result<bool> {
     if !shared.is_dir() || std::fs::symlink_metadata(private).is_ok() {
         return Ok(false);
     }
-    let parent = private.parent().unwrap_or(Path::new("."));
+    super::create_private_dir(staging_root)?;
     let name = private
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let staging = parent.join(format!(
+    let staging = staging_root.join(format!(
         ".{name}.seed-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -418,7 +430,7 @@ pub fn seed_team_venv(shared: &Path, private: &Path) -> std::io::Result<bool> {
     if placed.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
         // Another of the team's processes placed its copy first.
-        if private.is_dir() {
+        if std::fs::symlink_metadata(private).is_ok_and(|m| m.is_dir()) {
             return Ok(false);
         }
     }

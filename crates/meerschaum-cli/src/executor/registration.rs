@@ -234,7 +234,8 @@ pub(crate) fn run(runtime: &mut crate::dispatch::Runtime<'_>) -> Result<Vec<u8>,
     }
     match &registration.sources {
         Sources::Files { hashes } => {
-            let directories = runtime.config().paths().plugins_dirs.clone();
+            let directories =
+                crate::executor::host_jobs::team_plugin_dirs(runtime.config().paths());
             let mut selected = Vec::new();
             for name in &grants {
                 let mut found = None;

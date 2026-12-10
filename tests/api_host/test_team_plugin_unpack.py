@@ -91,7 +91,30 @@ while job.status != 'stopped' and time.time() - began < 120:
     time.sleep(0.25)
 properties = job.daemon.properties
 viewer = rights_for_session(member).viewer
+### Origin is visible to the console (for Update) even though the plugin lives in team_plugins.
+installed_rows = {row['name']: row for row in _lifecycle.get_installed_plugins()}
+origin_seen = (installed_rows.get('tp_un_gauge') or {}).get('origin')
+
+### Console Upload with replace=True overwrites in team_plugins, never spilling into host plugins/.
+import base64
+replacement_b64 = 'data:text/x-python;base64,' + base64.b64encode(
+    b"__version__ = '1.0.1'\\n"
+).decode('ascii')
+uploaded_ok, uploaded_msg, _ = _lifecycle.upload_plugin(
+    [replacement_b64], ['tp_un_gauge.py'], 'tp_un_gauge', None, True, rights_for_session(member),
+)
+from meerschaum.plugins import get_plugins_names
+host_discovered = 'tp_un_gauge' in (get_plugins_names() or [])
+
+### Revoking the grant before polling completion must NOT re-add the grant on reconcile.
+team_settings('tp-un-lab', isolated=True, plugins_write=True, plugins=[])
+from meerschaum.api.dash import access as dash_access
+dash_access.forget()
 reconciled = _lifecycle.reconcile_plugin_run(job_name, viewer)
+import meerschaum as mrsm
+from meerschaum.api import get_api_connector
+lab_after = mrsm.Team('tp-un-lab', instance=get_api_connector()).attributes.get('plugins') or []
+
 dest = pathlib.Path(os.environ['MRSM_PLUGINS_DIR'])
 unpacked = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins'
 out = {
@@ -101,9 +124,13 @@ out = {
     'owner': properties.get('owner'),
     'team': properties.get('team'),
     'unpack': (job.env or {}).get('MRSM_PLUGIN_UNPACK'),
-    'reconciled': [reconciled.get('status'), reconciled.get('success')],
-    'installed': (unpacked / 'tp_un_gauge' / '__init__.py').is_file(),
-    'in_host_plugins': (dest / 'tp_un_gauge').exists(),
+    'reconciled': [reconciled.get('status'), reconciled.get('success'), reconciled.get('recorded')],
+    'origin_seen': origin_seen,
+    'uploaded': [uploaded_ok, uploaded_msg],
+    'host_discovered': host_discovered,
+    'lab_after_revoke': lab_after,
+    'installed': (unpacked / 'tp_un_gauge.py').is_file() or (unpacked / 'tp_un_gauge' / '__init__.py').is_file(),
+    'in_host_plugins': (dest / 'tp_un_gauge').exists() or (dest / 'tp_un_gauge.py').exists(),
     'setup_ran': marker.exists(),
     'venv': (pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'venvs' / 'tp_un_gauge').exists(),
     'requests': requests,
@@ -120,8 +147,12 @@ print('JSON:' + json.dumps(out))
     assert out['owner'] == 'tp-un-member'
     assert out['team'] is None
     assert out['unpack'] == 'tp_un_gauge'
-    assert out['reconciled'] == ['done', True]
-    ### The plugin is in the team-only unpacked dir (never host plugins), and none of its code ran.
+    assert out['reconciled'] == ['done', True, None], out
+    assert out['origin_seen'] == 'api:this_server', out
+    assert out['uploaded'][0] is True, out
+    assert out['host_discovered'] is False, out
+    assert out['lab_after_revoke'] == [], out
+    ### The plugin stays in the team-only unpacked dir (never host plugins), and none of its code ran.
     assert out['installed'] is True
     assert out['in_host_plugins'] is False
     assert out['setup_ran'] is False

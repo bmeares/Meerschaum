@@ -21,7 +21,7 @@ import pathlib
 
 import meerschaum.config.paths as paths
 from meerschaum._internal.static import STATIC_CONFIG
-from meerschaum.utils.typing import Dict, Optional, Union
+from meerschaum.utils.typing import Dict, Iterable, Optional, Union
 
 
 def get_origins_filename() -> str:
@@ -53,17 +53,21 @@ def _read_origins_file(plugins_dir_path: Union[pathlib.Path, str]) -> Dict[str, 
     }
 
 
-def read_plugin_origins(debug: bool = False) -> Dict[str, str]:
+def read_plugin_origins(
+    debug: bool = False,
+    plugins_dirs: Optional[Iterable[Union[pathlib.Path, str]]] = None,
+) -> Dict[str, str]:
     """
     Return a merged ``plugin_name -> repo_keys`` mapping across all plugins directories.
 
-    Manifests are read from every directory in `paths.PLUGINS_DIR_PATHS`. Because a
-    plugin lives in exactly one directory, the merge is effectively a union; if the
-    same name appears in multiple directories, the first directory wins (matching
-    the precedence used when resolving installed plugins).
+    Manifests are read from every directory in `plugins_dirs` (defaulting to
+    `paths.PLUGINS_DIR_PATHS`). Because a plugin lives in exactly one directory, the merge is
+    effectively a union; if the same name appears in multiple directories, the first directory
+    wins (matching the precedence used when resolving installed plugins).
     """
     origins: Dict[str, str] = {}
-    for plugins_dir_path in paths.PLUGINS_DIR_PATHS:
+    search_dirs = paths.PLUGINS_DIR_PATHS if plugins_dirs is None else plugins_dirs
+    for plugins_dir_path in search_dirs:
         for name, repo_keys in _read_origins_file(plugins_dir_path).items():
             origins.setdefault(name, repo_keys)
     return origins

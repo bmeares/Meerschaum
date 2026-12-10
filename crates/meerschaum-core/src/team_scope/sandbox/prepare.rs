@@ -120,9 +120,10 @@ pub fn prepare_with(
     }
     // Unpacked team plugins live in `<root>/team_plugins` (never in the server's shared
     // `plugins/` or `.internal/plugins/`), and are linked only into the team's own view and
-    // private import package (`<scope>/package/plugins`).
-    let mut team_plugin_sources = vec![crate::plugin_unpack::unpacked_plugins_dir(&root)];
-    team_plugin_sources.extend(paths.plugins_dirs.iter().cloned());
+    // private import package (`<scope>/package/plugins`). Server `plugins_dirs` take precedence
+    // so unpacked team plugins can never shadow host-installed plugins (matching Dash discovery).
+    let mut team_plugin_sources = paths.plugins_dirs.clone();
+    team_plugin_sources.push(crate::plugin_unpack::unpacked_plugins_dir(&root));
     link_team_plugins(&plugins_view, &team_plugin_sources, &scope.plugins);
     let team_pkg_parent = scope_dir.join("package");
     let team_pkg = team_pkg_parent.join("plugins");
@@ -145,10 +146,12 @@ pub fn prepare_with(
         .clone()
         .unwrap_or_else(|| root.join("venvs"));
     let team_venvs_dir = scope_dir.join(VENVS_DIR);
+    let venv_staging_root = root.join(super::SCOPES_DIR).join(".venv_seed");
     prepare_team_venvs(
         &venvs_dir,
         &team_venvs_dir,
-        &paths.plugins_dirs,
+        &venv_staging_root,
+        &team_plugin_sources,
         &scope.plugins,
     )?;
     let work_dir = match job_dir {
@@ -244,6 +247,7 @@ pub fn prepare_with(
 fn prepare_team_venvs(
     shared: &Path,
     team: &Path,
+    staging_root: &Path,
     plugins_dirs: &[PathBuf],
     plugins: &BTreeSet<String>,
 ) -> std::io::Result<()> {
@@ -278,7 +282,7 @@ fn prepare_team_venvs(
         .iter()
         .filter(|p| plain_name(p) && *p != SHARED_VENV)
     {
-        if let Err(e) = seed_team_venv(&shared.join(plugin), &team.join(plugin)) {
+        if let Err(e) = seed_team_venv_in(&shared.join(plugin), &team.join(plugin), staging_root) {
             tracing::warn!(
                 "The virtual environment of plugin '{plugin}' could not be copied for an isolated                  team ({e}): its requirements are installed again when the team's code needs them."
             );
@@ -301,13 +305,30 @@ fn make_private(dir: &Path) {
     #[cfg(unix)]
     {
         use rustix::fs::{CWD, Mode, OFlags, fchmod, openat};
-        if let Ok(fd) = openat(
+        let target_mode = Mode::from_raw_mode(0o700);
+        match openat(
             CWD,
             dir,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW,
             Mode::empty(),
         ) {
-            let _ = fchmod(&fd, Mode::from_raw_mode(0o700));
+            Ok(fd) => {
+                let _ = fchmod(&fd, target_mode);
+            }
+            #[cfg(target_os = "linux")]
+            Err(rustix::io::Errno::ACCESS) => {
+                use std::os::fd::AsRawFd;
+                if let Ok(fd) = openat(
+                    CWD,
+                    dir,
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                ) {
+                    let _ =
+                        rustix::fs::chmod(format!("/proc/self/fd/{}", fd.as_raw_fd()), target_mode);
+                }
+            }
+            Err(_) => {}
         }
     }
     #[cfg(not(unix))]

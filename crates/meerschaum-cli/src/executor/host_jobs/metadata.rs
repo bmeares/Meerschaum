@@ -57,7 +57,8 @@ pub(super) fn update(
         &BTreeSet::new(),
     )
     .map_err(|e| e.to_string())?;
-    let (mut sources, available) = plugin_sources(caller, &config.paths().plugins_dirs)?;
+    let (mut sources, available) =
+        plugin_sources(caller, &super::team_plugin_dirs(config.paths()))?;
     if !grants.is_subset(&available) {
         return Err("An exact Host metadata source is unavailable or unauthorized.".into());
     }

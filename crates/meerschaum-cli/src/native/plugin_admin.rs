@@ -53,15 +53,34 @@ fn plugins_dirs(rt: &mut Runtime<'_>) -> Vec<PathBuf> {
     rt.config().paths().plugins_dirs.clone()
 }
 
+/// Directories searched by `uninstall plugins`: includes `<root>/team_plugins` on host/admin
+/// runs (outside a team sandbox) so unpacked team plugins can be uninstalled cleanly.
+fn uninstall_dirs(rt: &mut Runtime<'_>) -> Vec<PathBuf> {
+    let mut dirs = plugins_dirs(rt);
+    if std::env::var_os(meerschaum_core::team_scope::sandbox::SPEC_VAR).is_none() {
+        let unpacked =
+            meerschaum_core::plugin_unpack::unpacked_plugins_dir(&rt.config().paths().root_dir);
+        if !dirs.iter().any(|d| d == &unpacked) {
+            dirs.push(unpacked);
+        }
+    }
+    dirs
+}
+
+fn plugin_installed_for_uninstall(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> bool {
+    let dirs = uninstall_dirs(rt);
+    plugin_installed(rt, args, name) || plugin_file(&dirs, name).is_some()
+}
+
 // ---------------------------------------------------------------------------------------------
 // uninstall plugins
 // ---------------------------------------------------------------------------------------------
 
 /// `Plugin.uninstall()`: the source, the virtual environment and the origin entry.
 fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> SuccessTuple {
-    let dirs = plugins_dirs(rt);
+    let dirs = uninstall_dirs(rt);
     let mut warnings = 0;
-    if !plugin_installed(rt, args, name) {
+    if !plugin_installed_for_uninstall(rt, args, name) {
         info(
             rt,
             &format!(
@@ -155,7 +174,7 @@ pub fn uninstall_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let mut to_uninstall: Vec<String> = Vec::new();
     for requested in words(args, "action") {
         let name = plugin_name(&requested)?;
-        if force || plugin_installed(rt, args, &name) {
+        if force || plugin_installed_for_uninstall(rt, args, &name) {
             to_uninstall.push(name);
         } else {
             warn(

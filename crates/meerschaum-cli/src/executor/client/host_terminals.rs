@@ -194,8 +194,10 @@ impl HostTerminals {
         environment: &[(String, String)],
     ) -> Result<(HostInputs, String), String> {
         let base = crate::executor::host_jobs::filtered_base(state, caller)?;
-        let (sources, grants) =
-            crate::executor::host_jobs::plugin_sources(caller, &config.paths().plugins_dirs)?;
+        let (sources, grants) = crate::executor::host_jobs::plugin_sources(
+            caller,
+            &crate::executor::host_jobs::team_plugin_dirs(config.paths()),
+        )?;
         let files = crate::executor::plugin_files::Store::new(&state.config.root_dir)?
             .snapshot(&sources, None)?;
         let ceiling =

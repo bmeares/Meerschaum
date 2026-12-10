@@ -61,8 +61,12 @@ pub struct TeamScopes {
 /// [`Session::for_team`] updates to `scope.json` never mask a pending revocation.
 const REFRESH_CHECKPOINT_FILE: &str = "refresh_checkpoint.json";
 
+fn checkpoint_path(root: &Path, key: &str) -> PathBuf {
+    ts::scope_dir(root, key).join(REFRESH_CHECKPOINT_FILE)
+}
+
 fn read_checkpoint(root: &Path, key: &str) -> Option<TeamScope> {
-    let path = ts::scope_dir(root, key).join(REFRESH_CHECKPOINT_FILE);
+    let path = checkpoint_path(root, key);
     if let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(scope) = serde_json::from_str::<TeamScope>(&text)
     {
@@ -130,7 +134,7 @@ impl TeamScopes {
         let mut out = Refreshed::default();
         let mut current: BTreeMap<String, TeamScope> = BTreeMap::new();
         let mut revoked_teams: BTreeSet<String> = BTreeSet::new();
-        let mut pending_checkpoints: Vec<TeamScope> = Vec::new();
+        let mut pending_checkpoints: Vec<(String, TeamScope)> = Vec::new();
         for team in teams.iter().filter(|t| !t.is_everyone()) {
             let scope = if team.is_isolated() {
                 TeamScope::of(team, &connectors)
@@ -138,6 +142,7 @@ impl TeamScopes {
                 TeamScope::opened(team)
             };
             let key = scope.key();
+            let has_checkpoint = checkpoint_path(&self.root, &key).is_file();
             let previous = read_checkpoint(&self.root, &key);
             if !team.is_isolated() && previous.is_none() {
                 continue;
@@ -156,8 +161,8 @@ impl TeamScopes {
                 out.revoked.push(key.clone());
                 revoked_teams.extend([previous.team.clone(), scope.team.clone()]);
             }
-            if previous.as_ref() != Some(&scope) {
-                pending_checkpoints.push(scope.clone());
+            if !has_checkpoint || previous.as_ref() != Some(&scope) {
+                pending_checkpoints.push((key.clone(), scope.clone()));
             }
             current.insert(key, scope);
         }
@@ -169,11 +174,14 @@ impl TeamScopes {
                 continue;
             };
             if previous.deleted {
+                if !checkpoint_path(&self.root, &key).is_file() {
+                    pending_checkpoints.push((key.clone(), previous));
+                }
                 continue;
             }
             let deleted = TeamScope::deleted(&previous.team, previous.team_id.as_deref());
             write_scope_record(&self.root, &deleted).map_err(|e| e.to_string())?;
-            pending_checkpoints.push(deleted);
+            pending_checkpoints.push((key.clone(), deleted));
             if !previous.open {
                 out.revoked.push(key.clone());
                 revoked_teams.insert(previous.team);
@@ -196,29 +204,43 @@ impl TeamScopes {
         for team in &revoked_teams {
             meerschaum_server::webterm::team::revoke_team_terminals(team);
         }
+        let mut failed_keys = BTreeSet::new();
         if !out.revoked.is_empty() {
-            out.restarted = self.restart_jobs(&out.revoked).await;
+            let (restarted, failed) = self.restart_jobs(&out.revoked).await;
+            out.restarted = restarted;
+            failed_keys = failed;
         }
-        for scope in &pending_checkpoints {
+        for (key, scope) in &pending_checkpoints {
+            if failed_keys.contains(key) {
+                continue;
+            }
             write_checkpoint(&self.root, scope).map_err(|e| e.to_string())?;
         }
         Ok(out)
     }
 
-    /// Restart the running jobs of the scopes `keys`.
-    async fn restart_jobs(&self, keys: &[String]) -> Vec<String> {
+    /// Restart running jobs (and stop paused ones so they cannot resume with stale grants) for
+    /// the scopes `keys`. Returns `(restarted_or_stopped_names, keys_with_failures)`.
+    async fn restart_jobs(&self, keys: &[String]) -> (Vec<String>, BTreeSet<String>) {
         let Some(jobs) = self.jobs.clone() else {
-            return Vec::new();
+            return (Vec::new(), BTreeSet::new());
         };
         let keys: BTreeSet<String> = keys.iter().cloned().collect();
+        let fallback_keys = keys.clone();
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
             let mut restarted = Vec::new();
+            let mut failed_keys = BTreeSet::new();
             for name in meerschaum_jobs::daemon::get_daemon_ids(&jobs.paths) {
                 let Ok(mut job) = meerschaum_jobs::job::Job::open(&name, &jobs) else {
                     continue;
                 };
-                if job.status() != meerschaum_jobs::daemon::Status::Running {
+                let status = job.status();
+                if !matches!(
+                    status,
+                    meerschaum_jobs::daemon::Status::Running
+                        | meerschaum_jobs::daemon::Status::Paused
+                ) {
                     continue;
                 }
                 let props = job.daemon().properties();
@@ -229,14 +251,24 @@ impl TeamScopes {
                     .or_else(|| {
                         meerschaum_jobs::config_files::job_team_scope(&root, &props).map(|(k, _)| k)
                     });
-                if key.is_some_and(|k| keys.contains(&k)) && job.restart(None).success {
+                let Some(key) = key.filter(|k| keys.contains(k)) else {
+                    continue;
+                };
+                let outcome = if status == meerschaum_jobs::daemon::Status::Paused {
+                    job.stop(None)
+                } else {
+                    job.restart(None)
+                };
+                if outcome.success {
                     restarted.push(name);
+                } else {
+                    failed_keys.insert(key);
                 }
             }
-            restarted
+            (restarted, failed_keys)
         })
         .await
-        .unwrap_or_default()
+        .unwrap_or_else(|_| (Vec::new(), fallback_keys))
     }
 }
 
@@ -308,6 +340,73 @@ mod tests {
                 vec![key],
                 "refresh must still detect revocation after scope.json was updated concurrently"
             );
+        });
+    }
+
+    #[test]
+    fn refresh_seeds_missing_checkpoint_when_scope_record_already_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let plugins = dir.path().join("plugins");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&plugins).unwrap();
+        let db = dir.path().join("instance.sqlite");
+        let spec =
+            ConnectionSpec::from_uri(&format!("sqlite:///{}", db.display()), Some("main"), None)
+                .unwrap();
+        let session = Session::new();
+        session.block_on(async {
+            let instance: Arc<dyn InstanceConnector> =
+                Arc::new(SqlConnector::connect("main", spec).await.unwrap());
+            let mut lab = Team::new("Lab");
+            lab.attributes.insert("isolated".into(), Value::Bool(true));
+            lab.set_names("plugins", &["gauge".to_string()]);
+            assert!(instance.register_team(&mut lab).await.success);
+
+            // Simulate an upgraded root that already has `scope.json` matching the instance
+            // team, with no `refresh_checkpoint.json` yet.
+            let loaded = instance.get_team("Lab").await.unwrap().unwrap();
+            let initial_scope = TeamScope::of(&loaded, &Map::new());
+            let key = initial_scope.key();
+            write_scope_record(&root, &initial_scope).unwrap();
+            assert!(!checkpoint_path(&root, &key).is_file());
+
+            let root_for_cfg = root.clone();
+            let plugins_for_cfg = plugins.clone();
+            let scopes = TeamScopes::new(
+                session.clone(),
+                instance.clone(),
+                Arc::new(move || {
+                    Config::new(ConfigOptions::with_env(vec![
+                        ("MRSM_ROOT_DIR".into(), root_for_cfg.display().to_string()),
+                        (
+                            "MRSM_PLUGINS_DIR".into(),
+                            plugins_for_cfg.display().to_string(),
+                        ),
+                    ]))
+                    .ok()
+                }),
+                root.clone(),
+                None,
+            );
+
+            // First refresh sees scope == scope.json and must still initialize the checkpoint.
+            let first = scopes.refresh().await.unwrap();
+            assert!(first.revoked.is_empty());
+            assert!(
+                checkpoint_path(&root, &key).is_file(),
+                "refresh must seed refresh_checkpoint.json even when scope.json already matches"
+            );
+
+            // Now revoke `gauge` and overwrite `scope.json` concurrently; refresh must detect it.
+            let mut updated = instance.get_team("Lab").await.unwrap().unwrap();
+            updated.set_names("plugins", &[]);
+            assert!(instance.edit_team(&updated).await.success);
+            let narrowed = TeamScope::of(&updated, &Map::new());
+            write_scope_record(&root, &narrowed).unwrap();
+
+            let second = scopes.refresh().await.unwrap();
+            assert_eq!(second.revoked, vec![key]);
         });
     }
 }

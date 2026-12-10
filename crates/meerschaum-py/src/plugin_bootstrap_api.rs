@@ -143,9 +143,19 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// Package current source for Publish with the same filters as `register plugins`.
+/// When `directory` is provided (e.g. a console-discovered plugin under `<root>/team_plugins`),
+/// archives strictly from that directory; otherwise searches the configured `plugins_dirs`.
 #[pyfunction]
-pub fn plugin_archive<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyDict>> {
-    let dirs = plugins_dirs(py)?;
+#[pyo3(signature = (name, directory=None))]
+pub fn plugin_archive<'py>(
+    py: Python<'py>,
+    name: &str,
+    directory: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let dirs = match directory {
+        Some(dir) if !dir.trim().is_empty() => vec![std::path::PathBuf::from(dir)],
+        _ => plugins_dirs(py)?,
+    };
     let (archive, version, description) = py.detach(|| {
         use meerschaum_cli::native::plugin_admin;
         let archive = plugin_admin::plugin_archive(&dirs, name, false)

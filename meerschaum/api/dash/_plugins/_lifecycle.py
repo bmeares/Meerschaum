@@ -43,6 +43,7 @@ from meerschaum.api.dash._plugins._fs import (
     MAX_UPLOAD_BYTES,
     SourceChanged,
     UploadError,
+    _plugin_directories,
     _save_lock,
     decode_source_bytes,
     discover_plugin_files,
@@ -243,7 +244,7 @@ def get_installed_plugins(
     files = discover_plugin_files(plugins_dirs)
     manifests = _manifests()
     try:
-        origins = read_plugin_origins()
+        origins = read_plugin_origins(plugins_dirs=_plugin_directories(plugins_dirs))
     except Exception:
         origins = {}
     plugins = []
@@ -769,8 +770,8 @@ def upload_plugin(
             raise UploadError(f"'{directory}' is not one of the plugins directories.")
         installed = discover_plugin_files().get(name)
         taken = [
-            path for candidate in directories
-            for path in existing_plugin_paths(pathlib.Path(candidate), name)
+            path for candidate in _plugin_directories()
+            for path in existing_plugin_paths(candidate, name)
         ]
         if installed or taken:
             if not may_manage_plugin(who, name):
@@ -928,11 +929,9 @@ def start_plugin_run(
             url = server_url()
             if url and not no_auth:
                 key = 'MRSM_API_' + THIS_SERVER_REPOSITORY.split(':', 1)[1].upper()
-                env[key] = json.dumps({
-                    'uri': url,
-                    'api_key': plugins_read_token(username, minutes=5),
-                })
+                env[key] = json.dumps({'uri': url, 'api_key': plugins_read_token(username, minutes=5)})
             unpack = True
+            properties['mrsm_execution']['unpack'] = True
         ### The run is the user's, in their primary team; an unpack install's has none.
         team = None if unpack else viewer.primary_team
         properties.update(ownership_properties(username, team))
@@ -996,6 +995,7 @@ def reconcile_plugin_run(
         from meerschaum.api.dash._support import get_job
         job_loader = get_job
     record = None
+    is_unpack = False
     try:
         job = job_loader(str(job_name))
         exists = bool(job.exists())
@@ -1004,6 +1004,9 @@ def reconcile_plugin_run(
         ### Only a plugin run this console started for this user is reconciled.
         record = plugin_run_record(job, viewer.username) if exists else None
         exists = exists and record is not None
+        if exists:
+            props = (job.daemon.properties if hasattr(job, 'daemon') else job.get_daemon_properties()) or {}
+            is_unpack = bool((props.get('mrsm_execution') or {}).get('unpack')) or bool((getattr(job, 'env', None) or {}).get('MRSM_PLUGIN_UNPACK'))
         status = job.status if exists else 'stopped'
         result = job.result if exists else (False, 'The job went away.')
     except Exception as e:
@@ -1015,19 +1018,14 @@ def reconcile_plugin_run(
     plugin = record.get('plugin') or fallback_plugin
     done, verb = ACTION_WORDS.get(action, ACTION_WORDS['install'])[1:]
     success = bool(result and result[0])
-    message = (
-        f"{done} plugin '{plugin}'."
-        if success
-        else f"Failed to {verb} plugin '{plugin}'."
-    )
+    message = f"{done} plugin '{plugin}'." if success else f"Failed to {verb} plugin '{plugin}'."
     recorded: Optional[bool] = None
     if success and record and not rights.manages_everything:
-        recorded, note = (
-            release_plugin(viewer, plugin, conn=conn)
-            if action == 'uninstall'
-            else claim_plugin(viewer, plugin, conn=conn)
-        )
-        if not recorded:
+        if action == 'uninstall':
+            recorded, note = release_plugin(viewer, plugin, conn=conn)
+        elif not is_unpack:
+            recorded, note = claim_plugin(viewer, plugin, conn=conn)
+        if recorded is False:
             message = f"{message} {note}"
     return {
         'status': 'done',
