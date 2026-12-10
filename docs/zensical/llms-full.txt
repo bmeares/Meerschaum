@@ -6581,7 +6581,7 @@ export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
 | `mrsm register tokens -i api:repo` | Registers an API key with your own permissions, for CI or another machine. |
 | `mrsm delete tokens <label> -i api:repo` | Revokes one of your API keys. |
 
-`plugins_write` gives the team's members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
+In an isolated team, `plugins_write` gives the members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
 
 Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
 
@@ -6593,14 +6593,14 @@ In the web terminal of an isolated team, `install plugins` asks the server to in
 mrsm install plugins my-plugin
 ```
 
-The server only unpacks the plugin: its `setup()` and requirements do not run. Type `exit` and reopen the terminal to use the plugin, then install its requirements inside the team's sandbox:
+The server only unpacks the plugin from its own repository (another `-r` is refused): its `setup()` and requirements do not run. Reopen the terminal to use the plugin (a fresh shell starts), then install its requirements inside the team's sandbox:
 
 ```bash
 mrsm install required my-plugin
 mrsm setup plugins my-plugin
 ```
 
-**Plugins → Install** in the console works the same way for members of isolated teams. A native (Rust) plugin needs a build, so an administrator installs it.
+**Plugins → Install** in the console works the same way for members whose primary team is isolated. A native (Rust) plugin needs a build, so an administrator installs it.
 
 ## Team-scoped workers
 
@@ -14061,6 +14061,35 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.2.4
+
+End-to-end isolated-team fixes for non-administrator members across the local CLI (`-i api:...`), team web terminals, and the web console ([#298](https://github.com/bmeares/Meerschaum/issues/298)).
+
+### Before upgrading
+
+- **Restricted user attribute and ID lookups ([#306](https://github.com/bmeares/Meerschaum/issues/306)).** `GET /users/{username}/attributes` and `GET /users/{username}/id` now require credentials (`users:read`) regardless of `--private`. Attributes are readable only by the user, administrators, and managers of a shared team; disallowed lookups return `404`.
+- **Scoped PostgreSQL writer pool ([#307](https://github.com/bmeares/Meerschaum/issues/307)).** Non-administrator pipe and engine writes through the API on PostgreSQL use a small dedicated writer pool (up to 2 connections per instance connector). Non-PostgreSQL/SQLite flavors continue to refuse locked scoped writes with the underlying reason.
+
+### Highlights
+
+- **Non-administrator PostgreSQL writes, leases, and engine history over the API ([#304](https://github.com/bmeares/Meerschaum/issues/304), [#307](https://github.com/bmeares/Meerschaum/issues/307)).**  
+  Team members can register, edit, sync, clear, and rename pipes on PostgreSQL/TimescaleDB instances through `-i api:<label>` without HTTP 500s or false lease contention. Lease store errors now report as backend errors, server warnings log to stderr without `RUST_LOG`, and non-administrators skip time-based engine retention clears instead of hitting `403`s.
+
+- **Plugin registration, visibility, and console publishing for isolated teams ([#296](https://github.com/bmeares/Meerschaum/issues/296), [#299](https://github.com/bmeares/Meerschaum/issues/299), [#312](https://github.com/bmeares/Meerschaum/issues/312)).**  
+  Publishing a plugin over the API automatically records it for the member's isolated writing team (`plugins_write: true`) and removes the grant on delete. Signed-in repository `404`s now explain missing or ungranted plugins, first-time `register plugins` drops its spurious `Not Found` warning, and the console's Publish dialog offers **This server** to isolated members using their session identity.
+
+- **Sandboxed team terminals, unpack installs, and Python user bases ([#300](https://github.com/bmeares/Meerschaum/issues/300), [#301](https://github.com/bmeares/Meerschaum/issues/301), [#302](https://github.com/bmeares/Meerschaum/issues/302), [#305](https://github.com/bmeares/Meerschaum/issues/305), [#311](https://github.com/bmeares/Meerschaum/issues/311)).**  
+  In a team terminal, `mrsm install plugins <name>` requests a server-side unpack install (no plugin code runs outside the sandbox) and reopening the terminal starts a fresh shell with the new plugin. `install required`, `setup plugins`, and `uninstall plugins` work without a repository, team processes and executors use a team-owned `PYTHONUSERBASE` instead of `PYTHONNOUSERSITE=1` so `pip` works on user-site installs, and revoking a team grant ends active team terminals and restarts team jobs. See [Teams on One Instance](../reference/api-instance/teams.md#from-a-team-terminal).
+
+  ```bash
+  mrsm install plugins my_plugin
+  # Reopen the team terminal, then:
+  mrsm install required my_plugin
+  ```
+
+- **Team virtual environments, console defaults, tokens, and CLI polish ([#297](https://github.com/bmeares/Meerschaum/issues/297), [#308](https://github.com/bmeares/Meerschaum/issues/308), [#309](https://github.com/bmeares/Meerschaum/issues/309), [#310](https://github.com/bmeares/Meerschaum/issues/310)).**  
+  Team scopes keep virtual environments and plugin manifests strictly to granted plugins (upgrading stale-interpreter copies in place with private permissions), the console defaults to the viewer's team instance, `GET /users/{username}/permissions` includes isolated-team `plugins:write`/`plugins:delete` grants, `register tokens` and `Token.register()` default to the caller's scopes on API instances, `mrsm delete tokens` removes tokens from the CLI, and `python` actions store temporary scripts inside the team sandbox.
 
 ## 5.2.3
 
