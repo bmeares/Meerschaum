@@ -4,6 +4,12 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 
 const READY: &str = ".published";
+const GENERATION: &str = ".publisher";
+
+/// A live API process holds the mount lock. Each restart invalidates old readiness markers.
+pub struct Publisher {
+    _lock: File,
+}
 
 pub(super) fn absent_ok(result: io::Result<()>) -> io::Result<()> {
     match result {
@@ -65,6 +71,52 @@ fn clear(dir: &Path) -> io::Result<()> {
 }
 
 impl Store {
+    /// Take exclusive ownership of this publication mount for the API service lifetime.
+    pub fn start(&self) -> io::Result<Option<Publisher>> {
+        let Some(mount) = &self.mount else {
+            return Ok(None);
+        };
+        if !mount.try_exists()? {
+            return Ok(None);
+        }
+        verify_mount(mount)?;
+        let lock = File::open(mount)?;
+        lock.try_lock()
+            .map_err(|_| io::Error::other("Another API owns credential publication."))?;
+        write_bytes(mount, GENERATION, Uuid::new_v4().to_string().as_bytes())?;
+        self.withdraw_all()?;
+        Ok(Some(Publisher { _lock: lock }))
+    }
+
+    pub(super) fn generation(&self, mount: &Path) -> io::Result<String> {
+        match File::open(mount)?.try_lock_shared() {
+            Err(fs::TryLockError::WouldBlock) => fs::read_to_string(mount.join(GENERATION)),
+            _ => Err(io::Error::other(
+                "A live API credential publisher is required.",
+            )),
+        }
+    }
+
+    fn withdraw_all(&self) -> io::Result<()> {
+        let Some(mount) = &self.mount else {
+            return Ok(());
+        };
+        verify_mount(mount)?;
+        let mut first_error = None;
+        for entry in fs::read_dir(mount)? {
+            let entry = entry?;
+            if let Some(team) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Uuid::parse_str(name).ok())
+                && let Err(error) = self.reconcile_team(team, false)
+            {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     /// Whether the operator has configured storage or the delivery mount for this root.
     pub fn configured(&self) -> io::Result<bool> {
         Ok(self.key_file.try_exists()?
@@ -79,8 +131,12 @@ impl Store {
         Ok(lock)
     }
 
-    fn digest(&self, record: &Path) -> io::Result<String> {
-        Ok(STANDARD.encode(Sha256::digest(fs::read(record)?)))
+    fn digest(&self, mount: &Path, record: &Path) -> io::Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.generation(mount)?,
+            STANDARD.encode(Sha256::digest(fs::read(record)?))
+        ))
     }
 
     pub(super) fn publish(&self, team: Uuid, record: &Path, values: &Values) -> io::Result<()> {
@@ -93,7 +149,7 @@ impl Store {
         if !record.try_exists()? {
             return clear(&dir);
         }
-        let digest = self.digest(record)?;
+        let digest = self.digest(mount, record)?;
         if fs::read_to_string(dir.join(READY)).is_ok_and(|v| v == digest) {
             return Ok(());
         }
@@ -191,10 +247,7 @@ impl Store {
 
     /// Remove published credentials in place when the trusted publisher stops.
     pub fn stop(&self) -> io::Result<()> {
-        for id in self.recorded_ids()? {
-            self.reconcile_team(id, false)?;
-        }
-        Ok(())
+        self.withdraw_all()
     }
 
     /// An admitted launcher can verify publication without opening the master key.
@@ -220,7 +273,7 @@ impl Store {
                 "Team credential directory is unavailable.",
             ));
         }
-        if saved && fs::read_to_string(dir.join(READY))? != self.digest(&record)? {
+        if saved && fs::read_to_string(dir.join(READY))? != self.digest(mount, &record)? {
             return Err(io::Error::other(
                 "Team credentials have not been published.",
             ));

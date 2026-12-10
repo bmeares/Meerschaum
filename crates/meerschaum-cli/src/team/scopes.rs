@@ -54,6 +54,7 @@ type RestartHook = Arc<dyn Fn(&[String]) -> (Vec<String>, BTreeSet<String>) + Se
 #[derive(Clone)]
 pub struct TeamScopes {
     session: Session,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
     instance: Arc<dyn InstanceConnector>,
     config: Arc<dyn Fn() -> Option<Config> + Send + Sync>,
     root: PathBuf,
@@ -100,6 +101,7 @@ impl TeamScopes {
     ) -> TeamScopes {
         TeamScopes {
             session,
+            refresh_lock: Default::default(),
             instance,
             config,
             root,
@@ -126,6 +128,7 @@ impl TeamScopes {
 
     /// Bring the records in line with the instance's teams (see the module documentation).
     pub async fn refresh(&self) -> Result<Refreshed, String> {
+        let _refresh = self.refresh_lock.lock().await;
         let secrets = meerschaum_core::team_secrets::Store::for_root(&self.root);
         let mut previously_saved = secrets.recorded_ids().unwrap_or_else(|err| {
             tracing::warn!(%err, "Could not enumerate team credential records");
@@ -154,11 +157,19 @@ impl TeamScopes {
                     continue;
                 };
                 previously_saved.remove(&id);
+                use meerschaum_core::team_scope::sandbox::{Mode, cached_probe};
                 let eligible = team.is_isolated()
                     && team.may_write_plugins()
                     && team
                         .execution()
-                        .is_ok_and(|settings| !settings.mode.is_remote());
+                        .is_ok_and(|settings| !settings.mode.is_remote())
+                    && TeamScope::of(team, &connectors)
+                        .check_host_execution(&config)
+                        .is_ok()
+                    && Mode::from_config(&config) != Mode::Off
+                    && cached_probe(Mode::RequireSockets, &self.root)
+                        .require_sockets_verdict()
+                        .is_ok();
                 if let Err(err) = secrets.reconcile_team(id, eligible) {
                     tracing::warn!(team = %id, %err, "Could not reconcile team credentials");
                 }

@@ -160,6 +160,16 @@ async fn save(ctx: Ctx, Path((team, name)): Path<(String, String)>, body: Body) 
         return Err(ApiError::new(415, "Send an application/octet-stream body."));
     }
     let original = manager(&ctx, &team, true).await?;
+    let selected = team_or_404(&ctx.state, &team).await?;
+    if !crate::team_execution::status(&ctx.state, &selected)
+        .await
+        .available
+    {
+        return Err(ApiError::new(
+            409,
+            "Team credentials require enforced host Team execution.",
+        ));
+    }
     let value = body_bytes(body, Some(MAX_VALUE_BYTES)).await?;
     let _team_edit = super::lock_edits().await;
     let (id, actor) = manager(&ctx, &team, true).await?;

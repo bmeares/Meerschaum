@@ -11,6 +11,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use uuid::Uuid;
 
 mod runtime;
+pub use runtime::Publisher;
 
 const MAX_NAMES: usize = 64;
 /// Maximum bytes accepted for one credential.
@@ -123,6 +124,7 @@ impl Store {
         let _lock = self.team_lock(&path)?;
         if let Some(mount) = &self.mount {
             runtime::verify_mount(mount)?;
+            self.generation(mount)?;
         }
         let mut values = self.read(team, &path, &key)?;
         edit(&mut values)?;

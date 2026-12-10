@@ -66,7 +66,8 @@ pub fn prepare_with(
         } else {
             None
         };
-    let required = required || credential_dir.is_some();
+    // A configured server must also confine isolated processes without a credential grant.
+    let required = required || (!scope.open && store.configured()?);
     let mut mode = Mode::from_config(config);
     if required {
         if mode == Mode::Off {
@@ -453,6 +454,15 @@ pub fn apply_env(env: &mut Vec<(String, String)>, prepared: &Prepared) {
         crate::team_scope::USER_BASE_VAR.to_string(),
         prepared.user_base.to_string_lossy().into_owned(),
     ));
+    env.retain(|(name, _)| name != "MRSM_TEAM_SECRET_DIR");
+    if let Some(entry) = prepared.spec.runtime.as_ref().and_then(|runtime| {
+        runtime
+            .environment
+            .iter()
+            .find(|(name, _)| name == "MRSM_TEAM_SECRET_DIR")
+    }) {
+        env.push(entry.clone());
+    }
     let venvs = prepared.venvs_dir.to_string_lossy().into_owned();
     let tmp = prepared.tmp_dir.to_string_lossy().into_owned();
     let cache = prepared.cache_dir.to_string_lossy().into_owned();
