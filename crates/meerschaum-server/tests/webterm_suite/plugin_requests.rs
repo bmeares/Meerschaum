@@ -1,4 +1,4 @@
-//! Terminal requests (5.2.4, ADR 0015): a team terminal's output asks for a plugin install, and
+//! Terminal requests (ADR 0015): a team terminal's output asks for a plugin install, and
 //! the bridge answers in its input. These tests drive `webterm::plugin_requests::intercept` over
 //! a fake terminal, with an in-memory instance and an actions backend that records the unpack
 //! installs it is asked to run.
@@ -340,6 +340,28 @@ async fn a_failed_install_says_why() {
     let failed = term.reply().await;
     assert_eq!(failed.status, Status::Failed);
     assert!(failed.message.contains("native plugin"), "{failed:?}");
+}
+
+#[tokio::test]
+async fn an_install_that_cannot_be_recorded_for_the_team_says_so() {
+    let f = fixture().await;
+    // `gauge` reaches `rae` through Ref; Lab, her team that may write plugins, does not list it.
+    team(&f, "Ref", &["rae"], false, &["gauge"]).await;
+    team(&f, "Lab", &["rae"], true, &[]).await;
+    f.instance.fail_team_edits(true);
+    let mut term = Term::open(&f, "rae");
+
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let failed = term.reply().await;
+    assert_eq!(failed.status, Status::Failed, "{failed:?}");
+    assert!(
+        failed.message.contains("Installed plugin 'gauge'")
+            && failed
+                .message
+                .contains("could not be recorded for team 'Lab'"),
+        "{failed:?}"
+    );
 }
 
 #[tokio::test]

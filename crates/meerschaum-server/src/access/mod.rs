@@ -209,6 +209,13 @@ impl Access {
         self.principal.is_admin
     }
 
+    /// Whether the caller manages every plugin: administrators outside a team boundary, and
+    /// everyone under `--no-auth`. They install and publish plugins without recording them for a
+    /// team.
+    pub fn manages_every_plugin(&self) -> bool {
+        self.no_auth || (self.principal.is_admin && self.principal.team_boundary.is_none())
+    }
+
     /// The caller's username (a token's owner for an API key; `None` when anonymous).
     pub fn username(&self) -> Option<&str> {
         Some(self.principal.username.as_str()).filter(|u| !u.is_empty())

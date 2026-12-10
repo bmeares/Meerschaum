@@ -312,7 +312,7 @@ async fn a_writing_teams_grant_lets_its_members_publish_with_an_api_key() {
     assert_eq!(
         message(&r),
         "Missing required scope: 'plugins:write'. An administrator can grant it, or turn on \
-         `plugins_write` for your team."
+         `plugins_write` for your isolated team."
     );
 }
 
@@ -341,4 +341,40 @@ async fn a_member_of_teams_that_may_not_write_plugins_holds_no_plugin_scopes() {
         "None of your teams may write plugins (`plugins_write`). An administrator can turn it \
          on for your team."
     );
+}
+
+#[tokio::test]
+async fn an_open_writing_team_records_nothing_and_grants_no_plugin_scopes() {
+    let f = isolated_fixture().await;
+    // `otto` holds the default role (no `plugins:write`) in Bench, an open team with
+    // `plugins_write` and a `plugins` list.
+    f.instance.seed_user("otto", "pw", None);
+    let mut bench = Team::new("Bench");
+    bench.add_member("otto", TeamRole::Member);
+    bench.attributes = map(json!({"plugins_write": true, "plugins": ["meter"]}));
+    assert!(f.instance.register_team(&mut bench).await.success);
+    let otto = token(&f, "otto").await;
+
+    for name in ["gauge", "meter"] {
+        let r = publish(&f, &otto, name, "1.0", "archive").await;
+        assert!(tuple_of(&r).0, "{}", r.text());
+    }
+    assert_eq!(team_plugins(&f, "Bench").await, ["meter"]);
+    let r = call(&f, "DELETE", &otto, "/plugins/meter", None).await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    assert_eq!(team_plugins(&f, "Bench").await, ["meter"]);
+
+    // The open team's setting adds no permission to their role.
+    let r = mint(&f, &otto, json!({"label": "ci"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let scopes = token_scopes(&f, &otto, &id).await;
+    assert!(!scopes.iter().any(|s| s == "plugins:write"), "{scopes:?}");
+    let r = mint(
+        &f,
+        &otto,
+        json!({"label": "x", "scopes": ["plugins:write"]}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
 }

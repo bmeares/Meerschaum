@@ -11,16 +11,10 @@ use crate::state::AppState;
 /// One change of a team's `plugins` at a time on this server (each is a read, then a write).
 static EDITS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Administrators outside a team boundary (and everyone under `--no-auth`) publish without
-/// recording anything for a team.
-fn manages_everything(caller: &Access) -> bool {
-    caller.no_auth || (caller.principal.is_admin && caller.principal.team_boundary.is_none())
-}
-
 /// `403` for a walled-off caller whose teams may not write plugins: the repository would hide
 /// the plugin from its own author. Administrators and the open side publish as before.
 pub(super) fn check_may_write(caller: &Access) -> Result<(), ApiError> {
-    if manages_everything(caller)
+    if caller.manages_every_plugin()
         || !caller.principal.is_isolated()
         || rules::can_write_plugins(&caller.principal)
     {
@@ -33,22 +27,23 @@ pub(super) fn check_may_write(caller: &Access) -> Result<(), ApiError> {
     ))
 }
 
-/// The caller's teams that may write plugins, their primary team first.
+/// The caller's isolated teams that may write plugins, their primary team first (an open team's
+/// `plugins` gates nothing, so it is never changed).
 fn writing_teams(caller: &Access) -> Vec<&Team> {
     let mut teams: Vec<&Team> = caller
         .team_records
         .iter()
-        .filter(|team| team.may_write_plugins())
+        .filter(|team| team.is_isolated() && team.may_write_plugins())
         .collect();
     teams.sort_by_key(|team| !rules::same_team(Some(&team.name), Some(&caller.primary_team)));
     teams
 }
 
-/// The team the caller's new plugins are recorded for: their primary team if it may write
-/// plugins, else the first of their teams that may (`None` for administrators, and for a caller
-/// none of whose teams may).
+/// The team a walled-off caller's new plugins are recorded for: their primary team if it may
+/// write plugins, else the first of their teams that may (`None` for administrators, for the open
+/// side, who see every plugin, and for a caller none of whose teams may).
 pub(crate) fn writing_team(caller: &Access) -> Option<String> {
-    if manages_everything(caller) {
+    if caller.manages_every_plugin() || !caller.principal.is_isolated() {
         return None;
     }
     writing_teams(caller).first().map(|team| team.name.clone())
@@ -83,10 +78,11 @@ pub(crate) async fn claim(state: &AppState, team: &str, name: &str) -> Result<()
     store(state, record, &plugins).await
 }
 
-/// Take the plugin `name` off the `plugins` of every team of the caller that may write plugins
-/// (read now). Administrators change no team. The error names the team still listing it.
+/// Take the plugin `name` off the `plugins` of every isolated team of the caller that may write
+/// plugins (read now), so a later plugin of that name is not granted to it. Administrators change
+/// no team. The error names the team still listing it.
 pub(super) async fn release(state: &AppState, caller: &Access, name: &str) -> Result<(), String> {
-    if manages_everything(caller) {
+    if caller.manages_every_plugin() {
         return Ok(());
     }
     let _edit = EDITS.lock().await;
@@ -97,7 +93,10 @@ pub(super) async fn release(state: &AppState, caller: &Access, name: &str) -> Re
             Err(e) => return Err(format!("team '{}': {e}", team.name)),
         };
         let plugins = current.granted_plugins();
-        if !current.may_write_plugins() || !plugins.iter().any(|listed| listed == name) {
+        if !current.is_isolated()
+            || !current.may_write_plugins()
+            || !plugins.iter().any(|listed| listed == name)
+        {
             continue;
         }
         let kept: Vec<String> = plugins.into_iter().filter(|p| p != name).collect();

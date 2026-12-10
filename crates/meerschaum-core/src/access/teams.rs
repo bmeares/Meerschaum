@@ -366,9 +366,10 @@ pub const TEAM_PLUGINS_WRITE_PERMISSIONS: [&str; 2] =
     [Permission::PLUGINS_WRITE, Permission::PLUGINS_DELETE];
 
 /// The permissions a principal's teams add to their role's ([`TEAM_PLUGINS_WRITE_PERMISSIONS`]
-/// when one of their teams has `plugins_write`; nothing otherwise).
+/// when they are walled off and one of their teams has `plugins_write`; nothing otherwise, so
+/// administrators and the open side keep their role's permissions).
 pub fn team_granted_permissions(grants: &TeamGrants) -> &'static [&'static str] {
-    if grants.plugins_write {
+    if grants.isolated && grants.plugins_write {
         &TEAM_PLUGINS_WRITE_PERMISSIONS
     } else {
         &[]
@@ -384,9 +385,19 @@ const ADMIN_GRANTED: [&str; 4] = [
     Permission::PLUGINS_DELETE,
 ];
 
+/// What a member is told when `repository` (`this server`, or a quoted connector) answers that
+/// the plugin `name` is not there: a plugin their isolated team was not granted looks missing.
+pub fn hidden_plugin_message(name: &str, repository: &str) -> String {
+    format!(
+        "Plugin '{name}' may not exist on {repository} or may not be granted to your team; a \
+         team administrator can grant it."
+    )
+}
+
 /// The refusal of a request missing `permission`: v4's `Missing required scope: '<scope>'`,
 /// followed for [`ADMIN_GRANTED`] permissions by who can grant it (an administrator; for the
-/// plugin permissions also the team setting `plugins_write`).
+/// plugin permissions also an isolated team's `plugins_write`). Other refusals keep v4's text
+/// (`contract.json` records it).
 pub fn missing_permission_message(permission: &str) -> String {
     let refusal = format!("Missing required scope: '{permission}'");
     if !ADMIN_GRANTED.contains(&permission) {
@@ -394,7 +405,8 @@ pub fn missing_permission_message(permission: &str) -> String {
     }
     if TEAM_PLUGINS_WRITE_PERMISSIONS.contains(&permission) {
         format!(
-            "{refusal}. An administrator can grant it, or turn on `plugins_write` for your team."
+            "{refusal}. An administrator can grant it, or turn on `plugins_write` for your \
+             isolated team."
         )
     } else {
         format!("{refusal}. An administrator can grant it.")

@@ -780,8 +780,10 @@ fn download_plugin(
             if matches!(&other, Ok(response) if response.status == 404)
                 && connector.has_credentials()
             {
-                message.push_str(&format!(
-                    "\nPlugin '{name}' may not exist on '{connector}' or may not be granted to your team; a team administrator can grant it."
+                message.push('\n');
+                message.push_str(&meerschaum_core::access::hidden_plugin_message(
+                    name,
+                    &format!("'{connector}'"),
                 ));
             }
             return Err(exception(message));

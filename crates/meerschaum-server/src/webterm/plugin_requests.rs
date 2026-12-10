@@ -137,7 +137,11 @@ async fn answer(state: AppState, member: Member, replies: mpsc::WeakSender<Input
     if let Some(team) = claim_team
         && let Err(error) = crate::routes::plugins::teams::claim(&state, &team, &name).await
     {
-        tracing::warn!("Plugin '{name}' was installed but not recorded for team '{team}': {error}");
+        // The console's rule: the install stands, and the member learns it was not recorded.
+        let message = format!(
+            "Installed plugin '{name}', but it could not be recorded for team '{team}': {error}"
+        );
+        return send(Status::Failed, truncate(&message)).await;
     }
     send(
         Status::Done,
@@ -162,8 +166,7 @@ async fn check(state: &AppState, member: &Member, name: &str) -> Result<Option<S
     let access = crate::access::access_of_fresh(state, principal, &Scopes::List(vec!["*".into()]))
         .await
         .map_err(unavailable)?;
-    let manages_everything =
-        access.no_auth || (access.principal.is_admin && access.principal.team_boundary.is_none());
+    let manages_everything = access.manages_every_plugin();
     if !manages_everything {
         let may_manage = state.config.actions_non_admin
             && access.has("plugins:read")
@@ -172,10 +175,7 @@ async fn check(state: &AppState, member: &Member, name: &str) -> Result<Option<S
             return Err(MANAGE_REFUSAL.into());
         }
     }
-    let hidden = format!(
-        "Plugin '{name}' may not exist on this server or may not be granted to your team; a \
-         team administrator can grant it."
-    );
+    let hidden = rules::hidden_plugin_message(name, "this server");
     // A team's plugin manager installs only their teams' plugins (the console's `can_manage`).
     if !manages_everything && !access.principal.grants.plugins.contains(name) {
         return Err(hidden);

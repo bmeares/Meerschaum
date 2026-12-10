@@ -108,7 +108,7 @@ export MRSM_API_REPO='https://alice:secret@mrsm.example.com'
 | `mrsm register tokens -i api:repo` | Registers an API key with your own permissions, for CI or another machine. |
 | `mrsm delete tokens <label> -i api:repo` | Revokes one of your API keys. |
 
-`plugins_write` gives the team's members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
+In an isolated team, `plugins_write` gives the members `plugins:write` and `plugins:delete`, whatever their role, so their API keys and client credentials can publish plugins too. Only administrators change roles, permissions and team settings: a refusal names the missing permission and says that an administrator can grant it.
 
 Administrators' registrations leave every team unchanged: grant their plugins to teams under `plugins` explicitly.
 
