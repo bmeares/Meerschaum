@@ -305,7 +305,7 @@ pub fn build_spec(inputs: &SpecInputs<'_>) -> Spec {
             Access::Read,
             "the team's plugins directory (links)",
         ));
-        let team_pkg_parent = inputs.files.dir.join("package");
+        let team_pkg_parent = plugins_package_parent(view);
         rules.push(Rule::new(
             &team_pkg_parent,
             Access::List,

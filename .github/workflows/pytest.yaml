@@ -213,7 +213,7 @@ jobs:
           trap 'rm -rf -- "$shard_tmp"' EXIT
           TMPDIR="$shard_tmp" python scripts/ci/services.py run --shard "${{ matrix.shard }}" --root "$RUNNER_TEMP/mrsm-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.shard }}" --workers "${{ matrix.workers }}" -- -o faulthandler_timeout=300 -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/mrsm-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.shard }}/results.xml"
       - name: Require completed service-backed acceptance tests
-        if: matrix.shard == 'postgres' || matrix.shard == 'mssql-valkey'
+        if: matrix.shard == 'postgres' || matrix.shard == 'mssql-valkey' || (matrix.shard == 'core' && env.MRSM_TEST_CONSOLE == '1')
         run: python scripts/ci/services.py verify-results --shard "${{ matrix.shard }}" --report "$RUNNER_TEMP/mrsm-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.shard }}/results.xml"
       - name: Clean up only this shard's owned services after failure or cancellation
         if: ${{ always() }}

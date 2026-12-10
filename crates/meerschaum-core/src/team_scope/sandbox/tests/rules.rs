@@ -250,9 +250,25 @@ fn prepare_writes_the_spec_and_points_the_environment_at_it() {
         ..TeamScope::default()
     };
     let job_spec = l.job.join(JOB_SPEC_FILE);
-    let prepared = prepare(&config, &scope, &l.files, Some(&l.job), &job_spec)
+    let job_files = files(&l.job);
+    let prepared = prepare(&config, &scope, &job_files, Some(&l.job), &job_spec)
         .unwrap()
         .unwrap();
+    let package = l.files.dir.join("package");
+    assert!(package.join("plugins/mine/__init__.py").is_file());
+    assert_eq!(
+        rule_for(&prepared.spec, &package).map(|r| r.access),
+        Some(Access::List)
+    );
+    assert_eq!(
+        rule_for(&prepared.spec, &package.join("plugins")).map(|r| r.access),
+        Some(Access::Read)
+    );
+    assert!(rule_for(&prepared.spec, &l.job.join("package")).is_none());
+    assert_eq!(
+        rule_for(&prepared.spec, &l.plugins_dir.join("mine")).map(|r| r.access),
+        Some(Access::Read)
+    );
     assert_eq!(Spec::read(&job_spec).unwrap(), prepared.spec);
     assert!(prepared.tmp_dir.is_dir());
     assert!(
@@ -272,7 +288,7 @@ fn prepare_writes_the_spec_and_points_the_environment_at_it() {
     // (not created), and the user site feature stays on.
     let base = get(crate::team_scope::USER_BASE_VAR).unwrap();
     assert!(
-        std::path::Path::new(&base).starts_with(&l.files.dir),
+        std::path::Path::new(&base).starts_with(&job_files.dir),
         "{base}"
     );
     assert!(!std::path::Path::new(&base).exists());
