@@ -978,11 +978,10 @@ async fn a_code_running_teams_commands_run_only_inside_its_sandbox() {
         "{status} {body}"
     );
 
-    // The other isolated team and the open side: refused exactly as before.
-    // Rita's team withholds `actions:execute` (as before 5.1); Oscar holds it and meets the
-    // deny-by-default policy.
+    // The other isolated team and the open side: both keep `actions:execute` for the server's
+    // API-only execution runtime, so neither can run a host shell (`sh`) through `POST /execute`.
     for (who, auth, why) in [
-        ("rita", &rita, "actions:execute"),
+        ("rita", &rita, "cannot be run by non-administrators"),
         ("oscar", &oscar, "cannot be run by non-administrators"),
     ] {
         let marker = home.mark(&format!("{who}_sh"));
@@ -1082,26 +1081,19 @@ async fn a_code_running_teams_commands_run_only_inside_its_sandbox() {
 
     grant_changes_reach_team_terminals_and_jobs(&home, &server, &instance, &admin, &carol).await;
 
-    // The other isolated team's member gets no terminal; the open-side operator gets the
-    // restricted one, as before.
-    let rita_session = instance.session("rita").await;
-    let mut rita_term = Term::open(port, &rita_session).await;
-    rita_term.drain(Duration::from_secs(3)).await;
-    assert!(
-        rita_term.out.contains("permission to use the terminal"),
-        "{}",
-        rita_term.out
-    );
-    let oscar_session = instance.session("oscar").await;
-    let mut oscar_term = Term::open(port, &oscar_session).await;
-    oscar_term.ready().await;
-    let oscar_marker = home.mark("oscar_term");
-    oscar_term
-        .line(&format!("!touch {}", oscar_marker.display()))
-        .await;
-    oscar_term.drain(Duration::from_secs(3)).await;
-    assert!(!oscar_marker.exists(), "{}", oscar_term.out);
-    drop(oscar_term);
+    // The other isolated team's member and the open-side operator route to API-only host
+    // terminals (never a team sandbox or host shell); without `api:execution:callback_url`
+    // configured on this server, both fail closed as unavailable.
+    for who in ["rita", "oscar"] {
+        let session = instance.session(who).await;
+        let mut other_term = Term::open(port, &session).await;
+        other_term.drain(Duration::from_secs(3)).await;
+        assert!(
+            other_term.out.contains("execution terminal is unavailable"),
+            "{who}: {}",
+            other_term.out
+        );
+    }
     // The administrator's terminal still runs anything.
     let admin_session = instance.session("root").await;
     let mut admin_term = Term::open(port, &admin_session).await;

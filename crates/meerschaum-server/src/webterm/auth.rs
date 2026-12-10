@@ -270,7 +270,10 @@ pub(super) async fn authorize_user(state: &AppState, username: &str, fresh: bool
             }
             _ => Access::NoTeamTerminal("the team you act for changed".into()),
         },
-        SystemCommands::No { .. } => {
+        SystemCommands::No {
+            reason: Some(reason),
+        } => Access::NoTeamTerminal(reason),
+        SystemCommands::No { reason: None } => {
             if !["webterm:use", "actions:execute", "jobs:execute"]
                 .iter()
                 .all(|permission| access.has(permission))
