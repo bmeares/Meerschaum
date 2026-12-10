@@ -197,6 +197,18 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
         headers[user] = {'Authorization': 'Bearer ' + login.json()['access_token']}
         denied = context.request.delete(url + NAME, headers=headers[user])
         assert denied.status in (403, 404)
+    read_only = server.python(f"""
+from meerschaum import get_connector
+from meerschaum.core import Token, User
+conn = get_connector('sql:w7console')
+token = Token('credential-audit', user=User({MANAGER!r}, instance=conn), instance=conn,
+              scopes=['users:read'])
+assert token.register()[0]
+print(token.get_api_key())
+""")
+    assert read_only.returncode == 0, read_only.stderr
+    reader_headers = {'Authorization': 'Bearer ' + read_only.stdout.strip().splitlines()[-1]}
+    assert context.request.delete(url + NAME, headers=reader_headers).status == 403
     other_url = server.base_url + '/teams/Other/secrets/'
     other_response = context.request.put(
         other_url + NAME, headers={**headers[OTHER], 'Content-Type': 'application/octet-stream'},
@@ -218,7 +230,46 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
         if not expected:
             assert any('Team credential unavailable' in log for log in logs)
 
+    # Leave two names so deleting one on a host that requires separate executors
+    # exercises the surviving record as well.
+    _cli(server, 'register', 'temporary', '--file', '-', value=b'synthetic disposable value')
     # A new publisher must reconstruct its dedicated tmpfs from the store and key.
+    server.stop_process()
+    # Replace the catalog behind the same connector label, with a current manager and
+    # matching team ID. A second stored team's absence must not destroy its ciphertext.
+    foreign = server.root / 'other-catalog.db'
+    with sqlite3.connect(server.root / 'w7console.db') as original, sqlite3.connect(foreign) as copy:
+        original.backup(copy)
+        copy.execute('DROP TABLE mrsm_team_secret_catalog')
+        copy.execute("DELETE FROM mrsm_teams WHERE name = 'Other'")
+    switched = tuple('MRSM_SQL_W7CONSOLE=sqlite:///' + str(foreign)
+                     if entry.startswith('MRSM_SQL_W7CONSOLE=') else entry for entry in launcher)
+    server.start(switched, prepare=False)
+    login = context.request.post(server.base_url + '/login', form={'username': MANAGER, 'password': PASSWORD})
+    assert login.ok
+    wrong_catalog = {'Authorization': 'Bearer ' + login.json()['access_token']}
+    assert context.request.get(url.rstrip('/'), headers=wrong_catalog).status == 503
+    assert context.request.delete(url + NAME, headers=wrong_catalog).status == 503
+    assert record.exists() and record.with_name(other_id).exists()
+    server.stop_process()
+
+    config = json.loads(server.env['MRSM_CONFIG'])
+    config['api'].setdefault('execution', {})['require_team_executor'] = True
+    remote_only = tuple('MRSM_CONFIG=' + json.dumps(config) if entry.startswith('MRSM_CONFIG=')
+                        else entry for entry in launcher)
+    server.start(remote_only, prepare=False)
+    login = context.request.post(server.base_url + '/login', form={'username': MANAGER, 'password': PASSWORD})
+    assert login.ok
+    manager_headers = {'Authorization': 'Bearer ' + login.json()['access_token']}
+    before_refusal = record.read_bytes()
+    refused = context.request.put(url + NAME, headers={
+        **manager_headers, 'Content-Type': 'application/octet-stream',
+    }, data=b'synthetic prohibited update')
+    assert refused.status == 409, refused.text()
+    assert record.read_bytes() == before_refusal
+    removed = context.request.delete(url + 'temporary', headers=manager_headers)
+    assert removed.ok, removed.text()
+    assert _cli(server, 'show').decode().count(NAME) == 1
     server.stop_process()
     server.start(launcher, prepare=False)
     for user in (MEMBER, USERNAME):
@@ -285,6 +336,7 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
               audit_log.decode(errors='replace').splitlines() if 'Team credential audit ' in line]
     assert any(e['actor'] == MANAGER and e['operation'] == 'replace' and e['name'] == NAME
                and e['status'] == 200 for e in events)
+    assert any(e['actor'] == MANAGER and e['operation'] == 'delete' and e['status'] == 403 for e in events)
     assert any(e['actor'] == MEMBER and e['team'] == TEAM and e['status'] == 404 for e in events)
     assert any(e['actor'] == MANAGER and e['operation'] == 'list' for e in events)
     assert any(e['actor'] == MANAGER and e['operation'] == 'delete' and e['status'] == 200 for e in events)

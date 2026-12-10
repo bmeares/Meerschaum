@@ -128,9 +128,7 @@ impl TeamScopes {
         mut prior: BTreeSet<uuid::Uuid>,
         teams: &[meerschaum_core::access::Team],
         config: &Config,
-        connectors: &meerschaum_core::value::Map,
     ) -> std::io::Result<()> {
-        use meerschaum_core::team_scope::sandbox::{Mode, cached_probe};
         let local = matches!(self.instance.connector_type(), "sql" | "valkey");
         for team in teams {
             let Some(id) = team
@@ -142,18 +140,7 @@ impl TeamScopes {
                 continue;
             };
             prior.remove(&id);
-            let eligible = team.is_isolated()
-                && team.may_write_plugins()
-                && team
-                    .execution()
-                    .is_ok_and(|settings| !settings.mode.is_remote())
-                && TeamScope::of(team, connectors)
-                    .check_host_execution(config)
-                    .is_ok()
-                && Mode::from_config(config) != Mode::Off
-                && cached_probe(Mode::RequireSockets, &self.root)
-                    .require_sockets_verdict()
-                    .is_ok();
+            let eligible = meerschaum_core::team_secrets::Store::host_eligible(team, config);
             if let Err(error) = store.reconcile_team(id, eligible) {
                 tracing::warn!(team = %id, %error, "Could not publish team credentials");
                 store.reconcile_team(id, false)?;
@@ -167,21 +154,7 @@ impl TeamScopes {
             if !local || !matches!(self.instance.pipe_exists(&catalog).await, Ok(true)) {
                 continue;
             }
-            let query = meerschaum_connector::DataQuery {
-                params: Some(
-                    [(
-                        "team_id".into(),
-                        meerschaum_core::value::Value::Str(id.to_string()),
-                    )]
-                    .into_iter()
-                    .collect(),
-                ),
-                ..Default::default()
-            };
-            if matches!(
-                self.instance.get_pipe_rowcount(&catalog, &query).await,
-                Ok(Some(0))
-            ) {
+            if matches!(self.instance.confirm_team_absence(id).await, Ok(true)) {
                 store.delete_team(id)?;
             }
         }
@@ -207,6 +180,11 @@ impl TeamScopes {
     pub async fn refresh(&self) -> Result<Refreshed, String> {
         let _refresh = self.refresh_lock.lock().await;
         let publisher = self.publisher.upgrade();
+        let _edits = if publisher.is_some() {
+            Some(meerschaum_server::routes::teams::lock_edits().await)
+        } else {
+            None
+        };
         let result = self.refresh_catalog(publisher.as_deref()).await;
         if result.is_err()
             && let Some(owner) = publisher
@@ -239,8 +217,14 @@ impl TeamScopes {
         if let Some((owner, snapshot)) = saved {
             let result = async {
                 let ids = snapshot?;
+                meerschaum_connector::team_secret_catalog::verify(
+                    self.instance.as_ref(),
+                    &secrets,
+                    true,
+                )
+                .await?;
                 owner.resume()?;
-                self.reconcile_credentials(&secrets, ids, &teams, &config, &connectors)
+                self.reconcile_credentials(&secrets, ids, &teams, &config)
                     .await
             }
             .await;

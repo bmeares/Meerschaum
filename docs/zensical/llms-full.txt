@@ -6665,7 +6665,7 @@ A fresh file open sees a completed rotation. A running consumer may still hold a
           - /meerschaum/api/team-secret-runtime:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000
     ```
 
-3. Start the API with enforced host team execution. Back up `api/team-secrets/records` and the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore the instance containing the original team IDs, then restore the matching records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
+3. Start the API with enforced host team execution. Back up `api/team-secrets/catalog.id` with `api/team-secrets/records`. Back up the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore the instance containing the original team IDs and `mrsm_team_secret_catalog` table, then restore the matching enrollment file, records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
 
 A team rename preserves its credentials. Opening the team or revoking its code execution removes the published files. Deleting the team removes its encrypted record. If the master key is lost, stop the service and its team processes, unmount the runtime filesystem and recover from a matching backup. When recovery is impossible, discard the affected UUID records offline before provisioning a new key and registering replacement credentials.
 

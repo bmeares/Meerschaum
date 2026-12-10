@@ -285,7 +285,8 @@ async fn register(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
 static TEAM_EDITS: LazyLock<Arc<tokio::sync::Mutex<()>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
-pub(crate) async fn lock_edits() -> tokio::sync::OwnedMutexGuard<()> {
+/// Acquire the same edit lock before snapshotting and publishing credential eligibility.
+pub async fn lock_edits() -> tokio::sync::OwnedMutexGuard<()> {
     TEAM_EDITS.clone().lock_owned().await
 }
 
@@ -452,9 +453,16 @@ async fn remove(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
         .and_then(|value| uuid::Uuid::parse_str(value).ok())
     {
         let store = meerschaum_core::team_secrets::Store::for_root(&ctx.state.config.root_dir);
-        tokio::task::spawn_blocking(move || store.delete_team(id))
-            .await
-            .is_ok_and(|r| r.is_ok())
+        meerschaum_connector::team_secret_catalog::verify(
+            ctx.state.instance().as_ref(),
+            &store,
+            false,
+        )
+        .await
+        .is_ok()
+            && tokio::task::spawn_blocking(move || store.delete_team(id))
+                .await
+                .is_ok_and(|r| r.is_ok())
     } else {
         true
     };

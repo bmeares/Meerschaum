@@ -110,7 +110,7 @@ async fn manager(ctx: &Ctx, audit: &mut Audit<'_>, write: bool) -> Result<Uuid, 
     .await
     .map_err(|_| ApiError::unauthorized("Console authentication failed.", None))?;
     let permission = if write { "users:write" } else { "users:read" };
-    let caller = crate::access::require_fresh(&ctx.state, auth.headers(), &[permission]).await?;
+    let caller = crate::access::require_fresh(&ctx.state, auth.headers(), &[]).await?;
     let username = caller
         .username()
         .filter(|_| {
@@ -121,6 +121,7 @@ async fn manager(ctx: &Ctx, audit: &mut Audit<'_>, write: bool) -> Result<Uuid, 
         })
         .ok_or_else(|| ApiError::new(403, "A personal management credential is required."))?;
     audit.actor = Some(username.to_owned());
+    caller.require(&[permission], &[])?;
     let team = team_or_404(&ctx.state, team_name).await?;
     if !caller.principal.permits_team(Some(&team.name))
         || team.role_of(username) != Some(TeamRole::Manager)
@@ -146,6 +147,16 @@ enum Operation {
 
 async fn execute(ctx: &Ctx, id: Uuid, operation: Operation) -> ApiResult {
     let root = ctx.state.config.root_dir.clone();
+    let enrolled = meerschaum_connector::team_secret_catalog::verify(
+        ctx.state.instance().as_ref(),
+        &Store::for_root(&root),
+        false,
+    )
+    .await
+    .map_err(|_| ApiError::unavailable("Credential catalog unavailable."))?;
+    if !enrolled && matches!(operation, Operation::Replace(..)) {
+        return Err(ApiError::unavailable("Credential catalog unavailable."));
+    }
     let result = tokio::task::spawn_blocking(move || {
         let store = Store::for_root(&root);
         match operation {
@@ -181,6 +192,7 @@ async fn execute(ctx: &Ctx, id: Uuid, operation: Operation) -> ApiResult {
 async fn list(ctx: Ctx, Path(team): Path<String>) -> ApiResult {
     let mut audit = Audit::new("list", &team, None);
     let result = async {
+        let _team_edit = super::lock_edits().await;
         let id = manager(&ctx, &mut audit, false).await?;
         execute(&ctx, id, Operation::List).await
     }
@@ -217,8 +229,7 @@ async fn save_value(ctx: &Ctx, audit: &mut Audit<'_>, name: &str, body: Body) ->
         ));
     }
     let selected = team_or_404(&ctx.state, audit.team).await?;
-    if !selected.may_write_plugins()
-        || !selected.execution().is_ok_and(|e| !e.mode.is_remote())
+    if !ctx.state.actions.host_credentials_eligible(&selected)
         || !crate::team_execution::status(&ctx.state, &selected)
             .await
             .available
@@ -240,8 +251,7 @@ async fn remove(ctx: Ctx, Path((team, name)): Path<(String, String)>) -> ApiResu
         let _team_edit = super::lock_edits().await;
         let id = manager(&ctx, &mut audit, true).await?;
         let selected = team_or_404(&ctx.state, &team).await?;
-        let eligible = selected.may_write_plugins()
-            && selected.execution().is_ok_and(|e| !e.mode.is_remote())
+        let eligible = ctx.state.actions.host_credentials_eligible(&selected)
             && crate::team_execution::status(&ctx.state, &selected)
                 .await
                 .available;

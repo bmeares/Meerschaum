@@ -140,3 +140,24 @@ async fn user_reads_that_fail_are_errors_live() {
     };
     user_reads_fail_closed(backend).await;
 }
+
+#[tokio::test]
+async fn credential_retirement_requires_confirmed_team_absence() {
+    let backend = Arc::new(MemoryBackend::new());
+    let conn = ValkeyConnector::with_backend("catalog", Map::new(), backend.clone());
+    let mut team = meerschaum_core::access::Team::new("Gauges");
+    assert!(conn.register_team(&mut team).await.success);
+    let id = uuid::Uuid::parse_str(team.id.as_ref().unwrap()).unwrap();
+    assert!(!conn.confirm_team_absence(id).await.unwrap());
+    assert!(
+        conn.confirm_team_absence(uuid::Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+
+    let key = format!("mrsm_teams:indices:team_id-_{id}");
+    break_key(backend.as_ref(), &key).await;
+    assert!(conn.confirm_team_absence(id).await.is_err());
+    backend.del(&[key]).await.unwrap();
+    assert!(!conn.confirm_team_absence(id).await.unwrap());
+}

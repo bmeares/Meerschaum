@@ -133,6 +133,33 @@ impl Connector for ValkeyConnector {
 
 #[async_trait]
 impl InstanceConnector for ValkeyConnector {
+    async fn confirm_team_absence(&self, id: uuid::Uuid) -> ConnectorResult<bool> {
+        let pipe = self.get_teams_pipe();
+        let target = crate::pipes::pipe_target(&pipe);
+        let table = crate::keys::quote_table(&target);
+        let key = "team_id".to_string();
+        let doc = [(key.clone(), meerschaum_kernel::Value::Str(id.to_string()))].into();
+        let identity = crate::keys::get_document_key(&doc, &[key], None);
+        // A document and its set membership must both be absent. A missing table,
+        // failed GET, or undecodable index member cannot authorize destruction.
+        if !self.pipe_exists(&pipe).await?
+            || self
+                .get(&format!("{table}:indices:{identity}"))
+                .await?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        let members = self.backend.smembers(&table).await.map_err(be)?;
+        for member in &members {
+            match loads_doc(member)?.get("ix") {
+                Some(meerschaum_kernel::Value::Str(ix)) if ix != &identity => (),
+                _ => return Ok(false),
+            }
+        }
+        Ok(!members.is_empty())
+    }
+
     async fn move_pipeline_registration(
         &self,
         source: &Pipe,

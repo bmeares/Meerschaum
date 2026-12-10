@@ -16,4 +16,4 @@ The trusted main API service decrypts and publishes read-only files for an eligi
 
 Anyone who can run code in a team's sandbox can read or copy that team's keys. Managers control the stored values. The operator holds the master key and can decrypt the store. Rotation changes what the next file open reads. A consumer may retain an open file or an earlier copy, and revocation at the issuing service remains necessary when a credential has been disclosed.
 
-The operator backs up the encrypted store and the key separately. An unavailable key, runtime mount or required sandbox prevents credential delivery. Team deletion removes the record and transient files. Team rename preserves the stable ID.
+The operator backs up the encrypted store and the key separately. The encrypted store and its owning instance share a random enrollment ID. Switching the API root to a different catalog withdraws runtime files and preserves the encrypted records. An unavailable key, runtime mount or required sandbox prevents credential delivery. Team deletion removes the record and transient files. Team rename preserves the stable ID.

@@ -57,6 +57,43 @@ impl Store {
         }
     }
 
+    /// Host placement and sandbox policy for both management and periodic publication.
+    pub fn host_eligible(team: &crate::access::Team, config: &crate::config::Config) -> bool {
+        use crate::team_scope::{
+            TeamScope,
+            sandbox::{Mode, cached_probe},
+        };
+        team.is_isolated()
+            && team.may_write_plugins()
+            && team
+                .execution()
+                .is_ok_and(|settings| !settings.mode.is_remote())
+            && TeamScope::of(team, &Default::default())
+                .check_host_execution(config)
+                .is_ok()
+            && Mode::from_config(config) != Mode::Off
+            && cached_probe(Mode::RequireSockets, &config.paths().root_dir)
+                .require_sockets_verdict()
+                .is_ok()
+    }
+
+    /// Read the enrollment identity backed up alongside the encrypted records.
+    pub fn catalog_id(&self) -> io::Result<Option<Uuid>> {
+        let path = self.records.with_file_name("catalog.id");
+        match fs::read_to_string(path) {
+            Ok(value) => Uuid::parse_str(&value).map(Some).map_err(io::Error::other),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Bind a previously empty store after verifying its new enrollment in the catalog.
+    pub fn bind_catalog(&self, id: Uuid) -> io::Result<()> {
+        let path = self.records.with_file_name("catalog.id");
+        crate::team_scope::create_private_dir(path.parent().expect("store directory"))?;
+        crate::team_scope::write_private(&path, &id.to_string())
+    }
+
     fn key(&self) -> io::Result<LessSafeKey> {
         let mut options = File::options();
         options.read(true);
