@@ -7,6 +7,7 @@ mod connect_fail_fast;
 mod data_limit;
 mod execution_alias;
 mod exists_checked;
+mod history_retention;
 mod raw_parameters;
 mod relogin;
 mod request_authentication;
