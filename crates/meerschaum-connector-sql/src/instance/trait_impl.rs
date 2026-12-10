@@ -203,6 +203,7 @@ impl InstanceConnector for SqlConnector {
     async fn update_existing_team_record(
         &self,
         id: uuid::Uuid,
+        prior: &meerschaum_core::access::Team,
         team: &meerschaum_core::access::Team,
     ) -> ConnectorResult<bool> {
         use crate::driver::{
@@ -227,11 +228,47 @@ impl InstanceConnector for SqlConnector {
             id,
             SqlParam::Text(team.name.clone()),
         ];
-        Ok(self
-            .exec_params_checked(&sql, &params)
-            .await
-            .map_err(super::be)?
-            == 1)
+        // SQLite starts with BEGIN IMMEDIATE. DuckDB detects conflicting writes at commit.
+        // All other drivers lock the matching row before comparing the authorization snapshot.
+        use crate::flavor::DriverFamily;
+        let (hint, suffix) = match f.driver_family() {
+            DriverFamily::Mssql => (" WITH (UPDLOCK, HOLDLOCK)", ""),
+            DriverFamily::Sqlite | DriverFamily::Duckdb => ("", ""),
+            _ => ("", " FOR UPDATE"),
+        };
+        let select = format!(
+            "SELECT team_id, name, members, attributes FROM {table}{hint} WHERE team_id={}{suffix}",
+            typed_placeholder(f, 1, &params[2], "uuid")
+        );
+        let mut tx = self.driver().begin_write().await.map_err(super::be)?;
+        let updated: crate::Result<bool> = async {
+            let rows = tx.read_frame_with(&select, &params[2..3]).await?;
+            let docs = super::frame_docs(&rows);
+            if docs
+                .first()
+                .and_then(meerschaum_connector::teams::team_of_doc)
+                .as_ref()
+                != Some(prior)
+            {
+                return Ok(false);
+            }
+            Ok(tx.exec_with(&sql, &params).await? == 1)
+        }
+        .await;
+        match updated {
+            Ok(true) => {
+                tx.commit().await.map_err(super::be)?;
+                Ok(true)
+            }
+            Ok(false) => {
+                tx.rollback().await.map_err(super::be)?;
+                Ok(false)
+            }
+            Err(error) => {
+                tx.rollback().await.map_err(super::be)?;
+                Err(super::be(error))
+            }
+        }
     }
 
     async fn confirm_team_absence(&self, id: uuid::Uuid) -> ConnectorResult<bool> {

@@ -660,7 +660,7 @@ def create_new_plugin(
         with authoring_lock(name):
             rights = rights.for_mutation()
             who = rights.viewer
-            if pending_create(name) or name in discover_plugin_files():
+            if pending_create(name, conn) or name in discover_plugin_files():
                 if not may_manage_plugin(who, name):
                     return False, foreign_plugin_message(name), None
                 return retry_create(name, rights, conn, directory)

@@ -559,8 +559,12 @@ impl InstanceConnector for APIConnector {
         APIConnector::edit_team(self, team).await
     }
 
-    async fn edit_existing_team(&self, team: &meerschaum_core::access::Team) -> SuccessTuple {
-        self.edit_team_with(team, true).await
+    async fn edit_existing_team(
+        &self,
+        prior: &meerschaum_core::access::Team,
+        team: &meerschaum_core::access::Team,
+    ) -> SuccessTuple {
+        self.edit_team_with(team, Some(prior)).await
     }
 
     async fn delete_team(&self, name: &str) -> SuccessTuple {

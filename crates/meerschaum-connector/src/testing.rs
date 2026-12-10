@@ -253,23 +253,33 @@ pub async fn check_conditional_team_edit<C: InstanceConnector + ?Sized>(conn: &C
     let name = format!("{prefix}-conditional");
     let mut original = Team::new(&name);
     ok(conn.register_team(&mut original).await);
+    let first = original.clone();
     original.attributes = map(r#"{"plugins":["gauge"]}"#);
-    ok(conn.edit_existing_team(&original).await);
+    ok(conn.edit_existing_team(&first, &original).await);
     assert_eq!(
         conn.get_team(&name).await.unwrap().unwrap().attributes,
         original.attributes
     );
     let old_id = original.id.as_deref().unwrap().parse().unwrap();
+    let mut disabled = original.clone();
+    disabled
+        .attributes
+        .insert("plugins_write".into(), false.into());
+    ok(conn.edit_team(&disabled).await);
+    let mut grant = original.clone();
+    grant.attributes = map(r#"{"plugins":["gauge","station"]}"#);
+    assert!(!conn.edit_existing_team(&original, &grant).await.success);
+    assert_eq!(conn.get_team(&name).await.unwrap().unwrap(), disabled);
     ok(conn.delete_team(&name).await);
     let mut replacement = Team::new(&name);
     ok(conn.register_team(&mut replacement).await);
     assert!(
         !conn
-            .update_existing_team_record(old_id, &original)
+            .update_existing_team_record(old_id, &disabled, &grant)
             .await
             .unwrap()
     );
-    assert!(!conn.edit_existing_team(&original).await.success);
+    assert!(!conn.edit_existing_team(&disabled, &grant).await.success);
     let current = conn.get_team(&name).await.unwrap().unwrap();
     assert_eq!(current.id, replacement.id);
     assert!(current.granted_plugins().is_empty());

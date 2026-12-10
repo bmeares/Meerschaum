@@ -9,8 +9,25 @@ def _receipt(name):
     return paths.API_CONFIG_RESOURCES_PATH / 'plugin-authoring' / (name + '.pending-create')
 
 
-def pending_create(name):
-    return _receipt(name).is_file()
+def pending_create(name, conn):
+    """Drop an orphan receipt once its source and its original team's grant are gone."""
+    from ._fs import existing_plugin_paths
+    from meerschaum.api import get_api_connector
+    from meerschaum.core.access import team_grants
+    receipt = _receipt(name)
+    if not receipt.is_file():
+        return False
+    if existing_plugin_paths(paths.ROOT_DIR_PATH / 'team_plugins', name):
+        return True
+    owner_id = receipt.read_text(encoding='ascii')
+    catalog = (conn if conn is not None else get_api_connector()).get_teams()
+    for record in catalog:
+        if record['id'] == owner_id:
+            team = record['name']
+            if name in team_grants([(team, 'member')], [record], team)['plugins']:
+                return True
+    receipt.unlink()
+    return False
 
 
 def publish_created(name, team, source=None):

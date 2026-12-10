@@ -136,6 +136,7 @@ impl InstanceConnector for ValkeyConnector {
     async fn update_existing_team_record(
         &self,
         id: uuid::Uuid,
+        prior: &meerschaum_core::access::Team,
         team: &meerschaum_core::access::Team,
     ) -> ConnectorResult<bool> {
         let table = crate::keys::quote_table(&crate::pipes::pipe_target(&self.get_teams_pipe()));
@@ -150,7 +151,7 @@ impl InstanceConnector for ValkeyConnector {
             return Ok(false);
         };
         let mut doc = loads_doc(&previous)?;
-        if doc.get("name") != Some(&meerschaum_kernel::Value::Str(team.name.clone())) {
+        if meerschaum_connector::teams::team_of_doc(&doc).as_ref() != Some(prior) {
             return Ok(false);
         }
         doc.insert(

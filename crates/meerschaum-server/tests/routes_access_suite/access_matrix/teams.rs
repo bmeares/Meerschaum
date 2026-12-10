@@ -67,6 +67,16 @@ async fn teams_are_created_by_administrators_and_staffed_by_their_managers() {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let conditional = format!("/teams/Data/edit/{}", data.id.as_deref().unwrap());
+    let conflict = call(
+        &f,
+        "PATCH",
+        &mia,
+        &conditional,
+        Some(json!({"expected_record": data.to_value(), "remove_members": ["otto"]})),
+    )
+    .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT, "{}", conflict.text());
     // The new member sees the team's pipes at once (the server forgets what it cached).
     let r = get(&f, &otto, &url(TEMPERATURE, "/attributes")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());

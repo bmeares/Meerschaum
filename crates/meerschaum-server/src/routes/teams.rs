@@ -333,6 +333,23 @@ async fn edit_team(ctx: Ctx, name: String, expected_id: Option<String>, body: Bo
             "The team identity changed before the edit.",
         ));
     }
+    let prior = if expected_id.is_some() {
+        let original = body
+            .get("expected_record")
+            .and_then(|raw| Team::from_value(&to_core(raw)))
+            .ok_or_else(|| {
+                ApiError::new(400, "A conditional team edit requires the original record.")
+            })?;
+        if original != team {
+            return Err(ApiError::new(
+                409,
+                "The team record changed before the edit.",
+            ));
+        }
+        Some(original)
+    } else {
+        None
+    };
     let managers = names(&body, "managers")?;
     let new_attributes = attributes(&body)?;
     if !admin && (managers.is_some() || new_attributes.is_some()) {
@@ -400,8 +417,8 @@ async fn edit_team(ctx: Ctx, name: String, expected_id: Option<String>, body: Bo
     if let Some(attrs) = new_attributes {
         team.attributes = attrs;
     }
-    let res = if expected_id.is_some() {
-        ctx.state.instance().edit_existing_team(&team).await
+    let res = if let Some(prior) = prior {
+        ctx.state.instance().edit_existing_team(&prior, &team).await
     } else {
         ctx.state.instance().edit_team(&team).await
     };

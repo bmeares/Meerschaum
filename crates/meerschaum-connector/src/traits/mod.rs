@@ -1398,14 +1398,19 @@ pub trait InstanceConnector: Connector {
     }
 
     /// Edit only the named, identified record, never inserting it after a concurrent deletion.
-    async fn edit_existing_team(&self, team: &meerschaum_core::access::Team) -> SuccessTuple {
-        crate::teams::edit_team_with(self, team, true).await
+    async fn edit_existing_team(
+        &self,
+        prior: &meerschaum_core::access::Team,
+        team: &meerschaum_core::access::Team,
+    ) -> SuccessTuple {
+        crate::teams::edit_team_with(self, team, Some(prior)).await
     }
 
-    /// Atomically update members and attributes on an existing team UUID and name.
+    /// Atomically update the identified team only while its record still matches the authorized snapshot.
     async fn update_existing_team_record(
         &self,
         _id: uuid::Uuid,
+        _prior: &meerschaum_core::access::Team,
         _team: &meerschaum_core::access::Team,
     ) -> ConnectorResult<bool> {
         Err(ConnectorError::NotImplemented(format!(
