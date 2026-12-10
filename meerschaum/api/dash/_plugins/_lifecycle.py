@@ -75,7 +75,7 @@ from meerschaum.api.dash._plugins._policy import (
     may_manage_plugins,
     resolve_rights,
 )
-from meerschaum.api.dash._plugins._scaffold import publish_created, retry_create
+from meerschaum.api.dash._plugins._scaffold import pending_create, publish_created, retry_create
 from meerschaum.api.dash._plugins._teams import (
     ACTION_WORDS,
     _forget_viewers,
@@ -660,7 +660,7 @@ def create_new_plugin(
         with authoring_lock(name):
             rights = rights.for_mutation()
             who = rights.viewer
-            if name in discover_plugin_files():
+            if pending_create(name) or name in discover_plugin_files():
                 if not may_manage_plugin(who, name):
                     return False, foreign_plugin_message(name), None
                 return retry_create(name, rights, conn, directory)

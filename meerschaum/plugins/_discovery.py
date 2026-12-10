@@ -13,12 +13,17 @@ def native_only(path):
     )
 
 
+def namespace_entry(path):
+    """Whether the host exposes this directory entry through its Python namespace."""
+    return (not path.name.startswith('.') and path.name not in ('__pycache__', '__init__.py')
+            and not native_only(path))
+
+
 def python_namespace_paths(directories):
     """List configured paths that may be exposed in the Python plugins package."""
     return [
         path.resolve()
         for directory in directories if directory.is_dir()
         for path in directory.iterdir()
-        if not path.name.startswith('.') and path.name not in ('__pycache__', '__init__.py')
-        and not native_only(path)
+        if namespace_entry(path)
     ]

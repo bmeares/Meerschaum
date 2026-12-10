@@ -250,6 +250,17 @@ pub async fn default_edit_team<C: InstanceConnector + ?Sized>(
     conn: &C,
     team: &Team,
 ) -> SuccessTuple {
+    edit_team_with(conn, team, false).await
+}
+
+pub(crate) async fn edit_team_with<C: InstanceConnector + ?Sized>(
+    conn: &C,
+    team: &Team,
+    require_existing: bool,
+) -> SuccessTuple {
+    if require_existing && team.id.is_none() {
+        return SuccessTuple::fail("A conditional team edit requires a team ID.");
+    }
     let stored = match stored_teams(conn).await {
         Ok(t) => t,
         Err(e) => return SuccessTuple::fail(e.to_string()),
@@ -286,7 +297,15 @@ pub async fn default_edit_team<C: InstanceConnector + ?Sized>(
         return SuccessTuple::fail(error.to_string());
     }
     let pipe = conn.get_teams_pipe();
-    let res = pipe_ops::sync_docs(conn, &pipe, vec![doc_of_team(&record, team_id)], true).await;
+    let res = if require_existing {
+        match conn.update_existing_team_record(team_id, &record).await {
+            Ok(true) => SuccessTuple::success(),
+            Ok(false) => SuccessTuple::fail("The team record changed before the edit."),
+            Err(error) => SuccessTuple::fail(error.to_string()),
+        }
+    } else {
+        pipe_ops::sync_docs(conn, &pipe, vec![doc_of_team(&record, team_id)], true).await
+    };
     if !res.success {
         return SuccessTuple::fail(format!("Failed to edit team '{name}':\n{}", res.message));
     }

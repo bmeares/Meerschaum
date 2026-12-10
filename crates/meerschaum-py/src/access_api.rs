@@ -1114,19 +1114,24 @@ pub fn register_team<'py>(
 
 /// `_core.edit_team(pipe, context, team)`: `(success, message)`.
 #[pyfunction]
-#[pyo3(signature = (pipe, context, team, debug=false))]
+#[pyo3(signature = (pipe, context, team, debug=false, *, require_existing=false))]
 pub fn edit_team(
     py: Python<'_>,
     pipe: &Bound<'_, PyAny>,
     context: &Bound<'_, PyDict>,
     team: &Bound<'_, PyAny>,
     debug: bool,
+    require_existing: bool,
 ) -> PyResult<(bool, String)> {
     let _debug = DebugGuard::new(debug);
     let (conn, _) = conn_of(py, pipe, context)?;
     let team = team_of(team)?;
     Ok(tuple_of(facade::spawn_block_on(py, async move {
-        conn.edit_team(&team).await
+        if require_existing {
+            conn.edit_existing_team(&team).await
+        } else {
+            conn.edit_team(&team).await
+        }
     })))
 }
 

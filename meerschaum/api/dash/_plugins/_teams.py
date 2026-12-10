@@ -136,7 +136,7 @@ def claim_plugin(
                 listed = normalized
             if name not in normalized:
                 attributes['plugins'] = listed + [name]
-                success, message = team_object.edit()
+                success, message = team_object.edit(require_existing=expected_team is not None)
                 if not success:
                     return False, f"Plugin '{name}' could not be recorded for team '{team}': {message}"
     except Exception as e:

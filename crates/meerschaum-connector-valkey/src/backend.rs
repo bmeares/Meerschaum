@@ -157,6 +157,17 @@ pub trait ValkeyBackend: Send + Sync {
     async fn get(&self, key: &str) -> BackendResult<Option<String>>;
     /// `SET key value`.
     async fn set(&self, key: &str, value: &str) -> BackendResult<()>;
+    /// Replace a string value only when the key still contains the expected document.
+    async fn compare_and_set(
+        &self,
+        _key: &str,
+        _expected: &str,
+        _value: &str,
+    ) -> BackendResult<bool> {
+        Err(BackendError(
+            "Conditional updates are unsupported by this backend.".into(),
+        ))
+    }
     /// `SET key value EX seconds`.
     async fn set_ex(&self, key: &str, value: &str, seconds: i64) -> BackendResult<()>;
     /// `SET key value NX`: `true` if the key was set.

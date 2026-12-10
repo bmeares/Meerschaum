@@ -82,6 +82,7 @@ def check_team_source(store, name, directory=None):
 
 def _check_host_aliases(shared, store, destinations):
     """Reject links from the host's import tree to this team's source, including package members."""
+    from meerschaum.plugins._discovery import namespace_entry
     pending = [shared] if shared.is_dir() else []
     seen = set()
     while pending:
@@ -96,7 +97,7 @@ def _check_host_aliases(shared, store, destinations):
                 target = entry.resolve()
                 if store.is_relative_to(target) or any(target.is_relative_to(p) for p in destinations):
                     raise ValueError('The plugin source overlaps a server plugin directory entry.')
-            if entry.is_dir() and (parent != shared or (entry / '__init__.py').is_file()):
+            if entry.is_dir() and (parent != shared or namespace_entry(entry)):
                 pending.append(entry)
 
 
