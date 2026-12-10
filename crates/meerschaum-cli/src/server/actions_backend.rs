@@ -390,6 +390,10 @@ fn run_unpack_job(
     job: meerschaum_server::backends::UnpackJob,
 ) -> SuccessTuple {
     use meerschaum_jobs::{Job, JobOptions, Status};
+    let team = job.properties.get("team").and_then(|team| team.as_str());
+    if let Err(refusal) = meerschaum_core::plugin_unpack::check_job(&job.sysargs, &job.env, team) {
+        return SuccessTuple::fail(refusal);
+    }
     let options = JobOptions {
         env: Some(job.env.into_iter().collect()),
         executor_keys: Some("local".into()),
@@ -405,12 +409,17 @@ fn run_unpack_job(
         return started;
     }
     let began = std::time::Instant::now();
-    while local.status() == Status::Running {
+    let result = loop {
+        if local.status() != Status::Running {
+            break local.result();
+        }
         if began.elapsed() > UNPACK_TIMEOUT {
             let _ = local.stop(None);
-            return SuccessTuple::fail("The plugin install took too long and was stopped.");
+            break SuccessTuple::fail("The plugin install took too long and was stopped.");
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    local.result()
+    };
+    // The terminal shows the result; the job is not kept among the member's runs.
+    let _ = local.delete();
+    result
 }

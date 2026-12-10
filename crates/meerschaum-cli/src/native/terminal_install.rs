@@ -1,11 +1,12 @@
-//! `install plugins` in a team terminal (5.2.4, ADR 0015): the team's configuration has no
+//! `install plugins` in a team terminal (ADR 0015): the team's configuration has no
 //! repository, so the CLI asks the terminal bridge, which unpack-installs each plugin for the
 //! member of the terminal's session ([`meerschaum_core::terminal_request`]).
 //!
 //! - Only in a team scope whose terminal names its bridge ([`BRIDGE_VAR`]), with the terminal on
 //!   stdin and stdout. Anything else, or no answer within [`ACK_TIMEOUT`], falls back to the
 //!   caller's error (the repository is not available inside the team's sandbox).
-//! - The request carries the plugin's name only: flags and repositories are not sent.
+//! - The request carries the plugin's name only: flags are not sent, and another repository than
+//!   the default one is refused (the bridge installs from this server's).
 //! - While it waits for a reply, the terminal is in raw mode: keys are not echoed, and `Ctrl+C`
 //!   stops waiting (the install goes on on the server).
 
@@ -27,13 +28,25 @@ pub const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub const DONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Ask the bridge to install `names`; `None` when no bridge can be asked (or none answered).
-pub(super) fn install(rt: &mut Runtime<'_>, names: &[String]) -> Option<ActionResult> {
+/// The bridge installs from this server's repository only, so `repository` (another one the
+/// member named) is refused rather than ignored.
+pub(super) fn install(
+    rt: &mut Runtime<'_>,
+    names: &[String],
+    repository: Option<String>,
+) -> Option<ActionResult> {
     super::lifecycle::team_scope(rt)?;
     let tmux = match (rt.env)(BRIDGE_VAR).as_deref() {
         Some(BRIDGE_TMUX) => true,
         Some(BRIDGE_PTY) => false,
         _ => return None,
     };
+    if let Some(repository) = repository {
+        return Some(Ok(SuccessTuple::fail(format!(
+            "A team terminal installs plugins from this server's repository only, not \
+             '{repository}': run `install plugins` without `-r`."
+        ))));
+    }
     let mut terminal = Terminal::open()?;
     let mut all = SuccessTuple::success();
     for (index, name) in names.iter().enumerate() {

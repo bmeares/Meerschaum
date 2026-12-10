@@ -124,3 +124,66 @@ print('JSON:' + json.dumps(out))
     assert out['setup_ran'] is False
     assert out['venv'] is False
     assert ['GET', '/plugins/tp_un_gauge'] in out['requests']
+
+
+def test_an_install_unpacks_whenever_the_members_runs_belong_to_an_isolated_team(plugins_dir):
+    """
+    The console decides an unpack install by the team a member's runs belong to (their primary
+    team), not by whether all of their teams are isolated: a member of an isolated and an open
+    team whose primary team is the isolated one unpacks; with the open team primary, the install
+    runs as before. An unpack install comes only from this server, and never without
+    `MRSM_PLUGIN_UNPACK`.
+    """
+    root, plugins = plugins_dir
+    out = extract_json(_run(root, plugins, '''
+import json
+import meerschaum.jobs
+from meerschaum.core import User
+from meerschaum.api import get_api_connector
+from meerschaum.api.dash import access
+from meerschaum.api.dash._plugins import _lifecycle
+
+started = []
+
+class FakeJob:
+    def __init__(self, name, sysargs, env=None, executor_keys=None, _properties=None):
+        started.append({'sysargs': sysargs, 'env': env or {}, 'team': (_properties or {}).get('team')})
+
+    def start(self):
+        return True, 'started'
+
+meerschaum.jobs.Job = FakeJob
+
+def member(username, primary):
+    sign_in(username, role='editor', teams={'tp-mx-lab': 'member', 'tp-mx-open': 'member'})
+    conn = get_api_connector()
+    attributes = dict(conn.get_user_attributes(User(username, instance=conn)) or {})
+    attributes['primary_team'] = primary
+    ok, msg = conn.set_user_attributes(User(username, instance=conn), attributes)
+    assert ok, msg
+    access.forget()
+
+member('tp-mx-iso', 'tp-mx-lab')
+member('tp-mx-open-first', 'tp-mx-open')
+team_settings('tp-mx-lab', isolated=True, plugins_write=True, plugins=['tp_mx_gauge'])
+team_settings('tp-mx-open', plugins_write=True)
+
+install = ['install', 'plugins', 'tp_mx_gauge', '-r', _lifecycle.THIS_SERVER_REPOSITORY]
+results = [
+    _lifecycle.start_plugin_run(install, 'tp-mx-iso')[0],
+    _lifecycle.start_plugin_run(install + ['--force'], 'tp-mx-iso')[0],
+    _lifecycle.start_plugin_run(['install', 'plugins', 'tp_mx_gauge', '-r', 'api:elsewhere'], 'tp-mx-iso')[0],
+    _lifecycle.start_plugin_run(install, 'tp-mx-open-first')[0],
+]
+print('JSON:' + json.dumps({'results': [list(r) for r in results], 'started': started}))
+'''))
+    results, started = out['results'], out['started']
+    assert [ok for ok, _ in results] == [True, True, False, True], results
+    assert "only be installed from this server" in results[2][1]
+    ### The isolated primary team: unpack installs, with no team.
+    assert [run['env'].get('MRSM_PLUGIN_UNPACK') for run in started[:2]] == ['tp_mx_gauge'] * 2
+    assert [run['team'] for run in started[:2]] == [None, None]
+    ### The open primary team: the install runs as before, in that team.
+    assert 'MRSM_PLUGIN_UNPACK' not in started[2]['env']
+    assert started[2]['team'] == 'tp-mx-open'
+    assert len(started) == 3

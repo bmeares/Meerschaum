@@ -138,6 +138,7 @@ impl Term {
             f.state.clone(),
             Member {
                 username: username.into(),
+                team: "Lab".into(),
             },
             Terminal {
                 input: input_tx,
@@ -211,8 +212,8 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
     assert_eq!(accepted.status, Status::Accepted, "{accepted:?}");
     let done = term.reply().await;
     assert_eq!(done.status, Status::Done, "{done:?}");
-    assert!(done.message.contains("next terminal"), "{done:?}");
-    assert!(done.message.contains("`exit`"), "{done:?}");
+    assert!(done.message.contains("Reopen the terminal"), "{done:?}");
+    assert!(!done.message.contains("`exit`"), "{done:?}");
 
     let jobs = jobs(&f);
     assert_eq!(jobs.len(), 1);
@@ -435,6 +436,7 @@ async fn the_terminal_ends_when_its_bridge_lets_go() {
         f.state.clone(),
         Member {
             username: "anyone".into(),
+            team: "Lab".into(),
         },
         Terminal {
             input: input_tx,

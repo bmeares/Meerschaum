@@ -1,7 +1,7 @@
-//! 5.2.4 terminal requests end to end (ADR 0015): in an isolated team's web terminal (the `mrsm`
+//! Terminal requests end to end (ADR 0015): in an isolated team's web terminal (the `mrsm`
 //! shell on the team's tmux server), `install plugins gauge` asks the terminal bridge, which
 //! unpacks the granted plugin with a job of the member's; the plugin's `setup()` does not run, and
-//! the next terminal has the plugin.
+//! reopening the terminal (no `exit`) starts a fresh shell that has the plugin.
 //!
 //! The same real `start api` on a throwaway PostgreSQL as `team_execution` (`MRSM_TEST_PG_URI`,
 //! Landlock ABI 9, tmux, `MRSM_PYTHON`); the test says why it skips otherwise.
@@ -135,7 +135,7 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
         .wait_for(
             |out| {
                 let out = &out[before.min(out.len())..];
-                out.contains("next terminal") || out.contains("[close")
+                out.contains("Reopen the terminal") || out.contains("[close")
             },
             Duration::from_secs(180),
         )
@@ -151,10 +151,8 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
     );
     assert!(!marker.exists(), "the plugin's setup() ran: {said}");
 
-    // The next terminal has the plugin.
-    term.line("exit").await;
-    term.wait_for(|out| out.contains("[close"), Duration::from_secs(30))
-        .await;
+    // Reopening the terminal (its session is kept, then not reattached) has the plugin.
+    drop(term);
     let session = instance.session("carol").await;
     let mut term = Term::open(port, &session).await;
     term.ready().await;

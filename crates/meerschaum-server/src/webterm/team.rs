@@ -1,12 +1,13 @@
 //! Team terminals (5.1): socket derivation, active team server tracking, and detached-session
 //! sweeper for [`crate::team_execution`].
 //!
-//! Grant changes (5.2.4): a team terminal's sandbox is fixed when its shell starts. When the
+//! Grant changes: a team terminal's sandbox is fixed when its shell starts. When the
 //! server's team scope refresh finds a connector or a plugin revoked from a team, it calls
 //! [`revoke_team_terminals`]: open terminals of the team close with the reason at their next
-//! check (the bridge) and detached sessions end at the next sweep. A widened grant
-//! ends nothing: reopening a terminal whose session started under another `Stamp` (its team
-//! scope's fingerprint, or the team's revocations) starts a fresh session instead of reattaching.
+//! check (the bridge) and detached sessions end at the next sweep. A widened grant, or a plugin
+//! installed for the team, ends nothing: reopening a terminal whose session started under another
+//! `Stamp` (its team scope's fingerprint, the team's revocations or its terminal installs) starts
+//! a fresh session instead of reattaching.
 //!
 //! Multiplexer lifecycle (atomic `0600` env files, `env -i` wrappers, lockdown verification,
 //! session launch, and `new-window`) is unified in `TmuxMux` under `TmuxProfile::Team`.
@@ -23,11 +24,13 @@ use super::{
 use crate::AppState;
 
 /// What a team terminal's shell started under: the fingerprint of its team's scope and
-/// configuration (the shell's `MRSM_TEAM_FINGERPRINT`) and the team's revocations then.
+/// configuration (the shell's `MRSM_TEAM_FINGERPRINT`), and the team's revocations and terminal
+/// installs then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
     fingerprint: Option<String>,
     revocations: u64,
+    installs: u64,
 }
 
 impl Stamp {
@@ -40,6 +43,7 @@ impl Stamp {
                 .find(|(name, _)| name == meerschaum_core::team_scope::FINGERPRINT_VAR)
                 .map(|(_, value)| value.clone()),
             revocations: revocations(team),
+            installs: count(installed(), team),
         }
     }
 }
@@ -97,7 +101,33 @@ pub fn revoke_team_terminals(team: &str) {
 
 /// How many times `team` had a grant revoked while this process ran.
 pub(super) fn revocations(team: &str) -> u64 {
-    revoked()
+    count(revoked(), team)
+}
+
+/// How many plugins each team (by lowercase name) had installed from its terminals while this
+/// process ran.
+fn installed() -> &'static Mutex<HashMap<String, u64>> {
+    static INSTALLED: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+    INSTALLED.get_or_init(Default::default)
+}
+
+/// A plugin was installed from a terminal of `team`: its sandbox holds plugins that existed
+/// when its shell started, so the team's next terminal open starts a fresh shell instead of
+/// reattaching. Open terminals are not touched.
+pub(super) fn note_plugin_install(team: &str) {
+    let key = team.trim().to_lowercase();
+    if !key.is_empty() {
+        *installed()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_default() += 1;
+    }
+}
+
+/// The count of `team` in `counts`.
+fn count(counts: &Mutex<HashMap<String, u64>>, team: &str) -> u64 {
+    counts
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&team.trim().to_lowercase())

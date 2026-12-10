@@ -1,4 +1,4 @@
-//! Unpack installs (5.2.4, [ADR 0015](../../../docs/adr/0015-team-terminals-request-plugin-installs-in-band.md)):
+//! Unpack installs ([ADR 0015](../../../docs/adr/0015-team-terminals-request-plugin-installs-in-band.md)):
 //! a repository plugin installed for a member of an isolated team by a job outside the team's
 //! scope that runs none of the plugin's code.
 //!
@@ -26,4 +26,71 @@ pub fn sysargs(name: &str) -> Vec<String> {
         .iter()
         .map(|s| s.to_string())
         .collect()
+}
+
+/// Refuse an install job that would do more than an unpack install: it must set [`ENV_VAR`] to
+/// one plugin name, run exactly [`sysargs`] of that name, and belong to no team. A job without
+/// [`ENV_VAR`] is refused, so a member's team-less job never runs a full install (and with it
+/// the plugin's code) outside the team's sandbox.
+pub fn check_job(
+    sysargs: &[String],
+    env: &[(String, String)],
+    team: Option<&str>,
+) -> Result<(), String> {
+    let refused = |why: &str| Err(format!("Refused the plugin install: {why}."));
+    let names: Vec<&str> = env
+        .iter()
+        .filter(|(key, _)| key == ENV_VAR)
+        .map(|(_, value)| value.trim())
+        .collect();
+    let [name] = names.as_slice() else {
+        return refused(&format!("it must name one plugin in `{ENV_VAR}`"));
+    };
+    if name.is_empty() || sysargs != self::sysargs(name).as_slice() {
+        return refused(&format!(
+            "it may only unpack plugin '{name}' from '{REPOSITORY}'"
+        ));
+    }
+    if team.is_some_and(|team| !team.trim().is_empty()) {
+        return refused("an unpack install belongs to no team");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(name: Option<&str>) -> Vec<(String, String)> {
+        let mut env = vec![(REPOSITORY_VAR.to_string(), "{}".to_string())];
+        if let Some(name) = name {
+            env.push((ENV_VAR.to_string(), name.to_string()));
+        }
+        env
+    }
+
+    #[test]
+    fn only_the_unpack_install_of_the_named_plugin_passes() {
+        assert_eq!(
+            check_job(&sysargs("gauge"), &env(Some("gauge")), None),
+            Ok(())
+        );
+        // A full install (no `MRSM_PLUGIN_UNPACK`), another plugin, other arguments, a team.
+        for (args, env, team) in [
+            (sysargs("gauge"), env(None), None),
+            (sysargs("gauge"), env(Some("")), None),
+            (sysargs("meter"), env(Some("gauge")), None),
+            (
+                [sysargs("gauge"), vec!["--force".into()]].concat(),
+                env(Some("gauge")),
+                None,
+            ),
+            (sysargs("gauge"), env(Some("gauge")), Some("Lab")),
+        ] {
+            assert!(
+                check_job(&args, &env, team).is_err(),
+                "{args:?} {env:?} {team:?}"
+            );
+        }
+    }
 }

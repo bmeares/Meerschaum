@@ -1,4 +1,4 @@
-//! Terminal requests (5.2.4, ADR 0015): a team terminal's member asks for a plugin install by
+//! Terminal requests (ADR 0015): a team terminal's member asks for a plugin install by
 //! printing a request ([`meerschaum_core::terminal_request`]); this bridge strips it from the
 //! output, checks the member's rights as the console does, and runs an unpack install
 //! ([`meerschaum_core::plugin_unpack`]) through [`ActionsBackend::run_plugin_unpack`]. The
@@ -42,6 +42,8 @@ pub const MANAGE_REFUSAL: &str = "Only administrators and team plugin managers c
 pub struct Member {
     /// The session's username.
     pub username: String,
+    /// The team of the terminal.
+    pub team: String,
 }
 
 /// Wrap a team terminal: requests are taken out of its output and answered in its input.
@@ -143,12 +145,12 @@ async fn answer(state: AppState, member: Member, replies: mpsc::WeakSender<Input
         );
         return send(Status::Failed, truncate(&message)).await;
     }
+    super::team::note_plugin_install(&member.team);
     send(
         Status::Done,
         format!(
-            "Installed plugin '{name}'. It is available in your next terminal: type `exit` and \
-             reopen the terminal, then run `install required {name}` and `setup plugins {name}` \
-             there."
+            "Installed plugin '{name}'. Reopen the terminal to use it (a fresh shell starts), \
+             then run `install required {name}` and `setup plugins {name}` there."
         ),
     )
     .await;

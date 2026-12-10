@@ -1,4 +1,4 @@
-//! `install plugins` in a team terminal (5.2.4, ADR 0015): the CLI writes a terminal request
+//! `install plugins` in a team terminal (ADR 0015): the CLI writes a terminal request
 //! into its own output and reads the bridge's replies from its input. Each test plays the bridge
 //! on a pseudo-terminal.
 
@@ -152,13 +152,13 @@ fn a_team_terminal_asks_its_bridge_and_shows_the_result() {
     });
     session.reply(
         Status::Done,
-        "Installed plugin 'gauge'. Type `exit` and reopen the terminal to use it.",
+        "Installed plugin 'gauge'. Reopen the terminal to use it.",
     );
     let success = session.finish();
     let text = session.text();
     assert!(success, "{text:?}");
     assert!(
-        text.contains("Installed plugin 'gauge'. Type `exit` and reopen the terminal to use it."),
+        text.contains("Installed plugin 'gauge'. Reopen the terminal to use it."),
         "{text:?}"
     );
     assert!(!text.contains(SANDBOX_MESSAGE), "{text:?}");
@@ -224,4 +224,23 @@ fn without_an_answer_the_sandbox_message_stays() {
         assert!(!text.contains("\x1b]7701"), "{text:?}");
         assert!(run.flat().contains(SANDBOX_MESSAGE), "{text}");
     }
+}
+
+#[test]
+fn another_repository_is_refused_naming_this_servers() {
+    let home = Home::new();
+    let mut session = Session::start(
+        &home,
+        &["install", "plugins", "gauge", "-r", "api:other"],
+        &team_terminal("pty"),
+    );
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    assert!(!text.contains("\x1b]7701"), "{text:?}");
+    assert!(
+        text.contains("installs plugins from this server's repository")
+            && text.contains("api:other"),
+        "{text:?}"
+    );
 }

@@ -120,14 +120,14 @@ In the web terminal of an isolated team, `install plugins` asks the server to in
 mrsm install plugins my-plugin
 ```
 
-The server only unpacks the plugin: its `setup()` and requirements do not run. Type `exit` and reopen the terminal to use the plugin, then install its requirements inside the team's sandbox:
+The server only unpacks the plugin from its own repository (another `-r` is refused): its `setup()` and requirements do not run. Reopen the terminal to use the plugin (a fresh shell starts), then install its requirements inside the team's sandbox:
 
 ```bash
 mrsm install required my-plugin
 mrsm setup plugins my-plugin
 ```
 
-**Plugins → Install** in the console works the same way for members of isolated teams. A native (Rust) plugin needs a build, so an administrator installs it.
+**Plugins → Install** in the console works the same way for members whose primary team is isolated. A native (Rust) plugin needs a build, so an administrator installs it.
 
 ## Team-scoped workers
 
