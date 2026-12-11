@@ -94,7 +94,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Before enabling team secrets, review existing plugin placement. The console now creates and uploads isolated teams' plugins in the team store. #325
+- [v5](https://meerschaum.io/changelog/v5/): Isolated-team members can rebuild their environment from the web console, a team terminal, or a local CLI. Releases now run that whole workflow under the production sandbox before publishing. #328
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.

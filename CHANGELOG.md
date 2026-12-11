@@ -4,6 +4,22 @@
 
 ## Meerschaum 5
 
+### 5.2.6
+
+Isolated-team members can rebuild their environment from the web console, a team terminal, or a local CLI. Releases now run that whole workflow under the production sandbox before publishing. [#328](https://github.com/bmeares/Meerschaum/issues/328)
+
+- **Real plugin publishers.** Plugin cards and the Publisher field name each plugin's own owner, and only that owner can edit its description. Previously every plugin showed the instance's first plugin owner. [#329](https://github.com/bmeares/Meerschaum/issues/329)
+- **Delete from the console.** Owners can delete their plugins from the card, after a confirmation. The server checks ownership, so other members get the same refusal as the CLI. Copies already installed in team scopes stay installed. [#330](https://github.com/bmeares/Meerschaum/issues/330)
+- **Console jobs start on the server.** Plugin Install, Reinstall, Update and Uninstall, New job, and Pipeline scheduling now start through the Main API, so isolated members' runs get the team sandbox. They no longer fail with "A sandbox probe needs the registered native mrsm host". [#331](https://github.com/bmeares/Meerschaum/issues/331)
+- **Delete and publish from a team terminal.** `mrsm delete plugins <name>` and `mrsm register plugins <name>` work in a team terminal. The server handles them as the signed-in member, so no credentials enter the sandbox. Publishing packages the plugin from the team's plugin store without following links. Reopen the terminal when it asks. See [Teams on One Instance](https://meerschaum.io/reference/api-instance/teams/#from-a-team-terminal). [#332](https://github.com/bmeares/Meerschaum/issues/332), [#333](https://github.com/bmeares/Meerschaum/issues/333)
+
+  ```bash
+  mrsm register plugins my_plugin
+  mrsm delete plugins my_plugin
+  ```
+
+- **Sandbox fixes.** A reopened team terminal gets a fresh shell when the team's sandbox rules change, for example after saving a team secret, so syncs no longer fail with "host sandbox is unavailable". `install required` can use the `uv` that sits beside the team's Python. [#334](https://github.com/bmeares/Meerschaum/issues/334)
+
 ### 5.2.5
 
 **Before enabling team secrets**, [review existing plugin placement](https://meerschaum.io/reference/api-instance/teams/#plugins). The console now creates and uploads isolated teams' plugins in the team store. [#325](https://github.com/bmeares/Meerschaum/issues/325)
