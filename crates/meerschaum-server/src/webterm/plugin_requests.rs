@@ -10,7 +10,7 @@
 //! - [`Verb::Delete`]: `DELETE /plugins/{name}` as a full login of the member
 //!   (`routes::plugins::delete_as`): same rules, same answers.
 //! - [`Verb::Publish`]: the server packages the plugin from the terminal team's plugins
-//!   ([`super::plugin_package`]: the team plugin store, no links, the unpack caps, no native
+//!   (`super::plugin_package`: the team plugin store, no links, the unpack caps, no native
 //!   plugins), then `POST /plugins/{name}` as a full login of the member
 //!   (`routes::plugins::publish_as`): same rules, same answers, and the plugin is recorded for
 //!   the member's writing team.
