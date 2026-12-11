@@ -353,6 +353,7 @@ DASH_ROOT = pathlib.Path(__file__).resolve().parents[2] / 'meerschaum' / 'api' /
 #: a page, or the console's access, component or terminal modules.
 DASH_FREE_DEPENDENCIES = {
     'meerschaum.api.dash._native_execution',
+    'meerschaum.api.dash._server_jobs',
     'meerschaum.api.dash._support',
     'meerschaum.api.dash.connectors_file',
     'meerschaum.api.dash.session_store',

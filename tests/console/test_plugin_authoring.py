@@ -369,10 +369,16 @@ def _session_id(context) -> str:
     return next(c['value'] for c in context.cookies() if c['name'] == 'mrsm-session-id')
 
 
-def _callback_key(page, base_url: str, fragment: str) -> str:
+def _callback_key(page, base_url: str, fragment: str, trigger: str | None = None) -> str:
+    """The callback whose outputs hold `fragment` (and, given `trigger`, with that input)."""
     response = page.request.get(f'{base_url}/dash/_dash-dependencies')
     assert response.ok, response.status
-    return next(item['output'] for item in response.json() if fragment in item['output'])
+    items = [item for item in response.json() if fragment in item['output']]
+    triggered = [
+        item for item in items
+        if any(given['id'] == trigger for given in item.get('inputs', []))
+    ]
+    return (triggered or items)[0]['output']
 
 
 def _outputs(key: str):
@@ -440,7 +446,7 @@ def test_non_administrators_cannot_create_or_edit_plugins(plugins_server, browse
                 {'id': 'session-store', 'property': 'data', 'value': session},
             ])
             assert status == 200 and REFUSAL in body, (action, status, body[:500])
-        key = _callback_key(page, plugins_server.base_url, 'plugins-navigate.data')
+        key = _callback_key(page, plugins_server.base_url, 'plugins-navigate.data', 'plugins-new-create')
         status, body = _forge(page, plugins_server.base_url, key, [
             {'id': 'plugins-new-create', 'property': 'n_clicks', 'value': 1},
         ], [

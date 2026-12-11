@@ -223,7 +223,7 @@ pub fn uninstall_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
 
 /// `delete plugins <names>`: delete plugins from a repository. In a team terminal, whose
 /// configuration has no repository, the terminal's bridge deletes them from this server
-/// ([`delete_through_bridge`]).
+/// (`delete_through_bridge`).
 pub fn delete_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let (keys, connector) = match repo_connector(rt, args) {
         Ok(found) => found,
