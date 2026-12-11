@@ -223,23 +223,30 @@ impl SqlConnector {
             .and_then(|v| v.as_i64()))
     }
 
-    /// `get_plugin_username(plugin)`.
+    /// `get_plugin_username(plugin)`: the username of `plugin`'s owner, or `None` when it is
+    /// unregistered or ownerless.
     ///
-    /// PARITY: Python joins the conditions with `and`, which SQLAlchemy reduces to the first
-    /// clause, so the query cross-joins users and plugins and returns the first owner's name
-    /// regardless of `plugin` (`_plugins.py:186`).
+    /// PARITY: v4.1.4 joined its conditions with Python's `and`, which reduced the query to a
+    /// cross join, so it returned the first owner on the instance whatever `plugin` was. This
+    /// filters by the plugin (`PARITY.md`).
     pub async fn get_plugin_username(
         &self,
         plugin: &PluginRecord,
     ) -> ConnectorResult<Option<String>> {
-        let _ = plugin;
         self.ensure_schema().await?;
+        if !self.ensure_instance_tables(true).await {
+            return Ok(None);
+        }
         let users = self.instance_table_name("mrsm_users");
         let plugins = self.instance_table_name("mrsm_plugins");
         let query = format!(
-            "SELECT {users}.username \nFROM {users}, {plugins} \nWHERE {users}.user_id = {plugins}.user_id"
+            "SELECT {users}.username \nFROM {users} \nINNER JOIN {plugins} \nON {users}.user_id = {plugins}.user_id \nWHERE {plugins}.plugin_name = {}",
+            placeholder(self.flavor, 1)
         );
-        Ok(self.value(&query).await.map(|v| v.to_string()))
+        Ok(self
+            .value_params(&query, &[SqlParam::Text(plugin.name.clone())])
+            .await?
+            .map(|v| v.to_string()))
     }
 
     /// `get_plugin_attributes(plugin)` (`{}` if unset).

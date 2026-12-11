@@ -21,6 +21,7 @@ async fn valkey_locks_teams_and_users() {
     meerschaum_connector::testing::check_teams(&conn, "vk").await;
     meerschaum_connector::testing::check_conditional_team_edit(&conn, "vk").await;
     meerschaum_connector::testing::check_user_lookups(&conn, "vk").await;
+    meerschaum_connector::testing::check_plugin_owners(&conn, "vk").await;
 }
 
 /// A custom instance connector: pipes stored through an in-memory Valkey connector, and every
@@ -158,4 +159,5 @@ async fn custom_instance_defaults() {
     meerschaum_connector::testing::check_user_lookups(&conn, "cu").await;
     meerschaum_connector::testing::check_teams(&conn, "cu").await;
     meerschaum_connector::testing::check_locks(&conn, "cu").await;
+    meerschaum_connector::testing::check_plugin_owners(&conn, "cu").await;
 }
