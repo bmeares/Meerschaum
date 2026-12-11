@@ -356,18 +356,12 @@ def run_plugin_action(action: str, name: str, session_data: Optional[Dict[str, A
     if refusal:
         return alert_from_success_tuple((False, refusal)), no_update, no_update
     _lifecycle.forget_remote_versions(name)
-    origin = None
     if action == 'update':
-        installed = {p['name']: p for p in _lifecycle.get_installed_plugins(check_packages=False)}
+        installed = {p['name'] for p in _lifecycle.get_installed_plugins(check_packages=False)}
         if name not in installed:
             return alert_from_success_tuple((False, f"Plugin '{name}' is not installed.")), no_update, no_update
-        origin = installed[name].get('origin')
-    sysargs, env, message = _lifecycle.plugin_action_sysargs(action, name, origin=origin, username=who.username)
-    if sysargs is None:
-        return alert_from_success_tuple((False, message)), no_update, no_update
-    (success, message), job_name = _lifecycle.start_plugin_run(
-        sysargs, who.username, env=env, execution={'plugin': name, 'action': action},
-    )
+    ### The Main API builds and starts the run (never this process).
+    (success, message), job_name = _lifecycle.start_plugin_run(action, name, who.username)
     if not success:
         return _run_alert(message, job_name, success=False), no_update, no_update
     doing = _lifecycle.ACTION_WORDS[action][0]

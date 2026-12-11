@@ -3,7 +3,7 @@
 Status: accepted (5.2.4). Sources: `crates/meerschaum-core/src/terminal_request.rs`,
 `crates/meerschaum-core/src/plugin_unpack.rs`, `crates/meerschaum-server/src/webterm/plugin_requests.rs`,
 `crates/meerschaum-cli/src/native/terminal_install.rs`, `crates/meerschaum-cli/src/native/lifecycle.rs`
-(unpack installs), `meerschaum/api/dash/_plugins/_lifecycle.py` (`plugin_action_sysargs`),
+(unpack installs), `crates/meerschaum-server/src/routes/execute/plugin_runs.rs` (the console's runs, 5.2.6),
 [Teams on One Instance](../zensical/reference/api-instance/teams.md) ("From a team terminal").
 
 ## Context

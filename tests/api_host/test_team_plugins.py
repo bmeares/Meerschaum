@@ -871,9 +871,9 @@ writer = sign_in('tp-cb-writer', role='editor', teams={'tp-cb-builders': 'member
 member = sign_in('tp-cb-member', role='editor', teams={'tp-cb-readers': 'member'})
 team_settings('tp-cb-builders', plugins_write=True, plugins=['mine'])
 started = []
-_lifecycle.start_plugin_run = lambda sysargs, username, env=None, execution=None: (
-    started.append([sysargs, username, execution]) or ((True, 'Started.'), 'execute-test0001'))
-_lifecycle.this_server_env = lambda username=None: {'MRSM_API_THIS_SERVER': 'http://127.0.0.1:1'}
+import meerschaum.api.dash._server_jobs as server_jobs
+server_jobs.start_plugin_action = lambda action, name, username: (
+    started.append([action, name, username]) or ((True, 'Started.'), 'execute-test0001'))
 
 def text(alert):
     return json.dumps(alert.to_plotly_json(), default=lambda o: o.to_plotly_json())
@@ -952,10 +952,10 @@ print('JSON:' + json.dumps(out))
     assert MANAGE_REFUSAL in out['member'][0] and out['member'][1] is None
     assert 'Sign in to manage plugins.' in out['anonymous'][0]
     assert 'Unknown plugin action' in out['unknown'][0]
-    ### Only the two allowed runs started, each recording its plugin and action on the job.
-    assert [(run[0][:3], run[1], run[2]) for run in out['started']] == [
-        (['install', 'plugins', 'fresh'], 'tp-cb-writer', {'plugin': 'fresh', 'action': 'install'}),
-        (['uninstall', 'plugins', 'mine'], 'tp-cb-writer', {'plugin': 'mine', 'action': 'uninstall'}),
+    ### Only the two allowed runs were asked of the server: an action and a plugin, as the session's user.
+    assert out['started'] == [
+        ['install', 'fresh', 'tp-cb-writer'],
+        ['uninstall', 'mine', 'tp-cb-writer'],
     ]
     status, body = out['upload_member']
     assert status == 200 and AUTHORING_ADMINS in body and out['member_wrote'] is False

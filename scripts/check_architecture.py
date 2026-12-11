@@ -35,6 +35,11 @@ Stdlib-only and about a second. The rules:
     built into any target (resolved with `cargo tree` when cargo is available).
 11. module-paths: the file tree is the module tree: no `#[path]` attribute in `crates/*/src` except
     the platform selections and shared test files listed with their reasons.
+12. console-job-starts: console code (`meerschaum/api/dash/`) never starts a job itself (no `.start`
+    of a job, no `Job(...)` built with `env=` or `_properties=`). A team's job needs the native
+    host's pre-start confinement, which the Python API host cannot provide, and every start must
+    pass the server's execute policy: start jobs through `meerschaum/api/dash/_server_jobs.py`
+    (the Main API). Read-only lookups (`Job(name)`, `.status`, `.get_logs()`) stay allowed.
 """
 
 from __future__ import annotations
@@ -1331,6 +1336,47 @@ def check_module_paths(root: Path = ROOT) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Rule 12: console job starts go through the Main API
+# ---------------------------------------------------------------------------
+
+#: Keyword arguments only a job that is about to be created and started needs.
+JOB_START_KEYWORDS = frozenset({'env', '_properties'})
+
+
+def check_console_job_starts(root: Path = ROOT, *, ast_cache: dict[Path, ast.AST] | None = None) -> list[str]:
+    """Rule 12: no job started by console code (`meerschaum/api/dash/`) in the API host's process."""
+    dash_dir = root / 'meerschaum' / 'api' / 'dash'
+    if not dash_dir.is_dir():
+        return []
+    violations: list[str] = []
+    for path in sorted(dash_dir.rglob('*.py')):
+        rel = _rel(root, path)
+        source = path.read_text(encoding='utf-8')
+        if '.start' not in source and 'Job(' not in source:
+            continue
+        hits: dict[int, str] = {}
+        for node in ast.walk(_parse_py(path, rel, ast_cache, source)):
+            reason = None
+            if isinstance(node, ast.Attribute) and node.attr == 'start' and isinstance(node.ctx, ast.Load):
+                reason = 'starts a job (`.start`)'
+            elif isinstance(node, ast.Call):
+                func = node.func
+                name = func.id if isinstance(func, ast.Name) else (func.attr if isinstance(func, ast.Attribute) else '')
+                keywords = sorted(k.arg for k in node.keywords if k.arg in JOB_START_KEYWORDS)
+                if name == 'Job' and keywords:
+                    reason = f"builds a job to start (`Job(..., {keywords[0]}=...)`)"
+            if reason and node.lineno not in hits:
+                hits[node.lineno] = reason
+        violations.extend(
+            f'[console-job-starts] {rel}:{line}: {reason}; start jobs through the Main API '
+            '(`meerschaum/api/dash/_server_jobs.py`): team jobs need the native host\'s pre-start '
+            'confinement and the server\'s execute policy'
+            for line, reason in sorted(hits.items())
+        )
+    return violations
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -1346,8 +1392,9 @@ CHECKS: tuple[tuple[str, Callable[..., list[str]]], ...] = (
     ('ratchets', check_ratchets),
     ('cargo-invariants', check_cargo_invariants),
     ('module-paths', check_module_paths),
+    ('console-job-starts', check_console_job_starts),
 )
-_USES_AST = {'local-server-http', 'dash-import-cycles', 'heavy-imports', 'ratchets'}
+_USES_AST = {'local-server-http', 'dash-import-cycles', 'heavy-imports', 'ratchets', 'console-job-starts'}
 
 
 def default_ratchet_base(root: Path) -> str | None:

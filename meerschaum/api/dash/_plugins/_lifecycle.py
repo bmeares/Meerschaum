@@ -18,7 +18,6 @@ import re
 import threading
 import time
 import tomllib
-import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 
 import meerschaum as mrsm
@@ -88,12 +87,8 @@ from meerschaum.api.dash._plugins._teams import (
 )
 
 #: The repository keys an install from this server's own repository records as its origin: a
-#: connector the console defines for that job only (`MRSM_API_THIS_SERVER` = the server's URL).
+#: connector the server defines for that run only (`MRSM_API_THIS_SERVER` = the server's URL).
 THIS_SERVER_REPOSITORY: str = 'api:this_server'
-
-#: How long (minutes) an install job may read this server's plugins on a server that asks for
-#: credentials (`--private`).
-THIS_SERVER_TOKEN_MINUTES: int = 30
 
 #: How long (seconds) a repository's answer for a plugin's latest version is reused.
 REMOTE_VERSION_SECONDS: float = 15 * 60
@@ -796,125 +791,24 @@ def update_plugin_description(
     return success, (msg if not success else "Successfully updated description.")
 
 
-def plugins_read_token(username: str, minutes: int = THIS_SERVER_TOKEN_MINUTES) -> str:
-    """
-    A bearer token of `username`, signed with the secret this server checks, that may only read
-    plugins (`plugins:read`) and expires after `minutes`.
-    """
-    from meerschaum.api.host._server_client import mint_user_bearer
-    return str(mint_user_bearer(
-        username,
-        scopes=['plugins:read'],
-        minutes=minutes,
-        respect_no_auth=False,
-    ) or '')
-
-
-def this_server_env(username: Optional[str] = None) -> Dict[str, str]:
-    """
-    The environment that makes `api:this_server` this server (for an install job). On a
-    `--private` server it also carries a 30-minute `plugins:read` token of `username`.
-    """
-    from meerschaum.api import no_auth, private
-    from meerschaum.api.host._server_client import server_url
-    url = server_url()
-    if not url:
-        return {}
-    key = 'MRSM_API_' + THIS_SERVER_REPOSITORY.split(':', 1)[1].upper()
-    if not private or no_auth or not username:
-        return {key: url}
-    return {key: json.dumps({'uri': url, 'api_key': plugins_read_token(username)})}
-
-
-def plugin_action_sysargs(
+def start_plugin_run(
     action: str,
     name: str,
-    origin: Optional[str] = None,
-    username: Optional[str] = None,
-) -> Tuple[Optional[List[str]], Dict[str, str], str]:
-    """
-    Return `(sysargs, env, message)` for a plugin action: `install`, `reinstall`, `update`,
-    or `uninstall`.
-    """
-    if not is_safe_plugin_name(name):
-        return None, {}, f"Invalid plugin name '{name}'."
-    if action == 'uninstall':
-        return ['uninstall', 'plugins', name, '--yes'], {}, ''
-    if action not in ('install', 'reinstall', 'update'):
-        return None, {}, f"Unknown plugin action '{action}'."
-    if action == 'update' and not origin:
-        return None, {}, f"Plugin '{name}' was not installed from a repository."
-    repository = THIS_SERVER_REPOSITORY if action != 'update' else str(origin)
-    env: Dict[str, str] = {}
-    if repository == THIS_SERVER_REPOSITORY:
-        try:
-            env = this_server_env(username)
-        except Exception as e:
-            return None, {}, f"Cannot install from this server's repository: {e}"
-        if not env:
-            return None, {}, "The console has no server URL to install from."
-    force = ['--force'] if action == 'reinstall' else []
-    return ['install', 'plugins', name, '-r', repository] + force, env, ''
-
-
-def start_plugin_run(
-    sysargs: List[str],
     username: Optional[str],
-    env: Optional[Dict[str, str]] = None,
-    execution: Optional[Dict[str, Any]] = None,
 ) -> Tuple[SuccessTuple, Optional[str]]:
     """
-    Run a plugin action as one of the console's runs (`execute-*` job owned by `username`).
-    An install for a member of an isolated team is an unpack install from this server
-    ([`runs_in_isolated_team`]): their own run, with no team.
+    Ask the Main API to start the plugin `action` (`install`, `reinstall`, `update` or
+    `uninstall`) on `name` as one of `username`'s console runs (`execute-*`, `console_plugins`).
+    The server builds the command and decides where it runs: an install for a member of an
+    isolated team unpacks from this server as their own run, with no team (ADR 0015).
+    Returns `((success, message), job name)`.
     """
-    from meerschaum.jobs import Job
-    name = 'execute-' + uuid.uuid4().hex[:8]
-    record = {
-        'kind': 'temporary_execution',
-        'origin': 'console_plugins',
-        'owner': username,
-        'run_id': str(uuid.uuid4()),
-    }
-    properties = {'mrsm_execution': {**(execution or {}), **record}}
-    env = dict(env or {})
-    env.pop('MRSM_PLUGIN_UNPACK', None)
-    if username:
-        from meerschaum.jobs import ownership_properties
-        viewer = viewer_model.viewer_for(username)
-        unpack = False
-        if sysargs[:2] == ['install', 'plugins'] and runs_in_isolated_team(viewer):
-            plugin = sysargs[2] if len(sysargs) > 2 else ''
-            if (
-                not is_safe_plugin_name(plugin)
-                or sysargs[3:5] != ['-r', THIS_SERVER_REPOSITORY]
-                or sysargs[5:] not in ([], ['--force'])
-            ):
-                return (
-                    False,
-                    f"Plugin '{plugin}' can only be installed from this server's repository "
-                    "for your team.",
-                ), None
-            env['MRSM_PLUGIN_UNPACK'] = plugin
-            from meerschaum.api import no_auth
-            from meerschaum.api.host._server_client import server_url
-            url = server_url()
-            if url and not no_auth:
-                key = 'MRSM_API_' + THIS_SERVER_REPOSITORY.split(':', 1)[1].upper()
-                env[key] = json.dumps({
-                    'uri': url,
-                    'api_key': plugins_read_token(username, minutes=5),
-                })
-            unpack = True
-            properties['mrsm_execution']['unpack'] = True
-        ### The run is the user's, in their primary team; an unpack install's has none.
-        team = None if unpack else viewer.primary_team
-        properties.update(ownership_properties(username, team))
-    try:
-        job = Job(name, sysargs, env=(env or None), executor_keys='local', _properties=properties)
-        return job.start(), name
-    except Exception as e:
-        return (False, f"Failed to start '{' '.join(sysargs)}': {e}"), None
+    if not is_safe_plugin_name(name):
+        return (False, f"Invalid plugin name '{name}'."), None
+    if action not in ('install', 'reinstall', 'update', 'uninstall'):
+        return (False, f"Unknown plugin action '{action}'."), None
+    from meerschaum.api.dash._server_jobs import start_plugin_action
+    return start_plugin_action(action, name, username)
 
 
 def plugin_run_record(job: Any, username: Optional[str]) -> Optional[Dict[str, str]]:

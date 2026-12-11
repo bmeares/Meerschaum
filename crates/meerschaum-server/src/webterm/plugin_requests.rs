@@ -229,45 +229,74 @@ async fn check(state: &AppState, member: &Member, name: &str) -> Result<(), Stri
 /// The member's unpack install of `name`: owned by them, with no `team`, and reading this
 /// server's repository with a five-minute `plugins:read` bearer of theirs.
 async fn unpack_job(state: &AppState, member: &Member, name: &str) -> Result<UnpackJob, String> {
-    let mut env = vec![(plugin_unpack::ENV_VAR.to_string(), name.to_string())];
-    let url = crate::tls::internal_url(&state.config);
-    let repository = if state.config.no_auth {
-        serde_json::json!({ "uri": url })
-    } else {
-        serde_json::json!({ "uri": url, "api_key": bearer(state, &member.username).await? })
-    };
-    env.push((
-        plugin_unpack::REPOSITORY_VAR.to_string(),
-        repository.to_string(),
-    ));
-    let job_name = format!(
-        "execute-{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..8]
-    );
     let mut properties = Map::new();
     JobAccess::stamp(&mut properties, Some(&member.username), None);
-    let execution: Map = [
-        ("kind", Value::Str("temporary_execution".into())),
-        ("origin", Value::Str("console_plugins".into())),
-        ("owner", Value::Str(member.username.clone())),
-        ("run_id", Value::Str(uuid::Uuid::new_v4().to_string())),
-        ("plugin", Value::Str(name.into())),
-        ("action", Value::Str("install".into())),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_string(), value))
-    .collect();
-    properties.insert("mrsm_execution".into(), Value::Map(execution));
+    properties.insert(
+        "mrsm_execution".into(),
+        Value::Map(console_run_record(&member.username, name, "install", false)),
+    );
     Ok(UnpackJob {
-        name: job_name,
+        name: crate::routes::execute::new_execution_name(),
         sysargs: plugin_unpack::sysargs(name),
-        env,
+        env: unpack_env(state, &member.username, name).await?,
         properties,
     })
 }
 
-/// A bearer of `username` that may only read plugins, for [`plugin_unpack::TOKEN_MINUTES`].
-async fn bearer(state: &AppState, username: &str) -> Result<String, String> {
+/// The environment of `username`'s unpack install of `name`: [`plugin_unpack::ENV_VAR`] and
+/// this server's repository ([`repository_env`]) with a [`plugin_unpack::TOKEN_MINUTES`] bearer.
+pub(crate) async fn unpack_env(
+    state: &AppState,
+    username: &str,
+    name: &str,
+) -> Result<Vec<(String, String)>, String> {
+    Ok(vec![
+        (plugin_unpack::ENV_VAR.to_string(), name.to_string()),
+        repository_env(state, username, plugin_unpack::TOKEN_MINUTES).await?,
+    ])
+}
+
+/// [`plugin_unpack::REPOSITORY_VAR`]: this server's internal URL and, unless `--no-auth`, a
+/// bearer of `username` that may only read plugins, for `minutes`.
+pub(crate) async fn repository_env(
+    state: &AppState,
+    username: &str,
+    minutes: i64,
+) -> Result<(String, String), String> {
+    let url = crate::tls::internal_url(&state.config);
+    let repository = if state.config.no_auth {
+        serde_json::json!({ "uri": url })
+    } else {
+        serde_json::json!({ "uri": url, "api_key": bearer(state, username, minutes).await? })
+    };
+    Ok((
+        plugin_unpack::REPOSITORY_VAR.to_string(),
+        repository.to_string(),
+    ))
+}
+
+/// The console's `mrsm_execution` record of a plugin run (`origin: console_plugins`), which the
+/// console's runs table and `plugin_run_record` read.
+pub(crate) fn console_run_record(owner: &str, plugin: &str, action: &str, unpack: bool) -> Map {
+    let mut record: Map = [
+        ("kind", Value::Str("temporary_execution".into())),
+        ("origin", Value::Str("console_plugins".into())),
+        ("owner", Value::Str(owner.into())),
+        ("run_id", Value::Str(uuid::Uuid::new_v4().to_string())),
+        ("plugin", Value::Str(plugin.into())),
+        ("action", Value::Str(action.into())),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value))
+    .collect();
+    if unpack {
+        record.insert("unpack".into(), Value::Bool(true));
+    }
+    record
+}
+
+/// A bearer of `username` that may only read plugins, for `minutes`.
+async fn bearer(state: &AppState, username: &str, minutes: i64) -> Result<String, String> {
     let failed = || "Could not authorize the install.".to_string();
     let Some(auth::Principal::User(user)) = auth::load_user(state, username)
         .await
@@ -279,7 +308,7 @@ async fn bearer(state: &AppState, username: &str) -> Result<String, String> {
         .await
         .map_err(|_| failed())?
         .ok_or_else(failed)?;
-    let expires = chrono::Utc::now() + chrono::Duration::minutes(plugin_unpack::TOKEN_MINUTES);
+    let expires = chrono::Utc::now() + chrono::Duration::minutes(minutes);
     let claims: Map = [
         ("sub", Value::Str(username.into())),
         (
