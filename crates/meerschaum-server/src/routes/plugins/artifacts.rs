@@ -367,10 +367,11 @@ pub async fn read(path: PathBuf, key: Vec<u8>) -> Result<Option<Vec<u8>>, ApiErr
 /// Attach an archive after confirming that this publisher owns the canonical source release.
 /// The caller holds the plugin's exclusive archive lock throughout the operation.
 pub(super) async fn register(
-    ctx: &super::Ctx,
+    state: &crate::state::AppState,
     plugin: &meerschaum_connector::PluginRecord,
     owner: &Value,
     target: String,
+    digest: Option<String>,
     archive: Bytes,
 ) -> Result<(), ApiError> {
     let version = plugin
@@ -378,18 +379,13 @@ pub(super) async fn register(
         .as_deref()
         .filter(|v| !v.is_empty() && v.len() <= 128)
         .ok_or_else(|| ApiError::new(422, "A target archive needs its registered version."))?;
-    let digest = ctx
-        .query
-        .opt_str("source_sha256")
-        .filter(|v| valid_source_digest(v))
-        .ok_or_else(|| {
-            ApiError::new(
-                422,
-                "Supply the lowercase SHA-256 of the registered source archive.",
-            )
-        })?;
-    let registered = ctx
-        .state
+    let digest = digest.filter(|v| valid_source_digest(v)).ok_or_else(|| {
+        ApiError::new(
+            422,
+            "Supply the lowercase SHA-256 of the registered source archive.",
+        )
+    })?;
+    let registered = state
         .instance()
         .get_plugin_version(plugin)
         .await
@@ -400,7 +396,7 @@ pub(super) async fn register(
             "The registered plugin version has changed.",
         ));
     }
-    let path = super::archive_path(&ctx.state, &plugin.name);
+    let path = super::archive_path(state, &plugin.name);
     let source = tokio::fs::read(&path)
         .await
         .map_err(|_| ApiError::new(409, "The registered source archive is unavailable."))?;

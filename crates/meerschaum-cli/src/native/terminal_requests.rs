@@ -1,7 +1,8 @@
 //! Plugin actions in a team terminal (ADR 0015): the team's configuration has no repository,
 //! so the CLI asks the terminal bridge, which acts for the member of the terminal's session
 //! ([`meerschaum_core::terminal_request`]). `install plugins` asks for [`Verb::Install`] (an
-//! unpack install), `delete plugins` for [`Verb::Delete`].
+//! unpack install), `delete plugins` for [`Verb::Delete`], `register plugins` for
+//! [`Verb::Publish`] (the server packages the plugin from the team's plugins).
 //!
 //! - Only in a team scope whose terminal names its bridge ([`BRIDGE_VAR`]), with the terminal on
 //!   stdin and stdout ([`Bridge::find`]). Anything else, or no answer within [`ACK_TIMEOUT`],
@@ -58,6 +59,15 @@ impl Texts {
         match self.0 {
             Verb::Install => "install",
             Verb::Delete => "delete",
+            Verb::Publish => "publish",
+        }
+    }
+
+    /// The action as the command names it (`register plugins` publishes).
+    fn command(&self) -> &'static str {
+        match self.0 {
+            Verb::Publish => "register",
+            _ => self.action(),
         }
     }
 
@@ -80,10 +90,15 @@ impl Texts {
 /// The refusal of `verb` requests for `repository`, another than the default one the member
 /// named: the bridge acts on this server's repository only, so it is refused rather than ignored.
 pub(super) fn other_repository(verb: Verb, repository: &str) -> SuccessTuple {
-    let action = Texts(verb).action();
+    let texts = Texts(verb);
+    let (action, command) = (texts.action(), texts.command());
+    let (does, preposition) = match verb {
+        Verb::Publish => ("publishes".to_string(), "to"),
+        _ => (format!("{action}s"), "from"),
+    };
     SuccessTuple::fail(format!(
-        "A team terminal {action}s plugins from this server's repository only, not \
-         '{repository}': run `{action} plugins` without `-r`."
+        "A team terminal {does} plugins {preposition} this server's repository only, not \
+         '{repository}': run `{command} plugins` without `-r`."
     ))
 }
 

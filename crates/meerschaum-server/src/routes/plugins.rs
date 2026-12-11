@@ -102,13 +102,7 @@ async fn register_archive(
         }
         Principal::User(user) => {
             let access = crate::access::require_fresh(&state, &ctx.headers, &[]).await?;
-            enforce_plugin_mutation_scope(
-                &state,
-                &Principal::User(user.clone()),
-                &access,
-                "plugins:write",
-            )
-            .await?;
+            check_user_may_publish(&state, &user, &access).await?;
             (user, access)
         }
         Principal::Token(_) => {
@@ -148,15 +142,8 @@ async fn register_archive(
     let Some(archive) = archive else {
         return Err(ApiError::missing(&["body", "archive"]));
     };
-    if !state.config.registration_plugins {
-        return Ok(tuple(
-            false,
-            "The administrator for this server has not allowed plugin registration.\n\n\
-             Please contact the system administrator, or if you are running this server, \
-             open the configuration file with `edit config api` and search for 'permissions'.  \
-             Under the keys `api:permissions:registration`, \
-             you can toggle various registration types.",
-        ));
+    if let Some(refusal) = registration_refusal(&state) {
+        return Ok(tuple_response(&refusal));
     }
     let raw_attrs = ctx.query.str_or("attributes", "{}");
     let mut attributes = Value::from_json_str(&raw_attrs)
@@ -167,15 +154,100 @@ async fn register_archive(
     {
         attributes = v;
     }
+    let publication = publish_as(
+        &state,
+        &user,
+        &caller,
+        Release {
+            name,
+            version: ctx.query.opt_str("version"),
+            attributes: match attributes {
+                Value::Map(m) => m,
+                _ => Map::new(),
+            },
+            target: target.map(|target| (target, ctx.query.opt_str("source_sha256"))),
+            archive,
+        },
+    )
+    .await?;
+    Ok(tuple_response(&publication.result))
+}
+
+/// Why this server takes no plugin registrations (`api:permissions:registration:plugins`).
+pub(crate) fn registration_refusal(state: &AppState) -> Option<SuccessTuple> {
+    (!state.config.registration_plugins).then(|| {
+        SuccessTuple::fail(
+            "The administrator for this server has not allowed plugin registration.\n\n\
+             Please contact the system administrator, or if you are running this server, \
+             open the configuration file with `edit config api` and search for 'permissions'.  \
+             Under the keys `api:permissions:registration`, \
+             you can toggle various registration types.",
+        )
+    })
+}
+
+/// The checks of `POST /plugins/{name}` on a user's login before the upload: `plugins:write`
+/// where the route enforces it, and a team that may write plugins.
+pub(crate) async fn check_user_may_publish(
+    state: &AppState,
+    user: &User,
+    caller: &crate::access::Access,
+) -> Result<(), ApiError> {
+    enforce_plugin_mutation_scope(
+        state,
+        &Principal::User(user.clone()),
+        caller,
+        "plugins:write",
+    )
+    .await?;
+    teams::check_may_write(caller)
+}
+
+/// A release [`publish_as`] registers: the source archive, or with `target` (and the source
+/// archive's SHA-256) a target archive of the registered source release.
+pub(crate) struct Release {
+    pub name: String,
+    pub version: Option<String>,
+    pub attributes: Map,
+    pub target: Option<(String, Option<String>)>,
+    pub archive: bytes::Bytes,
+}
+
+/// What [`publish_as`] did.
+pub(crate) struct Publication {
+    /// The answer of `POST /plugins/{name}`.
+    pub result: SuccessTuple,
+    /// The team the plugin was recorded for (only when it was registered).
+    pub team: Option<String>,
+}
+
+/// `POST /plugins/{name}` after its authentication and upload: `user` (whose access `caller`
+/// is, already checked for `plugins:write` and a writing team) registers `release` when the name
+/// is unowned or theirs, and records it for their writing team. The terminal bridge's
+/// `mrsm.publish` requests (ADR 0015) answer with the same rules and messages.
+pub(crate) async fn publish_as(
+    state: &AppState,
+    user: &User,
+    caller: &crate::access::Access,
+    release: Release,
+) -> Result<Publication, ApiError> {
+    let answer = |success: bool, message: String| Publication {
+        result: SuccessTuple { success, message },
+        team: None,
+    };
+    let Release {
+        name,
+        version,
+        attributes,
+        target,
+        archive,
+    } = release;
     let conn = state.instance();
     let mut plugin = PluginRecord {
         name: name.clone(),
-        version: ctx.query.opt_str("version"),
+        version,
         user_id: None,
-        attributes: match attributes {
-            Value::Map(m) => m,
-            _ => Map::new(),
-        },
+        attributes,
     };
     let _lock = artifacts::lock(&state.config.plugins_archives_path, &name, true).await?;
     let plugin_user_id = conn
@@ -183,28 +255,28 @@ async fn register_archive(
         .await
         .map_err(|e| ApiError::exception("get_plugin_user_id", e))?;
     let curr_user_id = conn
-        .get_user_id(&user)
+        .get_user_id(user)
         .await
         .map_err(|e| ApiError::exception("get_user_id", e))?;
     if let Some(owner) = &plugin_user_id
         && Some(owner) != curr_user_id.as_ref()
     {
-        return Ok(tuple(
+        return Ok(answer(
             false,
             format!("User '{}' cannot edit plugin '{name}'.", user.username),
         ));
     }
-    teams::check_claim_allowed(&state, &caller, &name, plugin_user_id.is_none()).await?;
-    let path = archive_path(&state, &name);
-    if let Some(target) = target {
+    teams::check_claim_allowed(state, caller, &name, plugin_user_id.is_none()).await?;
+    let path = archive_path(state, &name);
+    if let Some((target, digest)) = target {
         let Some(owner) = plugin_user_id.as_ref() else {
             return Err(ApiError::new(
                 409,
                 "Register the source release before publishing its target archives.",
             ));
         };
-        artifacts::register(&ctx, &plugin, owner, target, archive).await?;
-        return Ok(tuple(
+        artifacts::register(state, &plugin, owner, target, digest, archive).await?;
+        return Ok(answer(
             true,
             format!("Registered the target archive for plugin '{name}'."),
         ));
@@ -239,7 +311,7 @@ async fn register_archive(
             .is_ok_and(|old_bytes| old_bytes.as_slice() == archive.as_ref());
     // A member's plugin is recorded for their writing team once it is registered; the previous
     // archive is kept until then, to be restored if the team cannot be updated.
-    let claim_team = teams::writing_team(&caller);
+    let claim_team = teams::writing_team(caller);
     let backup = match &claim_team {
         Some(_) => artifacts::backup(&path).await?,
         None => None,
@@ -250,7 +322,7 @@ async fn register_archive(
     // another user registered after it (v4's `register_plugin` would move it to this user).
     let res = conn.register_plugin_as_owner(&plugin, false).await;
     if !res.success && res.message == pipe_ops::plugin_owner_conflict(&plugin).message {
-        return Ok(tuple(
+        return Ok(answer(
             false,
             format!("User '{}' cannot edit plugin '{name}'.", user.username),
         ));
@@ -263,14 +335,14 @@ async fn register_archive(
     }
     let is_new = previous.is_none();
     if res.success
-        && let Some(team) = claim_team
+        && let Some(team) = &claim_team
         && let Err(e) =
-            teams::claim_checked(&state, &caller.principal.username, &team, &name, is_new).await
+            teams::claim_checked(state, &caller.principal.username, team, &name, is_new).await
     {
         let archive_res = artifacts::restore(&path, backup);
         restore_registration(conn.as_ref(), previous, &plugin).await?;
         archive_res?;
-        return Ok(tuple(
+        return Ok(answer(
             false,
             format!("Plugin '{name}' could not be recorded for team '{team}': {e}"),
         ));
@@ -284,7 +356,10 @@ async fn register_archive(
         // Old artifacts have different release keys, so they cannot be served.
         tracing::warn!("Could not prune superseded plugin artifacts: {e}");
     }
-    Ok(tuple_response(&res))
+    Ok(Publication {
+        team: claim_team.filter(|_| res.success),
+        result: res,
+    })
 }
 
 /// Enforce `scope` (`plugins:write` or `plugins:delete`) on any token credential and on any user

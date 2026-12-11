@@ -2,8 +2,9 @@
 //! shell on the team's tmux server), `install plugins gauge` asks the terminal bridge, which
 //! unpacks the granted plugin with a job of the member's; the plugin's `setup()` does not run, and
 //! reopening the terminal (no `exit`) starts a fresh shell that has the plugin. There,
-//! `delete plugins` deletes the member's own plugin and is refused another owner's, with the
-//! answers of `DELETE /plugins/{name}`.
+//! `register plugins` publishes the member's own plugin from the team's plugins (the server
+//! packages it) and is refused another owner's, and `delete plugins` deletes the member's own
+//! plugin and is refused another owner's, with the answers of `POST` and `DELETE /plugins/{name}`.
 //!
 //! The same real `start api` on a throwaway PostgreSQL as `team_execution` (`MRSM_TEST_PG_URI`,
 //! Landlock ABI 9, tmux, `MRSM_PYTHON`); the test says why it skips otherwise.
@@ -22,9 +23,19 @@ use super::team_execution::{
 /// `gauge`: a plugin whose module top-level AND `setup()` would write markers if ever imported
 /// unsandboxed on the host.
 fn gauge_archive(setup_marker: &std::path::Path, import_marker: &std::path::Path) -> Vec<u8> {
+    plugin_archive("gauge", "1.0.0", setup_marker, import_marker)
+}
+
+/// A plugin `name` of `version` like `gauge`'s.
+fn plugin_archive(
+    name: &str,
+    version: &str,
+    setup_marker: &std::path::Path,
+    import_marker: &std::path::Path,
+) -> Vec<u8> {
     let source = format!(
         "import os\n\
-         __version__ = '1.0.0'\n\
+         __version__ = '{version}'\n\
          if not os.environ.get('MRSM_TEAM_SCOPE'):\n\
              open({:?}, 'w').write('host-imported')\n\
          def setup(**kw):\n\
@@ -39,7 +50,11 @@ fn gauge_archive(setup_marker: &std::path::Path, import_marker: &std::path::Path
     header.set_mode(0o644);
     header.set_cksum();
     builder
-        .append_data(&mut header, "gauge/__init__.py", source.as_bytes())
+        .append_data(
+            &mut header,
+            format!("{name}/__init__.py"),
+            source.as_bytes(),
+        )
         .unwrap();
     let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gzip.write_all(&builder.into_inner().unwrap()).unwrap();
@@ -125,6 +140,7 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
     let mut term = Term::open(port, &session).await;
     term.ready().await;
     let before = term.out.len();
+    let first_request = Instant::now();
     term.line("install plugins gauge").await;
     let answered = term
         .wait_for(
@@ -188,16 +204,78 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
         .await;
     assert!(listed, "{}", &term.out[before.min(term.out.len())..]);
 
-    // The member publishes a plugin of theirs, then deletes it from the terminal; another
-    // owner's plugin stays.
+    // The member publishes a plugin of theirs over the API (it is recorded for Coders, as
+    // version 1.0.0 while its source already says 1.0.1) and installs it in the terminal.
     let carol = login(port, "carol");
     let published = publish(
         port,
         &carol,
         "carols_tool",
-        &gauge_archive(&marker, &host_import_marker),
+        &plugin_archive("carols_tool", "1.0.1", &marker, &host_import_marker),
     );
     assert!(published.contains("true"), "{published}");
+    let before = term.out.len();
+    term.line("install plugins carols_tool").await;
+    let answered = term
+        .wait_for(
+            |out| out[before.min(out.len())..].contains("Reopen the terminal"),
+            Duration::from_secs(180),
+        )
+        .await;
+    assert!(
+        answered,
+        "{}\n{}",
+        &term.out[before.min(term.out.len())..],
+        server.log()
+    );
+    drop(term);
+    let session = instance.session("carol").await;
+    let mut term = Term::open(port, &session).await;
+    term.ready().await;
+
+    // From the reopened terminal: republishing their plugin from the team's plugins works (the
+    // server packages it as carol); another owner's plugin is refused with the API's answer.
+    for (line, answer) in [
+        (
+            "register plugins gauge --noask",
+            "User 'carol' cannot edit plugin 'gauge'.",
+        ),
+        (
+            "register plugins carols_tool --noask",
+            "Published plugin 'carols_tool' to this server.",
+        ),
+    ] {
+        let before = term.out.len();
+        term.line(line).await;
+        let answered = term
+            .wait_for(
+                |out| out[before.min(out.len())..].contains(answer),
+                Duration::from_secs(120),
+            )
+            .await;
+        let said = term.out[before.min(term.out.len())..].to_string();
+        assert!(answered, "{line}: {said}\n{}", server.log());
+        assert!(!said.contains("7701"), "{said}");
+    }
+    // The server read the version from the team's source; another owner's plugin is unchanged.
+    for (name, expected) in [("carols_tool", "1.0.1"), ("gauge", "1.0.0")] {
+        let path = format!("/plugins/{name}/version");
+        let (status, version) = send(port, "GET", &admin, &path, json!(null));
+        assert_eq!(status, 200, "{version}");
+        assert!(version.contains(expected), "{name}: {version}");
+    }
+    assert!(!marker.exists(), "a publish ran the plugin's setup()");
+    assert!(
+        !host_import_marker.exists(),
+        "a terminal publish imported the plugin on the host"
+    );
+
+    // Then deletes it from the terminal; another owner's plugin stays. Every verb shares the
+    // member's limit of five requests a minute: let the first install leave the window.
+    let since_first = first_request.elapsed();
+    if since_first < Duration::from_secs(61) {
+        tokio::time::sleep(Duration::from_secs(61) - since_first).await;
+    }
     for (line, answer) in [
         ("delete plugins gauge -y", "cannot delete plugin 'gauge'"),
         (
