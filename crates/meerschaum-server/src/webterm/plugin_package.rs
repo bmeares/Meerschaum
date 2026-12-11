@@ -155,12 +155,18 @@ mod imp {
         mtime: i64,
     }
 
+    /// A raw mode as `u32`: `mode_t` is `u16` on macOS and `u32` on Linux.
+    #[allow(clippy::unnecessary_cast)]
+    fn mode_bits(raw: rustix::fs::RawMode) -> u32 {
+        raw as u32
+    }
+
     /// What an entry is, without following it.
     fn kind(dir: impl AsFd, entry: &str) -> Result<Option<Entry>, Errno> {
         match statat(dir, entry, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(Entry {
                 file_type: FileType::from_raw_mode(stat.st_mode),
-                mode: stat.st_mode,
+                mode: mode_bits(stat.st_mode),
                 mtime: stat.st_mtime,
             })),
             Err(Errno::NOENT) => Ok(None),
