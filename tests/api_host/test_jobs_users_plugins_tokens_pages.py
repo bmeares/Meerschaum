@@ -737,7 +737,6 @@ print('JSON:' + json.dumps(out))
     assert out['bob_description'] is None
 
 
-
 def test_tokens_page_has_a_new_token_button_and_no_caption(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, AS_VIEWER + '''
