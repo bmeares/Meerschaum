@@ -20,6 +20,20 @@ import pytest
 from tests.api_host._helpers import FAKE_VIEWERS, AS_VIEWER, run_python, extract_json
 
 
+@pytest.fixture
+def own_sandbox(api_host_deps_ready):
+    """A fresh root for a test that registers users, so other tests' user listings stay exact."""
+    scratch = pathlib.Path.home() / '.cache' / 'mrsm-api-host-tests'
+    scratch.mkdir(parents=True, exist_ok=True)
+    root = pathlib.Path(tempfile.mkdtemp(prefix='mrsm-apihost-', dir=scratch))
+    plugins = pathlib.Path(tempfile.mkdtemp(prefix='mrsm-apihost-plugins-', dir=scratch))
+    try:
+        yield root, plugins
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(plugins, ignore_errors=True)
+
+
 def test_new_job_form_builds_the_start_job_command(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, '''
@@ -372,12 +386,12 @@ print('JSON:' + json.dumps(out))
     ]
 
 
-def test_scheduling_a_pipeline_starts_its_job_through_the_server(sandbox):
+def test_scheduling_a_pipeline_starts_its_job_through_the_server(own_sandbox):
     """
     Scheduling a Pipeline from the console never creates or starts its job in the API host: the
     Main API admits and starts it (`POST /jobs/{name}`) on the session user's identity.
     """
-    root, plugins = sandbox
+    root, plugins = own_sandbox
     out = extract_json(run_python(root, plugins, FAKE_VIEWERS + '''
 import json
 from types import SimpleNamespace
@@ -726,12 +740,12 @@ print('JSON:' + json.dumps(out))
     assert out['table_admin'] == 5 and out['table_user'] == 0
 
 
-def test_plugin_cards_name_each_publisher_and_offer_edits_to_its_owner(sandbox):
+def test_plugin_cards_name_each_publisher_and_offer_edits_to_its_owner(own_sandbox):
     """
     Each card and detail page names its plugin's own publisher; only that owner may edit or
     delete it.
     """
-    root, plugins = sandbox
+    root, plugins = own_sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
 from meerschaum.core import User, Plugin
