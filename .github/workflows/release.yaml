@@ -73,7 +73,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
     uses: ./.github/workflows/docs.yaml
 
-  # An isolated team member's whole workflow on this candidate's wheel and CLI (spec #328).
+  # An isolated team member's whole workflow on this candidate's wheel and CLI.
   isolated-gate:
     needs: wheels-linux
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}

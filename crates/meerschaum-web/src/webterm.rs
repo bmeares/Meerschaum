@@ -135,6 +135,79 @@ pub(crate) fn standalone_page(session_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use meerschaum_core::users::User;
+    use meerschaum_server::{ServerConfig, auth};
+
+    use crate::test_memory as memory;
+
+    /// Console sessions in memory.
+    #[derive(Default)]
+    struct Sessions(Mutex<HashMap<String, Json>>);
+
+    #[async_trait::async_trait]
+    impl sessions::SessionStore for Sessions {
+        async fn get(&self, id: &str) -> Result<Option<Json>, String> {
+            Ok(self.0.lock().unwrap().get(id).cloned())
+        }
+        async fn set(&self, id: &str, payload: Json, _ttl: i64) -> Result<(), String> {
+            self.0.lock().unwrap().insert(id.into(), payload);
+            Ok(())
+        }
+        async fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    /// A terminal belongs only to a password login: a console session carrying its user's current
+    /// password credential. The team terminal's plugin requests act as that full login, so no
+    /// session without the credential (or with a stale one) may open a terminal.
+    #[tokio::test]
+    async fn only_a_session_bound_to_the_password_credential_opens_a_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let instance = Arc::new(memory::MemoryInstance::new("fixture"));
+        instance.seed_user("dana", "pass", None);
+        let server =
+            AppState::builder(ServerConfig::for_root("sql:fixture", root.path()), instance)
+                .secret(b"0123456789abcdef0123456789abcdef0123456789abcdef".to_vec())
+                .build()
+                .unwrap();
+        let credential = auth::user_credential(&server, &User::new("dana", None))
+            .await
+            .unwrap()
+            .unwrap();
+        let store = Arc::new(Sessions::default());
+        let ids = [
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+        ];
+        for (id, data) in ids.iter().zip([
+            json!({"username": "dana", "credential": credential}),
+            json!({"username": "dana"}),
+            json!({"username": "dana", "credential": "a-stale-credential"}),
+        ]) {
+            sessions::SessionStore::set(store.as_ref(), id, data, 60)
+                .await
+                .unwrap();
+        }
+        let lookup = Lookup(store, server);
+        assert_eq!(
+            lookup.username(ids[0]).await.unwrap().as_deref(),
+            Some("dana")
+        );
+        assert_eq!(
+            lookup.binding(ids[0]).await.unwrap(),
+            Some(("dana".to_string(), credential))
+        );
+        for id in &ids[1..] {
+            assert_eq!(lookup.username(id).await.unwrap(), None, "{id}");
+            assert_eq!(lookup.binding(id).await.unwrap(), None, "{id}");
+        }
+    }
 
     #[test]
     fn session_ids_stay_readable_in_urls() {

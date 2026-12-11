@@ -1110,7 +1110,11 @@ fn place_archive(
         .or_else(|| {
             plugin_files::plugin_file(&ctx.plugins_dirs, name)
                 .and_then(|file| std::fs::read_to_string(file).ok())
-                .and_then(|text| plugin_files::declared_version(&text).ok().flatten())
+                .and_then(|text| {
+                    meerschaum_core::version::declared_version(&text)
+                        .ok()
+                        .flatten()
+                })
         })
         .unwrap_or_default();
 
@@ -1164,7 +1168,7 @@ fn place_archive(
                 ),
             )
         })?;
-        let new_version = plugin_files::declared_version(&init_text)
+        let new_version = meerschaum_core::version::declared_version(&init_text)
             .map_err(|e| ActionError::new("ValueError", e))?
             .filter(|v| !v.is_empty());
         if new_version.is_none() {

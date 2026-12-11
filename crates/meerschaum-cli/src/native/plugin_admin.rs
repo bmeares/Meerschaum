@@ -38,8 +38,8 @@ use super::lifecycle::{
     repo_connector,
 };
 use super::plugin_files::{
-    declared_version, is_native_plugin_dir, native_plugin_path, native_source, native_version,
-    plugin_file, remove_origin, split_repo,
+    is_native_plugin_dir, native_plugin_path, native_source, native_version, plugin_file,
+    remove_origin, split_repo,
 };
 use super::{flag, info, items_str, plural, print_tuple, session, warn, words, yes_no};
 
@@ -854,7 +854,9 @@ pub fn plugin_metadata(dirs: &[PathBuf], name: &str) -> (Option<String>, String)
     let version = if let Some(path) = &native {
         native_version(path)
     } else {
-        declared_version(&source).ok().flatten()
+        meerschaum_core::version::declared_version(&source)
+            .ok()
+            .flatten()
     };
     let description = if native.is_some() {
         source
@@ -1031,6 +1033,22 @@ mod tests {
         assert_eq!(module_docstring("r'a\\nb'").as_deref(), Some("a\\nb"));
         assert_eq!(module_docstring("\"a\\nb\"").as_deref(), Some("a\nb"));
         assert_eq!(module_docstring("\"unterminated\nx"), None);
+    }
+
+    /// `register plugins` reads the version a team terminal's publish reads (the server's
+    /// `webterm::plugin_package` tests hold the same sources and versions).
+    #[test]
+    fn register_plugins_reads_the_version_a_terminal_publish_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        for (source, version) in [
+            ("__version__ = '1.0'  # bump on release\n", Some("1.0")),
+            ("__version__ = 'a=b'\n", None),
+            ("__version__ = 2\n", Some("2")),
+        ] {
+            std::fs::write(dir.path().join("meter.py"), source).unwrap();
+            let (read, _) = plugin_metadata(&[dir.path().to_path_buf()], "meter");
+            assert_eq!(read.as_deref(), version, "{source}");
+        }
     }
 
     /// `PathSpec.from_lines('gitwildmatch', [pattern]).match_file(path)` (pathspec 1.1.1).

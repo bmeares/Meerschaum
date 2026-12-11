@@ -34,17 +34,17 @@ use tokio::sync::mpsc;
 
 use super::remote::{Event, Input, QUEUE, Terminal};
 use crate::AppState;
+use crate::access::Access;
 use crate::auth::{self, Scopes};
 use crate::backends::UnpackJob;
+use crate::error::ApiError;
+use crate::plugin_jobs::{MANAGE_REFUSAL, PluginAction, console_run_record, unpack_env};
 
 /// Requests a member may make in a minute.
 pub const PER_MINUTE: usize = 5;
 
 /// The longest job message a reply carries.
 const MAX_MESSAGE_CHARS: usize = 600;
-
-/// Why a member may not install plugins (the console's `MANAGE_REFUSAL`).
-pub const MANAGE_REFUSAL: &str = "Only administrators and team plugin managers can manage plugins.";
 
 /// The member a team terminal belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,33 +202,18 @@ async fn delete(state: AppState, member: Member, to: Replies, permit: Permit, na
         format!("Deleting plugin '{name}' from this server..."),
     )
     .await;
-    let unavailable = || "Could not check your rights; try again later.".to_string();
-    let principal = match auth::load_user(&state, &member.username).await {
-        Ok(Some(principal)) => principal,
-        Ok(None) => {
-            return to
-                .send(Status::Refused, "Your account no longer exists.".into())
-                .await;
-        }
-        Err(_) => return to.send(Status::Refused, unavailable()).await,
+    let principal = match load_member(&state, &member.username).await {
+        Ok(principal) => principal,
+        Err(refusal) => return to.send(Status::Refused, refusal).await,
     };
-    let full_login = Scopes::List(vec!["*".into()]);
     let deleted = crate::routes::plugins::delete_as(&state, &principal, &name, async || {
-        crate::access::access_of_fresh(&state, principal.clone(), &full_login).await
+        member_access(&state, principal.clone()).await
     })
     .await;
     drop(permit);
     let deletion = match deleted {
         Ok(deletion) => deletion,
-        Err(error) => {
-            let message = error
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(unavailable);
-            return to.send(Status::Refused, message).await;
-        }
+        Err(error) => return to.send(Status::Refused, refusal_of(error)).await,
     };
     if !deletion.result.success {
         return to
@@ -257,14 +242,37 @@ async fn delete(state: AppState, member: Member, to: Replies, permit: Permit, na
     .await;
 }
 
+/// What a member is told when their rights could not be read.
+const UNAVAILABLE: &str = "Could not check your rights; try again later.";
+
 /// The answer of a refused route: its `detail`.
-fn refusal_of(error: crate::error::ApiError) -> String {
+fn refusal_of(error: ApiError) -> String {
     error
         .detail
         .as_ref()
         .and_then(|detail| detail.as_str())
         .map(str::to_string)
-        .unwrap_or_else(|| "Could not check your rights; try again later.".to_string())
+        .unwrap_or_else(|| UNAVAILABLE.to_string())
+}
+
+/// The terminal's member, read now.
+async fn load_member(state: &AppState, username: &str) -> Result<auth::Principal, String> {
+    match auth::load_user(state, username).await {
+        Ok(Some(principal)) => Ok(principal),
+        Ok(None) => Err("Your account no longer exists.".into()),
+        Err(_) => Err(UNAVAILABLE.into()),
+    }
+}
+
+/// The member's rights, read fresh, as the terminal's session has them.
+///
+/// A team terminal belongs to a console session, and a console session is a password login:
+/// it is made only after the password is checked and carries the member's current password
+/// credential (the console's `SessionLookup` opens no terminal for a session without it, and
+/// executor terminals never reach this bridge). So the member acts as a full login (`*`), which
+/// the access model caps with the member's own permissions, as `POST /login` would.
+async fn member_access(state: &AppState, principal: auth::Principal) -> Result<Access, ApiError> {
+    crate::access::access_of_fresh(state, principal, &Scopes::List(vec!["*".into()])).await
 }
 
 /// Answer one admitted publish request: package the plugin from the terminal team's plugins,
@@ -286,17 +294,12 @@ async fn publish(state: AppState, member: Member, to: Replies, permit: Permit, n
 }
 
 async fn publish_answer(state: &AppState, member: &Member, name: &str) -> Result<String, String> {
-    let unavailable = || "Could not check your rights; try again later.".to_string();
-    let user = match auth::load_user(state, &member.username).await {
-        Ok(Some(auth::Principal::User(user))) => user,
-        Ok(_) => return Err("Your account no longer exists.".into()),
-        Err(_) => return Err(unavailable()),
+    let auth::Principal::User(user) = load_member(state, &member.username).await? else {
+        return Err("Your account no longer exists.".into());
     };
-    let full_login = Scopes::List(vec!["*".into()]);
-    let access =
-        crate::access::access_of_fresh(state, auth::Principal::User(user.clone()), &full_login)
-            .await
-            .map_err(|_| unavailable())?;
+    let access = member_access(state, auth::Principal::User(user.clone()))
+        .await
+        .map_err(|_| UNAVAILABLE.to_string())?;
     crate::routes::plugins::check_user_may_publish(state, &user, &access)
         .await
         .map_err(refusal_of)?;
@@ -310,10 +313,7 @@ async fn publish_answer(state: &AppState, member: &Member, name: &str) -> Result
         return Err(MANAGE_REFUSAL.into());
     }
     if !team.granted_plugins().iter().any(|p| p == name) {
-        return Err(format!(
-            "Plugin '{name}' is not in your team's plugins. Create or upload it from the \
-             Plugins page of the web console first."
-        ));
+        return Err(super::plugin_package::not_in_team_plugins(name));
     }
     if let Some(refusal) = crate::routes::plugins::registration_refusal(state) {
         return Err(refusal.message);
@@ -332,12 +332,18 @@ async fn publish_answer(state: &AppState, member: &Member, name: &str) -> Result
         name: name.to_string(),
         ..Default::default()
     };
-    // As `register plugins` does: keep the published description.
+    // As `register plugins` does: keep the published description. Never publish over it with
+    // nothing when it cannot be read.
     let attributes = state
         .instance()
         .get_plugin_attributes(&record)
         .await
-        .unwrap_or_default();
+        .map_err(|e| {
+            format!(
+                "Could not read the published attributes of plugin '{name}' ({e}), so it was \
+                 not published: try again later."
+            )
+        })?;
     let publication = crate::routes::plugins::publish_as(
         state,
         &user,
@@ -372,15 +378,10 @@ async fn publish_answer(state: &AppState, member: &Member, name: &str) -> Result
 /// authorization is checked strictly against `member.team` so another team's read-only grant can
 /// never be escalated into this terminal's team.
 async fn check(state: &AppState, member: &Member, name: &str) -> Result<(), String> {
-    let unavailable =
-        |_: crate::error::ApiError| "Could not check your rights; try again later.".to_string();
-    let principal = auth::load_user(state, &member.username)
+    let principal = load_member(state, &member.username).await?;
+    let access = member_access(state, principal)
         .await
-        .map_err(unavailable)?
-        .ok_or_else(|| "Your account no longer exists.".to_string())?;
-    let access = crate::access::access_of_fresh(state, principal, &Scopes::List(vec!["*".into()]))
-        .await
-        .map_err(unavailable)?;
+        .map_err(|_| UNAVAILABLE.to_string())?;
     let manages_everything = access.manages_every_plugin();
     let hidden = rules::hidden_plugin_message(name, "this server");
     if !manages_everything {
@@ -420,7 +421,12 @@ async fn unpack_job(state: &AppState, member: &Member, name: &str) -> Result<Unp
     JobAccess::stamp(&mut properties, Some(&member.username), None);
     properties.insert(
         "mrsm_execution".into(),
-        Value::Map(console_run_record(&member.username, name, "install", false)),
+        Value::Map(console_run_record(
+            &member.username,
+            name,
+            PluginAction::Install,
+            true,
+        )),
     );
     Ok(UnpackJob {
         name: crate::routes::execute::new_execution_name(),
@@ -428,89 +434,6 @@ async fn unpack_job(state: &AppState, member: &Member, name: &str) -> Result<Unp
         env: unpack_env(state, &member.username, name).await?,
         properties,
     })
-}
-
-/// The environment of `username`'s unpack install of `name`: [`plugin_unpack::ENV_VAR`] and
-/// this server's repository ([`repository_env`]) with a [`plugin_unpack::TOKEN_MINUTES`] bearer.
-pub(crate) async fn unpack_env(
-    state: &AppState,
-    username: &str,
-    name: &str,
-) -> Result<Vec<(String, String)>, String> {
-    Ok(vec![
-        (plugin_unpack::ENV_VAR.to_string(), name.to_string()),
-        repository_env(state, username, plugin_unpack::TOKEN_MINUTES).await?,
-    ])
-}
-
-/// [`plugin_unpack::REPOSITORY_VAR`]: this server's internal URL and, unless `--no-auth`, a
-/// bearer of `username` that may only read plugins, for `minutes`.
-pub(crate) async fn repository_env(
-    state: &AppState,
-    username: &str,
-    minutes: i64,
-) -> Result<(String, String), String> {
-    let url = crate::tls::internal_url(&state.config);
-    let repository = if state.config.no_auth {
-        serde_json::json!({ "uri": url })
-    } else {
-        serde_json::json!({ "uri": url, "api_key": bearer(state, username, minutes).await? })
-    };
-    Ok((
-        plugin_unpack::REPOSITORY_VAR.to_string(),
-        repository.to_string(),
-    ))
-}
-
-/// The console's `mrsm_execution` record of a plugin run (`origin: console_plugins`), which the
-/// console's runs table and `plugin_run_record` read.
-pub(crate) fn console_run_record(owner: &str, plugin: &str, action: &str, unpack: bool) -> Map {
-    let mut record: Map = [
-        ("kind", Value::Str("temporary_execution".into())),
-        ("origin", Value::Str("console_plugins".into())),
-        ("owner", Value::Str(owner.into())),
-        ("run_id", Value::Str(uuid::Uuid::new_v4().to_string())),
-        ("plugin", Value::Str(plugin.into())),
-        ("action", Value::Str(action.into())),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_string(), value))
-    .collect();
-    if unpack {
-        record.insert("unpack".into(), Value::Bool(true));
-    }
-    record
-}
-
-/// A bearer of `username` that may only read plugins, for `minutes`.
-async fn bearer(state: &AppState, username: &str, minutes: i64) -> Result<String, String> {
-    let failed = || "Could not authorize the install.".to_string();
-    let Some(auth::Principal::User(user)) = auth::load_user(state, username)
-        .await
-        .map_err(|_| failed())?
-    else {
-        return Err(failed());
-    };
-    let credential = auth::user_credential(state, &user)
-        .await
-        .map_err(|_| failed())?
-        .ok_or_else(failed)?;
-    let expires = chrono::Utc::now() + chrono::Duration::minutes(minutes);
-    let claims: Map = [
-        ("sub", Value::Str(username.into())),
-        (
-            "scopes",
-            Value::List(vec![Value::Str("plugins:read".into())]),
-        ),
-        ("type", Value::Null),
-        ("exp", Value::Int(expires.timestamp())),
-        (auth::PRINCIPAL_CLAIM, Value::Str("user".into())),
-        (auth::CREDENTIAL_CLAIM, Value::Str(credential)),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_string(), value))
-    .collect();
-    Ok(auth::jwt_encode(&claims, state.secret()))
 }
 
 fn truncate(message: &str) -> String {

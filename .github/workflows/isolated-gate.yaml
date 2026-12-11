@@ -1,4 +1,4 @@
-# The isolated-member workflow gate (spec #328): one isolated team member's whole workflow
+# The isolated-member workflow gate: one isolated team member's whole workflow
 # (console, team terminal, local CLI, one refusal per surface) under `require_sockets`, run on a
 # release candidate's own wheel and standalone `mrsm`. `release.yaml` requires it: the gate job
 # accepts only `success`, and the verdict fails when any expected step of

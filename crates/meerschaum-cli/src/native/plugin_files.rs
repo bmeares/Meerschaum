@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use meerschaum_core::plugin_unpack::{MAX_ARCHIVE_EXTRACTED_BYTES, MAX_MEMBER_BYTES, MAX_MEMBERS};
 use serde_json::Value as Json;
 
 /// The source of an installed plugin: `dir/name/__init__.py` or `dir/name.py`.
@@ -390,35 +391,6 @@ fn find_top_level_required_rhs(text: &str) -> Result<Option<&str>, String> {
 
     Ok(last_rhs)
 }
-
-/// `__version__ = '...'` from a plugin's source (`Plugin._install`'s scan): the first line
-/// containing `__version__` followed by `=` (anywhere in the line) gives
-/// `literal_eval(line.split('=')[1])`. `Err` is the exception `literal_eval` would raise.
-pub fn declared_version(text: &str) -> Result<Option<String>, String> {
-    let re = regex::Regex::new(r"__version__(\s?)=").expect("version pattern");
-    for line in text.lines() {
-        if !line.contains("__version__") {
-            continue;
-        }
-        if !re.is_match(line.trim()) {
-            continue;
-        }
-        let value = line.split('=').nth(1).unwrap_or_default().trim();
-        return match crate::pyliteral::literal_eval(value) {
-            Ok(crate::value::PyValue::Str(s)) => Ok(Some(s)),
-            Ok(crate::value::PyValue::None) => Ok(None),
-            Ok(other) => Ok(Some(other.py_str())),
-            Err(_) => Err("malformed node or string".to_string()),
-        };
-    }
-    Ok(None)
-}
-
-/// The caps of plugin archives, shared with the server's terminal publishes
-/// ([`meerschaum_core::plugin_unpack`]).
-pub use meerschaum_core::plugin_unpack::{
-    MAX_ARCHIVE_EXTRACTED_BYTES, MAX_MEMBER_BYTES, MAX_MEMBERS,
-};
 
 /// `safely_extract_tar(tarf, output_dir)` for a `.tar.gz`, streaming members to disk.
 ///
@@ -864,25 +836,6 @@ mod tests {
         assert_eq!(native_version(&file), Some("2.0.1".into()));
         std::fs::write(&file, "#[make_action]\nfn go() {}\n").unwrap();
         assert_eq!(native_version(&file), None);
-    }
-
-    #[test]
-    fn declared_versions() {
-        assert_eq!(
-            declared_version("import os\n__version__ = '1.2.3'\n").unwrap(),
-            Some("1.2.3".into())
-        );
-        assert_eq!(
-            declared_version("__version__='2.0'\n").unwrap(),
-            Some("2.0".into())
-        );
-        // A comment line mentioning the name does not count (no `=`).
-        assert_eq!(
-            declared_version("# __version__ is below\nx = 1\n").unwrap(),
-            None
-        );
-        assert_eq!(declared_version("x = 1\n").unwrap(), None);
-        assert!(declared_version("__version__ = oops\n").is_err());
     }
 
     fn gzip_bytes(bytes: &[u8]) -> Vec<u8> {

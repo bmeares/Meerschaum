@@ -1,4 +1,4 @@
-//! Packaging a team plugin for a terminal publish (ADR 0015, amendment 5.2.6): the server reads a
+//! Packaging a team plugin for a terminal publish (ADR 0015): the server reads a
 //! plugin from the team plugin store (`<root>/team_plugins`, [`plugin_unpack::UNPACKED_DIR`]),
 //! which is what a team terminal's plugins directory links to, and builds the archive an API
 //! publish would upload.
@@ -6,6 +6,8 @@
 //! The team's code chooses the plugin's files, so reading them must not let it make the server
 //! read or package anything else:
 //!
+//! - **Bounded depth.** Directories nest at most [`MAX_DIRECTORY_DEPTH`] deep below the plugin,
+//!   which also bounds the directory handles held open at once.
 //! - **No links.** The store, the plugin and every entry below it are opened relative to their
 //!   directory with `O_NOFOLLOW`; a symbolic link anywhere refuses the publish (an unpack install
 //!   refuses links in archives too). Names come from the directory listing, so no path is built
@@ -35,11 +37,17 @@ pub(crate) struct Packaged {
     pub version: Option<String>,
 }
 
+/// How deep directories may nest below a published plugin's directory. Each level holds one
+/// directory handle open while it is packaged.
+pub(crate) const MAX_DIRECTORY_DEPTH: usize = 32;
+
 /// The bounds of one package.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Caps {
     /// Entries listed (files, directories and skipped entries).
     pub members: usize,
+    /// Directories nested below the plugin's directory.
+    pub depth: usize,
     /// Bytes of one file.
     pub member_bytes: u64,
     /// Bytes of every file.
@@ -52,6 +60,7 @@ impl Caps {
     /// The unpack caps and the upload limit of `POST /plugins/{name}`.
     pub(crate) const UNPACK: Caps = Caps {
         members: plugin_unpack::MAX_MEMBERS,
+        depth: MAX_DIRECTORY_DEPTH,
         member_bytes: plugin_unpack::MAX_MEMBER_BYTES,
         total_bytes: plugin_unpack::MAX_ARCHIVE_EXTRACTED_BYTES,
         archive_bytes: crate::routes::plugins::ARCHIVE_MAX_BYTES,
@@ -69,46 +78,21 @@ pub(crate) fn package(
     if !meerschaum_core::terminal_request::is_plugin_name(name) {
         return Err("Plugin names may only hold letters, digits, `_` and `-`.".into());
     }
-    for dir in plugins_dirs {
-        for candidate in [name.to_string(), format!("{name}.py"), format!("{name}.rs")] {
-            match std::fs::symlink_metadata(dir.join(&candidate)) {
-                Ok(_) => {
-                    return Err(format!(
-                        "Plugin '{name}' is installed on this server, not in your team's \
-                         plugins: an administrator publishes it."
-                    ));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("Could not read the server's plugins: {e}")),
-            }
+    match crate::plugin_jobs::installed_on_host(plugins_dirs, name) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(format!(
+                "Plugin '{name}' is installed on this server, not in your team's plugins: an \
+                 administrator publishes it."
+            ));
         }
+        Err(e) => return Err(format!("Could not read the server's plugins: {e}")),
     }
     imp::package(&plugin_unpack::unpacked_plugins_dir(root_dir), name, caps)
 }
 
-/// `__version__ = '...'` from a plugin's source (`register plugins`' scan): the first line that
-/// assigns `__version__`, when it assigns a string.
-fn declared_version(source: &str) -> Option<String> {
-    for line in source.lines() {
-        let Some((_, rest)) = line.split_once("__version__") else {
-            continue;
-        };
-        let rest = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
-        let Some(value) = rest.strip_prefix('=') else {
-            continue;
-        };
-        if value.starts_with('=') {
-            continue;
-        }
-        return match meerschaum_core::pyfmt::literal_eval(value.trim()) {
-            Ok(meerschaum_core::Value::Str(version)) => Some(version),
-            _ => None,
-        };
-    }
-    None
-}
-
-fn not_in_store(name: &str) -> String {
+/// Why `name` cannot be published from a terminal: its team's plugins do not hold it.
+pub(crate) fn not_in_team_plugins(name: &str) -> String {
     format!(
         "Plugin '{name}' is not in your team's plugins. Create or upload it from the Plugins \
          page of the web console first."
@@ -126,6 +110,20 @@ fn linked(name: &str, relative: &str) -> String {
     format!("Plugin '{name}' holds a link ('{relative}'): links are not published.")
 }
 
+fn special(name: &str, relative: &str) -> String {
+    format!(
+        "Plugin '{name}' holds a special file ('{relative}'): only files and directories are \
+         published."
+    )
+}
+
+fn too_large_compressed(name: &str, caps: Caps) -> String {
+    format!(
+        "Plugin '{name}' is larger than {} bytes compressed, the upload limit.",
+        caps.archive_bytes
+    )
+}
+
 #[cfg(unix)]
 mod imp {
     use std::ffi::CStr;
@@ -136,7 +134,9 @@ mod imp {
     use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, openat, statat};
     use rustix::io::Errno;
 
-    use super::{Caps, Packaged, declared_version, linked, native, not_in_store};
+    use super::{
+        Caps, Packaged, linked, native, not_in_team_plugins, special, too_large_compressed,
+    };
 
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -147,15 +147,22 @@ mod imp {
         .union(OFlags::NONBLOCK)
         .union(OFlags::CLOEXEC);
 
+    /// An entry of a directory, not followed.
+    #[derive(Debug, Clone, Copy)]
+    struct Entry {
+        file_type: FileType,
+        mode: u32,
+        mtime: i64,
+    }
+
     /// What an entry is, without following it.
-    fn kind(dir: impl AsFd, entry: &str) -> Result<Option<(FileType, u64, u32, i64)>, Errno> {
+    fn kind(dir: impl AsFd, entry: &str) -> Result<Option<Entry>, Errno> {
         match statat(dir, entry, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => Ok(Some((
-                FileType::from_raw_mode(stat.st_mode),
-                stat.st_size as u64,
-                stat.st_mode,
-                stat.st_mtime,
-            ))),
+            Ok(stat) => Ok(Some(Entry {
+                file_type: FileType::from_raw_mode(stat.st_mode),
+                mode: stat.st_mode,
+                mtime: stat.st_mtime,
+            })),
             Err(Errno::NOENT) => Ok(None),
             Err(e) => Err(e),
         }
@@ -199,11 +206,7 @@ mod imp {
             };
             let stat = rustix::fs::fstat(&fd).map_err(failed)?;
             if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-                return Err(format!(
-                    "Plugin '{}' holds a special file ('{member}'): only files and directories \
-                     are published.",
-                    self.name
-                ));
+                return Err(special(&self.name, member));
             }
             let too_large = || {
                 format!(
@@ -230,7 +233,10 @@ mod imp {
                 && (member == format!("{}/__init__.py", self.name)
                     || member == format!("{}.py", self.name))
             {
-                self.version = declared_version(&String::from_utf8_lossy(&bytes));
+                self.version =
+                    meerschaum_core::version::declared_version(&String::from_utf8_lossy(&bytes))
+                        .ok()
+                        .flatten();
             }
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::Regular);
@@ -241,20 +247,14 @@ mod imp {
                 .append_data(&mut header, member, bytes.as_slice())
                 .map_err(|e| format!("Could not package '{member}': {e}"))?;
             if self.builder.get_ref().get_ref().len() > self.caps.archive_bytes {
-                return Err(self.archive_too_large());
+                return Err(too_large_compressed(&self.name, self.caps));
             }
             Ok(())
         }
 
-        fn archive_too_large(&self) -> String {
-            format!(
-                "Plugin '{}' is larger than {} bytes compressed, the upload limit.",
-                self.name, self.caps.archive_bytes
-            )
-        }
-
-        /// Add the files below the directory `dir` (`prefix` is its member path).
-        fn directory(&mut self, dir: OwnedFd, prefix: &str) -> Result<(), String> {
+        /// Add the files below the directory `dir` (`prefix` is its member path), `depth`
+        /// directories below the plugin's.
+        fn directory(&mut self, dir: OwnedFd, prefix: &str, depth: usize) -> Result<(), String> {
             let failed = |e: Errno| format!("Could not list '{prefix}': {e}");
             let mut names: Vec<String> = Vec::new();
             for entry in Dir::read_from(&dir).map_err(failed)? {
@@ -283,13 +283,19 @@ mod imp {
                     continue;
                 }
                 let member = format!("{prefix}/{entry}");
-                let Some((file_type, _, mode, mtime)) = kind(&dir, entry.as_str())
+                let Some(found) = kind(&dir, entry.as_str())
                     .map_err(|e| format!("Could not read '{member}': {e}"))?
                 else {
                     continue;
                 };
-                match file_type {
+                match found.file_type {
                     FileType::Symlink => return Err(linked(&self.name, &member)),
+                    FileType::Directory if depth >= self.caps.depth => {
+                        return Err(format!(
+                            "Plugin '{}' nests directories more than {} deep ('{member}').",
+                            self.name, self.caps.depth
+                        ));
+                    }
                     FileType::Directory => {
                         let child = match openat(&dir, entry.as_str(), DIRECTORY, Mode::empty()) {
                             Ok(fd) => fd,
@@ -298,18 +304,12 @@ mod imp {
                             }
                             Err(e) => return Err(format!("Could not open '{member}': {e}")),
                         };
-                        self.directory(child, &member)?;
+                        self.directory(child, &member, depth + 1)?;
                     }
                     FileType::RegularFile => {
-                        self.file(&dir, entry.as_str(), &member, mode, mtime)?;
+                        self.file(&dir, entry.as_str(), &member, found.mode, found.mtime)?;
                     }
-                    _ => {
-                        return Err(format!(
-                            "Plugin '{}' holds a special file ('{member}'): only files and \
-                             directories are published.",
-                            self.name
-                        ));
-                    }
+                    _ => return Err(special(&self.name, &member)),
                 }
             }
             Ok(())
@@ -319,7 +319,7 @@ mod imp {
     pub(super) fn package(store: &Path, name: &str, caps: Caps) -> Result<Packaged, String> {
         let store_fd = match openat(CWD, store, DIRECTORY, Mode::empty()) {
             Ok(fd) => fd,
-            Err(Errno::NOENT) => return Err(not_in_store(name)),
+            Err(Errno::NOENT) => return Err(not_in_team_plugins(name)),
             Err(Errno::LOOP | Errno::NOTDIR) => {
                 return Err("The team plugin store must be a directory, not a link.".into());
             }
@@ -337,7 +337,7 @@ mod imp {
             (&package, name.to_string()),
             (&module, format!("{name}.py")),
         ] {
-            if found.is_some_and(|(t, ..)| t == FileType::Symlink) {
+            if found.is_some_and(|found| found.file_type == FileType::Symlink) {
                 return Err(linked(name, &entry));
             }
         }
@@ -353,14 +353,17 @@ mod imp {
             version: None,
         };
         archive.builder.mode(tar::HeaderMode::Deterministic);
-        match (package, module) {
+        match (
+            package.map(|found| found.file_type),
+            module.map(|found| found.file_type),
+        ) {
             (Some(_), Some(_)) => {
                 return Err(format!(
                     "Plugin '{name}' is both a package and a module in your team's plugins: \
                      keep one."
                 ));
             }
-            (Some((FileType::Directory, ..)), None) => {
+            (Some(FileType::Directory), None) => {
                 let dir = match openat(&store_fd, name, DIRECTORY, Mode::empty()) {
                     Ok(fd) => fd,
                     Err(Errno::LOOP | Errno::NOTDIR) => return Err(linked(name, name)),
@@ -376,22 +379,24 @@ mod imp {
                 }
                 match kind(&dir, "__init__.py")
                     .map_err(|e| format!("Could not read plugin '{name}': {e}"))?
+                    .map(|found| found.file_type)
                 {
-                    Some((FileType::RegularFile, ..)) => {}
-                    Some((FileType::Symlink, ..)) => {
+                    Some(FileType::RegularFile) => {}
+                    Some(FileType::Symlink) => {
                         return Err(linked(name, &format!("{name}/__init__.py")));
                     }
-                    _ => return Err(not_in_store(name)),
+                    _ => return Err(not_in_team_plugins(name)),
                 }
                 archive.count()?;
-                archive.directory(dir, name)?;
+                archive.directory(dir, name, 0)?;
             }
-            (None, Some((FileType::RegularFile, _, mode, mtime))) => {
+            (None, Some(FileType::RegularFile)) => {
+                let found = module.expect("a module was found");
                 archive.count()?;
                 let entry = format!("{name}.py");
-                archive.file(&store_fd, &entry, &entry, mode, mtime)?;
+                archive.file(&store_fd, &entry, &entry, found.mode, found.mtime)?;
             }
-            (None, None) => return Err(not_in_store(name)),
+            (None, None) => return Err(not_in_team_plugins(name)),
             _ => {
                 return Err(format!(
                     "Plugin '{name}' in your team's plugins is not a file or a directory."
@@ -405,10 +410,7 @@ mod imp {
             .and_then(|gz| gz.finish())
             .map_err(|e| format!("Could not package plugin '{name}': {e}"))?;
         if bytes.len() > caps.archive_bytes {
-            return Err(format!(
-                "Plugin '{name}' is larger than {} bytes compressed, the upload limit.",
-                caps.archive_bytes
-            ));
+            return Err(too_large_compressed(name, caps));
         }
         Ok(Packaged {
             archive: bytes,
@@ -424,7 +426,7 @@ mod imp {
     use super::{Caps, Packaged};
 
     pub(super) fn package(_store: &Path, _name: &str, _caps: Caps) -> Result<Packaged, String> {
-        Err("Team terminals publish plugins on Linux only.".into())
+        Err("Team terminals publish plugins only on Unix servers.".into())
     }
 }
 
@@ -436,6 +438,7 @@ mod tests {
 
     const SMALL: Caps = Caps {
         members: 50,
+        depth: 4,
         member_bytes: 1024,
         total_bytes: 4096,
         archive_bytes: 64 * 1024,
@@ -519,6 +522,22 @@ mod tests {
                 "__version__ = \"0.1\"\nprint(1)\n".to_string()
             )]
         );
+    }
+
+    /// A terminal publish reads the version `register plugins` reads (v4 `Plugin._install`'s
+    /// scan; the CLI's `plugin_admin` tests hold the same sources and versions).
+    #[test]
+    fn the_version_is_the_one_register_plugins_reads() {
+        for (source, version) in [
+            ("__version__ = '1.0'  # bump on release\n", Some("1.0")),
+            ("__version__ = 'a=b'\n", None),
+            ("__version__ = 2\n", Some("2")),
+        ] {
+            let root = Root::new();
+            root.write("meter.py", source);
+            let packaged = root.package("meter", SMALL).unwrap();
+            assert_eq!(packaged.version.as_deref(), version, "{source}");
+        }
     }
 
     #[test]
@@ -649,6 +668,45 @@ mod tests {
             Caps::UNPACK.total_bytes,
             plugin_unpack::MAX_ARCHIVE_EXTRACTED_BYTES
         );
+    }
+
+    /// A chain of nested directories (each level one more open handle) is refused past the depth
+    /// limit before any of its handles pile up, whatever the member cap.
+    #[test]
+    fn a_deep_chain_of_directories_is_refused() {
+        let roomy = Caps {
+            members: 100_000,
+            depth: MAX_DIRECTORY_DEPTH,
+            ..SMALL
+        };
+        let chain = |levels: usize| {
+            let mut relative = "gauge".to_string();
+            for _ in 0..levels {
+                relative.push_str("/d");
+            }
+            format!("{relative}/leaf.py")
+        };
+        let root = Root::new();
+        root.write("gauge/__init__.py", "");
+        root.write(&chain(MAX_DIRECTORY_DEPTH), "x = 1\n");
+        let packaged = root.package("gauge", roomy).unwrap();
+        assert!(
+            members(&packaged.archive)
+                .iter()
+                .any(|(path, _)| path == &chain(MAX_DIRECTORY_DEPTH))
+        );
+
+        let root = Root::new();
+        root.write("gauge/__init__.py", "");
+        root.write(&chain(MAX_DIRECTORY_DEPTH * 8), "x = 1\n");
+        let refusal = root.package("gauge", roomy).unwrap_err();
+        assert!(
+            refusal.contains(&format!(
+                "nests directories more than {MAX_DIRECTORY_DEPTH} deep"
+            )),
+            "{refusal}"
+        );
+        assert_eq!(Caps::UNPACK.depth, MAX_DIRECTORY_DEPTH);
     }
 
     #[test]

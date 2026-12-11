@@ -13,7 +13,8 @@ use meerschaum_core::access::{Team, TeamRole};
 use meerschaum_core::terminal_request::{Reply, ReplyReader, Status};
 use meerschaum_core::{Map, SuccessTuple, Value as CoreValue};
 use meerschaum_server::backends::{ActionsBackend, UnpackJob};
-use meerschaum_server::webterm::plugin_requests::{MANAGE_REFUSAL, Member, intercept};
+use meerschaum_server::plugin_jobs::MANAGE_REFUSAL;
+use meerschaum_server::webterm::plugin_requests::{Member, intercept};
 use meerschaum_server::webterm::remote::{Event, Input, Terminal};
 use meerschaum_server::{AppState, ServerConfig};
 use serde_json::json;
@@ -842,4 +843,54 @@ async fn a_member_whose_teams_may_not_write_plugins_cannot_publish() {
     assert_eq!(refused.status, Status::Refused, "{refused:?}");
     assert!(refused.message.contains("may write plugins"), "{refused:?}");
     assert!(!registered(&f, "nia_tool").await);
+}
+
+#[tokio::test]
+async fn a_publish_whose_published_attributes_cannot_be_read_is_refused() {
+    let f = fixture().await;
+    team(&f, "Lab", &["pearl"], true, &["pearl_tool"]).await;
+    author(&f, &[("pearl_tool/__init__.py", "__version__ = '1.0'\n")]);
+    let mut term = Term::open(&f, "pearl");
+    let done = publish_answer(&mut term, "pearl_tool").await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    let record = PluginRecord {
+        name: "pearl_tool".into(),
+        ..Default::default()
+    };
+    let mut described = record.clone();
+    described.user_id = f
+        .instance
+        .get_user_id(&meerschaum_core::users::User::new("pearl", None))
+        .await
+        .unwrap();
+    described.version = Some("1.0".into());
+    described.attributes = map(json!({"description": "Keeps things."}));
+    assert!(f.instance.register_plugin(&described, true).await.success);
+
+    // A republish never replaces the description with nothing.
+    author(&f, &[("pearl_tool/__init__.py", "__version__ = '1.1'\n")]);
+    f.instance.fail_plugin_attribute_reads(true);
+    let refused = publish_answer(&mut term, "pearl_tool").await;
+    f.instance.fail_plugin_attribute_reads(false);
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains("Could not read the published attributes")
+            && refused.message.contains("try again later"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        f.instance
+            .get_plugin_version(&record)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("1.0")
+    );
+    let attributes = f.instance.get_plugin_attributes(&record).await.unwrap();
+    assert_eq!(
+        attributes.get("description").and_then(CoreValue::as_str),
+        Some("Keeps things.")
+    );
 }

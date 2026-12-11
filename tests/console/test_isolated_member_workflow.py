@@ -1,5 +1,5 @@
 """
-The isolated-member workflow gate (spec #328): one isolated team member's whole workflow under
+The isolated-member workflow gate: one isolated team member's whole workflow under
 the production sandbox mode, on the artifacts a release ships.
 
 A real Main API from the standalone `mrsm` binary runs with the Python API host and the Dash

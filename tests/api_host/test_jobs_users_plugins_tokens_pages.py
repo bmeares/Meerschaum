@@ -372,6 +372,63 @@ print('JSON:' + json.dumps(out))
     ]
 
 
+def test_scheduling_a_pipeline_starts_its_job_through_the_server(sandbox):
+    """
+    Scheduling a Pipeline from the console never creates or starts its job in the API host: the
+    Main API admits and starts it (`POST /jobs/{name}`) on the session user's identity.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, FAKE_VIEWERS + '''
+import json
+from types import SimpleNamespace
+import dash
+import jwt
+import meerschaum.jobs as jobs
+from meerschaum.api.dash import build_dash_app
+build_dash_app()
+from meerschaum.api.dash.callbacks import pipeline_management as page
+from meerschaum.api.host._server_client import InMemoryTransport, use_transport
+
+def local_start(*args, **kwargs):
+    raise AssertionError('the console started a job locally')
+
+jobs.Job.start = local_start
+jobs.get_jobs = lambda *args, **kwargs: {}
+page._require_session = lambda _: None
+page._require_members_rights = lambda *args: None
+page.engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
+page.access.visible_pipeline = lambda *args, **kwargs: True
+page.list_pipelines = lambda *args: {'daily': {'name': 'daily', 'revision': 1}}
+from meerschaum.api import get_api_connector
+from meerschaum.core import User
+conn = get_api_connector()
+assert conn.register_user(User('c-sched-alice', 'correct-horse-7', instance=conn))[0]
+fake_viewers({'c-sched-alice': {'role': 'operator'}})
+dash.ctx = SimpleNamespace(triggered_id='pipeline-job-create')
+transport = InMemoryTransport(handler=lambda request: (200, [True, 'Started.']))
+with use_transport(transport):
+    children = page.manage_jobs(
+        'daily', 0, 1, [], [], 'c-daily-schedule', 'every 1 hour', 2, 1, [],
+        '?instance=sql%3Aapihosttest', {'session-id': 'c-sched-alice'},
+    )
+request = transport.requests[0]
+token = request.headers['authorization'].split(' ', 1)[1]
+print('JSON:' + json.dumps({
+    'requests': [[r.method, r.path] for r in transport.requests],
+    'sysargs': request.json()['sysargs'],
+    'properties': request.json()['properties'],
+    'subject': jwt.decode(token, options={'verify_signature': False})['sub'],
+    'answer': str(children[0]),
+}))
+'''))
+    assert out['requests'] == [['POST', '/jobs/c-daily-schedule']]
+    assert out['sysargs'][:5] == ['sync', 'pipeline', 'daily', '-i', 'sql:apihosttest'], out
+    assert 'every 1 hour' in out['sysargs'], out['sysargs']
+    assert out['properties'] == {}
+    assert out['subject'] == 'c-sched-alice'
+    assert 'Started.' in out['answer'], out['answer']
+
+
 def test_jobs_tab_is_a_grouped_table_with_a_filter(sandbox):
     """
     The Jobs tab is always the jobs table: a group per state (Running, Paused, Stopped, in that

@@ -73,6 +73,8 @@ pub struct MemoryInstance {
     fail_data_reads: std::sync::atomic::AtomicBool,
     /// When set, storing a team's members and attributes (`edit_team`) fails.
     fail_team_edits: std::sync::atomic::AtomicBool,
+    /// When set, the reads of plugins' attributes fail.
+    fail_plugin_attribute_reads: std::sync::atomic::AtomicBool,
     /// How many times the registered pipes were listed (`fetch_pipes_keys`) and one pipe's
     /// attributes read (`get_pipe_attributes`): what the access model's bulk read costs.
     pub pipes_listings: std::sync::atomic::AtomicUsize,
@@ -194,6 +196,7 @@ impl MemoryInstance {
             fail_identity_reads: std::sync::atomic::AtomicBool::new(false),
             fail_data_reads: std::sync::atomic::AtomicBool::new(false),
             fail_team_edits: std::sync::atomic::AtomicBool::new(false),
+            fail_plugin_attribute_reads: std::sync::atomic::AtomicBool::new(false),
             pipes_listings: std::sync::atomic::AtomicUsize::new(0),
             attribute_reads: std::sync::atomic::AtomicUsize::new(0),
             data: Mutex::new(Data {
@@ -225,6 +228,12 @@ impl MemoryInstance {
     /// Make storing a team's members and attributes fail (or succeed again).
     pub fn fail_team_edits(&self, fail: bool) {
         self.fail_team_edits
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Make the reads of plugins' attributes fail (or succeed again).
+    pub fn fail_plugin_attribute_reads(&self, fail: bool) {
+        self.fail_plugin_attribute_reads
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -942,6 +951,14 @@ impl InstanceConnector for MemoryInstance {
     }
 
     async fn get_plugin_attributes(&self, plugin: &PluginRecord) -> ConnectorResult<Map> {
+        if self
+            .fail_plugin_attribute_reads
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(ConnectorError::Backend(
+                "simulated plugin attributes read failure".into(),
+            ));
+        }
         Ok(self
             .lock()
             .plugins

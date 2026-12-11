@@ -36,46 +36,16 @@ use crate::access::Access;
 use crate::backends::{CreateJob, UnpackJob};
 use crate::envelope;
 use crate::error::{ApiError, ApiResult};
+use crate::plugin_jobs::{
+    MANAGE_REFUSAL, PluginAction, console_run_record, installed_on_host, repository_env, unpack_env,
+};
 use crate::routes::pipes::parse_json_body;
 use crate::routes::{Ctx, body_bytes};
 use crate::state::AppState;
-use crate::webterm::plugin_requests::{
-    MANAGE_REFUSAL, console_run_record, repository_env, unpack_env,
-};
 
 /// How long the bearer of a plugin manager's full install from this server lasts (the console's
 /// `THIS_SERVER_TOKEN_MINUTES`): its dependencies are downloaded too.
 const FULL_INSTALL_TOKEN_MINUTES: i64 = 30;
-
-/// A plugin action the console offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Install,
-    Reinstall,
-    Update,
-    Uninstall,
-}
-
-impl Action {
-    fn parse(text: &str) -> Option<Action> {
-        Some(match text {
-            "install" => Action::Install,
-            "reinstall" => Action::Reinstall,
-            "update" => Action::Update,
-            "uninstall" => Action::Uninstall,
-            _ => return None,
-        })
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Action::Install => "install",
-            Action::Reinstall => "reinstall",
-            Action::Update => "update",
-            Action::Uninstall => "uninstall",
-        }
-    }
-}
 
 pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     let body = parse_json_body(&body_bytes(body, ctx.state.config.limits.body).await?)?;
@@ -85,7 +55,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
             if object.len() == 1 && object.get("action").is_some_and(Json::is_string) =>
         {
             let text = object["action"].as_str().unwrap_or_default();
-            Action::parse(text).ok_or_else(|| {
+            PluginAction::parse(text).ok_or_else(|| {
                 invalid(
                     &["body", "action"],
                     "Input should be 'install', 'reinstall', 'update' or 'uninstall'",
@@ -109,7 +79,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
     let isolated = check_rights(&ctx.state, &caller, &name, action).await?;
     let job_name = new_execution_name();
     debug_assert!(job_name.starts_with(JOB_PREFIX));
-    let unpack = isolated && action != Action::Uninstall;
+    let unpack = isolated && action != PluginAction::Uninstall;
     let mut properties = Map::new();
     if unpack {
         // An unpack install from this server (ADR 0015): the member's run, with no team. The
@@ -123,18 +93,15 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
     }
     properties.insert(
         "mrsm_execution".into(),
-        Value::Map(console_run_record(
-            &username,
-            &name,
-            action.as_str(),
-            unpack,
-        )),
+        Value::Map(console_run_record(&username, &name, action, unpack)),
     );
     let repository = match action {
-        Action::Uninstall => None,
-        Action::Install | Action::Reinstall => Some(plugin_unpack::REPOSITORY.to_string()),
-        Action::Update if unpack => Some(plugin_unpack::REPOSITORY.to_string()),
-        Action::Update => Some(installed_origin(&ctx.state, &name).ok_or_else(|| {
+        PluginAction::Uninstall => None,
+        PluginAction::Install | PluginAction::Reinstall => {
+            Some(plugin_unpack::REPOSITORY.to_string())
+        }
+        PluginAction::Update if unpack => Some(plugin_unpack::REPOSITORY.to_string()),
+        PluginAction::Update => Some(installed_origin(&ctx.state, &name).ok_or_else(|| {
             ApiError::new(
                 400,
                 format!("Plugin '{name}' was not installed from a repository."),
@@ -149,7 +116,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
             let mut args: Vec<String> = ["install", "plugins", &name, "-r", repository]
                 .map(String::from)
                 .to_vec();
-            if action == Action::Reinstall {
+            if action == PluginAction::Reinstall {
                 args.push("--force".into());
             }
             args
@@ -215,7 +182,7 @@ async fn check_rights(
     state: &AppState,
     caller: &Access,
     name: &str,
-    action: Action,
+    action: PluginAction,
 ) -> Result<bool, ApiError> {
     if caller.no_auth || (caller.full_admin() && caller.manages_every_plugin()) {
         return Ok(false);
@@ -238,20 +205,23 @@ async fn check_rights(
     }
     let manages = principal.grants.plugins.contains(name);
     if !manages {
-        if installed_on_host(state, name) {
+        let installed = installed_on_host(&state.config.plugins_dirs, name).map_err(|e| {
+            ApiError::unavailable(format!("Could not read the server's plugins: {e}"))
+        })?;
+        if installed {
             return Err(ApiError::new(
                 403,
                 format!("Plugin '{name}' is already installed and does not belong to your team."),
             ));
         }
-        if action != Action::Install {
+        if action != PluginAction::Install {
             return Err(ApiError::new(
                 403,
                 format!("Plugin '{name}' does not belong to your team."),
             ));
         }
     }
-    if isolated && action != Action::Uninstall {
+    if isolated && action != PluginAction::Uninstall {
         let record = PluginRecord {
             name: name.to_string(),
             ..Default::default()
@@ -267,19 +237,6 @@ async fn check_rights(
         }
     }
     Ok(isolated)
-}
-
-/// Whether the host's plugins directories hold `name` (a module, a package or a native plugin).
-fn installed_on_host(state: &AppState, name: &str) -> bool {
-    state.config.plugins_dirs.iter().any(|dir| {
-        [
-            dir.join(name),
-            dir.join(format!("{name}.py")),
-            dir.join(format!("{name}.rs")),
-        ]
-        .iter()
-        .any(|path| path.exists())
-    })
 }
 
 /// The repository `name` was installed from (`.mrsm_origins.json` of the host's plugins

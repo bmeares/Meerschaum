@@ -22,9 +22,54 @@ pub fn version_satisfies(version: &str, specifiers: &str) -> Option<bool> {
     Some(specifiers.contains(&version))
 }
 
+/// A plugin's `__version__` from its source, as v4's `Plugin._install` reads it (and so
+/// `register plugins`, an install and a team terminal's publish): the first line containing
+/// `__version__` followed by `=` gives `literal_eval(line.split('=')[1])`, the `str()` of the
+/// value (`None` declares nothing). `Err` is the exception `literal_eval` would raise.
+pub fn declared_version(source: &str) -> Result<Option<String>, String> {
+    static ASSIGNMENT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"__version__(\s?)=").expect("pattern"));
+    let Some(line) = source
+        .lines()
+        .find(|line| line.contains("__version__") && ASSIGNMENT.is_match(line.trim()))
+    else {
+        return Ok(None);
+    };
+    let value = line.split('=').nth(1).unwrap_or_default().trim();
+    match crate::pyfmt::literal_eval(value) {
+        Ok(crate::Value::Null) => Ok(None),
+        Ok(value) => Ok(Some(crate::pyfmt::py_str(&value))),
+        Err(_) => Err("malformed node or string".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_versions_follow_plugin_install() {
+        let declared = |text: &str| declared_version(text);
+        assert_eq!(
+            declared("import os\n__version__ = '1.2.3'\n"),
+            Ok(Some("1.2.3".into()))
+        );
+        assert_eq!(declared("__version__='2.0'\n"), Ok(Some("2.0".into())));
+        // A trailing comment, as `ast.literal_eval` reads it.
+        assert_eq!(
+            declared("__version__ = '1.0'  # bump on release\n"),
+            Ok(Some("1.0".into()))
+        );
+        // A line mentioning the name without `=` does not count.
+        assert_eq!(declared("# __version__ is below\nx = 1\n"), Ok(None));
+        assert_eq!(declared("x = 1\n"), Ok(None));
+        // v4 splits the line on every `=`: a value holding one does not evaluate.
+        assert!(declared("__version__ = 'a=b'\n").is_err());
+        assert!(declared("__version__ = oops\n").is_err());
+        // Not a string: its `str()`; `None` declares nothing.
+        assert_eq!(declared("__version__ = 2\n"), Ok(Some("2".into())));
+        assert_eq!(declared("__version__ = None\n"), Ok(None));
+    }
 
     #[test]
     fn specifier_matching() {

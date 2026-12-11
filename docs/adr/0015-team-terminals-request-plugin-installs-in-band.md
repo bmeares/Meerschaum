@@ -113,6 +113,8 @@ the execute policy, which refuses `delete plugins` to non-administrators.
      outside the plugin's directory is read; names come from directory listings, never from the
      request;
    - only regular files and directories (a FIFO, socket or device refuses it);
+   - directories nest at most 32 deep below the plugin (`MAX_DIRECTORY_DEPTH`), which also bounds
+     the directory handles held open at once;
    - the unpack caps (`plugin_unpack::MAX_MEMBERS`, `MAX_MEMBER_BYTES`,
      `MAX_ARCHIVE_EXTRACTED_BYTES`), every listed entry counted, and the upload limit of
      `POST /plugins/{name}` on the compressed archive;
@@ -121,6 +123,11 @@ the execute policy, which refuses `delete plugins` to non-administrators.
      from the source text (`__version__`).
    `__pycache__`, `*.pyc` / `*.pyo` and dotfiles are skipped, as `register plugins` skips them; a
    plugin's `.gitignore` is not applied.
+   Because the bridge packages only from the store, and only plugins granted to the terminal's
+   team, code a member writes in the terminal cannot be published from there: it reaches the
+   store first through the console's authoring (create or upload, which also grant it to the
+   writing team) or through an install of an already published version, and a terminal opened
+   after that publishes it.
 3. **The API's rules and answers.** The bridge publishes as a full login of the session's member,
    read fresh, through the same code as `POST /plugins/{name}` (`routes::plugins::publish_as`):
    `plugins:write` where the route requires it, a team that may write plugins, plugin registration
@@ -133,3 +140,15 @@ the execute policy, which refuses `delete plugins` to non-administrators.
 
 Restricted terminals refuse `register plugins` through the execute policy, as they refuse
 `delete plugins`.
+
+## Amendment (5.2.6): console plugin runs
+
+The console's plugin actions (Install, Reinstall, Update, Uninstall) are started by the Main API
+through `POST /execute/plugins/{name}` with a body of only `{"action": ...}`; the route builds the
+command and the job. It starts every console plugin run, not only the unpack installs of isolated
+members: a plugin manager outside an isolated team gets a full install (from this server, with a
+`plugins:read` bearer of theirs, or from the recorded origin for Update) and an uninstall, run in
+their primary team as `POST /execute` would run them. The reason is the same as for every other
+console job: the Python API host never starts a job, because a team's job needs the native
+host's pre-start confinement, which Python embedding cannot provide. `POST /execute` still
+refuses non-administrators' `install` and `uninstall plugins`.

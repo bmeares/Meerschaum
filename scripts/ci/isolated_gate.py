@@ -2,7 +2,7 @@
 """The isolated-member workflow gate's expected steps, its recorder and its verdict.
 
 `tests/console/test_isolated_member_workflow.py` runs one isolated team member's whole workflow
-(console, team terminal, local CLI and the negative checks of spec #328) and records a named
+(console, team terminal, local CLI and one refusal per surface) and records a named
 result for each step in a JSON file. `verify` compares that file with `EXPECTED_STEPS`, this
 module's explicit manifest: the gate fails when any expected step is missing, skipped or failed,
 when a step it does not expect was recorded, or when the run did not use the candidate's
@@ -25,8 +25,8 @@ import time
 import traceback
 import zipfile
 
-#: Every step of the gate, in the order the scenario runs them (spec #328, "Isolated-member
-#: workflow gate"). The console's pipe steps follow the terminal's `install required`, which puts
+#: Every step of the gate, in the order the scenario runs them.
+#: The console's pipe steps follow the terminal's `install required`, which puts
 #: the published plugin's dependency in the team's venv (an unpack install runs no code).
 EXPECTED_STEPS = (
     'setup.require_sockets_sandbox',

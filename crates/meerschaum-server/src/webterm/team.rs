@@ -7,7 +7,7 @@
 //! check (the bridge) and detached sessions end at the next sweep. A widened grant, or a plugin
 //! installed for the team, ends nothing: reopening a terminal whose session started under another
 //! `Stamp` (its team scope's fingerprint, its sandbox rules, the team's revocations or its
-//! terminal installs) starts a fresh session instead of reattaching.
+//! plugin changes) starts a fresh session instead of reattaching.
 //!
 //! Multiplexer lifecycle (atomic `0600` env files, `env -i` wrappers, lockdown verification,
 //! session launch, and `new-window`) is unified in `TmuxMux` under `TmuxProfile::Team`.
@@ -25,8 +25,8 @@ use crate::AppState;
 
 /// What a team terminal's shell started under: the fingerprint of its team's scope and
 /// configuration (the shell's `MRSM_TEAM_FINGERPRINT`), the digest of its sandbox rules (the
-/// spec file its `MRSM_TEAM_SANDBOX` names), and the team's revocations and terminal installs
-/// then.
+/// spec file its `MRSM_TEAM_SANDBOX` names), and the team's revocations and plugin changes
+/// ([`note_plugin_change`]) then.
 ///
 /// The rules change without the fingerprint (a team job's directory, a team secret published)
 /// and are rewritten in place of the old file. A shell confined to the old file cannot read the
@@ -36,24 +36,17 @@ pub(super) struct Stamp {
     fingerprint: Option<String>,
     sandbox: Option<String>,
     revocations: u64,
-    installs: u64,
+    plugin_changes: u64,
 }
 
 impl Stamp {
     /// The stamp of a shell of `team` started now as `shell`.
     pub(super) fn of(team: &str, shell: &super::ShellCommand) -> Stamp {
         Stamp {
-            fingerprint: shell
-                .env
-                .iter()
-                .find(|(name, _)| name == meerschaum_core::team_scope::FINGERPRINT_VAR)
-                .map(|(_, value)| value.clone()),
-            sandbox: shell
-                .env
-                .iter()
-                .rev()
-                .find(|(name, _)| name == meerschaum_core::team_scope::sandbox::SPEC_VAR)
-                .and_then(|(_, path)| std::fs::read(path).ok())
+            fingerprint: shell_var(shell, meerschaum_core::team_scope::FINGERPRINT_VAR)
+                .map(str::to_string),
+            sandbox: shell_var(shell, meerschaum_core::team_scope::sandbox::SPEC_VAR)
+                .and_then(|path| std::fs::read(path).ok())
                 .map(|rules| {
                     use sha2::Digest;
                     sha2::Sha256::digest(rules)
@@ -62,9 +55,19 @@ impl Stamp {
                         .collect::<String>()
                 }),
             revocations: revocations(team),
-            installs: count(installed(), team),
+            plugin_changes: count(plugin_changes(), team),
         }
     }
+}
+
+/// The value `shell` gives `name`: its last assignment, which is the one the process sees.
+fn shell_var<'a>(shell: &'a super::ShellCommand, name: &str) -> Option<&'a str> {
+    shell
+        .env
+        .iter()
+        .rev()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
 }
 
 /// A session of a team's server: its user and what its shell started under.
@@ -123,11 +126,11 @@ pub(super) fn revocations(team: &str) -> u64 {
     count(revoked(), team)
 }
 
-/// How many plugins each team (by lowercase name) had installed from its terminals while this
+/// How many plugin changes ([`note_plugin_change`]) each team (by lowercase name) had while this
 /// process ran.
-fn installed() -> &'static Mutex<HashMap<String, u64>> {
-    static INSTALLED: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
-    INSTALLED.get_or_init(Default::default)
+fn plugin_changes() -> &'static Mutex<HashMap<String, u64>> {
+    static CHANGES: std::sync::OnceLock<Mutex<HashMap<String, u64>>> = std::sync::OnceLock::new();
+    CHANGES.get_or_init(Default::default)
 }
 
 /// A terminal request installed a plugin for `team` or changed its grants (ADR 0015): its
@@ -136,7 +139,7 @@ fn installed() -> &'static Mutex<HashMap<String, u64>> {
 pub(super) fn note_plugin_change(team: &str) {
     let key = team.trim().to_lowercase();
     if !key.is_empty() {
-        *installed()
+        *plugin_changes()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(key)
@@ -457,6 +460,26 @@ mod stamp_tests {
             clear_env: true,
             cwd: None,
         }
+    }
+
+    /// A variable assigned twice is what the shell sees: its last assignment.
+    #[test]
+    fn a_stamp_reads_the_last_assignment_of_each_variable() {
+        let var = |value: &str| {
+            (
+                meerschaum_core::team_scope::FINGERPRINT_VAR.to_string(),
+                value.to_string(),
+            )
+        };
+        let team = "stamp-last-team";
+        assert_eq!(
+            Stamp::of(team, &shell(vec![var("old"), var("new")])),
+            Stamp::of(team, &shell(vec![var("new")]))
+        );
+        assert_ne!(
+            Stamp::of(team, &shell(vec![var("old"), var("new")])),
+            Stamp::of(team, &shell(vec![var("old")]))
+        );
     }
 
     #[test]
