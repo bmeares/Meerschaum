@@ -670,7 +670,10 @@ print('JSON:' + json.dumps(out))
 
 
 def test_plugin_cards_name_each_publisher_and_offer_edits_to_its_owner(sandbox):
-    """Each card and detail page names its plugin's own publisher; only that owner may edit."""
+    """
+    Each card and detail page names its plugin's own publisher; only that owner may edit or
+    delete it.
+    """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
@@ -710,6 +713,10 @@ def view(card):
             isinstance(getattr(n, 'id', None), dict) and n.id.get('type') == 'edit-button'
             for n in nodes
         ),
+        'delete': [
+            n.children for n in nodes
+            if isinstance(getattr(n, 'id', None), dict) and n.id.get('type') == 'plugin-delete'
+        ],
     }
 
 out = {}
@@ -724,17 +731,71 @@ out['edit_other'] = update_plugin_description('bob_plugin', 'not mine', 'pub-ali
 out['bob_description'] = conn.get_plugin_attributes(Plugin('bob_plugin')).get('description')
 print('JSON:' + json.dumps(out))
 '''))
-    assert out['alice_plugin']['card'] == {'author': ['pub-alice'], 'properties': [], 'edit': True}
-    assert out['bob_plugin']['card'] == {'author': ['pub-bob'], 'properties': [], 'edit': False}
-    assert out['unpublished_plugin']['card'] == {'author': ['—'], 'properties': [], 'edit': False}
+    assert out['alice_plugin']['card'] == {
+        'author': ['pub-alice'], 'properties': [], 'edit': True, 'delete': ['Delete'],
+    }
+    assert out['bob_plugin']['card'] == {
+        'author': ['pub-bob'], 'properties': [], 'edit': False, 'delete': [],
+    }
+    assert out['unpublished_plugin']['card'] == {
+        'author': ['—'], 'properties': [], 'edit': False, 'delete': [],
+    }
     publisher = lambda name: dict(zip(*[iter(out[name]['detail']['properties'])] * 2))['Publisher']
     assert publisher('alice_plugin') == 'pub-alice'
     assert publisher('bob_plugin') == 'pub-bob'
     assert publisher('unpublished_plugin') == '—'
     assert out['alice_plugin']['detail']['edit'] and not out['bob_plugin']['detail']['edit']
+    assert out['alice_plugin']['detail']['delete'] == ['Delete']
+    assert out['bob_plugin']['detail']['delete'] == []
     assert out['user_plugins'] == {'pub-alice': ['alice_plugin'], 'pub-bob': ['bob_plugin']}
     assert out['edit_own'] is True and out['edit_other'] is False
     assert out['bob_description'] is None
+
+
+def test_console_plugin_delete_asks_the_server_as_the_session(sandbox):
+    """
+    Delete is `DELETE /plugins/{name}` on the session's own credential, and the server's answer
+    (a refusal included) is the console's answer. Without a live session nothing is sent.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, '''
+import json
+from unittest import mock
+from meerschaum.api.host import _server_client as server_client
+from meerschaum.api.host._server_client import InMemoryTransport, use_transport
+from meerschaum.api.dash import _server_jobs
+
+def server(request):
+    if request.path == '/plugins/bob_plugin':
+        return (200, [False, "User 'pub-alice' cannot delete plugin 'bob_plugin'."])
+    return (200, [True, "Successfully deleted plugin 'alice_plugin'."])
+
+mints = []
+def mint(session_id, **kwargs):
+    mints.append(session_id)
+    return 'session-token' if session_id == 'live-session' else None
+
+transport = InMemoryTransport(handler=server)
+out = {}
+with use_transport(transport), \\
+     mock.patch.object(server_client, 'mint_session_bound_bearer', side_effect=mint):
+    out['own'] = _server_jobs.delete_plugin('alice_plugin', 'live-session')
+    out['other'] = _server_jobs.delete_plugin('bob_plugin', 'live-session')
+    out['signed_out'] = _server_jobs.delete_plugin('alice_plugin', 'gone-session')
+out['requests'] = [
+    [r.method, r.path, r.headers.get('authorization')] for r in transport.requests
+]
+out['mints'] = mints
+print('JSON:' + json.dumps(out))
+'''))
+    assert out['own'] == [True, "Successfully deleted plugin 'alice_plugin'."]
+    assert out['other'] == [False, "User 'pub-alice' cannot delete plugin 'bob_plugin'."]
+    assert out['signed_out'][0] is False and 'session' in out['signed_out'][1]
+    assert out['requests'] == [
+        ['DELETE', '/plugins/alice_plugin', 'Bearer session-token'],
+        ['DELETE', '/plugins/bob_plugin', 'Bearer session-token'],
+    ]
+    assert out['mints'] == ['live-session', 'live-session', 'gone-session']
 
 
 def test_tokens_page_has_a_new_token_button_and_no_caption(sandbox):

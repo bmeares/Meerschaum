@@ -339,6 +339,15 @@ def _build_plugin_card(
         ))
     if install_button is not None:
         footer_items.append(install_button)
+    if owner:
+        footer_items.append(dbc.Button(
+            'Delete',
+            size='sm',
+            color='danger',
+            outline=True,
+            id={'type': 'plugin-delete', 'index': plugin_name},
+            class_name='plugin-card-delete',
+        ))
     footer = dbc.CardFooter(html.Div(footer_items, className='plugin-card-footer-row'))
 
     return dbc.Card(
