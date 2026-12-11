@@ -401,6 +401,11 @@ impl LitParser {
                 self.pos += 1;
             } else if c == '\\' && self.peek_at(1) == Some('\n') {
                 self.pos += 2;
+            } else if c == '#' {
+                // A comment, to the end of its line (Python's tokenizer drops it).
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.pos += 1;
+                }
             } else {
                 break;
             }
@@ -1570,6 +1575,12 @@ mod tests {
         assert_eq!(literal_eval("0x1_f").unwrap(), Value::Int(31));
         assert_eq!(literal_eval("1_000.5").unwrap(), Value::Float(1000.5));
         assert_eq!(literal_eval("None").unwrap(), Value::Null);
+        assert_eq!(literal_eval("'1.0'  # bump").unwrap(), Value::from("1.0"));
+        assert_eq!(literal_eval("'#' # x").unwrap(), Value::from("#"));
+        assert_eq!(
+            literal_eval("[1, # one\n 2]").unwrap(),
+            Value::List(vec![Value::Int(1), Value::Int(2)])
+        );
         assert!(literal_eval("").is_err());
         assert!(literal_eval("foo").is_err());
         assert_eq!(

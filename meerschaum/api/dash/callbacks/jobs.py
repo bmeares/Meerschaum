@@ -28,7 +28,6 @@ from meerschaum.api.dash.jobs import (
     JOBS_FILTER_THRESHOLD,
     JOBS_REFRESH_MS,
     JOB_GROUPS,
-    CONSOLE_EXECUTOR_KEYS,
     build_job_card,
     build_jobs_table,
     build_jobs_delete_modal,
@@ -113,16 +112,19 @@ def download_job_logs(n_clicks, session_store_data):
     }
 
 
-def restart_job(job) -> SuccessTuple:
-    """Stop a running or paused job, then start it again."""
-    if job.status in ('running', 'paused'):
-        stopped = job.stop()
-        if not stopped[0]:
-            return stopped
-    started = job.start()
-    if not started[0]:
-        return started
-    return True, f"Restarted job '{job.name}'."
+def _session_username(job_rights_viewer) -> Optional[str]:
+    """The username the server acts for (`None` under `--no-auth`)."""
+    viewer = job_rights_viewer
+    return None if viewer is None or viewer.no_auth else viewer.username
+
+
+def manage_job(job, action: str, username: Optional[str]) -> SuccessTuple:
+    """
+    Start, stop, pause or restart `job` through the Main API as `username`: the console never
+    starts a job in this process (a team's job needs the native host's confinement).
+    """
+    from meerschaum.api.dash._server_jobs import job_action
+    return job_action(job.name, action, username)
 
 
 def delete_job(job) -> SuccessTuple:
@@ -196,13 +198,7 @@ def manage_job_button_click(
     if job is None or not job.exists() or not job_visible_to_session(job, session_id):
         raise PreventUpdate
 
-    manage_functions = {
-        'start': job.start,
-        'stop': job.stop,
-        'pause': job.pause,
-        'restart': lambda: restart_job(job),
-    }
-    if manage_job_action not in manage_functions:
+    if manage_job_action not in ('start', 'stop', 'pause', 'restart'):
         return (
             alert_from_success_tuple((False, f"Invalid action '{manage_job_action}'.")),
             no_update,
@@ -213,7 +209,9 @@ def manage_job_button_click(
 
     old_status = job.status
     try:
-        success, msg = manage_functions[manage_job_action]()
+        success, msg = manage_job(
+            job, manage_job_action, _session_username(resolve_viewer(session_data)),
+        )
     except Exception:
         success, msg = False, traceback.format_exc()
 
@@ -905,17 +903,11 @@ def jobs_table_action(row_clicks, cancel_clicks, confirm_clicks, target, typed_n
         job = None
     if job is None or not job.exists() or not job_visible_to_session(job, session_id):
         raise PreventUpdate
-    functions = {
-        'start': job.start,
-        'stop': job.stop,
-        'pause': job.pause,
-        'restart': lambda: restart_job(job),
-    }
-    if action not in functions:
+    if action not in ('start', 'stop', 'pause', 'restart'):
         return outputs(alert=alert_from_success_tuple((False, f"Invalid action '{action}'.")))
     old_status = job.status
     try:
-        success, msg = functions[action]()
+        success, msg = manage_job(job, action, _session_username(_viewer_of(session_id)))
     except Exception:
         success, msg = False, traceback.format_exc()
     ### Wait (briefly) for the status to change, so the row moves with this refresh.
@@ -1120,40 +1112,6 @@ def preview_new_job(action, connector_keys, metric_keys, location_keys, tags, pi
     )
 
 
-def _policy_allows(sysargs: List[str], username: Optional[str]) -> SuccessTuple:
-    """
-    Ask the server whether this user may run `sysargs` (`POST /execute/validate`): what a
-    non-administrator may run from the console, the same rule as the console's Exec.
-    """
-    allowed, message, _ = _policy_answer(sysargs, username)
-    return allowed, message
-
-
-def _policy_answer(sysargs: List[str], username: Optional[str]) -> Tuple[bool, str, bool]:
-    """
-    `_policy_allows`, and whether the server allows the command only as team execution (5.1:
-    the job must then carry `mrsm_team_execution`, so that it runs only in the team's sandbox).
-    """
-    from meerschaum.api.dash import execute as _execute
-    from meerschaum.api.host._server_client import get_client
-    if not get_client().available:
-        return False, "The console has no server to check this command with.", False
-    try:
-        allowed = _execute.execution_request('/execute/validate', username, method='POST',
-                                             body={'sysargs': sysargs})
-    except Exception as exc:
-        return False, f"The server refused this command: {exc}", False
-    if isinstance(allowed, dict):
-        return (
-            bool(allowed.get('success')),
-            str(allowed.get('message', allowed.get('msg', ''))),
-            bool(allowed.get('team_execution', False)),
-        )
-    if isinstance(allowed, (list, tuple)) and len(allowed) == 2:
-        return bool(allowed[0]), str(allowed[1]), False
-    return False, "The server cannot authorize this command.", False
-
-
 def create_job_from_form(
     sysargs: List[str],
     name: str,
@@ -1164,7 +1122,6 @@ def create_job_from_form(
     run actions (administrators only under `--secure`; a non-administrator only what the server's
     console policy allows) on a server serving the `jobs` routes.
     """
-    from meerschaum.jobs import Job
     from meerschaum.api import no_auth
     ### New job runs an action as a job: `jobs:write` and `actions:execute`.
     creator = _viewer_of(session_id)
@@ -1176,40 +1133,13 @@ def create_job_from_form(
     valid, message = validate_new_job_name(name, existing=existing)
     if not valid:
         return False, message
-    team_execution = False
-    if not no_auth and not creator.is_admin:
-        allowed, message, team_execution = _policy_answer(sysargs, creator.username)
-        if not allowed:
-            return False, message or "You may not run this command as a job."
-    try:
-        ### The job is the session user's, in their primary team.
-        from meerschaum.jobs import ownership_properties
-        from meerschaum.api.dash.access import resolve_viewer
-        viewer = resolve_viewer(session_id=session_id)
-        properties = ownership_properties(
-            None if viewer.no_auth else viewer.username,
-            None if viewer.no_auth else viewer.primary_team,
-        )
-        if team_execution:
-            ### 5.1: allowed only as team execution: the job runs only in the team's sandbox.
-            properties['mrsm_team_execution'] = True
-        job = Job(
-            name.strip(),
-            sysargs,
-            executor_keys=CONSOLE_EXECUTOR_KEYS,
-            _properties=properties,
-        )
-    except Exception as e:
-        return False, str(e)
-    if job.exists():
-        return False, f"A job named '{name}' already exists."
-    try:
-        success, msg = job.start()
-    except Exception as e:
-        return False, f"Failed to start job '{name}': {e}"
+    ### The Main API admits and starts the job as the session user's, in their primary team
+    ### (the execute policy, and team execution for a member who may only run in their team).
+    from meerschaum.api.dash._server_jobs import create_job
+    success, msg = create_job(name.strip(), sysargs, None if no_auth else creator.username)
     if not success:
         return False, msg
-    return True, f"Created job '{job.name}'."
+    return True, f"Created job '{name.strip()}'."
 
 
 @dash_app.callback(

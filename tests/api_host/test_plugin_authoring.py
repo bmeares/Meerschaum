@@ -255,8 +255,14 @@ client = dash_app.server.test_client()
 endpoint = next(str(rule) for rule in dash_app.server.url_map.iter_rules()
                 if str(rule).endswith('/_dash-update-component'))
 
-def callback(fragment):
-    key = next(key for key in dash_app.callback_map if fragment in key)
+def callback(fragment, trigger=None):
+    """The callback whose outputs hold `fragment` (and, given `trigger`, with that input)."""
+    keys = [key for key in dash_app.callback_map if fragment in key]
+    triggered = [
+        key for key in keys
+        if any(item['id'] == trigger for item in dash_app.callback_map[key]['inputs'])
+    ]
+    key = (triggered or keys)[0]
     return key, dash_app.callback_map[key]
 
 def outputs_of(key):
@@ -268,9 +274,9 @@ def outputs_of(key):
     return out if key.startswith('..') else out[0]
 
 def fire(fragment, inputs, state):
-    key, _ = callback(fragment)
     changed = inputs[0][0] if isinstance(inputs[0], list) else inputs[0]
     ident = changed['id']
+    key, _ = callback(fragment, ident)
     prop_id = (json.dumps(ident, sort_keys=True, separators=(',', ':')) if isinstance(ident, dict) else ident)
     response = client.post(endpoint, json={
         'output': key, 'outputs': outputs_of(key), 'inputs': inputs, 'state': state,

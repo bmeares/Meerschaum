@@ -54,6 +54,7 @@ pub mod mcp;
 pub mod native;
 pub mod openapi;
 pub mod pipe_methods;
+pub mod plugin_jobs;
 pub mod plugin_tokens;
 pub mod proxy;
 pub mod query;

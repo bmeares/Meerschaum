@@ -370,6 +370,28 @@ impl meerschaum_server::backends::ActionsBackend for NativeBackend {
         }
     }
 
+    async fn start_plugin_run(&self, job: meerschaum_server::backends::UnpackJob) -> SuccessTuple {
+        let context = match self
+            .executors
+            .as_ref()
+            .map(|executors| executors.host_jobs())
+        {
+            Some(Ok(jobs)) => jobs.context(),
+            Some(Err(error)) => return SuccessTuple::fail(error),
+            None => {
+                return SuccessTuple::fail(
+                    "This server cannot run plugin actions for the console.",
+                );
+            }
+        };
+        tokio::task::spawn_blocking(move || match start_plugin_job(&context, job, true) {
+            Ok((_, started)) => started,
+            Err(refused) => refused,
+        })
+        .await
+        .unwrap_or_else(|error| SuccessTuple::fail(format!("The plugin run failed: {error}")))
+    }
+
     async fn run_plugin_unpack(&self, job: meerschaum_server::backends::UnpackJob) -> SuccessTuple {
         let context = match self
             .executors
@@ -388,6 +410,58 @@ impl meerschaum_server::backends::ActionsBackend for NativeBackend {
     }
 }
 
+/// Check a plugin job ([`meerschaum_server::backends::UnpackJob`]), then create and start it as a
+/// local job with its own environment: an unpack install
+/// ([`meerschaum_core::plugin_unpack::check_job`]), or with `full_installs`, also a plugin
+/// manager's install from this server's repository whose only variable is that repository.
+/// `Err` is the refusal or the failed start (the job is then removed).
+fn start_plugin_job(
+    context: &meerschaum_jobs::JobsContext,
+    job: meerschaum_server::backends::UnpackJob,
+    full_installs: bool,
+) -> Result<(meerschaum_jobs::Job, SuccessTuple), SuccessTuple> {
+    use meerschaum_core::plugin_unpack;
+    use meerschaum_jobs::{Job, JobOptions};
+    let team = job
+        .properties
+        .get(meerschaum_core::job_access::TEAM_KEY)
+        .and_then(|team| team.as_str());
+    let unpacks = job.env.iter().any(|(key, _)| key == plugin_unpack::ENV_VAR);
+    if unpacks || !full_installs {
+        plugin_unpack::check_job(&job.sysargs, &job.env, team).map_err(SuccessTuple::fail)?;
+    } else {
+        let name = job.sysargs.get(2).map(String::as_str).unwrap_or_default();
+        let only_repository = job
+            .env
+            .iter()
+            .all(|(key, _)| key == plugin_unpack::REPOSITORY_VAR);
+        if !meerschaum_core::terminal_request::is_plugin_name(name)
+            || !only_repository
+            || (job.sysargs != plugin_unpack::sysargs(name)
+                && job.sysargs != plugin_unpack::force_sysargs(name))
+        {
+            return Err(SuccessTuple::fail(format!(
+                "Refused the plugin install: it may only install plugin '{name}' from '{}'.",
+                plugin_unpack::REPOSITORY
+            )));
+        }
+    }
+    let options = JobOptions {
+        env: Some(job.env.into_iter().collect()),
+        executor_keys: Some("local".into()),
+        properties: Some(job.properties),
+        ..Default::default()
+    };
+    let mut local = Job::new(&job.name, Some(job.sysargs), options, context)
+        .map_err(|error| SuccessTuple::fail(format!("The plugin install failed: {error}")))?;
+    let started = local.start();
+    if !started.success {
+        let _ = local.delete();
+        return Err(started);
+    }
+    Ok((local, started))
+}
+
 /// How long an unpack install may run before it is stopped.
 const UNPACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
@@ -396,29 +470,11 @@ fn run_unpack_job(
     context: &meerschaum_jobs::JobsContext,
     job: meerschaum_server::backends::UnpackJob,
 ) -> SuccessTuple {
-    use meerschaum_jobs::{Job, JobOptions, Status};
-    let team = job
-        .properties
-        .get(meerschaum_core::job_access::TEAM_KEY)
-        .and_then(|team| team.as_str());
-    if let Err(refusal) = meerschaum_core::plugin_unpack::check_job(&job.sysargs, &job.env, team) {
-        return SuccessTuple::fail(refusal);
-    }
-    let options = JobOptions {
-        env: Some(job.env.into_iter().collect()),
-        executor_keys: Some("local".into()),
-        properties: Some(job.properties),
-        ..Default::default()
+    use meerschaum_jobs::Status;
+    let mut local = match start_plugin_job(context, job, false) {
+        Ok((local, _)) => local,
+        Err(refused) => return refused,
     };
-    let mut local = match Job::new(&job.name, Some(job.sysargs), options, context) {
-        Ok(local) => local,
-        Err(error) => return SuccessTuple::fail(format!("The plugin install failed: {error}")),
-    };
-    let started = local.start();
-    if !started.success {
-        let _ = local.delete();
-        return started;
-    }
     let began = std::time::Instant::now();
     let result = loop {
         if local.status() != Status::Running {

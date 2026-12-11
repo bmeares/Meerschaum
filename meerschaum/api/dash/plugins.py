@@ -206,6 +206,7 @@ def _build_plugin_card(
     attrs = conn.get_plugin_attributes(plugin, debug=debug) or {}
     desc = attrs.get('description', '')
     plugin_username = conn.get_plugin_username(plugin, debug=debug)
+    plugin_username = str(plugin_username) if plugin_username is not None else None
     plugin_version = (conn.get_plugin_version(plugin, debug=debug) or '').strip()
 
     owner = is_plugin_owner(plugin_name, username, conn=conn, debug=debug)
@@ -258,10 +259,14 @@ def _build_plugin_card(
         html.Div(
             [
                 html.Span('👤 ', className='text-muted'),
-                html.A(
-                    str(plugin_username),
-                    href='/dash/users/' + str(plugin_username),
-                    className='text-muted',
+                (
+                    html.A(
+                        plugin_username,
+                        href='/dash/users/' + plugin_username,
+                        className='text-muted',
+                    )
+                    if plugin_username
+                    else html.Span('—', className='text-muted')
                 ),
             ],
             className='plugin-author',
@@ -297,7 +302,7 @@ def _build_plugin_card(
         body_children.pop(0)
         body_children.insert(0, html.Dl([
             html.Dt('Version'), html.Dd(plugin_version or 'Not declared'),
-            html.Dt('Publisher'), html.Dd(str(plugin_username)),
+            html.Dt('Publisher'), html.Dd(plugin_username or '—'),
             html.Dt('Status'), html.Dd(
                 'Installed on this server' if plugin_name in (installed or {})
                 else 'Published to this repository'
@@ -334,6 +339,15 @@ def _build_plugin_card(
         ))
     if install_button is not None:
         footer_items.append(install_button)
+    if owner:
+        footer_items.append(dbc.Button(
+            'Delete',
+            size='sm',
+            color='danger',
+            outline=True,
+            id={'type': 'plugin-delete', 'index': plugin_name},
+            class_name='plugin-card-delete',
+        ))
     footer = dbc.CardFooter(html.Div(footer_items, className='plugin-card-footer-row'))
 
     return dbc.Card(

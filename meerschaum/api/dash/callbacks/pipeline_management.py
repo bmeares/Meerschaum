@@ -316,16 +316,12 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
             from meerschaum.utils.schedule import parse_schedule
             parse_schedule(schedule or '')
             args = job_arguments(pipeline, instance, schedule, workers, retries or 0, force)
-            ### The job is the session user's, in their primary team.
-            from meerschaum.jobs import ownership_properties
-            from meerschaum.api.dash.access import resolve_viewer
-            viewer = resolve_viewer(session)
-            job = Job(name, args, _properties=ownership_properties(
-                None if viewer.no_auth else viewer.username,
-                None if viewer.no_auth else viewer.primary_team,
-            ))
-            message = alert_from_success_tuple(job.start())
-            related[name] = job
+            ### The Main API admits and starts the job as the session user's, in their primary team.
+            from meerschaum.api.dash._server_jobs import create_job
+            result = create_job(name, args, None if viewer.no_auth else viewer.username)
+            message = alert_from_success_tuple(result)
+            if result[0]:
+                related[name] = Job(name)
         elif isinstance(trigger, dict) and any((starts or []) + (stops or [])):
             job = related.get(trigger['index'])
             if job is None:
@@ -334,7 +330,10 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
             permission = 'jobs:execute' if starting else 'jobs:stop'
             if not viewer.can(permission):
                 raise PermissionError(f"Your account may not {'start' if starting else 'stop'} jobs.")
-            result = job.start() if starting else job.stop()
+            from meerschaum.api.dash._server_jobs import job_action
+            result = job_action(
+                job.name, 'start' if starting else 'stop', None if viewer.no_auth else viewer.username,
+            )
             message = alert_from_success_tuple(result)
         rows = [html.Tr([
             html.Td(html.A(key, href='/dash/jobs', target='_blank')),

@@ -19,7 +19,7 @@ fn scan(chunks: &[&str]) -> (String, Vec<Found>) {
 fn a_request_is_stripped_from_the_output_around_it() {
     let (out, found) = scan(&[&format!("before {REQ} after")]);
     assert_eq!(out, "before  after");
-    assert_eq!(found, [Found::Install("gauge".into())]);
+    assert_eq!(found, [Found::Request(Verb::Install, "gauge".into())]);
 }
 
 #[test]
@@ -30,14 +30,14 @@ fn a_request_split_across_writes_is_reassembled() {
     chunks.push("b");
     let (out, found) = scan(&chunks);
     assert_eq!(out, "ab");
-    assert_eq!(found, [Found::Install("gauge".into())]);
+    assert_eq!(found, [Found::Request(Verb::Install, "gauge".into())]);
 }
 
 #[test]
 fn the_string_terminator_ends_a_request_too() {
     let (out, found) = scan(&["\x1b]7701;mrsm.install;gauge\x1b\\x"]);
     assert_eq!(out, "x");
-    assert_eq!(found, [Found::Install("gauge".into())]);
+    assert_eq!(found, [Found::Request(Verb::Install, "gauge".into())]);
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn output_interleaved_into_a_request_never_becomes_part_of_its_name() {
     }
     let (out, found) = scan(&[&format!("\x1b]0;title\x07{REQ}")]);
     assert_eq!(out, "\x1b]0;title\x07");
-    assert_eq!(found, [Found::Install("gauge".into())]);
+    assert_eq!(found, [Found::Request(Verb::Install, "gauge".into())]);
 }
 
 #[test]
@@ -116,13 +116,13 @@ fn a_complete_request_whose_name_breaks_the_plugin_name_rule_is_invalid() {
 
 #[test]
 fn the_cli_writes_the_request_the_bridge_reads() {
-    assert_eq!(install_request("gauge", false).unwrap(), REQ);
+    assert_eq!(request(Verb::Install, "gauge", false).unwrap(), REQ);
     // Under tmux, wrapped in its passthrough (escapes doubled), which tmux unwraps.
     assert_eq!(
-        install_request("gauge", true).unwrap(),
+        request(Verb::Install, "gauge", true).unwrap(),
         "\x1bPtmux;\x1b\x1b]7701;mrsm.install;gauge\x07\x1b\\"
     );
-    assert!(install_request("../gauge", false).is_none());
+    assert!(request(Verb::Install, "../gauge", false).is_none());
 }
 
 #[test]
@@ -161,5 +161,49 @@ fn plugin_names_follow_the_console_rule() {
     }
     for name in ["", ".", "..", "a.b", "a/b", "a b", "é", &"a".repeat(65)] {
         assert!(!is_plugin_name(name), "{name}");
+    }
+}
+
+#[test]
+fn each_verb_is_its_own_request() {
+    let delete = request(Verb::Delete, "gauge", false).unwrap();
+    assert_eq!(delete, "\x1b]7701;mrsm.delete;gauge\x07");
+    let (out, found) = scan(&[&format!("a{delete}b{REQ}c")]);
+    assert_eq!(out, "abc");
+    assert_eq!(
+        found,
+        [
+            Found::Request(Verb::Delete, "gauge".into()),
+            Found::Request(Verb::Install, "gauge".into()),
+        ]
+    );
+    // Split across writes inside the verb.
+    let (out, found) = scan(&["x\x1b]7701;mrsm.de", "lete;gauge\x07y"]);
+    assert_eq!(out, "xy");
+    assert_eq!(found, [Found::Request(Verb::Delete, "gauge".into())]);
+    // An unknown verb is another program's escape string, shown untouched.
+    for text in [
+        "\x1b]7701;mrsm.drop;gauge\x07",
+        "\x1b]7701;mrsm.deletex;gauge\x07",
+        "\x1b]7701;mrsm.;gauge\x07",
+    ] {
+        let (out, found) = scan(&[text]);
+        assert_eq!(out, text, "{text:?}");
+        assert!(found.is_empty(), "{text:?}");
+    }
+    let (_, found) = scan(&["\x1b]7701;mrsm.delete;../gauge\x07"]);
+    assert_eq!(found, [Found::Invalid]);
+    let publish = request(Verb::Publish, "gauge", false).unwrap();
+    assert_eq!(publish, "\x1b]7701;mrsm.publish;gauge\x07");
+    let (out, found) = scan(&["a\x1b]7701;mrsm.pub", "lish;gauge\x07b"]);
+    assert_eq!(out, "ab");
+    assert_eq!(found, [Found::Request(Verb::Publish, "gauge".into())]);
+    for text in [
+        "\x1b]7701;mrsm.publisher;gauge\x07",
+        "\x1b]7701;mrsm.pub;gauge\x07",
+    ] {
+        let (out, found) = scan(&[text]);
+        assert_eq!(out, text, "{text:?}");
+        assert!(found.is_empty(), "{text:?}");
     }
 }

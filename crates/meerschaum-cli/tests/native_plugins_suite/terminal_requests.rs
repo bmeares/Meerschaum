@@ -244,3 +244,184 @@ fn another_repository_is_refused_naming_this_servers() {
         "{text:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// `delete plugins` (the `mrsm.delete` verb)
+// ---------------------------------------------------------------------------------------------
+
+const DELETE: &str = "\x1b]7701;mrsm.delete;gauge\x07";
+
+#[test]
+fn a_team_terminal_asks_its_bridge_to_delete_and_shows_the_result() {
+    let home = Home::new();
+    let mut session = Session::start(
+        &home,
+        &["delete", "plugins", "gauge", "-y", "-r", "api:mrsm"],
+        &team_terminal("tmux"),
+    );
+    let wrapped = "\x1bPtmux;\x1b\x1b]7701;mrsm.delete;gauge\x07\x1b\\";
+    let seen = session.until(Duration::from_secs(60), |text| text.contains(wrapped));
+    assert_eq!(seen.matches("\x1b]7701;").count(), 1, "{seen:?}");
+    session.reply(
+        Status::Accepted,
+        "Deleting plugin 'gauge' from this server...",
+    );
+    session.until(Duration::from_secs(10), |text| {
+        text.contains("Deleting plugin 'gauge' from this server...")
+    });
+    session.reply(Status::Done, "Deleted plugin 'gauge' from this server.");
+    let success = session.finish();
+    let text = session.text();
+    assert!(success, "{text:?}");
+    assert!(
+        text.contains("Deleted plugin 'gauge' from this server."),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_refused_delete_fails_the_action_with_the_servers_answer() {
+    let home = Home::new();
+    let mut session = Session::start(
+        &home,
+        &["delete", "plugins", "gauge", "-y"],
+        &team_terminal("pty"),
+    );
+    session.until(Duration::from_secs(60), |text| text.contains(DELETE));
+    session.reply(Status::Refused, "User 'dax' cannot delete plugin 'gauge'.");
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    assert!(
+        text.contains("User 'dax' cannot delete plugin 'gauge'."),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_delete_without_an_answer_points_to_the_console_and_a_local_cli() {
+    let home = Home::new();
+    // An old tmux without passthrough: the request never reaches the bridge.
+    let mut session = Session::start(
+        &home,
+        &["delete", "plugins", "gauge", "-y"],
+        &team_terminal("tmux"),
+    );
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("Plugins page of the web console"), "{text:?}");
+    assert!(flat.contains("delete plugins gauge -r api:"), "{text:?}");
+}
+
+#[test]
+fn a_delete_from_another_repository_is_refused_naming_this_servers() {
+    let home = Home::new();
+    let mut session = Session::start(
+        &home,
+        &["delete", "plugins", "gauge", "-y", "-r", "api:other"],
+        &team_terminal("pty"),
+    );
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    assert!(!text.contains("\x1b]7701"), "{text:?}");
+    assert!(
+        text.contains("deletes plugins from this server's repository")
+            && text.contains("api:other"),
+        "{text:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// `register plugins` (the `mrsm.publish` verb)
+// ---------------------------------------------------------------------------------------------
+
+const PUBLISH: &str = "\x1b]7701;mrsm.publish;gauge\x07";
+
+#[test]
+fn a_team_terminal_asks_its_bridge_to_publish_and_shows_the_result() {
+    let home = Home::new();
+    home.write_plugin("gauge/__init__.py", "__version__ = '1.0'\n");
+    let mut session = Session::start(
+        &home,
+        &["register", "plugins", "gauge", "--noask"],
+        &team_terminal("pty"),
+    );
+    let seen = session.until(Duration::from_secs(60), |text| text.contains(PUBLISH));
+    // The request names the plugin and nothing else: the server packages it.
+    assert_eq!(seen.matches("\x1b]7701;").count(), 1, "{seen:?}");
+    session.reply(
+        Status::Accepted,
+        "Publishing plugin 'gauge' to this server...",
+    );
+    session.until(Duration::from_secs(10), |text| {
+        text.contains("Publishing plugin 'gauge' to this server...")
+    });
+    session.reply(Status::Done, "Published plugin 'gauge' to this server.");
+    let success = session.finish();
+    let text = session.text();
+    assert!(success, "{text:?}");
+    assert!(
+        text.contains("Published plugin 'gauge' to this server."),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_refused_publish_fails_the_action_with_the_servers_answer() {
+    let home = Home::new();
+    home.write_plugin("gauge.py", "");
+    let mut session = Session::start(
+        &home,
+        &["register", "plugins", "gauge"],
+        &team_terminal("pty"),
+    );
+    session.until(Duration::from_secs(60), |text| text.contains(PUBLISH));
+    session.reply(Status::Refused, "User 'pia' cannot edit plugin 'gauge'.");
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    assert!(
+        text.contains("User 'pia' cannot edit plugin 'gauge'."),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_publish_without_an_answer_points_to_the_console_and_a_local_cli() {
+    let home = Home::new();
+    home.write_plugin("gauge.py", "");
+    let mut session = Session::start(
+        &home,
+        &["register", "plugins", "gauge"],
+        &team_terminal("tmux"),
+    );
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("Plugins page of the web console"), "{text:?}");
+    assert!(flat.contains("register plugins gauge -r api:"), "{text:?}");
+}
+
+#[test]
+fn a_publish_to_another_repository_is_refused_naming_this_servers() {
+    let home = Home::new();
+    home.write_plugin("gauge.py", "");
+    let mut session = Session::start(
+        &home,
+        &["register", "plugins", "gauge", "-r", "api:other"],
+        &team_terminal("pty"),
+    );
+    let success = session.finish();
+    let text = session.text();
+    assert!(!success, "{text:?}");
+    assert!(!text.contains("\x1b]7701"), "{text:?}");
+    assert!(
+        text.contains("publishes plugins to this server's repository")
+            && text.contains("api:other"),
+        "{text:?}"
+    );
+}

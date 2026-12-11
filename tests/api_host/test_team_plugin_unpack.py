@@ -3,8 +3,11 @@
 # vim:fenc=utf-8
 
 """
-Plugins -> Install for a member of an isolated team (ADR 0015): an unpack install, run as a real
-job against a plugin repository on loopback.
+Plugins -> Install for a member of an isolated team (ADR 0015): the console asks the Main API to
+start the run (`POST /execute/plugins/{name}`), and the unpack install runs as a real job against
+a plugin repository on loopback. The stand-in server here starts the job the Main API builds
+(`crates/meerschaum-server/src/routes/execute/plugin_runs.rs`, tested in
+`crates/meerschaum-server/tests/routes_access_suite/console_plugin_runs.rs`).
 """
 
 from tests.api_host._helpers import extract_json
@@ -62,7 +65,26 @@ class Repository(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split('?', 1)[0]
         requests.append(['POST', path])
-        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        if path == '/execute/plugins/tp_un_gauge':
+            asked.append(json.loads(body))
+            ### The Main API's unpack install: the member's run, with no team.
+            name = 'execute-tpun0001'
+            job = Job(
+                name,
+                ['install', 'plugins', 'tp_un_gauge', '-r', 'api:this_server'],
+                env={'MRSM_PLUGIN_UNPACK': 'tp_un_gauge', 'MRSM_API_THIS_SERVER': repository_url},
+                executor_keys='local',
+                _properties={'owner': 'tp-un-member', 'team': None, 'mrsm_execution': {
+                    'kind': 'temporary_execution', 'origin': 'console_plugins',
+                    'owner': 'tp-un-member', 'plugin': 'tp_un_gauge', 'action': 'install',
+                    'unpack': True,
+                }},
+            )
+            started = job.start()
+            return self.answer(200, json.dumps({
+                'success': started[0], 'message': started[1], 'job': name,
+            }).encode())
         if path == '/_mrsm/team-scopes/refresh' and self.headers.get('x-mrsm-host-token'):
             return self.answer(204, b'')
         if path == '/login':
@@ -74,7 +96,9 @@ class Repository(http.server.BaseHTTPRequestHandler):
             return self.answer(200, b'true')
         return self.answer(404, b'{"detail": "Not Found"}')
 
+asked = []
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Repository)
+repository_url = 'http://127.0.0.1:%d' % server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 from meerschaum.api.host import HOST_CONFIG_ENV
 os.environ[HOST_CONFIG_ENV] = json.dumps({
@@ -121,6 +145,7 @@ dest = pathlib.Path(os.environ['MRSM_PLUGINS_DIR'])
 unpacked = pathlib.Path(os.environ['MRSM_ROOT_DIR']) / 'team_plugins'
 out = {
     'run': run,
+    'asked': asked,
     'status': job.status,
     'result': list(job.result),
     'owner': properties.get('owner'),
@@ -141,7 +166,9 @@ job.delete()
 server.shutdown()
 print('JSON:' + json.dumps(out))
 '''))
-    assert out['run'] == {'job': out['run']['job'], 'action': 'install', 'plugin': 'tp_un_gauge'}
+    assert out['run'] == {'job': 'execute-tpun0001', 'action': 'install', 'plugin': 'tp_un_gauge'}
+    ### The console asked the server with the action alone.
+    assert out['asked'] == [{'action': 'install'}]
     assert out['status'] == 'stopped'
     assert out['result'][0] is True, out
     assert 'unpacked only' in out['result'][1]
@@ -161,82 +188,3 @@ print('JSON:' + json.dumps(out))
     assert out['setup_ran'] is False
     assert out['venv'] is False
     assert ['GET', '/plugins/tp_un_gauge'] in out['requests']
-
-
-def test_an_install_unpacks_whenever_the_members_runs_belong_to_an_isolated_team(plugins_dir):
-    """
-    The console decides an unpack install by the team a member's runs belong to (their primary
-    team), not by whether all of their teams are isolated: a member of an isolated and an open
-    team whose primary team is the isolated one unpacks; with the open team primary, the install
-    runs as before. An unpack install comes only from this server, and never without
-    `MRSM_PLUGIN_UNPACK`.
-    """
-    root, plugins = plugins_dir
-    out = extract_json(_run(root, plugins, '''
-import json, os, time
-import jwt
-import meerschaum.jobs
-from meerschaum.core import User
-from meerschaum.api import get_api_connector
-from meerschaum.api._oauth2 import manager
-from meerschaum.api.host import HOST_CONFIG_ENV
-from meerschaum.api.dash import access
-from meerschaum.api.dash._plugins import _lifecycle
-
-os.environ[HOST_CONFIG_ENV] = json.dumps({
-    **json.loads(os.environ.get(HOST_CONFIG_ENV) or '{}'),
-    'server_url': 'http://127.0.0.1:1',
-})
-
-started = []
-
-class FakeJob:
-    def __init__(self, name, sysargs, env=None, executor_keys=None, _properties=None):
-        started.append({'sysargs': sysargs, 'env': env or {}, 'team': (_properties or {}).get('team')})
-
-    def start(self):
-        return True, 'started'
-
-meerschaum.jobs.Job = FakeJob
-
-def member(username, primary):
-    sign_in(username, role='editor', teams={'tp-mx-lab': 'member', 'tp-mx-open': 'member'})
-    conn = get_api_connector()
-    attributes = dict(conn.get_user_attributes(User(username, instance=conn)) or {})
-    attributes['primary_team'] = primary
-    ok, msg = conn.set_user_attributes(User(username, instance=conn), attributes)
-    assert ok, msg
-    access.forget()
-
-member('tp-mx-iso', 'tp-mx-lab')
-member('tp-mx-open-first', 'tp-mx-open')
-team_settings('tp-mx-lab', isolated=True, plugins_write=True, plugins=['tp_mx_gauge'])
-team_settings('tp-mx-open', plugins_write=True)
-
-install = ['install', 'plugins', 'tp_mx_gauge', '-r', _lifecycle.THIS_SERVER_REPOSITORY]
-results = [
-    _lifecycle.start_plugin_run(install, 'tp-mx-iso')[0],
-    _lifecycle.start_plugin_run(install + ['--force'], 'tp-mx-iso')[0],
-    _lifecycle.start_plugin_run(['install', 'plugins', 'tp_mx_gauge', '-r', 'api:elsewhere'], 'tp-mx-iso')[0],
-    _lifecycle.start_plugin_run(install, 'tp-mx-open-first')[0],
-]
-conn_spec = json.loads(started[0]['env']['MRSM_API_THIS_SERVER'])
-claims = jwt.decode(conn_spec['api_key'], manager.secret, algorithms=[manager.algorithm])
-print('JSON:' + json.dumps({
-    'results': [list(r) for r in results],
-    'started': started,
-    'unpack_claims': [claims['sub'], claims['scopes'], (claims['exp'] - time.time()) / 60],
-}))
-'''))
-    results, started = out['results'], out['started']
-    assert [ok for ok, _ in results] == [True, True, False, True], results
-    assert "only be installed from this server" in results[2][1]
-    ### The isolated primary team: unpack installs, with no team, carrying a 5-min plugins:read bearer.
-    assert [run['env'].get('MRSM_PLUGIN_UNPACK') for run in started[:2]] == ['tp_mx_gauge'] * 2
-    assert [run['team'] for run in started[:2]] == [None, None]
-    sub, scopes, minutes = out['unpack_claims']
-    assert sub == 'tp-mx-iso' and scopes == ['plugins:read'] and 4 < minutes <= 5, out['unpack_claims']
-    ### The open primary team: the install runs as before, in that team.
-    assert 'MRSM_PLUGIN_UNPACK' not in started[2]['env']
-    assert started[2]['team'] == 'tp-mx-open'
-    assert len(started) == 3

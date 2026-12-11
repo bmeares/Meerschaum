@@ -1,18 +1,23 @@
-//! `install plugins` in a team terminal (ADR 0015): the team's configuration has no
-//! repository, so the CLI asks the terminal bridge, which unpack-installs each plugin for the
-//! member of the terminal's session ([`meerschaum_core::terminal_request`]).
+//! Plugin actions in a team terminal (ADR 0015): the team's configuration has no repository,
+//! so the CLI asks the terminal bridge, which acts for the member of the terminal's session
+//! ([`meerschaum_core::terminal_request`]). `install plugins` asks for [`Verb::Install`] (an
+//! unpack install), `delete plugins` for [`Verb::Delete`], `register plugins` for
+//! [`Verb::Publish`] (the server packages the plugin from the team's plugins).
 //!
 //! - Only in a team scope whose terminal names its bridge ([`BRIDGE_VAR`]), with the terminal on
-//!   stdin and stdout. Anything else, or no answer within [`ACK_TIMEOUT`], falls back to the
-//!   caller's error (the repository is not available inside the team's sandbox).
+//!   stdin and stdout ([`Bridge::find`]). Anything else, or no answer within [`ACK_TIMEOUT`],
+//!   is the caller's to answer ([`ask`] returns `None`).
 //! - The request carries the plugin's name only: flags are not sent, and another repository than
-//!   the default one is refused (the bridge installs from this server's).
+//!   the default one is refused ([`other_repository`]): the bridge acts on this server's.
 //! - While it waits for a reply, the terminal is in raw mode: keys are not echoed, and `Ctrl+C`
-//!   stops waiting (the install goes on on the server).
+//!   stops waiting (the request goes on on the server).
+//!
+//! A new verb needs its [`Verb`] in `meerschaum_core::terminal_request`, its texts in [`Texts`],
+//! the bridge's answer (`meerschaum_server::webterm::plugin_requests`), and a caller here.
 
 use meerschaum_core::SuccessTuple;
 use meerschaum_core::terminal_request::{
-    BRIDGE_PTY, BRIDGE_TMUX, BRIDGE_VAR, Reply, Status, install_request, is_plugin_name,
+    BRIDGE_PTY, BRIDGE_TMUX, BRIDGE_VAR, Reply, Status, Verb, is_plugin_name, request,
 };
 
 use crate::builtin::ActionResult;
@@ -24,29 +29,102 @@ use super::{info, print_tuple};
 /// How long the bridge may take to accept or refuse a request.
 pub const ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long to wait for an accepted install to finish.
+/// How long to wait for an accepted request to finish.
 pub const DONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-/// Ask the bridge to install `names`; `None` when no bridge can be asked (or none answered).
-/// The bridge installs from this server's repository only, so `repository` (another one the
-/// member named) is refused rather than ignored.
+/// The terminal bridge of a team terminal.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Bridge {
+    /// Requests are wrapped in tmux's passthrough.
+    tmux: bool,
+}
+
+impl Bridge {
+    /// The bridge to ask, in a team scope whose terminal names one.
+    pub(super) fn find(rt: &Runtime<'_>) -> Option<Bridge> {
+        super::lifecycle::team_scope(rt)?;
+        match (rt.env)(BRIDGE_VAR).as_deref() {
+            Some(BRIDGE_TMUX) => Some(Bridge { tmux: true }),
+            Some(BRIDGE_PTY) => Some(Bridge { tmux: false }),
+            _ => None,
+        }
+    }
+}
+
+/// What the CLI says about a `verb` request.
+struct Texts(Verb);
+
+impl Texts {
+    fn action(&self) -> &'static str {
+        match self.0 {
+            Verb::Install => "install",
+            Verb::Delete => "delete",
+            Verb::Publish => "publish",
+        }
+    }
+
+    /// The action as the command names it (`register plugins` publishes).
+    fn command(&self) -> &'static str {
+        match self.0 {
+            Verb::Publish => "register",
+            _ => self.action(),
+        }
+    }
+
+    fn asking(&self, name: &str) -> String {
+        format!(
+            "Asking the server to {} plugin '{name}' for you...",
+            self.action()
+        )
+    }
+
+    fn stopped_waiting(&self, name: &str) -> String {
+        format!(
+            "Stopped waiting for plugin '{name}': the {} goes on on the server. Its result is on \
+             the Plugins page of the web console.",
+            self.action()
+        )
+    }
+}
+
+/// The refusal of `verb` requests for `repository`, another than the default one the member
+/// named: the bridge acts on this server's repository only, so it is refused rather than ignored.
+pub(super) fn other_repository(verb: Verb, repository: &str) -> SuccessTuple {
+    let texts = Texts(verb);
+    let (action, command) = (texts.action(), texts.command());
+    let (does, preposition) = match verb {
+        Verb::Publish => ("publishes".to_string(), "to"),
+        _ => (format!("{action}s"), "from"),
+    };
+    SuccessTuple::fail(format!(
+        "A team terminal {does} plugins {preposition} this server's repository only, not \
+         '{repository}': run `{command} plugins` without `-r`."
+    ))
+}
+
+/// `install plugins <names>` through the bridge; `None` when no bridge can be asked (or none
+/// answered).
 pub(super) fn install(
     rt: &mut Runtime<'_>,
     names: &[String],
     repository: Option<String>,
 ) -> Option<ActionResult> {
-    super::lifecycle::team_scope(rt)?;
-    let tmux = match (rt.env)(BRIDGE_VAR).as_deref() {
-        Some(BRIDGE_TMUX) => true,
-        Some(BRIDGE_PTY) => false,
-        _ => return None,
-    };
+    let bridge = Bridge::find(rt)?;
     if let Some(repository) = repository {
-        return Some(Ok(SuccessTuple::fail(format!(
-            "A team terminal installs plugins from this server's repository only, not \
-             '{repository}': run `install plugins` without `-r`."
-        ))));
+        return Some(Ok(other_repository(Verb::Install, &repository)));
     }
+    ask(rt, bridge, Verb::Install, names)
+}
+
+/// Ask `bridge` to `verb` each of `names`, printing each result; `None` when the terminal is not
+/// on stdin and stdout or the first request got no answer.
+pub(super) fn ask(
+    rt: &mut Runtime<'_>,
+    bridge: Bridge,
+    verb: Verb,
+    names: &[String],
+) -> Option<ActionResult> {
+    let texts = Texts(verb);
     let mut terminal = Terminal::open()?;
     let mut all = SuccessTuple::success();
     for (index, name) in names.iter().enumerate() {
@@ -55,11 +133,8 @@ pub(super) fn install(
             print_tuple(rt, &all, TupleArgs::default());
             continue;
         }
-        info(
-            rt,
-            &format!("Asking the server to install plugin '{name}' for you..."),
-        );
-        let request = install_request(name, tmux)?;
+        info(rt, &texts.asking(name));
+        let request = request(verb, name, bridge.tmux)?;
         // Hold raw mode before writing the request and across the Accepted -> Done/Failed
         // transition so fast bridge replies never echo raw escape bytes back to the terminal.
         let _raw = Raw::on()?;
@@ -80,10 +155,7 @@ pub(super) fn install(
             let _ = std::io::Write::flush(&mut std::io::stdout());
             terminal.wait(DONE_TIMEOUT).unwrap_or_else(|| Reply {
                 status: Status::Failed,
-                message: format!(
-                    "Stopped waiting for plugin '{name}': the install goes on on the server. \
-                     Its result is on the Plugins page of the web console."
-                ),
+                message: texts.stopped_waiting(name),
             })
         } else {
             first

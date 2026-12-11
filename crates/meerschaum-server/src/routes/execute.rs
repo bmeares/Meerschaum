@@ -33,6 +33,7 @@ use crate::routes::pipes::parse_json_body;
 use crate::state::AppState;
 
 mod capabilities;
+mod plugin_runs;
 
 /// Register `POST /execute` (part of the `actions` route group).
 pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
@@ -42,6 +43,7 @@ pub fn routes(app: Router<AppState>, _cfg: &ServerConfig) -> Router<AppState> {
         .route("/execute/validate", post(validate_terminal_command))
         .route("/execute/runs", get(run_summaries))
         .route("/execute/runs/{name}/retain", post(retain_run))
+        .route("/execute/plugins/{name}", post(plugin_runs::start))
 }
 
 /// The job property that records who started an `execute-*` job.

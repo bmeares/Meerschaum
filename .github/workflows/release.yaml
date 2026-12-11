@@ -73,9 +73,17 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
     uses: ./.github/workflows/docs.yaml
 
+  # An isolated team member's whole workflow on this candidate's wheel and CLI.
+  isolated-gate:
+    needs: wheels-linux
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
+    uses: ./.github/workflows/isolated-gate.yaml
+    with:
+      artifacts_run_id: ${{ format('{0}', github.run_id) }}
+
   gate:
     name: verified release candidate
-    needs: [wheels-linux, wheels, rust, python, docs]
+    needs: [wheels-linux, wheels, rust, python, docs, isolated-gate]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

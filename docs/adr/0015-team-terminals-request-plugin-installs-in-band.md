@@ -1,9 +1,11 @@
 # 0015. Team terminals request plugin installs in-band; the server unpacks them
 
-Status: accepted (5.2.4). Sources: `crates/meerschaum-core/src/terminal_request.rs`,
+Status: accepted (5.2.4), amended (5.2.6: deletes, publishes). Sources: `crates/meerschaum-core/src/terminal_request.rs`,
 `crates/meerschaum-core/src/plugin_unpack.rs`, `crates/meerschaum-server/src/webterm/plugin_requests.rs`,
-`crates/meerschaum-cli/src/native/terminal_install.rs`, `crates/meerschaum-cli/src/native/lifecycle.rs`
-(unpack installs), `meerschaum/api/dash/_plugins/_lifecycle.py` (`plugin_action_sysargs`),
+`crates/meerschaum-cli/src/native/terminal_requests.rs`, `crates/meerschaum-cli/src/native/lifecycle.rs`
+(unpack installs), `crates/meerschaum-server/src/routes/execute/plugin_runs.rs` (the console's runs, 5.2.6),
+`crates/meerschaum-server/src/routes/plugins.rs` (`delete_as`, `publish_as`, 5.2.6),
+`crates/meerschaum-server/src/webterm/plugin_package.rs` (terminal publishes, 5.2.6),
 [Teams on One Instance](../zensical/reference/api-instance/teams.md) ("From a team terminal").
 
 ## Context
@@ -67,3 +69,86 @@ would run the team's code (`setup()`, package builds) with the server's authorit
   links are fixed when the shell starts. The member is told to type `exit` and reopen the terminal.
 - A process that unpacks into the plugins directory without `MRSM_PLUGIN_UNPACK` is a full install:
   only the server and the console create these jobs, and they always set it.
+
+## Amendment (5.2.6): plugin deletes
+
+1. **A verb per action.** A request is `OSC 7701 ; mrsm.<verb> ; <name>`, still a plugin name and
+   nothing else. The verbs are `install` and `delete` (`terminal_request::Verb`); an unknown verb is
+   another program's escape string and passes through untouched. `delete plugins <name>` in a team
+   terminal (no repository, or this server's) asks for `delete`, after the CLI's usual
+   confirmation.
+2. **The API's rules and answers.** The bridge deletes as a full login of the session's member,
+   read fresh, through the same code as `DELETE /plugins/{name}`: the member owns the plugin and
+   holds `plugins:delete` where the route requires it (an isolated member gets it from a team with
+   `plugins_write`), and one of their teams may write plugins. A refusal is the route's answer word
+   for word (`Plugin '<name>' is not registered.`, `User '<member>' cannot delete plugin '<name>'.`),
+   so the terminal reveals nothing the API does not. As through the API, the plugin's archive is
+   removed and its grants on the member's writing teams are released; unpacked copies in
+   `team_plugins` stay until uninstalled.
+3. **Same limits and refresh.** A delete counts against the member's install limits (one request
+   at a time, five a minute, across every verb). When it released a grant, the bridge marks the
+   terminal's and those teams' terminals for refresh and tells the member to reopen.
+4. **No reply channel.** When no reply comes (a tmux older than 3.3), the CLI says to delete from the
+   console's Plugins page or from a local CLI (`delete plugins <name> -r api:<label>`).
+
+Restricted terminals (teams that do not run code) never reach the bridge: their lines go through
+the execute policy, which refuses `delete plugins` to non-administrators.
+
+## Amendment (5.2.6): plugin publishes and the packaging boundary
+
+1. **The `publish` verb.** `register plugins <name>` in a team terminal (no repository, or this
+   server's) asks for `OSC 7701 ; mrsm.publish ; <name>`. The request still carries a plugin name
+   and nothing else: the CLI uploads no archive, sends no version or description, and asks no
+   description question. When no reply comes, it points to the console and to a local CLI
+   (`register plugins <name> -r api:<label>`).
+2. **The server packages the plugin.** Team code cannot write any plugins directory (ADR 0009), so
+   what a member publishes from a terminal is a plugin their team's plugins directory links to and
+   that lives in the team plugin store `<root>/team_plugins` (where the console's authoring and
+   unpack installs put it). The bridge refuses a plugin not granted to the terminal's team, and one
+   that one of the server's plugins directories holds (those take precedence in the team's links,
+   and only an administrator publishes them). Packaging is the boundary between team-chosen files
+   and the server's authority:
+   - no links: the store, the plugin and every entry below it are opened relative to their
+     directory with `O_NOFOLLOW`, and a symbolic link anywhere refuses the publish, so nothing
+     outside the plugin's directory is read; names come from directory listings, never from the
+     request;
+   - only regular files and directories (a FIFO, socket or device refuses it);
+   - directories nest at most 32 deep below the plugin (`MAX_DIRECTORY_DEPTH`), which also bounds
+     the directory handles held open at once;
+   - the unpack caps (`plugin_unpack::MAX_MEMBERS`, `MAX_MEMBER_BYTES`,
+     `MAX_ARCHIVE_EXTRACTED_BYTES`), every listed entry counted, and the upload limit of
+     `POST /plugins/{name}` on the compressed archive;
+   - no builds: a native plugin (`<name>.rs`, or a directory with `plugin.toml` or `Cargo.toml`) is
+     refused, as for unpack installs; no plugin code is imported or run, and the version is read
+     from the source text (`__version__`).
+   `__pycache__`, `*.pyc` / `*.pyo` and dotfiles are skipped, as `register plugins` skips them; a
+   plugin's `.gitignore` is not applied.
+   Because the bridge packages only from the store, and only plugins granted to the terminal's
+   team, code a member writes in the terminal cannot be published from there: it reaches the
+   store first through the console's authoring (create or upload, which also grant it to the
+   writing team) or through an install of an already published version, and a terminal opened
+   after that publishes it.
+3. **The API's rules and answers.** The bridge publishes as a full login of the session's member,
+   read fresh, through the same code as `POST /plugins/{name}` (`routes::plugins::publish_as`):
+   `plugins:write` where the route requires it, a team that may write plugins, plugin registration
+   allowed, and the name unowned or the member's. A refusal is the route's answer word for word
+   (`User '<member>' cannot edit plugin '<name>'.`). As through the API, the plugin is recorded for
+   the member's writing team, and a published description is kept.
+4. **Same limits and refresh.** A publish counts against the member's limits shared by every verb.
+   When it records the plugin for a team other than the terminal's, the bridge marks both teams'
+   terminals for refresh and tells the member to reopen.
+
+Restricted terminals refuse `register plugins` through the execute policy, as they refuse
+`delete plugins`.
+
+## Amendment (5.2.6): console plugin runs
+
+The console's plugin actions (Install, Reinstall, Update, Uninstall) are started by the Main API
+through `POST /execute/plugins/{name}` with a body of only `{"action": ...}`; the route builds the
+command and the job. It starts every console plugin run, not only the unpack installs of isolated
+members: a plugin manager outside an isolated team gets a full install (from this server, with a
+`plugins:read` bearer of theirs, or from the recorded origin for Update) and an uninstall, run in
+their primary team as `POST /execute` would run them. The reason is the same as for every other
+console job: the Python API host never starts a job, because a team's job needs the native
+host's pre-start confinement, which Python embedding cannot provide. `POST /execute` still
+refuses non-administrators' `install` and `uninstall plugins`.

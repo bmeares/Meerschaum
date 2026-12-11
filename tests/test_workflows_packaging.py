@@ -346,7 +346,7 @@ def test_release_workflow_unblocks_pytest_on_linux_wheels_and_seals_both_scopes(
     assert jobs['wheels-linux']['with']['scope'] == 'linux_x86_64'
     assert jobs['wheels']['with']['scope'] == 'rest'
     assert jobs['python']['needs'] == 'wheels-linux'
-    assert set(jobs['gate']['needs']) == {'wheels-linux', 'wheels', 'rust', 'python', 'docs'}
+    assert set(jobs['gate']['needs']) == {'wheels-linux', 'wheels', 'rust', 'python', 'docs', 'isolated-gate'}
     assert 'inputs.scope' in wheels['concurrency']['group'], (
         'parallel wheels-linux and wheels calls must not cancel each other'
     )

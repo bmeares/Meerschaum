@@ -12,6 +12,7 @@ Coding conventions are in `CODING_STANDARDS.md`; crate layering and crates.io pu
 | `wheels.yaml` | No automatic build | Manual/reusable: selected release wheel matrix, standalone binaries and sdist |
 | `wheel-platform.yaml` | Called by the wheel matrix | Each platform builds, immediately runs its own compatible smokes, then stages a validated artifact |
 | `docs.yaml` | Strict build when docs inputs change; hosted runners only | Included in the release gate; uploads a website preview |
+| `isolated-gate.yaml` | No automatic run | Release call (and manual, with a candidate run): the isolated-member workflow gate on the shipping wheel and CLI |
 | `release.yaml` | Definition changes run a metadata check | One manual full candidate; tag pushes only verify an existing successful candidate |
 | `docker-build.yaml` | No automatic build | Explicit manual build/publish; size and offline smoke gates retained |
 
@@ -133,8 +134,12 @@ ordinary checks before the dispatch existed, cancel it and `gh run rerun` it: th
 waits for the candidate. (A PR run still supersedes the push run of the same commit through the
 shared `auto` concurrency group; re-running that push run later costs one hosted minute.)
 
-One run builds shipping artifacts and runs Rust, all Python lanes and the strict docs build.
-The final gate verifies required platforms and seals every artifact digest in
+One run builds shipping artifacts and runs Rust, all Python lanes, the strict docs build and the
+isolated-member workflow gate (`isolated-gate.yaml`: one isolated team member's console, team
+terminal and local CLI workflow under `require_sockets`, `tests/console/test_isolated_member_workflow.py`).
+That gate fails when any step `scripts/ci/isolated_gate.py` expects is missing, skipped or failed,
+or when the scenario did not run the candidate's `mrsm` and wheel extension; a skipped job fails the
+final gate too. The final gate verifies required platforms and seals every artifact digest in
 `release-candidate-manifest`. It never publishes. To verify the candidate again without building:
 
 ```bash

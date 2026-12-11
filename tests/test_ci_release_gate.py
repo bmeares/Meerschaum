@@ -39,7 +39,8 @@ BINARY_TARGETS = (
     'aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc',
 )
 REQUIRED_NAMES = (*WHEEL_NAMES, *(f'mrsm-5.0.0-{target}' for target in BINARY_TARGETS), 'sdist')
-CHECKS = {'wheels': 'success', 'rust': 'success', 'python': 'success', 'docs': 'success'}
+CHECKS = {'wheels': 'success', 'rust': 'success', 'python': 'success', 'docs': 'success',
+          'isolated-gate': 'success'}
 
 
 def add_artifact(candidate, name, expected):
@@ -186,7 +187,7 @@ def test_same_version_or_same_tree_at_another_commit_is_not_the_tested_source(ca
         verify(candidate)
 
 
-@pytest.mark.parametrize('name', ['python', 'docs'])
+@pytest.mark.parametrize('name', ['python', 'docs', 'isolated-gate'])
 def test_a_modified_candidate_cannot_drop_mandatory_backend_or_docs_checks(candidate, name):
     seal(candidate)
     record = json.loads(candidate.manifest.read_text())

@@ -28,6 +28,16 @@ pub const REPOSITORY: &str = "api:this_server";
 /// The variable that defines [`REPOSITORY`] for the job.
 pub const REPOSITORY_VAR: &str = "MRSM_API_THIS_SERVER";
 
+/// The largest regular member a plugin archive may hold (a plugin is source code): what an
+/// unpack install extracts and what a terminal publish packages.
+pub const MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The most members (files and directories) a plugin archive may hold.
+pub const MAX_MEMBERS: usize = 10_000;
+
+/// The most bytes of members one plugin archive may hold in all.
+pub const MAX_ARCHIVE_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// How long the member's bearer in [`REPOSITORY_VAR`] lasts.
 pub const TOKEN_MINUTES: i64 = 5;
 
@@ -39,8 +49,18 @@ pub fn sysargs(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The command of the unpack reinstall of `name` (the console's Reinstall): [`sysargs`] with
+/// `--force`, which replaces the unpacked files of the same version. It still runs none of the
+/// plugin's code.
+pub fn force_sysargs(name: &str) -> Vec<String> {
+    let mut args = sysargs(name);
+    args.push("--force".into());
+    args
+}
+
 /// Refuse an install job that would do more than an unpack install: it must set [`ENV_VAR`] to
-/// one plugin name, run exactly [`sysargs`] of that name, and belong to no team. A job without
+/// one plugin name, run exactly [`sysargs`] (or [`force_sysargs`]) of that name, and belong to
+/// no team. A job without
 /// [`ENV_VAR`] is refused, so a member's team-less job never runs a full install (and with it
 /// the plugin's code) outside the team's sandbox.
 pub fn check_job(
@@ -57,7 +77,10 @@ pub fn check_job(
     let [name] = names.as_slice() else {
         return refused(&format!("it must name one plugin in `{ENV_VAR}`"));
     };
-    if name.is_empty() || sysargs != self::sysargs(name).as_slice() {
+    if name.is_empty()
+        || (sysargs != self::sysargs(name).as_slice()
+            && sysargs != self::force_sysargs(name).as_slice())
+    {
         return refused(&format!(
             "it may only unpack plugin '{name}' from '{REPOSITORY}'"
         ));
@@ -86,13 +109,22 @@ mod tests {
             check_job(&sysargs("gauge"), &env(Some("gauge")), None),
             Ok(())
         );
+        assert_eq!(
+            check_job(&force_sysargs("gauge"), &env(Some("gauge")), None),
+            Ok(())
+        );
         // A full install (no `MRSM_PLUGIN_UNPACK`), another plugin, other arguments, a team.
         for (args, env, team) in [
             (sysargs("gauge"), env(None), None),
             (sysargs("gauge"), env(Some("")), None),
             (sysargs("meter"), env(Some("gauge")), None),
             (
-                [sysargs("gauge"), vec!["--force".into()]].concat(),
+                [sysargs("gauge"), vec!["--skip-deps".into()]].concat(),
+                env(Some("gauge")),
+                None,
+            ),
+            (
+                [force_sysargs("gauge"), vec!["--force".into()]].concat(),
                 env(Some("gauge")),
                 None,
             ),

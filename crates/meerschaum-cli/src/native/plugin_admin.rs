@@ -34,11 +34,12 @@ use crate::value::{ArgsMap, PyValue};
 
 use super::ask::{Ask, ask};
 use super::lifecycle::{
-    all_plugin_names, exception, plugin_installed, plugin_is_native, refresh, repo_connector,
+    all_plugin_names, exception, named_repository, plugin_installed, plugin_is_native, refresh,
+    repo_connector,
 };
 use super::plugin_files::{
-    declared_version, is_native_plugin_dir, native_plugin_path, native_source, native_version,
-    plugin_file, remove_origin, split_repo,
+    is_native_plugin_dir, native_plugin_path, native_source, native_version, plugin_file,
+    remove_origin, split_repo,
 };
 use super::{flag, info, items_str, plural, print_tuple, session, warn, words, yes_no};
 
@@ -220,23 +221,19 @@ pub fn uninstall_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
 // delete plugins
 // ---------------------------------------------------------------------------------------------
 
-/// `delete plugins <names>`: delete plugins from a repository.
+/// `delete plugins <names>`: delete plugins from a repository. In a team terminal, whose
+/// configuration has no repository, the terminal's bridge deletes them from this server
+/// (`delete_through_bridge`).
 pub fn delete_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
-    let (keys, connector) = repo_connector(rt, args)?;
+    let (keys, connector) = match repo_connector(rt, args) {
+        Ok(found) => found,
+        Err(error) => return delete_through_bridge(rt, args, error),
+    };
     let mut action = Vec::new();
     for requested in words(args, "action") {
         action.push(plugin_name(&requested)?);
     }
-    let force = flag(args, "force");
-    let answer = force
-        || {
-            let list = format!("\n  - {}", action.join("\n  - "));
-            let question = format!(
-                "Are you sure you want to delete the following plugins from the repository '{keys}'?\nTHIS CANNOT BE UNDONE!\n{list}\n"
-            );
-            yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))?
-        };
-    if !answer {
+    if !confirm_delete(rt, args, &keys, &action)? {
         return Ok(SuccessTuple::fail("No plugins deleted."));
     }
     let session = session(rt);
@@ -254,6 +251,57 @@ pub fn delete_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     }
     refresh(rt);
     Ok(SuccessTuple::success())
+}
+
+/// The `delete plugins` question (skipped with `--force`, answered by `--yes` / `--noask`).
+fn confirm_delete(
+    rt: &mut Runtime<'_>,
+    args: &ArgsMap,
+    keys: &str,
+    names: &[String],
+) -> Result<bool, ActionError> {
+    if flag(args, "force") {
+        return Ok(true);
+    }
+    let list = format!("\n  - {}", names.join("\n  - "));
+    let question = format!(
+        "Are you sure you want to delete the following plugins from the repository '{keys}'?\nTHIS CANNOT BE UNDONE!\n{list}\n"
+    );
+    yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))
+}
+
+/// `delete plugins` in a team terminal (ADR 0015): the bridge deletes each plugin from this
+/// server as the terminal's member, with `DELETE /plugins/{name}`'s rules. Outside a team
+/// terminal, `error` (no repository) stands.
+fn delete_through_bridge(rt: &mut Runtime<'_>, args: &ArgsMap, error: ActionError) -> ActionResult {
+    use super::terminal_requests::{Bridge, ask, other_repository};
+    use meerschaum_core::terminal_request::Verb;
+    let Some(bridge) = Bridge::find(rt) else {
+        return Err(error);
+    };
+    if let Some(repository) = named_repository(rt, args)? {
+        return Ok(other_repository(Verb::Delete, &repository));
+    }
+    let mut names = Vec::new();
+    for requested in words(args, "action") {
+        names.push(plugin_name(&requested)?);
+    }
+    if names.is_empty() {
+        return Ok(SuccessTuple::fail("No plugins to delete."));
+    }
+    if !confirm_delete(rt, args, "this server", &names)? {
+        return Ok(SuccessTuple::fail("No plugins deleted."));
+    }
+    match ask(rt, bridge, Verb::Delete, &names) {
+        Some(result) => result,
+        // No reply channel (a tmux older than 3.3) or no terminal on stdin and stdout.
+        None => Ok(SuccessTuple::fail(format!(
+            "Could not ask the server from this terminal.\n    Delete the plugins from the Plugins \
+             page of the web console, or from a local CLI: \
+             `mrsm delete plugins {} -r api:<label>`.",
+            names.join(" ")
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -582,7 +630,10 @@ pub fn register_uploads(
     rt: &mut Runtime<'_>,
     to_register: &[String],
 ) -> ActionResult {
-    let (keys, connector) = repo_connector(rt, args)?;
+    let (keys, connector) = match repo_connector(rt, args) {
+        Ok(found) => found,
+        Err(error) => return register_through_bridge(rt, args, to_register, error),
+    };
     let session = session(rt);
     let dirs = plugins_dirs(rt);
     let (noask, force, yes) = (flag(args, "noask"), flag(args, "force"), flag(args, "yes"));
@@ -664,6 +715,36 @@ pub fn register_uploads(
         success: succeeded > 0,
         message,
     })
+}
+
+/// `register plugins` in a team terminal (ADR 0015): the bridge packages each plugin from the
+/// team's plugins on the server and publishes it as the terminal's member, with
+/// `POST /plugins/{name}`'s rules. Nothing is uploaded from here and no description is asked
+/// for (a published one is kept). Outside a team terminal, `error` (no repository) stands.
+fn register_through_bridge(
+    rt: &mut Runtime<'_>,
+    args: &ArgsMap,
+    names: &[String],
+    error: ActionError,
+) -> ActionResult {
+    use super::terminal_requests::{Bridge, ask, other_repository};
+    use meerschaum_core::terminal_request::Verb;
+    let Some(bridge) = Bridge::find(rt) else {
+        return Err(error);
+    };
+    if let Some(repository) = named_repository(rt, args)? {
+        return Ok(other_repository(Verb::Publish, &repository));
+    }
+    match ask(rt, bridge, Verb::Publish, names) {
+        Some(result) => result,
+        // No reply channel (a tmux older than 3.3) or no terminal on stdin and stdout.
+        None => Ok(SuccessTuple::fail(format!(
+            "Could not ask the server from this terminal.\n    Publish the plugins from the \
+             Plugins page of the web console, or from a local CLI: \
+             `mrsm register plugins {} -r api:<label>`.",
+            names.join(" ")
+        ))),
+    }
 }
 
 /// `Plugin.make_tar()`: compress the plugin's sources into `<archives>/<name>.tar.gz`.
@@ -773,7 +854,9 @@ pub fn plugin_metadata(dirs: &[PathBuf], name: &str) -> (Option<String>, String)
     let version = if let Some(path) = &native {
         native_version(path)
     } else {
-        declared_version(&source).ok().flatten()
+        meerschaum_core::version::declared_version(&source)
+            .ok()
+            .flatten()
     };
     let description = if native.is_some() {
         source
@@ -950,6 +1033,22 @@ mod tests {
         assert_eq!(module_docstring("r'a\\nb'").as_deref(), Some("a\\nb"));
         assert_eq!(module_docstring("\"a\\nb\"").as_deref(), Some("a\nb"));
         assert_eq!(module_docstring("\"unterminated\nx"), None);
+    }
+
+    /// `register plugins` reads the version a team terminal's publish reads (the server's
+    /// `webterm::plugin_package` tests hold the same sources and versions).
+    #[test]
+    fn register_plugins_reads_the_version_a_terminal_publish_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        for (source, version) in [
+            ("__version__ = '1.0'  # bump on release\n", Some("1.0")),
+            ("__version__ = 'a=b'\n", None),
+            ("__version__ = 2\n", Some("2")),
+        ] {
+            std::fs::write(dir.path().join("meter.py"), source).unwrap();
+            let (read, _) = plugin_metadata(&[dir.path().to_path_buf()], "meter");
+            assert_eq!(read.as_deref(), version, "{source}");
+        }
     }
 
     /// `PathSpec.from_lines('gitwildmatch', [pattern]).match_file(path)` (pathspec 1.1.1).

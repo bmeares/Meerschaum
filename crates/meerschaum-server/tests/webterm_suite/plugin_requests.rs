@@ -13,7 +13,8 @@ use meerschaum_core::access::{Team, TeamRole};
 use meerschaum_core::terminal_request::{Reply, ReplyReader, Status};
 use meerschaum_core::{Map, SuccessTuple, Value as CoreValue};
 use meerschaum_server::backends::{ActionsBackend, UnpackJob};
-use meerschaum_server::webterm::plugin_requests::{MANAGE_REFUSAL, Member, intercept};
+use meerschaum_server::plugin_jobs::MANAGE_REFUSAL;
+use meerschaum_server::webterm::plugin_requests::{Member, intercept};
 use meerschaum_server::webterm::remote::{Event, Input, Terminal};
 use meerschaum_server::{AppState, ServerConfig};
 use serde_json::json;
@@ -475,4 +476,421 @@ async fn the_terminal_ends_when_its_bridge_lets_go() {
     // The bridge held the only strong sender: the backend sees its input close.
     let closed = tokio::time::timeout(Duration::from_secs(5), input.recv()).await;
     assert!(matches!(closed, Ok(None)), "{closed:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// `delete plugins` (the `mrsm.delete` verb)
+// ---------------------------------------------------------------------------------------------
+
+fn delete_request(name: &str) -> String {
+    format!("\x1b]7701;mrsm.delete;{name}\x07")
+}
+
+/// `username` publishes plugin `name` (registered as theirs, with an archive).
+async fn publish(f: &Fixture, username: &str, name: &str) {
+    let user_id = f
+        .instance
+        .get_user_id(&meerschaum_core::users::User::new(username, None))
+        .await
+        .unwrap()
+        .unwrap();
+    let record = PluginRecord {
+        name: name.into(),
+        version: Some("1.0.0".into()),
+        user_id: Some(user_id),
+        ..Default::default()
+    };
+    assert!(f.instance.register_plugin(&record, false).await.success);
+    std::fs::write(
+        f.state
+            .config
+            .plugins_archives_path
+            .join(format!("{name}.tar.gz")),
+        format!("{name} archive"),
+    )
+    .unwrap();
+}
+
+/// What `DELETE /plugins/{name}` answers `username`: the tuple's message, or the error's detail.
+async fn api_delete(f: &Fixture, username: &str, name: &str) -> (bool, String) {
+    let bearer = common::login(&f.app, username, "pw", None).await;
+    let response = send(
+        &f.app,
+        req("DELETE", &format!("/plugins/{name}"), Some(&bearer), None),
+    )
+    .await;
+    let body = response.json();
+    match body.as_array() {
+        Some(tuple) => (
+            tuple[0].as_bool().unwrap(),
+            tuple[1].as_str().unwrap().to_string(),
+        ),
+        None => (false, body["detail"].as_str().unwrap().to_string()),
+    }
+}
+
+async fn registered(f: &Fixture, name: &str) -> bool {
+    let record = PluginRecord {
+        name: name.into(),
+        ..Default::default()
+    };
+    f.instance.get_plugin_id(&record).await.unwrap().is_some()
+}
+
+#[tokio::test]
+async fn a_member_deletes_their_own_plugin_from_their_team_terminal() {
+    let f = fixture().await;
+    team(&f, "Lab", &["dana"], true, &["dana_tool", "gauge"]).await;
+    publish(&f, "dana", "dana_tool").await;
+    let mut term = Term::open(&f, "dana");
+
+    term.print(&format!("before{}after", delete_request("dana_tool")))
+        .await;
+    assert_eq!(term.shown().await, "beforeafter");
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(
+        done.message.contains("Deleted plugin 'dana_tool'"),
+        "{done:?}"
+    );
+    assert!(done.message.contains("Reopen the terminal"), "{done:?}");
+
+    assert!(!registered(&f, "dana_tool").await);
+    assert!(
+        !f.state
+            .config
+            .plugins_archives_path
+            .join("dana_tool.tar.gz")
+            .exists()
+    );
+    // As an API delete: the plugin is released from the member's writing team.
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert_eq!(lab.granted_plugins(), ["gauge"]);
+    assert!(registered(&f, "gauge").await);
+    assert!(jobs(&f).is_empty());
+
+    // A plugin no team of theirs lists changes no grant: nothing to reopen.
+    publish(&f, "dana", "dana_draft").await;
+    term.print(&delete_request("dana_draft")).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(!done.message.contains("Reopen"), "{done:?}");
+    assert!(!registered(&f, "dana_draft").await);
+}
+
+/// The final reply to a delete request (after its `Accepted`).
+async fn delete_answer(term: &mut Term, name: &str) -> Reply {
+    term.print(&delete_request(name)).await;
+    let accepted = term.reply().await;
+    assert_eq!(accepted.status, Status::Accepted, "{accepted:?}");
+    term.reply().await
+}
+
+#[tokio::test]
+async fn deleting_another_owners_or_an_unknown_plugin_gets_the_apis_answer() {
+    let f = fixture().await;
+    team(&f, "Lab", &["dax"], true, &["gauge"]).await;
+    let mut term = Term::open(&f, "dax");
+
+    for name in ["gauge", "ghost"] {
+        let refused = delete_answer(&mut term, name).await;
+        assert_eq!(refused.status, Status::Refused, "{refused:?}");
+        let (success, message) = api_delete(&f, "dax", name).await;
+        assert!(!success);
+        assert_eq!(refused.message, message, "{name}");
+    }
+    assert!(registered(&f, "gauge").await);
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert_eq!(lab.granted_plugins(), ["gauge"]);
+}
+
+#[tokio::test]
+async fn a_member_whose_teams_may_not_write_plugins_cannot_delete_as_by_the_api() {
+    let f = fixture().await;
+    team(&f, "Annex", &["nell"], false, &[]).await;
+    publish(&f, "nell", "nell_tool").await;
+    let mut term = Term::open(&f, "nell");
+
+    let refused = delete_answer(&mut term, "nell_tool").await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    let (success, message) = api_delete(&f, "nell", "nell_tool").await;
+    assert!(!success);
+    assert_eq!(refused.message, message);
+    assert!(registered(&f, "nell_tool").await);
+}
+
+#[tokio::test]
+async fn deletes_share_the_install_limits() {
+    let f = fixture().await;
+    team(&f, "Lab", &["dot"], true, &["gauge"]).await;
+    let hold = Arc::new(Notify::new());
+    *f.unpacks.hold.lock().unwrap() = Some(hold.clone());
+    let mut term = Term::open(&f, "dot");
+
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    term.print(&delete_request("gauge")).await;
+    let busy = term.reply().await;
+    assert_eq!(busy.status, Status::Refused);
+    assert!(busy.message.contains("still running"), "{busy:?}");
+    hold.notify_one();
+    assert_eq!(term.reply().await.status, Status::Done);
+
+    // One install and three deletes, then a fifth request: five a minute in all.
+    *f.unpacks.hold.lock().unwrap() = None;
+    for _ in 0..3 {
+        let refused = delete_answer(&mut term, "ghost").await;
+        assert_eq!(refused.status, Status::Refused);
+    }
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    assert_eq!(term.reply().await.status, Status::Done);
+    term.print(&delete_request("gauge")).await;
+    let limited = term.reply().await;
+    assert_eq!(limited.status, Status::Refused);
+    assert!(limited.message.contains("Too many"), "{limited:?}");
+    assert!(registered(&f, "gauge").await);
+}
+
+// ---------------------------------------------------------------------------------------------
+// `register plugins` (the `mrsm.publish` verb)
+// ---------------------------------------------------------------------------------------------
+
+fn publish_request(name: &str) -> String {
+    format!("\x1b]7701;mrsm.publish;{name}\x07")
+}
+
+/// Write `files` of a plugin into the team plugin store (as the console's authoring does).
+fn author(f: &Fixture, files: &[(&str, &str)]) {
+    let store = f.state.config.root_dir.join("team_plugins");
+    for (relative, text) in files {
+        let path = store.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+/// The final reply to a publish request (after its `Accepted`).
+async fn publish_answer(term: &mut Term, name: &str) -> Reply {
+    term.print(&publish_request(name)).await;
+    let accepted = term.reply().await;
+    assert_eq!(accepted.status, Status::Accepted, "{accepted:?}");
+    term.reply().await
+}
+
+/// The members of the stored archive of plugin `name`.
+fn stored_members(f: &Fixture, name: &str) -> Vec<String> {
+    let bytes = std::fs::read(
+        f.state
+            .config
+            .plugins_archives_path
+            .join(format!("{name}.tar.gz")),
+    )
+    .unwrap();
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+    let mut names: Vec<String> = tar
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+async fn owner_of(f: &Fixture, name: &str) -> Option<String> {
+    let record = PluginRecord {
+        name: name.into(),
+        ..Default::default()
+    };
+    f.instance.get_plugin_username(&record).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_member_publishes_their_team_plugin_from_their_team_terminal() {
+    let f = fixture().await;
+    team(&f, "Lab", &["penny"], true, &["penny_tool", "gauge"]).await;
+    author(
+        &f,
+        &[
+            ("penny_tool/__init__.py", "__version__ = '2.0.1'\n"),
+            ("penny_tool/sub/util.py", "x = 1\n"),
+            ("penny_tool/__pycache__/junk.pyc", "junk"),
+        ],
+    );
+    let mut term = Term::open(&f, "penny");
+
+    term.print(&format!("before{}after", publish_request("penny_tool")))
+        .await;
+    assert_eq!(term.shown().await, "beforeafter");
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(
+        done.message.contains("Published plugin 'penny_tool'"),
+        "{done:?}"
+    );
+
+    // Registered as the member, with the source's version and the packaged files.
+    assert_eq!(owner_of(&f, "penny_tool").await.as_deref(), Some("penny"));
+    let record = PluginRecord {
+        name: "penny_tool".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.instance
+            .get_plugin_version(&record)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2.0.1")
+    );
+    assert_eq!(
+        stored_members(&f, "penny_tool"),
+        ["penny_tool/__init__.py", "penny_tool/sub/util.py"]
+    );
+    // Recorded for the member's writing team, as an API publish is.
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert!(lab.granted_plugins().iter().any(|p| p == "penny_tool"));
+
+    // Republishing their own plugin keeps its description.
+    let mut described = record.clone();
+    described.user_id = f
+        .instance
+        .get_user_id(&meerschaum_core::users::User::new("penny", None))
+        .await
+        .unwrap();
+    described.version = Some("2.0.1".into());
+    described.attributes = map(json!({"description": "Counts things."}));
+    assert!(f.instance.register_plugin(&described, true).await.success);
+    author(&f, &[("penny_tool/__init__.py", "__version__ = '2.0.2'\n")]);
+    let done = publish_answer(&mut term, "penny_tool").await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(
+        f.instance
+            .get_plugin_version(&record)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2.0.2")
+    );
+    let attributes = f.instance.get_plugin_attributes(&record).await.unwrap();
+    assert_eq!(
+        attributes.get("description").and_then(CoreValue::as_str),
+        Some("Counts things.")
+    );
+    assert!(jobs(&f).is_empty());
+}
+
+#[tokio::test]
+async fn publishing_another_owners_plugin_gets_the_apis_answer() {
+    let f = fixture().await;
+    // `gauge` is the administrator's, granted to the team and unpacked into its plugins.
+    team(&f, "Lab", &["pia"], true, &["gauge"]).await;
+    author(&f, &[("gauge/__init__.py", "__version__ = '9.9'\n")]);
+    let mut term = Term::open(&f, "pia");
+
+    let refused = publish_answer(&mut term, "gauge").await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert_eq!(refused.message, "User 'pia' cannot edit plugin 'gauge'.");
+    assert_eq!(owner_of(&f, "gauge").await.as_deref(), Some("admin"));
+    let archive = f.state.config.plugins_archives_path.join("gauge.tar.gz");
+    assert_eq!(std::fs::read_to_string(archive).unwrap(), "gauge archive");
+}
+
+#[tokio::test]
+async fn a_terminal_publishes_only_its_teams_plain_plugins() {
+    let f = fixture().await;
+    team(&f, "Lab", &["pat"], true, &["pat_link", "pat_native"]).await;
+    // In the store but not granted to the terminal's team: not in its plugins directory.
+    author(&f, &[("pat_other/__init__.py", "")]);
+    // A link in the plugin, to a file outside the store.
+    author(&f, &[("pat_link/__init__.py", "")]);
+    let outside = f.state.config.root_dir.join("secret.txt");
+    std::fs::write(&outside, "password").unwrap();
+    std::os::unix::fs::symlink(
+        &outside,
+        f.state
+            .config
+            .root_dir
+            .join("team_plugins/pat_link/data.py"),
+    )
+    .unwrap();
+    // A native plugin needs a build.
+    author(&f, &[("pat_native.rs", "//! native\n")]);
+    let mut term = Term::open(&f, "pat");
+
+    for (name, expected) in [
+        ("pat_other", "is not in your team's plugins"),
+        ("pat_link", "holds a link ('pat_link/data.py')"),
+        ("pat_native", "native plugin"),
+    ] {
+        let refused = publish_answer(&mut term, name).await;
+        assert_eq!(refused.status, Status::Refused, "{name}: {refused:?}");
+        assert!(refused.message.contains(expected), "{name}: {refused:?}");
+        assert!(!registered(&f, name).await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_member_whose_teams_may_not_write_plugins_cannot_publish() {
+    let f = fixture().await;
+    team(&f, "Annex", &["nia"], false, &["nia_tool"]).await;
+    author(&f, &[("nia_tool/__init__.py", "")]);
+    let mut term = Term::open(&f, "nia");
+    let refused = publish_answer(&mut term, "nia_tool").await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert!(refused.message.contains("may write plugins"), "{refused:?}");
+    assert!(!registered(&f, "nia_tool").await);
+}
+
+#[tokio::test]
+async fn a_publish_whose_published_attributes_cannot_be_read_is_refused() {
+    let f = fixture().await;
+    team(&f, "Lab", &["pearl"], true, &["pearl_tool"]).await;
+    author(&f, &[("pearl_tool/__init__.py", "__version__ = '1.0'\n")]);
+    let mut term = Term::open(&f, "pearl");
+    let done = publish_answer(&mut term, "pearl_tool").await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    let record = PluginRecord {
+        name: "pearl_tool".into(),
+        ..Default::default()
+    };
+    let mut described = record.clone();
+    described.user_id = f
+        .instance
+        .get_user_id(&meerschaum_core::users::User::new("pearl", None))
+        .await
+        .unwrap();
+    described.version = Some("1.0".into());
+    described.attributes = map(json!({"description": "Keeps things."}));
+    assert!(f.instance.register_plugin(&described, true).await.success);
+
+    // A republish never replaces the description with nothing.
+    author(&f, &[("pearl_tool/__init__.py", "__version__ = '1.1'\n")]);
+    f.instance.fail_plugin_attribute_reads(true);
+    let refused = publish_answer(&mut term, "pearl_tool").await;
+    f.instance.fail_plugin_attribute_reads(false);
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert!(
+        refused
+            .message
+            .contains("Could not read the published attributes")
+            && refused.message.contains("try again later"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        f.instance
+            .get_plugin_version(&record)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("1.0")
+    );
+    let attributes = f.instance.get_plugin_attributes(&record).await.unwrap();
+    assert_eq!(
+        attributes.get("description").and_then(CoreValue::as_str),
+        Some("Keeps things.")
+    );
 }

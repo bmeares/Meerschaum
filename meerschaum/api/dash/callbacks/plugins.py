@@ -5,9 +5,10 @@
 """
 Callbacks for the plugins page: the Installed and Repository tabs, a published plugin's page,
 the Update, Uninstall and Install actions of administrators and of a team's plugin managers
-(run as jobs and watched until they finish), New plugin (from a template or uploaded files), and
-editing an installed plugin's files. Every callback reads the session's viewer again and asks
-the Dash-free policy & lifecycle core (`meerschaum.api.dash._plugins`).
+(run as jobs and watched until they finish), an owner's Delete (asked of the server), New
+plugin (from a template or uploaded files), and editing an installed plugin's files. Every
+callback reads the session's viewer again and asks the Dash-free policy & lifecycle core
+(`meerschaum.api.dash._plugins`).
 """
 
 from __future__ import annotations
@@ -356,18 +357,12 @@ def run_plugin_action(action: str, name: str, session_data: Optional[Dict[str, A
     if refusal:
         return alert_from_success_tuple((False, refusal)), no_update, no_update
     _lifecycle.forget_remote_versions(name)
-    origin = None
     if action == 'update':
-        installed = {p['name']: p for p in _lifecycle.get_installed_plugins(check_packages=False)}
+        installed = {p['name'] for p in _lifecycle.get_installed_plugins(check_packages=False)}
         if name not in installed:
             return alert_from_success_tuple((False, f"Plugin '{name}' is not installed.")), no_update, no_update
-        origin = installed[name].get('origin')
-    sysargs, env, message = _lifecycle.plugin_action_sysargs(action, name, origin=origin, username=who.username)
-    if sysargs is None:
-        return alert_from_success_tuple((False, message)), no_update, no_update
-    (success, message), job_name = _lifecycle.start_plugin_run(
-        sysargs, who.username, env=env, execution={'plugin': name, 'action': action},
-    )
+    ### The Main API builds and starts the run (never this process).
+    (success, message), job_name = _lifecycle.start_plugin_run(action, name, who.username)
     if not success:
         return _run_alert(message, job_name, success=False), no_update, no_update
     doing = _lifecycle.ACTION_WORDS[action][0]
@@ -489,6 +484,61 @@ def edit_plugin_description(
         plugin_name, description, username, debug=debug,
     )
     return [alert_from_success_tuple((success, msg))]
+
+
+@dash_app.callback(
+    Output('plugins-delete-modal', 'is_open'),
+    Output('plugins-delete-title', 'children'),
+    Output('plugins-delete-body', 'children'),
+    Output('plugins-delete-target', 'data'),
+    Output('plugins-alert-div', 'children', allow_duplicate=True),
+    Output('plugins-refresh', 'data', allow_duplicate=True),
+    Output('plugins-navigate', 'data', allow_duplicate=True),
+    Input({'type': 'plugin-delete', 'index': ALL}, 'n_clicks'),
+    Input('plugins-delete-cancel', 'n_clicks'),
+    Input('plugins-delete-confirm', 'n_clicks'),
+    State('plugins-delete-target', 'data'),
+    State('plugins-refresh', 'data'),
+    State('plugins-location', 'pathname'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
+def plugin_delete_click(delete_clicks, cancel_clicks, confirm_clicks, target, refresh, pathname, session_data):
+    """
+    An owner's Delete asks first; the confirmation asks the server (`DELETE /plugins/{name}` on
+    the session's credential), which decides who owns the plugin.
+    """
+    ctx = dash.callback_context
+    if not ctx.triggered or not ctx.triggered[0]['value']:
+        raise PreventUpdate
+    trigger = ctx.triggered_id
+    keep = (no_update, no_update, no_update)
+    if trigger == 'plugins-delete-cancel':
+        return (False, no_update, no_update, None) + keep
+    if trigger == 'plugins-delete-confirm':
+        if not target or not isinstance(target, str):
+            raise PreventUpdate
+        from meerschaum.api.dash._server_jobs import delete_plugin
+        success, message = delete_plugin(target, (session_data or {}).get('session-id'))
+        alert = alert_from_success_tuple((success, message))
+        if not success:
+            return (False, no_update, no_update, None, alert, no_update, no_update)
+        if _parse_plugin_name_from_pathname(pathname) == target:
+            return (False, no_update, no_update, None, alert, no_update, '/dash/plugins?tab=repository')
+        return (False, no_update, no_update, None, alert, (refresh or 0) + 1, no_update)
+    if not isinstance(trigger, dict) or trigger.get('type') != 'plugin-delete':
+        raise PreventUpdate
+    name = trigger.get('index')
+    from meerschaum.api.dash.sessions import get_username_from_session
+    from meerschaum.api.dash._plugins._policy import is_plugin_owner
+    username = get_username_from_session((session_data or {}).get('session-id'))
+    if not isinstance(name, str) or not is_plugin_owner(name, username, debug=debug):
+        raise PreventUpdate
+    body = (
+        "Deletes the published plugin and its team grants. "
+        "Copies already installed in team scopes stay installed."
+    )
+    return (True, ['Delete plugin ', html.B(name), '?'], body, name) + keep
 
 
 ########################################################################################

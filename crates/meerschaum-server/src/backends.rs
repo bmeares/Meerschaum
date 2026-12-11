@@ -346,6 +346,18 @@ pub trait ActionsBackend: Send + Sync {
     async fn run_plugin_unpack(&self, _job: UnpackJob) -> SuccessTuple {
         SuccessTuple::fail("This server cannot install plugins for its teams.")
     }
+
+    /// Start a console plugin install that reads this server's repository
+    /// (`POST /execute/plugins/{name}`) as a local job of the host with its own environment, and
+    /// return once it started; the job is kept among its owner's runs. Either an unpack install
+    /// ([`meerschaum_core::plugin_unpack::check_job`]) or a plugin manager's install of exactly
+    /// [`meerschaum_core::plugin_unpack::sysargs`] (or `force_sysargs`) whose only variable is
+    /// [`meerschaum_core::plugin_unpack::REPOSITORY_VAR`]. It is created on the host's local jobs
+    /// directly: the jobs backend never takes a client's environment, and would place a member's
+    /// team-less job as API-only work. The default: this backend cannot.
+    async fn start_plugin_run(&self, _job: UnpackJob) -> SuccessTuple {
+        SuccessTuple::fail("This server cannot run plugin actions for the console.")
+    }
 }
 
 /// An unpack install for a member of an isolated team
