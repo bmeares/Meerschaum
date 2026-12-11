@@ -137,7 +137,13 @@ mrsm setup plugins my-plugin
 mrsm delete plugins my-plugin
 ```
 
-If the terminal gets no answer (tmux older than 3.3), use **Plugins** in the console or your local CLI (`mrsm delete plugins my-plugin -r api:<label>`).
+`register plugins` publishes a plugin of your team's to this server as you, with the same rules and answers as the API. The server packages it from the team's plugins (where **Plugins** in the console creates and uploads them), so it must be granted to the terminal's team. Links, special files and native (Rust) plugins are refused:
+
+```bash
+mrsm register plugins my-plugin
+```
+
+If the terminal gets no answer (tmux older than 3.3), use **Plugins** in the console or your local CLI (`mrsm delete plugins my-plugin -r api:<label>`, `mrsm register plugins my-plugin -r api:<label>`).
 
 ## Team secrets
 

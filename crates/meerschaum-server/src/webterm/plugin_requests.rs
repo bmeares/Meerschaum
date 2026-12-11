@@ -9,6 +9,11 @@
 //!   [`ActionsBackend::run_plugin_unpack`].
 //! - [`Verb::Delete`]: `DELETE /plugins/{name}` as a full login of the member
 //!   (`routes::plugins::delete_as`): same rules, same answers.
+//! - [`Verb::Publish`]: the server packages the plugin from the terminal team's plugins
+//!   ([`super::plugin_package`]: the team plugin store, no links, the unpack caps, no native
+//!   plugins), then `POST /plugins/{name}` as a full login of the member
+//!   (`routes::plugins::publish_as`): same rules, same answers, and the plugin is recorded for
+//!   the member's writing team.
 //!
 //! The member is the session's, never the request's: a request carries only a plugin name. Every
 //! verb shares the member's limits: one request at a time, and at most [`PER_MINUTE`] a minute.
@@ -92,6 +97,9 @@ pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Termina
                             }
                             Verb::Delete => {
                                 tokio::spawn(delete(state, member, to, permit, name));
+                            }
+                            Verb::Publish => {
+                                tokio::spawn(publish(state, member, to, permit, name));
                             }
                         }
                     }
@@ -247,6 +255,117 @@ async fn delete(state: AppState, member: Member, to: Replies, permit: Permit, na
         ),
     )
     .await;
+}
+
+/// The answer of a refused route: its `detail`.
+fn refusal_of(error: crate::error::ApiError) -> String {
+    error
+        .detail
+        .as_ref()
+        .and_then(|detail| detail.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| "Could not check your rights; try again later.".to_string())
+}
+
+/// Answer one admitted publish request: package the plugin from the terminal team's plugins,
+/// then `POST /plugins/{name}` as a full login of the member, with the route's answer on a
+/// refusal.
+async fn publish(state: AppState, member: Member, to: Replies, permit: Permit, name: String) {
+    to.send(
+        Status::Accepted,
+        format!("Publishing plugin '{name}' to this server..."),
+    )
+    .await;
+    let answer = publish_answer(&state, &member, &name).await;
+    drop(permit);
+    let (status, message) = match answer {
+        Ok(message) => (Status::Done, message),
+        Err(refusal) => (Status::Refused, truncate(&refusal)),
+    };
+    to.send(status, message).await;
+}
+
+async fn publish_answer(state: &AppState, member: &Member, name: &str) -> Result<String, String> {
+    let unavailable = || "Could not check your rights; try again later.".to_string();
+    let user = match auth::load_user(state, &member.username).await {
+        Ok(Some(auth::Principal::User(user))) => user,
+        Ok(_) => return Err("Your account no longer exists.".into()),
+        Err(_) => return Err(unavailable()),
+    };
+    let full_login = Scopes::List(vec!["*".into()]);
+    let access =
+        crate::access::access_of_fresh(state, auth::Principal::User(user.clone()), &full_login)
+            .await
+            .map_err(|_| unavailable())?;
+    crate::routes::plugins::check_user_may_publish(state, &user, &access)
+        .await
+        .map_err(refusal_of)?;
+    // The terminal's plugins directory links to the plugins granted to its team.
+    let team = access
+        .team_records
+        .iter()
+        .find(|team| rules::same_team(Some(&team.name), Some(&member.team)))
+        .ok_or_else(|| MANAGE_REFUSAL.to_string())?;
+    if !team.may_write_plugins() {
+        return Err(MANAGE_REFUSAL.into());
+    }
+    if !team.granted_plugins().iter().any(|p| p == name) {
+        return Err(format!(
+            "Plugin '{name}' is not in your team's plugins. Create or upload it from the \
+             Plugins page of the web console first."
+        ));
+    }
+    if let Some(refusal) = crate::routes::plugins::registration_refusal(state) {
+        return Err(refusal.message);
+    }
+    let (root, dirs, owned) = (
+        state.config.root_dir.clone(),
+        state.config.plugins_dirs.clone(),
+        name.to_string(),
+    );
+    let packaged = tokio::task::spawn_blocking(move || {
+        super::plugin_package::package(&root, &dirs, &owned, super::plugin_package::Caps::UNPACK)
+    })
+    .await
+    .map_err(|_| format!("Could not package plugin '{name}'."))??;
+    let record = PluginRecord {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    // As `register plugins` does: keep the published description.
+    let attributes = state
+        .instance()
+        .get_plugin_attributes(&record)
+        .await
+        .unwrap_or_default();
+    let publication = crate::routes::plugins::publish_as(
+        state,
+        &user,
+        &access,
+        crate::routes::plugins::Release {
+            name: name.to_string(),
+            version: packaged.version,
+            attributes,
+            target: None,
+            archive: packaged.archive.into(),
+        },
+    )
+    .await
+    .map_err(refusal_of)?;
+    if !publication.result.success {
+        return Err(publication.result.message);
+    }
+    match publication.team {
+        Some(team) if !rules::same_team(Some(&team), Some(&member.team)) => {
+            super::team::note_plugin_change(&member.team);
+            super::team::note_plugin_change(&team);
+            Ok(format!(
+                "Published plugin '{name}' to this server and granted it to team '{team}'. \
+                 Reopen the terminal for the change to apply (a fresh shell starts)."
+            ))
+        }
+        _ => Ok(format!("Published plugin '{name}' to this server.")),
+    }
 }
 
 /// The member's right to install `name` into `member.team`'s terminal: for non-administrators,

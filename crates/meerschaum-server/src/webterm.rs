@@ -89,6 +89,7 @@ mod auth;
 mod bridge;
 mod guardian;
 mod launch;
+mod plugin_package;
 pub mod plugin_requests;
 mod pty;
 pub mod remote;

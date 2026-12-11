@@ -28,6 +28,16 @@ pub const REPOSITORY: &str = "api:this_server";
 /// The variable that defines [`REPOSITORY`] for the job.
 pub const REPOSITORY_VAR: &str = "MRSM_API_THIS_SERVER";
 
+/// The largest regular member a plugin archive may hold (a plugin is source code): what an
+/// unpack install extracts and what a terminal publish packages.
+pub const MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The most members (files and directories) a plugin archive may hold.
+pub const MAX_MEMBERS: usize = 10_000;
+
+/// The most bytes of members one plugin archive may hold in all.
+pub const MAX_ARCHIVE_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// How long the member's bearer in [`REPOSITORY_VAR`] lasts.
 pub const TOKEN_MINUTES: i64 = 5;
 

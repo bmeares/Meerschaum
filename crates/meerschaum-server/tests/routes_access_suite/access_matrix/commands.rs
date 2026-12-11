@@ -217,9 +217,10 @@ async fn non_administrators_run_only_the_allowed_commands_on_their_own_objects()
         vec!["show", "runs"],
         vec!["show", "teams"],
         vec!["show", "plugins"],
-        // A restricted team terminal refuses plugin deletes too (only a code-running team's
-        // terminal turns them into in-band requests, ADR 0015).
+        // A restricted team terminal refuses plugin deletes and publishes too (only a
+        // code-running team's terminal turns them into in-band requests, ADR 0015).
         vec!["delete", "plugins", "gauge"],
+        vec!["register", "plugins", "gauge"],
         vec!["copy", "pipes", "-c", TEMPERATURE.0],
         vec!["register", "pipelines", "new-line"],
         vec!["edit", "pipelines", "data-line"],

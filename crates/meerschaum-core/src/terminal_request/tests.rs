@@ -193,4 +193,17 @@ fn each_verb_is_its_own_request() {
     }
     let (_, found) = scan(&["\x1b]7701;mrsm.delete;../gauge\x07"]);
     assert_eq!(found, [Found::Invalid]);
+    let publish = request(Verb::Publish, "gauge", false).unwrap();
+    assert_eq!(publish, "\x1b]7701;mrsm.publish;gauge\x07");
+    let (out, found) = scan(&["a\x1b]7701;mrsm.pub", "lish;gauge\x07b"]);
+    assert_eq!(out, "ab");
+    assert_eq!(found, [Found::Request(Verb::Publish, "gauge".into())]);
+    for text in [
+        "\x1b]7701;mrsm.publisher;gauge\x07",
+        "\x1b]7701;mrsm.pub;gauge\x07",
+    ] {
+        let (out, found) = scan(&[text]);
+        assert_eq!(out, text, "{text:?}");
+        assert!(found.is_empty(), "{text:?}");
+    }
 }

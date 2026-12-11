@@ -414,14 +414,11 @@ pub fn declared_version(text: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// The largest regular member `extract_archive` writes (a plugin is source code).
-pub const MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
-
-/// The most members a plugin archive may hold.
-pub const MAX_MEMBERS: usize = 10_000;
-
-/// The most bytes `extract_archive` writes for one archive.
-pub const MAX_ARCHIVE_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+/// The caps of plugin archives, shared with the server's terminal publishes
+/// ([`meerschaum_core::plugin_unpack`]).
+pub use meerschaum_core::plugin_unpack::{
+    MAX_ARCHIVE_EXTRACTED_BYTES, MAX_MEMBER_BYTES, MAX_MEMBERS,
+};
 
 /// `safely_extract_tar(tarf, output_dir)` for a `.tar.gz`, streaming members to disk.
 ///

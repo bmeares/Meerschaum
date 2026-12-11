@@ -630,7 +630,10 @@ pub fn register_uploads(
     rt: &mut Runtime<'_>,
     to_register: &[String],
 ) -> ActionResult {
-    let (keys, connector) = repo_connector(rt, args)?;
+    let (keys, connector) = match repo_connector(rt, args) {
+        Ok(found) => found,
+        Err(error) => return register_through_bridge(rt, args, to_register, error),
+    };
     let session = session(rt);
     let dirs = plugins_dirs(rt);
     let (noask, force, yes) = (flag(args, "noask"), flag(args, "force"), flag(args, "yes"));
@@ -712,6 +715,36 @@ pub fn register_uploads(
         success: succeeded > 0,
         message,
     })
+}
+
+/// `register plugins` in a team terminal (ADR 0015): the bridge packages each plugin from the
+/// team's plugins on the server and publishes it as the terminal's member, with
+/// `POST /plugins/{name}`'s rules. Nothing is uploaded from here and no description is asked
+/// for (a published one is kept). Outside a team terminal, `error` (no repository) stands.
+fn register_through_bridge(
+    rt: &mut Runtime<'_>,
+    args: &ArgsMap,
+    names: &[String],
+    error: ActionError,
+) -> ActionResult {
+    use super::terminal_requests::{Bridge, ask, other_repository};
+    use meerschaum_core::terminal_request::Verb;
+    let Some(bridge) = Bridge::find(rt) else {
+        return Err(error);
+    };
+    if let Some(repository) = named_repository(rt, args)? {
+        return Ok(other_repository(Verb::Publish, &repository));
+    }
+    match ask(rt, bridge, Verb::Publish, names) {
+        Some(result) => result,
+        // No reply channel (a tmux older than 3.3) or no terminal on stdin and stdout.
+        None => Ok(SuccessTuple::fail(format!(
+            "Could not ask the server from this terminal.\n    Publish the plugins from the \
+             Plugins page of the web console, or from a local CLI: \
+             `mrsm register plugins {} -r api:<label>`.",
+            names.join(" ")
+        ))),
+    }
 }
 
 /// `Plugin.make_tar()`: compress the plugin's sources into `<archives>/<name>.tar.gz`.

@@ -227,7 +227,8 @@ _Avoid_: trusted install, server install.
 
 **Terminal request**:
 A request the `mrsm` CLI in a team terminal writes into its own output for the terminal bridge to
-act on for the session's member; the only one is installing a plugin.
+act on for the session's member: installing, deleting or publishing a plugin (verbs `install`,
+`delete`, `publish`; a publish is packaged by the server from the team plugin store).
 Owner: `crates/meerschaum-core/src/terminal_request.rs`; `crates/meerschaum-server/src/webterm/plugin_requests.rs`.
 _Avoid_: escape command, in-band command.
 

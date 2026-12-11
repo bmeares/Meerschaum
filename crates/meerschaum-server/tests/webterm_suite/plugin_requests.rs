@@ -652,3 +652,194 @@ async fn deletes_share_the_install_limits() {
     assert!(limited.message.contains("Too many"), "{limited:?}");
     assert!(registered(&f, "gauge").await);
 }
+
+// ---------------------------------------------------------------------------------------------
+// `register plugins` (the `mrsm.publish` verb)
+// ---------------------------------------------------------------------------------------------
+
+fn publish_request(name: &str) -> String {
+    format!("\x1b]7701;mrsm.publish;{name}\x07")
+}
+
+/// Write `files` of a plugin into the team plugin store (as the console's authoring does).
+fn author(f: &Fixture, files: &[(&str, &str)]) {
+    let store = f.state.config.root_dir.join("team_plugins");
+    for (relative, text) in files {
+        let path = store.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+/// The final reply to a publish request (after its `Accepted`).
+async fn publish_answer(term: &mut Term, name: &str) -> Reply {
+    term.print(&publish_request(name)).await;
+    let accepted = term.reply().await;
+    assert_eq!(accepted.status, Status::Accepted, "{accepted:?}");
+    term.reply().await
+}
+
+/// The members of the stored archive of plugin `name`.
+fn stored_members(f: &Fixture, name: &str) -> Vec<String> {
+    let bytes = std::fs::read(
+        f.state
+            .config
+            .plugins_archives_path
+            .join(format!("{name}.tar.gz")),
+    )
+    .unwrap();
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+    let mut names: Vec<String> = tar
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+async fn owner_of(f: &Fixture, name: &str) -> Option<String> {
+    let record = PluginRecord {
+        name: name.into(),
+        ..Default::default()
+    };
+    f.instance.get_plugin_username(&record).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_member_publishes_their_team_plugin_from_their_team_terminal() {
+    let f = fixture().await;
+    team(&f, "Lab", &["penny"], true, &["penny_tool", "gauge"]).await;
+    author(
+        &f,
+        &[
+            ("penny_tool/__init__.py", "__version__ = '2.0.1'\n"),
+            ("penny_tool/sub/util.py", "x = 1\n"),
+            ("penny_tool/__pycache__/junk.pyc", "junk"),
+        ],
+    );
+    let mut term = Term::open(&f, "penny");
+
+    term.print(&format!("before{}after", publish_request("penny_tool")))
+        .await;
+    assert_eq!(term.shown().await, "beforeafter");
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(
+        done.message.contains("Published plugin 'penny_tool'"),
+        "{done:?}"
+    );
+
+    // Registered as the member, with the source's version and the packaged files.
+    assert_eq!(owner_of(&f, "penny_tool").await.as_deref(), Some("penny"));
+    let record = PluginRecord {
+        name: "penny_tool".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        f.instance
+            .get_plugin_version(&record)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2.0.1")
+    );
+    assert_eq!(
+        stored_members(&f, "penny_tool"),
+        ["penny_tool/__init__.py", "penny_tool/sub/util.py"]
+    );
+    // Recorded for the member's writing team, as an API publish is.
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert!(lab.granted_plugins().iter().any(|p| p == "penny_tool"));
+
+    // Republishing their own plugin keeps its description.
+    let mut described = record.clone();
+    described.user_id = f
+        .instance
+        .get_user_id(&meerschaum_core::users::User::new("penny", None))
+        .await
+        .unwrap();
+    described.version = Some("2.0.1".into());
+    described.attributes = map(json!({"description": "Counts things."}));
+    assert!(f.instance.register_plugin(&described, true).await.success);
+    author(&f, &[("penny_tool/__init__.py", "__version__ = '2.0.2'\n")]);
+    let done = publish_answer(&mut term, "penny_tool").await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(
+        f.instance
+            .get_plugin_version(&record)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2.0.2")
+    );
+    let attributes = f.instance.get_plugin_attributes(&record).await.unwrap();
+    assert_eq!(
+        attributes.get("description").and_then(CoreValue::as_str),
+        Some("Counts things.")
+    );
+    assert!(jobs(&f).is_empty());
+}
+
+#[tokio::test]
+async fn publishing_another_owners_plugin_gets_the_apis_answer() {
+    let f = fixture().await;
+    // `gauge` is the administrator's, granted to the team and unpacked into its plugins.
+    team(&f, "Lab", &["pia"], true, &["gauge"]).await;
+    author(&f, &[("gauge/__init__.py", "__version__ = '9.9'\n")]);
+    let mut term = Term::open(&f, "pia");
+
+    let refused = publish_answer(&mut term, "gauge").await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert_eq!(refused.message, "User 'pia' cannot edit plugin 'gauge'.");
+    assert_eq!(owner_of(&f, "gauge").await.as_deref(), Some("admin"));
+    let archive = f.state.config.plugins_archives_path.join("gauge.tar.gz");
+    assert_eq!(std::fs::read_to_string(archive).unwrap(), "gauge archive");
+}
+
+#[tokio::test]
+async fn a_terminal_publishes_only_its_teams_plain_plugins() {
+    let f = fixture().await;
+    team(&f, "Lab", &["pat"], true, &["pat_link", "pat_native"]).await;
+    // In the store but not granted to the terminal's team: not in its plugins directory.
+    author(&f, &[("pat_other/__init__.py", "")]);
+    // A link in the plugin, to a file outside the store.
+    author(&f, &[("pat_link/__init__.py", "")]);
+    let outside = f.state.config.root_dir.join("secret.txt");
+    std::fs::write(&outside, "password").unwrap();
+    std::os::unix::fs::symlink(
+        &outside,
+        f.state
+            .config
+            .root_dir
+            .join("team_plugins/pat_link/data.py"),
+    )
+    .unwrap();
+    // A native plugin needs a build.
+    author(&f, &[("pat_native.rs", "//! native\n")]);
+    let mut term = Term::open(&f, "pat");
+
+    for (name, expected) in [
+        ("pat_other", "is not in your team's plugins"),
+        ("pat_link", "holds a link ('pat_link/data.py')"),
+        ("pat_native", "native plugin"),
+    ] {
+        let refused = publish_answer(&mut term, name).await;
+        assert_eq!(refused.status, Status::Refused, "{name}: {refused:?}");
+        assert!(refused.message.contains(expected), "{name}: {refused:?}");
+        assert!(!registered(&f, name).await, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_member_whose_teams_may_not_write_plugins_cannot_publish() {
+    let f = fixture().await;
+    team(&f, "Annex", &["nia"], false, &["nia_tool"]).await;
+    author(&f, &[("nia_tool/__init__.py", "")]);
+    let mut term = Term::open(&f, "nia");
+    let refused = publish_answer(&mut term, "nia_tool").await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert!(refused.message.contains("may write plugins"), "{refused:?}");
+    assert!(!registered(&f, "nia_tool").await);
+}

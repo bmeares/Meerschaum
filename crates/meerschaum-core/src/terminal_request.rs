@@ -3,7 +3,7 @@
 //! what the bridge writes back into the terminal's input.
 //!
 //! - **Request**: `ESC ] 7701 ; mrsm.<verb> ; <name> BEL` (or `ESC \`), and nothing else: no
-//!   user, flags or repository. The [`Verb`]s are `install` (ADR 0015) and `delete`. Under tmux the CLI wraps it in tmux's passthrough
+//!   user, flags or repository. The [`Verb`]s are `install` (ADR 0015), `delete` and `publish`. Under tmux the CLI wraps it in tmux's passthrough
 //!   (`ESC P tmux; ... ESC \`, every `ESC` doubled), which tmux unwraps for the bridge.
 //! - **Recognition** ([`Scanner`]): only a complete request of printable ASCII shorter than
 //!   [`MAX_REQUEST_BYTES`]. Any other character before its terminator (a newline, an escape, a
@@ -50,17 +50,21 @@ pub enum Verb {
     Install,
     /// Delete the member's plugin from this server's repository (`delete plugins`).
     Delete,
+    /// Publish the plugin from the terminal team's plugin store to this server's repository as
+    /// the member (`register plugins`); the server packages it.
+    Publish,
 }
 
 impl Verb {
     /// Every verb the bridge recognizes.
-    pub const ALL: [Verb; 2] = [Verb::Install, Verb::Delete];
+    pub const ALL: [Verb; 3] = [Verb::Install, Verb::Delete, Verb::Publish];
 
     /// The request up to the plugin name: `ESC ] 7701 ; mrsm.<verb> ;`.
     fn prefix(self) -> &'static str {
         match self {
             Verb::Install => "\x1b]7701;mrsm.install;",
             Verb::Delete => "\x1b]7701;mrsm.delete;",
+            Verb::Publish => "\x1b]7701;mrsm.publish;",
         }
     }
 }
