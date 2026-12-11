@@ -40,7 +40,7 @@ mod single_file_parity;
 #[cfg(unix)]
 mod single_file_server;
 #[cfg(unix)]
-mod terminal_install;
+mod terminal_requests;
 #[cfg(unix)]
 mod tx_pipe_writes;
 mod venvs;

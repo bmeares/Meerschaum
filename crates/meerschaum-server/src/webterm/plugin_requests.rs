@@ -1,13 +1,17 @@
-//! Terminal requests (ADR 0015): a team terminal's member asks for a plugin install by
+//! Terminal requests (ADR 0015): a team terminal's member asks the server to act on a plugin by
 //! printing a request ([`meerschaum_core::terminal_request`]); this bridge strips it from the
-//! output, checks the member's rights as the console does, and runs an unpack install
-//! ([`meerschaum_core::plugin_unpack`]) through [`ActionsBackend::run_plugin_unpack`]. The
-//! replies go into the terminal's input, where they are inert text.
+//! output, checks the member's rights, acts, and replies into the terminal's input, where the
+//! replies are inert text. Each [`Verb`] has its own answer:
 //!
-//! - The member is the session's, never the request's: a request carries only a plugin name.
-//! - The plugin must be granted to the terminal's team and stored on this server; an ungranted
-//!   and an unknown plugin get the same answer.
-//! - One install at a time per member, and at most [`PER_MINUTE`] requests a minute.
+//! - [`Verb::Install`]: the console's install rule; the plugin must be granted to the terminal's
+//!   team and stored on this server (an ungranted and an unknown plugin get the same answer).
+//!   It runs an unpack install ([`meerschaum_core::plugin_unpack`]) through
+//!   [`ActionsBackend::run_plugin_unpack`].
+//! - [`Verb::Delete`]: `DELETE /plugins/{name}` as a full login of the member
+//!   (`routes::plugins::delete_as`): same rules, same answers.
+//!
+//! The member is the session's, never the request's: a request carries only a plugin name. Every
+//! verb shares the member's limits: one request at a time, and at most [`PER_MINUTE`] a minute.
 //!
 //! [`ActionsBackend::run_plugin_unpack`]: crate::backends::ActionsBackend::run_plugin_unpack
 
@@ -19,7 +23,7 @@ use meerschaum_connector::PluginRecord;
 use meerschaum_core::access as rules;
 use meerschaum_core::job_access::JobAccess;
 use meerschaum_core::plugin_unpack;
-use meerschaum_core::terminal_request::{Found, Reply, Scanner, Status, encode_reply};
+use meerschaum_core::terminal_request::{Found, Reply, Scanner, Status, Verb, encode_reply};
 use meerschaum_core::{Map, Value};
 use tokio::sync::mpsc;
 
@@ -71,7 +75,7 @@ pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Termina
                                 continue;
                             }
                         };
-                        let Found::Install(name) = request else {
+                        let Found::Request(verb, name) = request else {
                             drop(permit);
                             try_send_reply(
                                 &replies,
@@ -80,13 +84,16 @@ pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Termina
                             );
                             continue;
                         };
-                        tokio::spawn(answer(
-                            state.clone(),
-                            member.clone(),
-                            replies.clone(),
-                            permit,
-                            name,
-                        ));
+                        let to = Replies(replies.clone());
+                        let (state, member) = (state.clone(), member.clone());
+                        match verb {
+                            Verb::Install => {
+                                tokio::spawn(install(state, member, to, permit, name));
+                            }
+                            Verb::Delete => {
+                                tokio::spawn(delete(state, member, to, permit, name));
+                            }
+                        }
                     }
                     if text.is_empty() {
                         continue;
@@ -124,38 +131,36 @@ fn try_send_reply(replies: &mpsc::WeakSender<Input>, status: Status, message: St
     }
 }
 
-/// Answer one admitted install request in the terminal's input.
-async fn answer(
-    state: AppState,
-    member: Member,
-    replies: mpsc::WeakSender<Input>,
-    permit: Permit,
-    name: String,
-) {
-    let send = |status: Status, message: String| {
-        let replies = replies.clone();
-        async move {
-            if let Some(input) = replies.upgrade() {
-                let _ = tokio::time::timeout(
-                    REPLY_SEND_TIMEOUT,
-                    input.send(Input::Stdin(encode_reply(&Reply { status, message }))),
-                )
-                .await;
-            }
+/// Where an admitted request's answers go: the terminal's input.
+#[derive(Clone)]
+struct Replies(mpsc::WeakSender<Input>);
+
+impl Replies {
+    async fn send(&self, status: Status, message: String) {
+        if let Some(input) = self.0.upgrade() {
+            let _ = tokio::time::timeout(
+                REPLY_SEND_TIMEOUT,
+                input.send(Input::Stdin(encode_reply(&Reply { status, message }))),
+            )
+            .await;
         }
-    };
+    }
+}
+
+/// Answer one admitted install request.
+async fn install(state: AppState, member: Member, to: Replies, permit: Permit, name: String) {
     if let Err(refusal) = check(&state, &member, &name).await {
         drop(permit);
-        return send(Status::Refused, refusal).await;
+        return to.send(Status::Refused, refusal).await;
     }
     let job = match unpack_job(&state, &member, &name).await {
         Ok(job) => job,
         Err(error) => {
             drop(permit);
-            return send(Status::Failed, error).await;
+            return to.send(Status::Failed, error).await;
         }
     };
-    send(
+    to.send(
         Status::Accepted,
         format!("Installing plugin '{name}' on the server..."),
     )
@@ -163,19 +168,82 @@ async fn answer(
     let result = state.actions.run_plugin_unpack(job).await;
     drop(permit);
     if !result.success {
-        return send(Status::Failed, truncate(&result.message)).await;
+        return to.send(Status::Failed, truncate(&result.message)).await;
     }
     // Revalidate the terminal's team after the unpack finishes in case the grant was revoked
     // while the job was running.
     if let Err(refusal) = check(&state, &member, &name).await {
-        return send(Status::Refused, refusal).await;
+        return to.send(Status::Refused, refusal).await;
     }
-    super::team::note_plugin_install(&member.team);
-    send(
+    super::team::note_plugin_change(&member.team);
+    to.send(
         Status::Done,
         format!(
             "Installed plugin '{name}'. Reopen the terminal to use it (a fresh shell starts), \
              then run `install required {name}` and `setup plugins {name}` there."
+        ),
+    )
+    .await;
+}
+
+/// Answer one admitted delete request: `DELETE /plugins/{name}` as a full login of the member,
+/// with the route's answer on a refusal.
+async fn delete(state: AppState, member: Member, to: Replies, permit: Permit, name: String) {
+    to.send(
+        Status::Accepted,
+        format!("Deleting plugin '{name}' from this server..."),
+    )
+    .await;
+    let unavailable = || "Could not check your rights; try again later.".to_string();
+    let principal = match auth::load_user(&state, &member.username).await {
+        Ok(Some(principal)) => principal,
+        Ok(None) => {
+            return to
+                .send(Status::Refused, "Your account no longer exists.".into())
+                .await;
+        }
+        Err(_) => return to.send(Status::Refused, unavailable()).await,
+    };
+    let full_login = Scopes::List(vec!["*".into()]);
+    let deleted = crate::routes::plugins::delete_as(&state, &principal, &name, async || {
+        crate::access::access_of_fresh(&state, principal.clone(), &full_login).await
+    })
+    .await;
+    drop(permit);
+    let deletion = match deleted {
+        Ok(deletion) => deletion,
+        Err(error) => {
+            let message = error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(unavailable);
+            return to.send(Status::Refused, message).await;
+        }
+    };
+    if !deletion.result.success {
+        return to
+            .send(Status::Refused, truncate(&deletion.result.message))
+            .await;
+    }
+    if deletion.released_teams.is_empty() {
+        return to
+            .send(
+                Status::Done,
+                format!("Deleted plugin '{name}' from this server."),
+            )
+            .await;
+    }
+    super::team::note_plugin_change(&member.team);
+    for team in &deletion.released_teams {
+        super::team::note_plugin_change(team);
+    }
+    to.send(
+        Status::Done,
+        format!(
+            "Deleted plugin '{name}' from this server and released it from your teams. Reopen \
+             the terminal for the change to apply (a fresh shell starts)."
         ),
     )
     .await;
@@ -370,10 +438,10 @@ impl Limits {
         });
         let limits = all.entry(username.to_string()).or_default();
         if limits.busy {
-            return Err("Another plugin install of yours is still running: wait for it to finish.");
+            return Err("Another plugin request of yours is still running: wait for it to finish.");
         }
         if limits.made.len() >= PER_MINUTE {
-            return Err("Too many plugin install requests: wait a minute and try again.");
+            return Err("Too many plugin requests: wait a minute and try again.");
         }
         limits.made.push_back(now);
         limits.busy = true;
