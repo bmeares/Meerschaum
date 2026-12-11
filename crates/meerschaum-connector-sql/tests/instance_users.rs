@@ -123,8 +123,10 @@ flavor_tests!(test_plugins_roundtrip, |c: Ctx| async move {
             .get("description"),
         Some(&Value::Str("test".into()))
     );
-    // PARITY: returns *an* owner's username (cross join); at least it is set.
-    assert!(c.conn.get_plugin_username(&plugin).await.unwrap().is_some());
+    assert_eq!(
+        c.conn.get_plugin_username(&plugin).await.unwrap(),
+        Some(username.clone())
+    );
     let mine = c.conn.get_plugins(Some(&user_id), None).await.unwrap();
     assert_eq!(mine, vec![name.clone()]);
     let search = c.conn.get_plugins(None, Some(&name[..12])).await.unwrap();

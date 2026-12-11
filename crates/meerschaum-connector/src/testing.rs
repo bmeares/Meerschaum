@@ -581,3 +581,63 @@ pub async fn check_user_lookups<C: InstanceConnector + ?Sized>(conn: &C, prefix:
     let _ = conn.delete_user(&a).await;
     let _ = conn.delete_user(&d).await;
 }
+
+/// A plugin's owner lookup names that plugin's own owner. Two owners each see their own name;
+/// an unregistered or ownerless plugin has none. (v4.1.4's SQL connector returned the first
+/// owner on the instance for every plugin; see `PARITY.md`.)
+pub async fn check_plugin_owners<C: InstanceConnector + ?Sized>(conn: &C, prefix: &str) {
+    let plugin = |name: String, user_id: Option<Value>| crate::PluginRecord {
+        name,
+        version: Some("1.0.0".into()),
+        user_id,
+        attributes: Map::new(),
+    };
+    let mut owned = Vec::new();
+    for owner in ["owner_a", "owner_b"] {
+        let username = format!("{prefix}{owner}");
+        register_user(conn, &username, "owner-pass", None, "{}").await;
+        let user_id = conn
+            .get_user_id(&User::new(&username, None))
+            .await
+            .expect("id")
+            .expect("registered");
+        let record = plugin(format!("{prefix}{owner}_plugin"), Some(user_id));
+        let _ = conn.delete_plugin(&record).await;
+        ok(conn.register_plugin(&record, false).await);
+        owned.push((username, record));
+    }
+    for (username, record) in &owned {
+        assert_eq!(
+            conn.get_plugin_username(record).await.expect("username"),
+            Some(username.clone()),
+            "{}",
+            record.name
+        );
+    }
+
+    let unregistered = plugin(format!("{prefix}unregistered_plugin"), None);
+    assert_eq!(
+        conn.get_plugin_username(&unregistered)
+            .await
+            .expect("username"),
+        None
+    );
+    // SQL instances require an owner (`mrsm_plugins.user_id` is `NOT NULL`); where a plugin
+    // may be registered without one, it has no owner's name.
+    let ownerless = plugin(format!("{prefix}ownerless_plugin"), None);
+    let _ = conn.delete_plugin(&ownerless).await;
+    if conn.register_plugin(&ownerless, false).await.success {
+        assert_eq!(
+            conn.get_plugin_username(&ownerless)
+                .await
+                .expect("username"),
+            None
+        );
+    }
+
+    let _ = conn.delete_plugin(&ownerless).await;
+    for (username, record) in &owned {
+        let _ = conn.delete_plugin(record).await;
+        let _ = conn.delete_user(&User::new(username, None)).await;
+    }
+}

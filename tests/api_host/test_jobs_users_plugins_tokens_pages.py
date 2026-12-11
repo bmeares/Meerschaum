@@ -672,6 +672,74 @@ print('JSON:' + json.dumps(out))
     assert out['table_admin'] == 5 and out['table_user'] == 0
 
 
+def test_plugin_cards_name_each_publisher_and_offer_edits_to_its_owner(sandbox):
+    """Each card and detail page names its plugin's own publisher; only that owner may edit."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, '''
+import json
+from meerschaum.core import User, Plugin
+from meerschaum.api import get_api_connector
+import meerschaum.api.dash.plugins as dp
+import meerschaum.api.dash.users as du
+from meerschaum.api.dash._plugins._lifecycle import update_plugin_description
+
+conn = get_api_connector()
+for name in ('pub-alice', 'pub-bob'):
+    user = User(name, 'correct-horse-9', instance=conn)
+    assert conn.register_user(user)[0]
+    plugin = Plugin(name.replace('pub-', '') + '_plugin', version='1.0.0')
+    plugin.user_id = conn.get_user_id(user)
+    assert conn.register_plugin(plugin)[0]
+
+def walk(node):
+    if isinstance(node, (list, tuple)):
+        for child in node:
+            yield from walk(child)
+    elif node is not None and not isinstance(node, (str, int, float, bool)):
+        yield node
+        yield from walk(getattr(node, 'children', None))
+
+def text(node):
+    children = getattr(node, 'children', None)
+    return children if isinstance(children, str) else ''
+
+def view(card):
+    nodes = list(walk(card))
+    authors = [n for n in nodes if getattr(n, 'className', None) == 'plugin-author']
+    return {
+        'author': [[text(n) for n in walk(a) if text(n).strip()][-1] for a in authors],
+        'properties': [text(n) for n in nodes if type(n).__name__ in ('Dt', 'Dd')],
+        'edit': any(
+            isinstance(getattr(n, 'id', None), dict) and n.id.get('type') == 'edit-button'
+            for n in nodes
+        ),
+    }
+
+out = {}
+for name in ('alice_plugin', 'bob_plugin', 'unpublished_plugin'):
+    out[name] = {
+        'card': view(dp._build_plugin_card(name, 'pub-alice')),
+        'detail': view(dp._build_plugin_card(name, 'pub-alice', detail=True)),
+    }
+out['user_plugins'] = {name: du._get_user_plugins(name) for name in ('pub-alice', 'pub-bob')}
+out['edit_own'] = update_plugin_description('alice_plugin', 'mine', 'pub-alice', conn=conn)[0]
+out['edit_other'] = update_plugin_description('bob_plugin', 'not mine', 'pub-alice', conn=conn)[0]
+out['bob_description'] = conn.get_plugin_attributes(Plugin('bob_plugin')).get('description')
+print('JSON:' + json.dumps(out))
+'''))
+    assert out['alice_plugin']['card'] == {'author': ['pub-alice'], 'properties': [], 'edit': True}
+    assert out['bob_plugin']['card'] == {'author': ['pub-bob'], 'properties': [], 'edit': False}
+    assert out['unpublished_plugin']['card'] == {'author': ['—'], 'properties': [], 'edit': False}
+    publisher = lambda name: dict(zip(*[iter(out[name]['detail']['properties'])] * 2))['Publisher']
+    assert publisher('alice_plugin') == 'pub-alice'
+    assert publisher('bob_plugin') == 'pub-bob'
+    assert publisher('unpublished_plugin') == '—'
+    assert out['alice_plugin']['detail']['edit'] and not out['bob_plugin']['detail']['edit']
+    assert out['user_plugins'] == {'pub-alice': ['alice_plugin'], 'pub-bob': ['bob_plugin']}
+    assert out['edit_own'] is True and out['edit_other'] is False
+    assert out['bob_description'] is None
+
+
 def test_installs_from_a_private_server_read_its_plugins_with_a_short_lived_token(sandbox):
     """
     On a `--private` server (plugins are read with credentials), an install from this server's

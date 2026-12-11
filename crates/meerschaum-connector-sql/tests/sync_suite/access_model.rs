@@ -26,6 +26,10 @@ flavor_tests!(exact_user_lookups, |c: Ctx| async move {
     meerschaum_connector::testing::check_user_lookups(&c.conn, &tag(&c)).await;
 });
 
+flavor_tests!(plugin_owner_lookup, |c: Ctx| async move {
+    meerschaum_connector::testing::check_plugin_owners(&c.conn, &tag(&c)).await;
+});
+
 // The SQL-only writes: schema changes, repartitioning, dropping indices, in-place syncs.
 flavor_tests!(sql_schema_writes_are_drop_class, |c: Ctx| async move {
     let pipe = c.pipe(
