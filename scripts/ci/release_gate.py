@@ -22,7 +22,7 @@ _spec = importlib.util.spec_from_file_location('ci_artifacts', Path(__file__).wi
 artifacts = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(artifacts)
 REPO = Path(__file__).resolve().parents[2]
-CHECKS = {'wheels', 'rust', 'python', 'docs'}
+CHECKS = {'wheels', 'rust', 'python', 'docs', 'isolated-gate'}
 
 
 def expected_catalog(repo: Path = REPO) -> tuple[dict, dict]:
