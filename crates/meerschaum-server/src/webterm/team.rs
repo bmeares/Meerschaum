@@ -111,10 +111,10 @@ fn installed() -> &'static Mutex<HashMap<String, u64>> {
     INSTALLED.get_or_init(Default::default)
 }
 
-/// A plugin was installed from a terminal of `team`: its sandbox holds plugins that existed
-/// when its shell started, so the team's next terminal open starts a fresh shell instead of
-/// reattaching. Open terminals are not touched.
-pub(super) fn note_plugin_install(team: &str) {
+/// A terminal request installed a plugin for `team` or changed its grants (ADR 0015): its
+/// sandbox holds plugins that existed when its shell started, so the team's next terminal open
+/// starts a fresh shell instead of reattaching. Open terminals are not touched.
+pub(super) fn note_plugin_change(team: &str) {
     let key = team.trim().to_lowercase();
     if !key.is_empty() {
         *installed()

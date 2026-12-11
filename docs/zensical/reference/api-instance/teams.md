@@ -131,6 +131,14 @@ mrsm setup plugins my-plugin
 
 **Plugins → Install** in the console works the same way for members whose primary team is isolated. A native (Rust) plugin needs a build, so an administrator installs it.
 
+`delete plugins` deletes a plugin you published from this server, with the same rules and answers as the API. It also removes the plugin from your teams' grants, so reopen the terminal afterwards:
+
+```bash
+mrsm delete plugins my-plugin
+```
+
+If the terminal gets no answer (tmux older than 3.3), use **Plugins** in the console or your local CLI (`mrsm delete plugins my-plugin -r api:<label>`).
+
 ## Team secrets
 
 A manager of an isolated, host-placed team with `plugins_write` can store credential files for its pipes. Everyone who can run code in that team's sandbox can read and copy its secrets, including from the team terminal.

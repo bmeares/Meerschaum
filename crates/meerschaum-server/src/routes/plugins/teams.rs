@@ -226,6 +226,11 @@ pub(super) struct ReleaseGuard {
 }
 
 impl ReleaseGuard {
+    /// The teams [`release_locked`] released the plugin from.
+    pub(super) fn released_teams(&self) -> &[String] {
+        &self.released_teams
+    }
+
     /// Re-add `name` to each team that [`release_locked`] modified, preserving any other plugins
     /// on those teams. Returns `Err` listing any team whose grant could not be restored.
     pub(super) async fn restore(self, state: &AppState, name: &str) -> Result<(), String> {

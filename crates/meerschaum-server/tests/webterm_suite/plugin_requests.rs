@@ -476,3 +476,179 @@ async fn the_terminal_ends_when_its_bridge_lets_go() {
     let closed = tokio::time::timeout(Duration::from_secs(5), input.recv()).await;
     assert!(matches!(closed, Ok(None)), "{closed:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// `delete plugins` (the `mrsm.delete` verb)
+// ---------------------------------------------------------------------------------------------
+
+fn delete_request(name: &str) -> String {
+    format!("\x1b]7701;mrsm.delete;{name}\x07")
+}
+
+/// `username` publishes plugin `name` (registered as theirs, with an archive).
+async fn publish(f: &Fixture, username: &str, name: &str) {
+    let user_id = f
+        .instance
+        .get_user_id(&meerschaum_core::users::User::new(username, None))
+        .await
+        .unwrap()
+        .unwrap();
+    let record = PluginRecord {
+        name: name.into(),
+        version: Some("1.0.0".into()),
+        user_id: Some(user_id),
+        ..Default::default()
+    };
+    assert!(f.instance.register_plugin(&record, false).await.success);
+    std::fs::write(
+        f.state
+            .config
+            .plugins_archives_path
+            .join(format!("{name}.tar.gz")),
+        format!("{name} archive"),
+    )
+    .unwrap();
+}
+
+/// What `DELETE /plugins/{name}` answers `username`: the tuple's message, or the error's detail.
+async fn api_delete(f: &Fixture, username: &str, name: &str) -> (bool, String) {
+    let bearer = common::login(&f.app, username, "pw", None).await;
+    let response = send(
+        &f.app,
+        req("DELETE", &format!("/plugins/{name}"), Some(&bearer), None),
+    )
+    .await;
+    let body = response.json();
+    match body.as_array() {
+        Some(tuple) => (
+            tuple[0].as_bool().unwrap(),
+            tuple[1].as_str().unwrap().to_string(),
+        ),
+        None => (false, body["detail"].as_str().unwrap().to_string()),
+    }
+}
+
+async fn registered(f: &Fixture, name: &str) -> bool {
+    let record = PluginRecord {
+        name: name.into(),
+        ..Default::default()
+    };
+    f.instance.get_plugin_id(&record).await.unwrap().is_some()
+}
+
+#[tokio::test]
+async fn a_member_deletes_their_own_plugin_from_their_team_terminal() {
+    let f = fixture().await;
+    team(&f, "Lab", &["dana"], true, &["dana_tool", "gauge"]).await;
+    publish(&f, "dana", "dana_tool").await;
+    let mut term = Term::open(&f, "dana");
+
+    term.print(&format!("before{}after", delete_request("dana_tool")))
+        .await;
+    assert_eq!(term.shown().await, "beforeafter");
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(
+        done.message.contains("Deleted plugin 'dana_tool'"),
+        "{done:?}"
+    );
+    assert!(done.message.contains("Reopen the terminal"), "{done:?}");
+
+    assert!(!registered(&f, "dana_tool").await);
+    assert!(
+        !f.state
+            .config
+            .plugins_archives_path
+            .join("dana_tool.tar.gz")
+            .exists()
+    );
+    // As an API delete: the plugin is released from the member's writing team.
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert_eq!(lab.granted_plugins(), ["gauge"]);
+    assert!(registered(&f, "gauge").await);
+    assert!(jobs(&f).is_empty());
+
+    // A plugin no team of theirs lists changes no grant: nothing to reopen.
+    publish(&f, "dana", "dana_draft").await;
+    term.print(&delete_request("dana_draft")).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert!(!done.message.contains("Reopen"), "{done:?}");
+    assert!(!registered(&f, "dana_draft").await);
+}
+
+/// The final reply to a delete request (after its `Accepted`).
+async fn delete_answer(term: &mut Term, name: &str) -> Reply {
+    term.print(&delete_request(name)).await;
+    let accepted = term.reply().await;
+    assert_eq!(accepted.status, Status::Accepted, "{accepted:?}");
+    term.reply().await
+}
+
+#[tokio::test]
+async fn deleting_another_owners_or_an_unknown_plugin_gets_the_apis_answer() {
+    let f = fixture().await;
+    team(&f, "Lab", &["dax"], true, &["gauge"]).await;
+    let mut term = Term::open(&f, "dax");
+
+    for name in ["gauge", "ghost"] {
+        let refused = delete_answer(&mut term, name).await;
+        assert_eq!(refused.status, Status::Refused, "{refused:?}");
+        let (success, message) = api_delete(&f, "dax", name).await;
+        assert!(!success);
+        assert_eq!(refused.message, message, "{name}");
+    }
+    assert!(registered(&f, "gauge").await);
+    let lab = f.instance.get_team("Lab").await.unwrap().unwrap();
+    assert_eq!(lab.granted_plugins(), ["gauge"]);
+}
+
+#[tokio::test]
+async fn a_member_whose_teams_may_not_write_plugins_cannot_delete_as_by_the_api() {
+    let f = fixture().await;
+    team(&f, "Annex", &["nell"], false, &[]).await;
+    publish(&f, "nell", "nell_tool").await;
+    let mut term = Term::open(&f, "nell");
+
+    let refused = delete_answer(&mut term, "nell_tool").await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    let (success, message) = api_delete(&f, "nell", "nell_tool").await;
+    assert!(!success);
+    assert_eq!(refused.message, message);
+    assert!(registered(&f, "nell_tool").await);
+}
+
+#[tokio::test]
+async fn deletes_share_the_install_limits() {
+    let f = fixture().await;
+    team(&f, "Lab", &["dot"], true, &["gauge"]).await;
+    let hold = Arc::new(Notify::new());
+    *f.unpacks.hold.lock().unwrap() = Some(hold.clone());
+    let mut term = Term::open(&f, "dot");
+
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    term.print(&delete_request("gauge")).await;
+    let busy = term.reply().await;
+    assert_eq!(busy.status, Status::Refused);
+    assert!(busy.message.contains("still running"), "{busy:?}");
+    hold.notify_one();
+    assert_eq!(term.reply().await.status, Status::Done);
+
+    // One install and three deletes, then a fifth request: five a minute in all.
+    *f.unpacks.hold.lock().unwrap() = None;
+    for _ in 0..3 {
+        let refused = delete_answer(&mut term, "ghost").await;
+        assert_eq!(refused.status, Status::Refused);
+    }
+    term.print(REQUEST).await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    assert_eq!(term.reply().await.status, Status::Done);
+    term.print(&delete_request("gauge")).await;
+    let limited = term.reply().await;
+    assert_eq!(limited.status, Status::Refused);
+    assert!(limited.message.contains("Too many"), "{limited:?}");
+    assert!(registered(&f, "gauge").await);
+}

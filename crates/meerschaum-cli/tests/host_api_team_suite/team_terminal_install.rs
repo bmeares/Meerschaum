@@ -1,7 +1,9 @@
 //! Terminal requests end to end (ADR 0015): in an isolated team's web terminal (the `mrsm`
 //! shell on the team's tmux server), `install plugins gauge` asks the terminal bridge, which
 //! unpacks the granted plugin with a job of the member's; the plugin's `setup()` does not run, and
-//! reopening the terminal (no `exit`) starts a fresh shell that has the plugin.
+//! reopening the terminal (no `exit`) starts a fresh shell that has the plugin. There,
+//! `delete plugins` deletes the member's own plugin and is refused another owner's, with the
+//! answers of `DELETE /plugins/{name}`.
 //!
 //! The same real `start api` on a throwaway PostgreSQL as `team_execution` (`MRSM_TEST_PG_URI`,
 //! Landlock ABI 9, tmux, `MRSM_PYTHON`); the test says why it skips otherwise.
@@ -115,23 +117,8 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
     let marker = home.mark("setup_ran");
     let host_import_marker = home.mark("host_imported");
     let archive = gauge_archive(&marker, &host_import_marker);
-    let mut multipart = b"--b0und\r\nContent-Disposition: form-data; name=\"archive\"; \
-        filename=\"gauge.tar.gz\"\r\nContent-Type: application/gzip\r\n\r\n"
-        .to_vec();
-    multipart.extend_from_slice(&archive);
-    multipart.extend_from_slice(b"\r\n--b0und--\r\n");
-    let published = http(
-        port,
-        "POST",
-        "/plugins/gauge?version=1.0.0",
-        &[
-            ("Authorization", &admin),
-            ("Content-Type", "multipart/form-data; boundary=b0und"),
-        ],
-        &multipart,
-    )
-    .expect("publish");
-    assert!(published.1.contains("true"), "{published:?}");
+    let published = publish(port, &admin, "gauge", &archive);
+    assert!(published.contains("true"), "{published}");
 
     let instance = Instance::open(&home).await;
     let session = instance.session("carol").await;
@@ -200,4 +187,61 @@ async fn a_member_installs_a_granted_plugin_from_their_team_terminal() {
         )
         .await;
     assert!(listed, "{}", &term.out[before.min(term.out.len())..]);
+
+    // The member publishes a plugin of theirs, then deletes it from the terminal; another
+    // owner's plugin stays.
+    let carol = login(port, "carol");
+    let published = publish(
+        port,
+        &carol,
+        "carols_tool",
+        &gauge_archive(&marker, &host_import_marker),
+    );
+    assert!(published.contains("true"), "{published}");
+    for (line, answer) in [
+        ("delete plugins gauge -y", "cannot delete plugin 'gauge'"),
+        (
+            "delete plugins carols_tool -y",
+            "Deleted plugin 'carols_tool'",
+        ),
+    ] {
+        let before = term.out.len();
+        term.line(line).await;
+        let answered = term
+            .wait_for(
+                |out| out[before.min(out.len())..].contains(answer),
+                Duration::from_secs(120),
+            )
+            .await;
+        let said = term.out[before.min(term.out.len())..].to_string();
+        assert!(answered, "{line}: {said}\n{}", server.log());
+        assert!(!said.contains("7701"), "{said}");
+    }
+    let (status, plugins) = send(port, "GET", &admin, "/plugins", json!(null));
+    assert_eq!(status, 200, "{plugins}");
+    assert!(plugins.contains("gauge"), "{plugins}");
+    assert!(!plugins.contains("carols_tool"), "{plugins}");
+}
+
+/// Publish `archive` as plugin `name` with `auth`; the response body.
+fn publish(port: u16, auth: &str, name: &str, archive: &[u8]) -> String {
+    let mut multipart = format!(
+        "--b0und\r\nContent-Disposition: form-data; name=\"archive\"; \
+         filename=\"{name}.tar.gz\"\r\nContent-Type: application/gzip\r\n\r\n"
+    )
+    .into_bytes();
+    multipart.extend_from_slice(archive);
+    multipart.extend_from_slice(b"\r\n--b0und--\r\n");
+    http(
+        port,
+        "POST",
+        &format!("/plugins/{name}?version=1.0.0"),
+        &[
+            ("Authorization", auth),
+            ("Content-Type", "multipart/form-data; boundary=b0und"),
+        ],
+        &multipart,
+    )
+    .expect("publish")
+    .1
 }

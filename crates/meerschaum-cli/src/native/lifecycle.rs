@@ -33,7 +33,7 @@
 //!   unpacks the archive (no virtual environment, packages or `setup()`; a native plugin is
 //!   refused), and its result is the action's.
 //! - Terminal requests (ADR 0015): in a team terminal, `install plugins` asks the terminal
-//!   bridge to unpack-install the plugins (`native::terminal_install`).
+//!   bridge to unpack-install the plugins (`native::terminal_requests`).
 
 use std::{
     collections::HashMap,
@@ -172,7 +172,10 @@ pub(super) fn connector_for(rt: &mut Runtime<'_>, keys: &str) -> Result<APIConne
 }
 
 /// The repository `args` name when it is not the configured default one (`-r api:other`).
-fn named_repository(rt: &mut Runtime<'_>, args: &ArgsMap) -> Result<Option<String>, ActionError> {
+pub(super) fn named_repository(
+    rt: &mut Runtime<'_>,
+    args: &ArgsMap,
+) -> Result<Option<String>, ActionError> {
     let keys = super::show::repo_keys(args, rt)?;
     let mut default_args = args.clone();
     default_args.shift_remove("repository");
@@ -1325,7 +1328,7 @@ pub fn install_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         // A team terminal asks its bridge instead (ADR 0015), which installs from this server.
         Err(error) => {
             let named = named_repository(rt, args)?;
-            match super::terminal_install::install(rt, &action, named) {
+            match super::terminal_requests::install(rt, &action, named) {
                 Some(result) => return result,
                 None => return Err(error),
             }

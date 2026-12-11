@@ -1,9 +1,10 @@
 # 0015. Team terminals request plugin installs in-band; the server unpacks them
 
-Status: accepted (5.2.4). Sources: `crates/meerschaum-core/src/terminal_request.rs`,
+Status: accepted (5.2.4), amended (5.2.6: deletes). Sources: `crates/meerschaum-core/src/terminal_request.rs`,
 `crates/meerschaum-core/src/plugin_unpack.rs`, `crates/meerschaum-server/src/webterm/plugin_requests.rs`,
-`crates/meerschaum-cli/src/native/terminal_install.rs`, `crates/meerschaum-cli/src/native/lifecycle.rs`
+`crates/meerschaum-cli/src/native/terminal_requests.rs`, `crates/meerschaum-cli/src/native/lifecycle.rs`
 (unpack installs), `crates/meerschaum-server/src/routes/execute/plugin_runs.rs` (the console's runs, 5.2.6),
+`crates/meerschaum-server/src/routes/plugins.rs` (`delete_as`, 5.2.6),
 [Teams on One Instance](../zensical/reference/api-instance/teams.md) ("From a team terminal").
 
 ## Context
@@ -67,3 +68,27 @@ would run the team's code (`setup()`, package builds) with the server's authorit
   links are fixed when the shell starts. The member is told to type `exit` and reopen the terminal.
 - A process that unpacks into the plugins directory without `MRSM_PLUGIN_UNPACK` is a full install:
   only the server and the console create these jobs, and they always set it.
+
+## Amendment (5.2.6): plugin deletes
+
+1. **A verb per action.** A request is `OSC 7701 ; mrsm.<verb> ; <name>`, still a plugin name and
+   nothing else. The verbs are `install` and `delete` (`terminal_request::Verb`); an unknown verb is
+   another program's escape string and passes through untouched. `delete plugins <name>` in a team
+   terminal (no repository, or this server's) asks for `delete`, after the CLI's usual
+   confirmation.
+2. **The API's rules and answers.** The bridge deletes as a full login of the session's member,
+   read fresh, through the same code as `DELETE /plugins/{name}`: the member owns the plugin and
+   holds `plugins:delete` where the route requires it (an isolated member gets it from a team with
+   `plugins_write`), and one of their teams may write plugins. A refusal is the route's answer word
+   for word (`Plugin '<name>' is not registered.`, `User '<member>' cannot delete plugin '<name>'.`),
+   so the terminal reveals nothing the API does not. As through the API, the plugin's archive is
+   removed and its grants on the member's writing teams are released; unpacked copies in
+   `team_plugins` stay until uninstalled.
+3. **Same limits and refresh.** A delete counts against the member's install limits (one request
+   at a time, five a minute, across every verb). When it released a grant, the bridge marks the
+   terminal's and those teams' terminals for refresh and tells the member to reopen.
+4. **No reply channel.** When no reply comes (a tmux older than 3.3), the CLI says to delete from the
+   console's Plugins page or from a local CLI (`delete plugins <name> -r api:<label>`).
+
+Restricted terminals (teams that do not run code) never reach the bridge: their lines go through
+the execute policy, which refuses `delete plugins` to non-administrators.

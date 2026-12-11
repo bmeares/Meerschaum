@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use meerschaum_connector::{PluginRecord, pipe_ops};
 use meerschaum_core::users::User;
-use meerschaum_core::{Map, Value};
+use meerschaum_core::{Map, SuccessTuple, Value};
 use serde_json::json;
 
 use super::Ctx;
@@ -460,18 +460,49 @@ async fn get_plugins(ctx: Ctx) -> ApiResult {
 
 async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     let principal = manager(&ctx.state, &ctx.headers).await?;
-    artifacts::validate_name(&name)?;
-    let _lock = artifacts::lock(&ctx.state.config.plugins_archives_path, &name, true).await?;
-    let conn = ctx.state.instance();
-    let plugin = record(&name);
+    let headers = &ctx.headers;
+    let state = &ctx.state;
+    let deletion = delete_as(state, &principal, &name, async || {
+        crate::access::require_fresh(state, headers, &[]).await
+    })
+    .await?;
+    Ok(tuple_response(&deletion.result))
+}
+
+/// What [`delete_as`] did.
+pub(crate) struct Deletion {
+    /// The answer of `DELETE /plugins/{name}`.
+    pub result: SuccessTuple,
+    /// The teams the plugin was released from (only when it was deleted).
+    pub released_teams: Vec<String>,
+}
+
+/// `DELETE /plugins/{name}` as `principal`, whose access `caller` resolves (after the plugin's
+/// owner is looked up, so an unregistered name is answered first): the plugin's owner deletes
+/// it, its archive, and its grants on their isolated teams that write plugins. The terminal
+/// bridge's `mrsm.delete` requests (ADR 0015) answer with the same rules and messages.
+pub(crate) async fn delete_as(
+    state: &AppState,
+    principal: &Principal,
+    name: &str,
+    caller: impl AsyncFnOnce() -> Result<crate::access::Access, ApiError>,
+) -> Result<Deletion, ApiError> {
+    let answer = |success: bool, message: String| Deletion {
+        result: SuccessTuple { success, message },
+        released_teams: Vec::new(),
+    };
+    artifacts::validate_name(name)?;
+    let _lock = artifacts::lock(&state.config.plugins_archives_path, name, true).await?;
+    let conn = state.instance();
+    let plugin = record(name);
     let plugin_user_id = conn
         .get_plugin_user_id(&plugin)
         .await
         .map_err(|e| ApiError::exception("get_plugin_user_id", e))?;
     let Some(owner) = plugin_user_id else {
-        return Ok(tuple(false, format!("Plugin '{name}' is not registered.")));
+        return Ok(answer(false, format!("Plugin '{name}' is not registered.")));
     };
-    let curr_user_id = match &principal {
+    let curr_user_id = match principal {
         Principal::Execution(_) => {
             return Err(ApiError::new(
                 403,
@@ -485,24 +516,24 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
         },
     }
     .map_err(|e| ApiError::exception("get_user_id", e))?;
-    let caller = crate::access::require_fresh(&ctx.state, &ctx.headers, &[]).await?;
-    enforce_plugin_mutation_scope(&ctx.state, &principal, &caller, "plugins:delete").await?;
+    let caller = caller().await?;
+    enforce_plugin_mutation_scope(state, principal, &caller, "plugins:delete").await?;
     teams::check_may_write(&caller)?;
     if Some(&owner) != curr_user_id.as_ref() {
         let Some(username) = principal.username() else {
             // PARITY: `curr_user.username` on a token raises `AttributeError` (a 500).
             return Err(ApiError::internal());
         };
-        return Ok(tuple(
+        return Ok(answer(
             false,
             format!("User '{username}' cannot delete plugin '{name}'."),
         ));
     }
-    let path = archive_path(&ctx.state, &name);
+    let path = archive_path(state, name);
     let staged = match artifacts::Removal::stage(&path) {
         Ok(staged) => staged,
         Err(e) => {
-            return Ok(tuple(
+            return Ok(answer(
                 false,
                 format!("Failed to remove archive for plugin '{name}':\n{e}"),
             ));
@@ -511,10 +542,10 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     // Release team grants while holding the team-plugin edit lock across registry deletion so
     // concurrent edits cannot interleave and a failed delete can undo only this deletion's grant
     // removal.
-    let release_guard = match teams::release_locked(&ctx.state, &caller, &name).await {
+    let release_guard = match teams::release_locked(state, &caller, name).await {
         Ok(guard) => guard,
         Err(e) => {
-            return Ok(tuple(
+            return Ok(answer(
                 false,
                 format!("Failed to delete plugin '{name}': could not release grant for {e}"),
             ));
@@ -522,8 +553,8 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     };
     let res = conn.delete_plugin(&plugin).await;
     if !res.success {
-        if let Err(rollback_err) = release_guard.restore(&ctx.state, &name).await {
-            return Ok(tuple(
+        if let Err(rollback_err) = release_guard.restore(state, name).await {
+            return Ok(answer(
                 false,
                 format!(
                     "{} (and failed to restore team grants: {rollback_err})",
@@ -531,12 +562,13 @@ async fn delete_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
                 ),
             ));
         }
-        return Ok(tuple_response(&res));
+        return Ok(answer(res.success, res.message));
     }
     staged.commit();
+    let released_teams = release_guard.released_teams().to_vec();
     drop(release_guard);
-    Ok(tuple(
-        true,
-        format!("Successfully deleted plugin '{name}'."),
-    ))
+    Ok(Deletion {
+        result: SuccessTuple::ok(format!("Successfully deleted plugin '{name}'.")),
+        released_teams,
+    })
 }
