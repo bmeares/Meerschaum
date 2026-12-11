@@ -6,8 +6,8 @@
 //! [`revoke_team_terminals`]: open terminals of the team close with the reason at their next
 //! check (the bridge) and detached sessions end at the next sweep. A widened grant, or a plugin
 //! installed for the team, ends nothing: reopening a terminal whose session started under another
-//! `Stamp` (its team scope's fingerprint, the team's revocations or its terminal installs) starts
-//! a fresh session instead of reattaching.
+//! `Stamp` (its team scope's fingerprint, its sandbox rules, the team's revocations or its
+//! terminal installs) starts a fresh session instead of reattaching.
 //!
 //! Multiplexer lifecycle (atomic `0600` env files, `env -i` wrappers, lockdown verification,
 //! session launch, and `new-window`) is unified in `TmuxMux` under `TmuxProfile::Team`.
@@ -24,11 +24,17 @@ use super::{
 use crate::AppState;
 
 /// What a team terminal's shell started under: the fingerprint of its team's scope and
-/// configuration (the shell's `MRSM_TEAM_FINGERPRINT`), and the team's revocations and terminal
-/// installs then.
+/// configuration (the shell's `MRSM_TEAM_FINGERPRINT`), the digest of its sandbox rules (the
+/// spec file its `MRSM_TEAM_SANDBOX` names), and the team's revocations and terminal installs
+/// then.
+///
+/// The rules change without the fingerprint (a team job's directory, a team secret published)
+/// and are rewritten in place of the old file. A shell confined to the old file cannot read the
+/// new one, so its next worker would refuse to start: such a session is not reattached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Stamp {
     fingerprint: Option<String>,
+    sandbox: Option<String>,
     revocations: u64,
     installs: u64,
 }
@@ -42,6 +48,19 @@ impl Stamp {
                 .iter()
                 .find(|(name, _)| name == meerschaum_core::team_scope::FINGERPRINT_VAR)
                 .map(|(_, value)| value.clone()),
+            sandbox: shell
+                .env
+                .iter()
+                .rev()
+                .find(|(name, _)| name == meerschaum_core::team_scope::sandbox::SPEC_VAR)
+                .and_then(|(_, path)| std::fs::read(path).ok())
+                .map(|rules| {
+                    use sha2::Digest;
+                    sha2::Sha256::digest(rules)
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                }),
             revocations: revocations(team),
             installs: count(installed(), team),
         }
@@ -424,4 +443,46 @@ pub fn team_servers() -> Vec<(PathBuf, String, Vec<String>)> {
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    fn shell(env: Vec<(String, String)>) -> super::super::ShellCommand {
+        super::super::ShellCommand {
+            program: "mrsm".into(),
+            args: Vec::new(),
+            env,
+            clear_env: true,
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn a_session_whose_sandbox_rules_were_rewritten_is_not_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = dir.path().join("terminal.json");
+        std::fs::write(&spec, br#"{"mode": "require_sockets", "rules": []}"#).unwrap();
+        let env = vec![
+            (
+                meerschaum_core::team_scope::FINGERPRINT_VAR.to_string(),
+                "same scope".to_string(),
+            ),
+            (
+                meerschaum_core::team_scope::sandbox::SPEC_VAR.to_string(),
+                spec.to_string_lossy().into_owned(),
+            ),
+        ];
+        let team = "stamp-test-team";
+        let first = Stamp::of(team, &shell(env.clone()));
+        assert_eq!(first, Stamp::of(team, &shell(env.clone())));
+        // A team job's directory or a published team secret: new rules, the same fingerprint.
+        std::fs::write(
+            &spec,
+            br#"{"mode": "require_sockets", "rules": ["a new rule"]}"#,
+        )
+        .unwrap();
+        assert_ne!(first, Stamp::of(team, &shell(env)));
+    }
 }

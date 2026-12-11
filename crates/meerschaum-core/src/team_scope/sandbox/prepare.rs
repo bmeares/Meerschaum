@@ -223,22 +223,15 @@ pub fn prepare_with(
             dir.to_string_lossy().into_owned(),
         ));
     }
+    let python = trusted.python.clone();
     spec.runtime = Some(trusted);
     let mut extra = team_database_files(config, scope);
-    // `uv` (outside the interpreter's prefix, as `~/.local/bin/uv` often is): a team's plugin code
-    // installs missing requirements into its plugins' environments with it, as it always could.
-    if let Some(paths) = std::env::var_os("PATH") {
-        for uv in std::env::split_paths(&paths)
-            .map(|dir| dir.join("uv"))
-            .filter(|candidate| candidate.is_file())
-            .take(1)
-        {
-            extra.push(Rule::new(
-                uv,
-                Access::ReadExec,
-                "uv (installing requirements)",
-            ));
-        }
+    for uv in requirement_installers(&python, std::env::var_os("PATH").as_deref()) {
+        extra.push(Rule::new(
+            uv,
+            Access::ReadExec,
+            "uv (installing requirements)",
+        ));
     }
     spec.rules.extend(spec.allowed(extra).0);
     if let Some(dir) = &credential_dir {
@@ -521,4 +514,27 @@ pub fn team_tmp_dir(root: &Path, key: &str) -> std::io::Result<PathBuf> {
     let digest = hasher.finalize();
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     imp::private_tmp_dir(&format!("team-{hash}"))
+}
+
+/// The `uv` executables a team's `install required` may run, which the sandbox lets it execute:
+/// the one beside the team's Python (a virtual environment with the `uv` package, whose
+/// `uv.find_uv_bin()` the installer prefers; the interpreter's prefix is otherwise read-only), and
+/// the first on `PATH` (outside the interpreter's prefix, as `~/.local/bin/uv` often is).
+pub(crate) fn requirement_installers(
+    python: &Path,
+    path: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let beside = python.parent().map(|dir| dir.join("uv"));
+    let on_path = path.and_then(|paths| {
+        std::env::split_paths(paths)
+            .map(|dir| dir.join("uv"))
+            .find(|candidate| candidate.is_file())
+    });
+    let mut found: Vec<PathBuf> = Vec::new();
+    for candidate in beside.into_iter().filter(|c| c.is_file()).chain(on_path) {
+        if !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    }
+    found
 }

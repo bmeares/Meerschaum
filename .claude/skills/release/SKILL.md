@@ -134,7 +134,8 @@ the dispatch existed needs `gh run cancel` + `gh run rerun`. A push run supersed
 
 For a final release use `--ref main` after its reviewed PR merge. The candidate runs reusable
 `wheels.yaml`, full `rust.yaml`, full `pytest.yaml` against the already-built release wheel/CLI,
-and strict `docs.yaml`. Its gate verifies every required platform and writes
+strict `docs.yaml`, and `isolated-gate.yaml` (the isolated-member workflow gate on that wheel/CLI;
+its `isolated-gate-<attempt>` artifact holds each named step's result and synthetic screenshots). Its gate verifies every required platform and writes
 `release-candidate-manifest`; no publishing occurs. Require exact `headSha == $SHA`, success,
 and the candidate manifest. A successful verify-only run without that manifest is not a gate.
 

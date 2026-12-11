@@ -1,0 +1,92 @@
+# The isolated-member workflow gate (spec #328): one isolated team member's whole workflow
+# (console, team terminal, local CLI, one refusal per surface) under `require_sockets`, run on a
+# release candidate's own wheel and standalone `mrsm`. `release.yaml` requires it: the gate job
+# accepts only `success`, and the verdict fails when any expected step of
+# `scripts/ci/isolated_gate.py` is missing, skipped or failed.
+name: isolated-member workflow gate
+
+on:
+  workflow_call:
+    inputs:
+      artifacts_run_id:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      artifacts_run_id:
+        description: 'A release.yaml run at this commit whose wheel and CLI to test.'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  scenario:
+    name: isolated-member workflow
+    # Landlock, tmux, pasta and `sudo -n unshare` for the team secrets' tmpfs live on these runners.
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    env:
+      PYTEST_ARTIFACT_DIR: ${{ github.workspace }}/.ci-artifacts
+      PYTEST_WHEEL_PROFILE: release
+      PYTEST_BINARY_PROFILE: release
+      MRSM_NO_AUTO_INSTALL: '1'
+      MRSM_NO_UPDATE_CHECK: '1'
+      MRSM_TEST_CONSOLE: '1'
+      MRSM_TEST_ISOLATED_GATE: '1'
+      MRSM_TEST_ISOLATED_GATE_DIR: ${{ github.workspace }}/.ci-artifacts/isolated-gate
+      MRSM_TEST_CONSOLE_DIAG_DIR: ${{ github.workspace }}/.ci-artifacts/isolated-gate/diagnostics
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {clean: false, persist-credentials: false, ref: '${{ github.sha }}'}
+      - name: Clean the runner checkout, preserving build and dependency caches
+        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Name the candidate's artifacts
+        id: names
+        run: python3 scripts/ci/test_plan.py --event workflow_call --profile release --after "$GITHUB_SHA"
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ steps.names.outputs.wheel_artifact }}
+          path: ${{ env.PYTEST_ARTIFACT_DIR }}/wheel
+          run-id: ${{ inputs.artifacts_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ steps.names.outputs.binary_artifact }}
+          path: ${{ env.PYTEST_ARTIFACT_DIR }}/binary
+          run-id: ${{ inputs.artifacts_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: console-native-fixture-release
+          path: ${{ env.PYTEST_ARTIFACT_DIR }}/console-native-fixture
+          run-id: ${{ inputs.artifacts_run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare the environment from the verified candidate artifacts
+        run: bash scripts/ci/prepare_pytest.sh
+      - name: Run the isolated-member workflow
+        run: |
+          scratch="$(mktemp -d "$RUNNER_TEMP/g.XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          # The reaper fails the step if the scenario leaves a process behind.
+          TMPDIR="$scratch" env -u TMUX -u TMUX_PANE python3 scripts/ci/reap_test_processes.py \
+            "$PYTHON_BIN" -m pytest tests/console/test_isolated_member_workflow.py \
+            -p no:cacheprovider -v -o faulthandler_timeout=600
+      - name: Every expected step passed on the candidate's artifacts
+        if: ${{ always() }}
+        run: |
+          "$PYTHON_BIN" scripts/ci/isolated_gate.py verify \
+            --results "$MRSM_TEST_ISOLATED_GATE_DIR/results.json" \
+            --binary-manifest "$PYTEST_ARTIFACT_DIR/binary/provenance.json" \
+            --wheel-manifest "$PYTEST_ARTIFACT_DIR/wheel/provenance.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Preserve the step results, synthetic screenshots and failure diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: isolated-gate-${{ github.run_attempt }}
+          path: ${{ env.MRSM_TEST_ISOLATED_GATE_DIR }}
+          if-no-files-found: error
+          retention-days: 30

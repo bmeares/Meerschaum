@@ -694,3 +694,33 @@ fn only_enforced_team_read_access_can_include_the_admitted_credential_directory(
         );
     }
 }
+
+#[test]
+fn a_team_may_run_the_uv_beside_its_python_and_the_first_on_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let venv_bin = dir.path().join("venv/bin");
+    let local_bin = dir.path().join("local/bin");
+    let empty_bin = dir.path().join("empty/bin");
+    for bin in [&venv_bin, &local_bin, &empty_bin] {
+        std::fs::create_dir_all(bin).unwrap();
+    }
+    std::fs::write(venv_bin.join("uv"), b"").unwrap();
+    std::fs::write(local_bin.join("uv"), b"").unwrap();
+    let python = venv_bin.join("python");
+    let path = std::env::join_paths([&empty_bin, &local_bin]).unwrap();
+    // The installer prefers the interpreter's own `uv` (`uv.find_uv_bin()`), which the
+    // interpreter's read-only prefix would otherwise refuse to execute.
+    assert_eq!(
+        prepare::requirement_installers(&python, Some(&path)),
+        vec![venv_bin.join("uv"), local_bin.join("uv")],
+    );
+    let path = std::env::join_paths([&venv_bin]).unwrap();
+    assert_eq!(
+        prepare::requirement_installers(&python, Some(&path)),
+        vec![venv_bin.join("uv")],
+    );
+    assert_eq!(
+        prepare::requirement_installers(&empty_bin.join("python"), None),
+        Vec::<PathBuf>::new(),
+    );
+}
