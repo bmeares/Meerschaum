@@ -11,6 +11,8 @@ Python embedding cannot provide. Every job the console starts is admitted and st
 server on the session user's identity, through the same execute policy and admission as any API
 client: `POST /jobs/{name}` (New job, Pipeline schedules), `POST /jobs/{name}/start|stop|pause`,
 and `POST /execute/plugins/{name}` (the plugin actions). Read-only job lookups stay local.
+A plugin card's Delete is `DELETE /plugins/{name}` on the session's own credential, so the server
+alone decides who owns the plugin.
 """
 
 from __future__ import annotations
@@ -47,25 +49,40 @@ def _quote(name: str) -> str:
     return urllib.parse.quote(str(name), safe='')
 
 
-def _request(method: str, path: str, username: Optional[str], body: Any = None) -> Tuple[bool, str, Any]:
+def _request(
+    method: str,
+    path: str,
+    username: Optional[str],
+    body: Any = None,
+    *,
+    session_id: Optional[str] = None,
+) -> Tuple[bool, str, Any]:
     """
-    Ask the server as `username`. Returns `(success, message, body)`; a failure says why (the
-    server's refusal, or why the server could not be asked).
+    Ask the server as `username`, or with the bearer bound to the console session `session_id`.
+    Returns `(success, message, body)`; a failure says why (the server's refusal, or why the
+    server could not be asked).
     """
     from meerschaum.api.host._server_client import (
-        ServerAuthError, ServerHTTPError, UserBearerAuth, get_client,
+        ServerAuthError, ServerHTTPError, SessionBoundBearerAuth, UserBearerAuth, get_client,
     )
     client = get_client()
     if not client.available:
-        return False, "The console has no server to start jobs through (`server_url` is not set).", None
+        return False, "The console has no server to ask (`server_url` is not set).", None
+    auth = (
+        SessionBoundBearerAuth(str(session_id or ''))
+        if session_id is not None
+        else UserBearerAuth(username)
+    )
     try:
         answer = client.request_json(
             method,
             path,
-            auth=UserBearerAuth(username),
+            auth=auth,
             json_body=body,
             timeout=60,
         )
+    except PermissionError:
+        return False, "Your console session has ended. Sign in again.", None
     except ServerAuthError as e:
         return False, f"Could not authorize the request: {e}", None
     except ServerHTTPError as e:
@@ -132,4 +149,18 @@ def job_action(name: str, action: str, username: Optional[str]) -> SuccessTuple:
     if action not in ('start', 'stop', 'pause'):
         return False, f"Invalid action '{action}'."
     success, message, _ = _request('POST', f"/jobs/{_quote(name)}/{action}", username)
+    return success, message
+
+
+def delete_plugin(plugin: str, session_id: Optional[str]) -> SuccessTuple:
+    """
+    Ask the server to delete the published `plugin` (and its team grants) as the console
+    session `session_id`'s user. The server checks ownership and answers as it does the CLI.
+    """
+    success, message, _ = _request(
+        'DELETE',
+        f"/plugins/{_quote(plugin)}",
+        None,
+        session_id=str(session_id or ''),
+    )
     return success, message

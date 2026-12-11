@@ -5,7 +5,8 @@
 """
 The console's Jobs, Users, Plugins and Tokens pages in a browser: New job, Restart and
 Delete, job health in the Status and Last Run columns, the jobs table, the users' admin actions and the
-last-admin guard, the Installed and Repository tabs with Uninstall and Install, and phone width.
+last-admin guard, the Installed and Repository tabs with Uninstall and Install, an owner's
+Delete, and phone width.
 Opt-in (`MRSM_TEST_CONSOLE=1`); see `tests/console/conftest.py`. All data is synthetic.
 """
 
@@ -456,6 +457,79 @@ def test_plugins_installed_tab_uninstall_and_install(pages_server, context):
     page.reload()
     update.wait_for(state='visible', timeout=60000)
     assert update.get_attribute('title') == 'Update w7_pyfig to 0.0.2'
+    assert _errors(tab) == [], _errors(tab)
+
+
+def _registered_plugins(server, *names: str) -> dict:
+    """Each of `names`' owner on the server's instance (`None` once it is deleted)."""
+    found = server.python(
+        "import json\n"
+        "import meerschaum as mrsm\n"
+        "from meerschaum.core import Plugin\n"
+        "conn = mrsm.get_connector('sql:w7console')\n"
+        f"names = {list(names)!r}\n"
+        "print('JSON:' + json.dumps({n: conn.get_plugin_username(Plugin(n)) for n in names}))\n"
+    )
+    assert found.returncode == 0, found.stderr[-2000:]
+    return json.loads(found.stdout.split('JSON:', 1)[1].strip().splitlines()[0])
+
+
+def test_owners_delete_their_plugins_from_the_card(pages_server, context):
+    """
+    An owner's card offers Delete, which asks first and removes the plugin from the instance
+    through the server. Another owner's card offers neither Delete nor edits, and a forged
+    delete is refused by the server with the CLI's answer.
+    """
+    server = pages_server
+    registered = server.python(
+        "import meerschaum as mrsm\n"
+        "from meerschaum.core import User, Plugin\n"
+        "conn = mrsm.get_connector('sql:w7console')\n"
+        f"for owner, name in (('{USERNAME}', 'w7_mine'), ('{USERNAME}', 'w7_mine_too'), ('w7-bob', 'w7_bobs')):\n"
+        "    plugin = Plugin(name, version='1.0.0')\n"
+        "    plugin.user_id = conn.get_user_id(User(owner, instance=conn))\n"
+        "    print(conn.register_plugin(plugin))\n"
+    )
+    assert registered.returncode == 0, registered.stderr[-2000:]
+    page = context.new_page()
+    tab = Tab(page, server.base_url)
+    tab.login(path='/dash/plugins?tab=repository')
+    page.wait_for_selector('#w7_bobs_card', timeout=30000)
+    assert page.locator('#w7_bobs_card button:text-is("Delete")').count() == 0
+    assert page.locator('#w7_bobs_card button:text-is("Update description")').count() == 0
+
+    ### Delete asks first, names what goes and what stays; Cancel keeps the plugin.
+    page.click('#w7_mine_card button:text-is("Delete")')
+    page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
+    dialog = page.inner_text('.modal.show')
+    assert 'w7_mine' in dialog and 'team grants' in dialog and 'installed' in dialog, dialog
+    _close_modal(page, 'plugins-delete-cancel')
+    assert _registered_plugins(server, 'w7_mine')['w7_mine'] == USERNAME
+
+    page.click('#w7_mine_card button:text-is("Delete")')
+    page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
+    page.click('#plugins-delete-confirm')
+    page.wait_for_selector('.modal.show', state='detached', timeout=15000)
+    _wait_text(page, '#plugins-alert-div', "Successfully deleted plugin 'w7_mine'.")
+    page.wait_for_selector('#w7_mine_card', state='detached', timeout=30000)
+
+    ### A forged delete of another owner's plugin reaches the server, which refuses it.
+    page.evaluate("dash_clientside.set_props('plugins-delete-target', {data: 'w7_bobs'})")
+    page.evaluate("dash_clientside.set_props('plugins-delete-confirm', {n_clicks: 99})")
+    _wait_text(page, '#plugins-alert-div', f"User '{USERNAME}' cannot delete plugin 'w7_bobs'.")
+
+    ### From its own page, Delete returns to the repository.
+    tab.goto('/dash/plugins/w7_mine_too', '#w7_mine_too_card')
+    page.click('#w7_mine_too_card button:text-is("Delete")')
+    page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
+    page.click('#plugins-delete-confirm')
+    page.wait_for_url('**/dash/plugins?tab=repository', timeout=30000)
+    page.wait_for_selector('#w7_bobs_card', timeout=30000)
+    assert page.locator('#w7_mine_too_card').count() == 0
+
+    assert _registered_plugins(server, 'w7_mine', 'w7_mine_too', 'w7_bobs') == {
+        'w7_mine': None, 'w7_mine_too': None, 'w7_bobs': 'w7-bob',
+    }
     assert _errors(tab) == [], _errors(tab)
 
 

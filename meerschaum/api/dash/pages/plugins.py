@@ -188,10 +188,23 @@ layout = [
             id='plugins-uninstall-modal',
             is_open=False,
         ),
+        dbc.Modal(
+            [
+                dbc.ModalHeader(dbc.ModalTitle(id='plugins-delete-title')),
+                dbc.ModalBody(id='plugins-delete-body'),
+                dbc.ModalFooter([
+                    dbc.Button('Cancel', id='plugins-delete-cancel', color='secondary'),
+                    dbc.Button('Delete', id='plugins-delete-confirm', color='danger'),
+                ]),
+            ],
+            id='plugins-delete-modal',
+            is_open=False,
+        ),
         new_plugin_modal,
         ### Where New plugin goes once the plugin is written (`create_plugin`, `upload_plugin`).
         dcc.Store(id='plugins-navigate', data=None),
         dcc.Store(id='plugins-uninstall-target', data=None),
+        dcc.Store(id='plugins-delete-target', data=None),
         dcc.Store(id='plugins-refresh', data=0),
         dcc.Store(id='plugins-run', data=None),
         dcc.Interval(id='plugins-run-interval', interval=PLUGIN_RUN_CHECK_MS, disabled=True),
