@@ -523,3 +523,37 @@ def test_module_paths_catch_path_attributes_outside_the_allowlist(tmp_path, monk
         '[module-paths] crates/meerschaum-core/src/sandbox.rs::imp: listed in MODULE_PATH_ATTRIBUTES '
         'but gone; drop the entry'
     ]
+
+
+# ---------------------------------------------------------------------------
+# Rule 12: console job starts go through the Main API
+# ---------------------------------------------------------------------------
+
+
+def test_console_job_starts_catch_local_starts_and_allow_lookups(tmp_path):
+    _write(
+        tmp_path, 'meerschaum/api/dash/_support.py',
+        'from meerschaum.jobs import Job\n'
+        'def get_job(name, sysargs=None):\n'
+        '    job = Job(name, sysargs, executor_keys="local")\n'
+        '    return job if job.exists() else Job(name)\n'
+        'def status(job):\n'
+        '    return job.status, job.get_logs(), job.result\n',
+    )
+    _write(tmp_path, 'meerschaum/api/host/_app.py', 'def run(thread):\n    thread.start()\n')
+    assert guards.check_console_job_starts(tmp_path) == []
+
+    _write(
+        tmp_path, 'meerschaum/api/dash/callbacks/bad.py',
+        'import meerschaum.jobs\n'
+        'from meerschaum.jobs import Job\n'
+        'def create(name, sysargs, owner):\n'
+        '    job = Job(name, sysargs, _properties={"owner": owner})\n'     # 4
+        '    return job.start()\n'                                         # 5
+        'def install(name, env):\n'
+        '    meerschaum.jobs.Job(name, ["install"], env=env)\n'            # 7
+        'def buttons(job):\n'
+        '    return {"start": job.start}\n',                               # 9
+    )
+    lines = {v.split(':')[1] for v in guards.check_console_job_starts(tmp_path)}
+    assert lines == {'4', '5', '7', '9'}

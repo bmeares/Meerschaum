@@ -97,6 +97,13 @@ impl Home {
         home
     }
 
+    /// The same home with `system.engine.python_team_sandbox` set to `mode` (production uses
+    /// `require_sockets`).
+    pub(super) fn with_sandbox(mut self, mode: &'static str) -> Home {
+        self.sandbox = mode;
+        self
+    }
+
     pub(super) fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"));
         command

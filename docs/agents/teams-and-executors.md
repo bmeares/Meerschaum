@@ -32,7 +32,7 @@ Every module named here opens with `//!` docs stating its invariants; read those
 | Team execution decision | `crates/meerschaum-server/src/team_execution.rs` (`judge`, `status`); processes in `crates/meerschaum-cli/src/team/execution.rs` | whether a team may run commands on this host now |
 | Access and acting team on requests | `crates/meerschaum-server/src/access/` | per-request `Access`, `acting_team` |
 | Team terminals | `crates/meerschaum-server/src/webterm/team.rs`, `api_terminal.rs`, `remote.rs`; `crates/meerschaum-cli/src/executor/client/host_terminals.rs` | locked-down tmux per team, API-only and remote terminals |
-| Unpack installs and terminal requests (ADR 0015) | `crates/meerschaum-core/src/plugin_unpack.rs`, `terminal_request.rs`; `crates/meerschaum-server/src/webterm/plugin_requests.rs`; `crates/meerschaum-cli/src/native/terminal_install.rs`, `native/lifecycle.rs`; `meerschaum/api/dash/_plugins/_lifecycle.py` | a member's plugin install outside the sandbox that unpacks into `<root>/team_plugins` (excluded from unsandboxed host discovery) and runs none of the plugin's code |
+| Unpack installs and terminal requests (ADR 0015) | `crates/meerschaum-core/src/plugin_unpack.rs`, `terminal_request.rs`; `crates/meerschaum-server/src/webterm/plugin_requests.rs`, `routes/execute/plugin_runs.rs` (the console's plugin actions); `crates/meerschaum-cli/src/native/terminal_install.rs`, `native/lifecycle.rs`; `meerschaum/api/dash/_plugins/_lifecycle.py` | a member's plugin install outside the sandbox that unpacks into `<root>/team_plugins` (excluded from unsandboxed host discovery) and runs none of the plugin's code |
 | Team executor control (main side) | `crates/meerschaum-server/src/executor/` (`control.rs`, `admission.rs`, `callbacks.rs`, `environment.rs`, `context.rs`) | signed control credentials, admission, callback grants, launch profiles |
 | Team executor client and job catalog (main side) | `crates/meerschaum-cli/src/executor/client/`, `executor/jobs/` (`DelegatingJobs`, `Catalog`; `schedules.rs`), `executor/registry.rs`, `server/executor/recovery.rs` | placement of each job, the canonical job catalog, schedules |
 | Team executor process (executor side) | `crates/meerschaum-cli/src/server/executor/` (`mrsm start executor`), `crates/meerschaum-server/src/executor/gateway.rs`, `crates/meerschaum-cli/src/executor/contexts/` | the authenticated outer listener and the team's inner ordinary API |
@@ -54,7 +54,9 @@ source broker; each directory's `mod.rs` says what its children are for.
    user switched teams, narrows it to the acting team. The Rust side derives the same per request
    (`crates/meerschaum-server/src/access/`, `acting_team`).
 2. **Policy.** Exec in the terminal asks `POST /execute/validate`; New job and pipe management call
-   `POST /execute` or `POST /jobs/{name}` (`routes/execute.rs`, `routes/jobs.rs`). For a
+   `POST /execute` or `POST /jobs/{name}` (`routes/execute.rs`, `routes/jobs.rs`); the Plugins
+   page calls `POST /execute/plugins/{name}`. The console never starts a job in the API host
+   (`meerschaum/api/dash/_server_jobs.py`; `scripts/check_architecture.py` rule `console-job-starts`). For a
    non-administrator, `execute_policy::check_command` and `execute_access::check` run, then
    `may_run_system_commands` answers `Anywhere`, `TeamOnly { team }` or no. `TeamOnly` marks the job
    `team_execution` (`mark_team_execution`).

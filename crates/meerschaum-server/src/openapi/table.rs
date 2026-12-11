@@ -956,6 +956,22 @@ pub fn operations() -> Vec<Operation> {
             &["jobs:write"],
         ),
         op(
+            "post",
+            "/execute/plugins/{name}",
+            "actions",
+            &["Actions"],
+            "Start Plugin Action",
+            &[NAME],
+            Some((&[JSON_BODY], true)),
+            Never,
+        )
+        .described(
+            "Start the console's plugin action (`{\"action\": \"install\" | \"reinstall\" | \
+             \"update\" | \"uninstall\"}`) as the caller's run (`job`), with the console's plugin \
+             rights; a member of an isolated team installs by unpacking from this server.",
+            &["plugins:read"],
+        ),
+        op(
             "get",
             "/pipelines",
             "pipelines",

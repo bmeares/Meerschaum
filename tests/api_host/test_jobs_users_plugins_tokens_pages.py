@@ -306,55 +306,70 @@ print('JSON:' + json.dumps({
     assert out['failed']['text'] == 'Failed'
 
 
-def test_new_job_creates_starts_and_restarts_a_job(sandbox):
+def test_new_job_and_job_buttons_start_jobs_through_the_server(sandbox):
+    """
+    New job and the job buttons never start a job in the API host: the Main API admits and
+    starts it as the session's user (`POST /jobs/{name}`, `POST /jobs/{name}/start|stop`), and
+    its refusal is the console's answer.
+    """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, FAKE_VIEWERS + '''
-import json, time
+import json
 import meerschaum.api.dash.callbacks.jobs as cj
-from meerschaum.api.dash import sessions
-from meerschaum.jobs import Job
+from meerschaum.api.host._server_client import InMemoryTransport, use_transport
 
-### Never a real systemd unit from a test: the console's executor is pinned to `local`.
-cj.CONSOLE_EXECUTOR_KEYS = 'local'
 cj.jobs_route_group_allowed = lambda: True
-### `admin` is an administrator, `bob` an Operator (who may create jobs, within the server's
-### policy), `ed` an Editor (who may not create jobs); `nobody` is not signed in.
 fake_viewers({
     'admin': {'admin': True},
     'bob': {'role': 'operator'},
     'ed': {'role': 'editor'},
 })
+
+def server(request):
+    if request.method == 'POST' and request.path == '/jobs/c-other':
+        return (200, [False, 'The server refused this command: not for you.'])
+    if request.method == 'POST' and request.path == '/jobs/c-sandboxed':
+        return (500, {'success': False, 'message': (
+            'A sandbox probe needs the registered native mrsm host; Python embedding cannot '
+            'establish pre-startup confinement.')})
+    return (200, [True, 'Started.'])
+
+transport = InMemoryTransport(handler=server)
 out = {}
-out['created'] = cj.create_job_from_form(['show', 'version'], 'c-console-job', 'admin')
-job = Job('c-console-job', executor_keys='local')
-deadline = time.time() + 30
-while time.time() < deadline and job.status != 'stopped':
-    time.sleep(0.2)
-out['exists'] = job.exists()
-out['result'] = job.result[0]
-out['taken'] = cj.create_job_from_form(['show', 'version'], 'c-console-job', 'admin')
-out['invalid_name'] = cj.create_job_from_form(['show', 'version'], 'bad name', 'admin')
-### A non-administrator's command is checked by the server, which this test has none of.
-out['non_admin'] = cj.create_job_from_form(['show', 'version'], 'c-other', 'bob')
-out['other_exists'] = Job('c-other', executor_keys='local').exists()
-out['editor'] = cj.create_job_from_form(['show', 'version'], 'c-editor', 'ed')
-out['refused'] = cj.create_job_from_form(['show', 'version'], 'c-third', 'nobody')
-out['restart'] = cj.restart_job(job)
-time.sleep(2)
-out['deleted'] = cj.delete_job(job)[0]
-out['gone'] = not Job('c-console-job', executor_keys='local').exists()
+with use_transport(transport):
+    out['created'] = cj.create_job_from_form(['show', 'version'], 'c-console-job', 'admin')
+    out['invalid_name'] = cj.create_job_from_form(['show', 'version'], 'bad name', 'admin')
+    out['non_admin'] = cj.create_job_from_form(['show', 'version'], 'c-other', 'bob')
+    out['launcher'] = cj.create_job_from_form(['show', 'version'], 'c-sandboxed', 'bob')
+    out['editor'] = cj.create_job_from_form(['show', 'version'], 'c-editor', 'ed')
+    out['refused'] = cj.create_job_from_form(['show', 'version'], 'c-third', 'nobody')
+    class Stopped:
+        name = 'c-console-job'
+        status = 'stopped'
+    out['start'] = cj.manage_job(Stopped(), 'start', 'admin')
+    out['restart'] = cj.manage_job(Stopped(), 'restart', 'admin')
+out['requests'] = [
+    [r.method, r.path, (r.json() if r.body else None)] for r in transport.requests
+]
 print('JSON:' + json.dumps(out))
 '''))
-    assert out['created'][0], out['created']
-    assert out['exists'] and out['result']
-    assert not out['taken'][0] and 'already exists' in out['taken'][1]
+    assert out['created'] == [True, "Created job 'c-console-job'."], out['created']
     assert not out['invalid_name'][0]
-    assert not out['non_admin'][0] and 'server' in out['non_admin'][1]
-    assert not out['other_exists']
+    assert out['non_admin'] == [False, 'The server refused this command: not for you.']
+    ### An internal launcher error is never the whole answer.
+    assert not out['launcher'][0] and "sandbox" in out['launcher'][1]
+    assert out['launcher'][1].startswith('The server could not start this job')
     assert not out['editor'][0] and 'not allowed' in out['editor'][1]
     assert not out['refused'][0]
+    assert out['start'] == [True, 'Started.']
     assert out['restart'][0], out['restart']
-    assert out['deleted'] and out['gone']
+    assert out['requests'] == [
+        ['POST', '/jobs/c-console-job', {'sysargs': ['show', 'version'], 'properties': {}}],
+        ['POST', '/jobs/c-other', {'sysargs': ['show', 'version'], 'properties': {}}],
+        ['POST', '/jobs/c-sandboxed', {'sysargs': ['show', 'version'], 'properties': {}}],
+        ['POST', '/jobs/c-console-job/start', None],
+        ['POST', '/jobs/c-console-job/start', None],
+    ]
 
 
 def test_jobs_tab_is_a_grouped_table_with_a_filter(sandbox):
@@ -618,9 +633,8 @@ import json
 from meerschaum.api.dash.plugins import build_installed_plugins_table
 from meerschaum.api.dash._plugins import _lifecycle as mp
 from meerschaum.api.dash._plugins._lifecycle import (
-    get_installed_plugins, plugin_kind_label, packages_label, plugin_action_sysargs, THIS_SERVER_REPOSITORY,
+    get_installed_plugins, plugin_kind_label, packages_label,
 )
-mp.this_server_env = lambda username=None: {'MRSM_API_THIS_SERVER': 'http://127.0.0.1:1'}
 listed = {p['name']: p for p in get_installed_plugins()}
 out = {
     'names': sorted(listed),
@@ -631,14 +645,6 @@ out = {
     'origin': listed['py_pkg']['origin'],
     'import_error': listed['py_file']['import_error'],
     'not_loaded': {name: p.get('not_loaded') for name, p in listed.items()},
-    'sysargs': [
-        plugin_action_sysargs('uninstall', 'py_pkg'),
-        plugin_action_sysargs('update', 'py_pkg', origin='api:mrsm'),
-        plugin_action_sysargs('update', 'py_file'),
-        plugin_action_sysargs('install', 'rs_dir'),
-        plugin_action_sysargs('reinstall', 'rs_dir'),
-        plugin_action_sysargs('install', '../etc'),
-    ],
     'table_admin': str(build_installed_plugins_table(list(listed.values()), admin=True)).count("'plugin-action'"),
     'table_user': str(build_installed_plugins_table(list(listed.values()), admin=False)).count("'plugin-action'"),
 }
@@ -659,15 +665,6 @@ print('JSON:' + json.dumps(out))
     assert out['origin'] == 'api:mrsm'
     assert out['import_error'] == 'ImportError: nope'
     assert out['not_loaded']['rs_single'] is True and not out['not_loaded']['rs_dir']
-    assert out['sysargs'][0] == [['uninstall', 'plugins', 'py_pkg', '--yes'], {}, '']
-    assert out['sysargs'][1] == [['install', 'plugins', 'py_pkg', '-r', 'api:mrsm'], {}, '']
-    assert out['sysargs'][2][0] is None
-    assert out['sysargs'][3] == [
-        ['install', 'plugins', 'rs_dir', '-r', 'api:this_server'],
-        {'MRSM_API_THIS_SERVER': 'http://127.0.0.1:1'}, '',
-    ]
-    assert out['sysargs'][4][0][-1] == '--force'
-    assert out['sysargs'][5][0] is None
     ### Update (with an origin) and Uninstall for administrators only.
     assert out['table_admin'] == 5 and out['table_user'] == 0
 
@@ -739,71 +736,6 @@ print('JSON:' + json.dumps(out))
     assert out['edit_own'] is True and out['edit_other'] is False
     assert out['bob_description'] is None
 
-
-def test_installs_from_a_private_server_read_its_plugins_with_a_short_lived_token(sandbox):
-    """
-    On a `--private` server (plugins are read with credentials), an install from this server's
-    own repository (Install, Reinstall, Update) gets a connector carrying a token of the
-    administrator who asked, which may only read plugins and expires in 30 minutes; elsewhere
-    the connector is the server's URL alone. The connector works as `api:this_server`.
-    """
-    root, plugins = sandbox
-    out = extract_json(run_python(root, plugins, '''
-import json, time
-import jwt
-import meerschaum.api as api
-from meerschaum.api import get_api_connector
-from meerschaum.api._oauth2 import manager
-from meerschaum.core import User
-from meerschaum.api.dash._plugins import _lifecycle as mp
-
-conn = get_api_connector()
-assert conn.register_user(User('c-plug-admin', 'correct-horse-1', type='admin', instance=conn))[0]
-import os
-from meerschaum.api.host import HOST_CONFIG_ENV
-os.environ[HOST_CONFIG_ENV] = json.dumps({
-    **json.loads(os.environ.get(HOST_CONFIG_ENV) or '{}'), 'server_url': 'http://127.0.0.1:1',
-})
-public = mp.plugin_action_sysargs('install', 'w7_x', username='c-plug-admin')
-api.private = True
-install = mp.plugin_action_sysargs('install', 'w7_x', username='c-plug-admin')
-update = mp.plugin_action_sysargs('update', 'w7_x', origin='api:this_server', username='c-plug-admin')
-elsewhere = mp.plugin_action_sysargs('update', 'w7_x', origin='api:elsewhere', username='c-plug-admin')
-connector = json.loads(install[1]['MRSM_API_THIS_SERVER'])
-claims = jwt.decode(connector['api_key'], manager.secret, algorithms=[manager.algorithm])
-api.no_auth = True
-no_auth = mp.plugin_action_sysargs('install', 'w7_x', username='c-plug-admin')
-print('JSON:' + json.dumps({
-    'public': public,
-    'install': [install[0], install[2]],
-    'uri': connector['uri'],
-    'env': install[1]['MRSM_API_THIS_SERVER'],
-    'claims': [claims['sub'], claims['scopes'], (claims['exp'] - time.time()) / 60],
-    'update': [update[0], sorted(json.loads(update[1]['MRSM_API_THIS_SERVER']))],
-    'elsewhere': elsewhere,
-    'no_auth': no_auth[1],
-}))
-'''))
-    assert out['public'] == [
-        ['install', 'plugins', 'w7_x', '-r', 'api:this_server'],
-        {'MRSM_API_THIS_SERVER': 'http://127.0.0.1:1'}, '',
-    ]
-    assert out['install'] == [['install', 'plugins', 'w7_x', '-r', 'api:this_server'], '']
-    assert out['uri'] == 'http://127.0.0.1:1'
-    sub, scopes, minutes = out['claims']
-    assert sub == 'c-plug-admin' and scopes == ['plugins:read'] and 29 < minutes <= 30
-    assert out['update'] == [['install', 'plugins', 'w7_x', '-r', 'api:this_server'], ['api_key', 'uri']]
-    assert out['elsewhere'] == [['install', 'plugins', 'w7_x', '-r', 'api:elsewhere'], {}, '']
-    assert out['no_auth'] == {'MRSM_API_THIS_SERVER': 'http://127.0.0.1:1'}
-
-    ### The job's environment defines a working `api:this_server` that sends the token.
-    checked = extract_json(run_python(root, plugins, '''
-import json
-import meerschaum as mrsm
-conn = mrsm.get_connector('api:this_server')
-print('JSON:' + json.dumps([conn.login_scheme, conn.host, conn.port, bool(conn.api_key)]))
-''', extra_env={'MRSM_API_THIS_SERVER': out['env']}))
-    assert checked == ['api_key', '127.0.0.1', 1, True]
 
 
 def test_tokens_page_has_a_new_token_button_and_no_caption(sandbox):

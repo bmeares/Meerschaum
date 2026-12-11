@@ -2,6 +2,8 @@
 mod common;
 
 mod console_mount;
+#[cfg(target_os = "linux")]
+mod console_plugin_runs;
 mod engine_api_leases;
 mod engine_api_state;
 mod engine_events_live;
