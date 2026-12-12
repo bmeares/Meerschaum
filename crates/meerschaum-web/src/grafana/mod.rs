@@ -23,12 +23,16 @@
 //!   organization. When that cannot be done the request is refused: a user is never forwarded
 //!   with memberships that may be stale. A signed-out request is forwarded without any identity
 //!   (Grafana's session cookies removed) when Grafana's anonymous access is on, else it is sent
-//!   to the console's login.
+//!   to the console's login. External shares go to Grafana without an identity for token
+//!   validation. Interactive copies use a dedicated public organization and Viewer account.
 //!
 //! The configuration is `api:grafana`: `enabled`, `url` (how this server reaches Grafana),
 //! `admin_user` and `admin_password` (Grafana's server administrator, for its HTTP API). Without
 //! `admin_password`, a strong one is generated once and kept beside the API's secret key
 //! ([`admin_password_path`]); Grafana's default `admin` password is never used.
+
+mod publishing;
+mod sharing;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1280,6 +1284,7 @@ impl meerschaum_server::backends::TeamEvents for GrafanaTeams {
 /// last synchronized.
 pub(crate) struct GrafanaProxy {
     client: Result<GrafanaClient, String>,
+    publication_lock: tokio::sync::Mutex<()>,
     synced: Mutex<HashMap<String, (Instant, GrafanaUser)>>,
 }
 
@@ -1298,6 +1303,7 @@ impl GrafanaProxy {
         }
         Some(Arc::new(GrafanaProxy {
             client,
+            publication_lock: tokio::sync::Mutex::new(()),
             synced: Mutex::new(HashMap::new()),
         }))
     }
@@ -1478,9 +1484,27 @@ async fn forward(State(state): State<WebState>, mut req: Request) -> Response {
     let Some(proxy) = state.grafana.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let who = match grafana_user(&state, req.headers()).await {
-        Ok(who) => who,
-        Err(resp) => return *resp,
+    if req.uri().path() == "/grafana/publish"
+        || req.uri().path().starts_with("/grafana/published/")
+        || req.uri().path().starts_with("/grafana/publish/")
+    {
+        let mut response = publishing::handle(&state, req).await.into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+            .headers_mut()
+            .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        return response;
+    }
+    let external = sharing::external(&req);
+    let who = if external {
+        None
+    } else {
+        match grafana_user(&state, req.headers()).await {
+            Ok(who) => who,
+            Err(resp) => return *resp,
+        }
     };
     let client = match &proxy.client {
         Ok(client) => client,
@@ -1494,6 +1518,7 @@ async fn forward(State(state): State<WebState>, mut req: Request) -> Response {
     };
     let is_upgrade = req.headers().contains_key(header::UPGRADE);
     let headers = match who {
+        None if external => sharing::public_headers(req.headers()),
         // Signed out: Grafana's own anonymous access, when it has any, without any identity.
         None => match client.anonymous_policy().await {
             Ok(policy) if policy.enabled => {
@@ -1559,7 +1584,10 @@ async fn forward(State(state): State<WebState>, mut req: Request) -> Response {
     let status =
         StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let switching = status == StatusCode::SWITCHING_PROTOCOLS;
-    let out_headers = response_headers(resp.headers(), switching);
+    let mut out_headers = response_headers(resp.headers(), switching);
+    if external {
+        out_headers.remove(header::SET_COOKIE);
+    }
     if switching {
         let Some(client_upgrade) = client_upgrade else {
             return unavailable("Grafana answered an upgrade nobody asked for.");
