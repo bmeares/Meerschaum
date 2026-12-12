@@ -2,10 +2,9 @@
 The instance façade reuses one connection pool per connector.
 
 Repeated reads (`exists`, `get_rowcount`, `get_sync_time`, `get_data`, `get_columns_types`)
-on one pipe, and on fresh `Pipe` objects with the same keys, must not open new database
-connections once the pools are warm. Only the read connector carries the unique
-`application_name` counted in `pg_stat_activity`. A pool rebuilt per call or per
-`Pipe` shows up as new backend PIDs.
+on one pipe, and on fresh `Pipe` objects with the same keys, must reuse the same
+PostgreSQL session when the read pool has one slot. Only the read connector carries
+the unique `application_name` counted in `pg_stat_activity`.
 
 Runs against PostgreSQL (the `postgis` test container) when `postgis` is in `MRSM_TEST_FLAVORS`.
 Schema `w9u`.
@@ -72,29 +71,31 @@ def test_repeated_reads_open_no_new_connections():
         ### Finish setup's background status/metrics writes and their cold initialization
         ### before measuring connections opened by reads.
         _core.flush_sync_statuses(timeout=10.0)
+        ### SQLx checks a returned connection asynchronously. A larger pool can
+        ### legitimately grow while that check runs, even with sequential callers.
+        ### One slot makes the next read wait for the same backend to be returned.
         conn = mrsm.get_connector(
             'sql', label,
             uri=f"{PG_BASE_URI}?application_name={app_name}",
             schema=SCHEMA,
+            pool_size=1, max_overflow=0,
         )
         pipe = mrsm.Pipe(*pipe_keys, instance=conn)
-        ### Warm up every pool this connector uses.
+        ### Warm up the read pool.
         for _ in range(3):
             read_round(pipe)
             read_round(mrsm.Pipe(*pipe_keys, instance=conn))
         warm_pids = _backend_pids(observer, app_name)
-        assert warm_pids, f"no backends found for application_name '{app_name}'"
+        assert len(warm_pids) == 1, f"expected one read backend, got {sorted(warm_pids)}"
 
         for _ in range(15):
             read_round(pipe)
             read_round(mrsm.Pipe(*pipe_keys, instance=conn))
         after_pids = _backend_pids(observer, app_name)
 
-        assert after_pids - warm_pids == set(), (
-            f"new connections were opened by repeated reads: "
+        assert after_pids == warm_pids, (
+            f"repeated reads did not reuse the same backend: "
             f"warm={sorted(warm_pids)}, after={sorted(after_pids)}"
         )
-        ### Bound the warm pool as well as checking for growth after warm-up.
-        assert len(after_pids) <= 4, sorted(after_pids)
     finally:
         setup_pipe.delete()
