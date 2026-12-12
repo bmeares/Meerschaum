@@ -971,3 +971,54 @@ async fn signed_in_members_are_named_and_land_in_their_teams_organization() {
     let wetlands = f.org_of("Wetlands").unwrap();
     assert!(f.orgs_of_user(ann).contains(&wetlands));
 }
+
+#[tokio::test]
+async fn external_shares_reach_grafana_without_any_identity() {
+    let p = proxy(false).await;
+    let session = p.sign_in("ann").await;
+    let token = "0123456789abcdef0123456789abcdef";
+    for path in [
+        format!("/grafana/public-dashboards/{token}?from=now-1d"),
+        format!("/grafana/api/public/dashboards/{token}"),
+        format!("/grafana/api/public/dashboards/{token}/annotations"),
+        "/grafana/public/build/app.123.js".into(),
+    ] {
+        for cookie in [
+            None,
+            Some(format!("mrsm-session-id={session}; custom_auth=sensitive")),
+        ] {
+            let r = p.get(&path, cookie).await;
+            assert_eq!(r.status, StatusCode::OK, "{path}");
+            let seen = r.json();
+            assert!(seen["user"].is_null() && seen["org"].is_null());
+            assert_eq!(seen["authorization"], false);
+            assert!(seen["cookie"].is_null());
+        }
+    }
+    let query = format!("/grafana/api/public/dashboards/{token}/panels/12/query");
+    let request = axum::http::Request::post(&query)
+        .header("X-Webauth-User", "root")
+        .header("Cookie", "something=private")
+        .body(Body::from("{}"))
+        .unwrap();
+    let r = common::send(&p.app, request).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.json()["user"].is_null() && r.json()["cookie"].is_null());
+    let oversized = axum::http::Request::post(&query)
+        .body(Body::from(vec![0u8; (1 << 20) + 1]))
+        .unwrap();
+    assert_eq!(common::send(&p.app, oversized).await.status, 413);
+    for path in [
+        "/grafana/api/ds/query",
+        "/grafana/api/admin/settings",
+        "/grafana/public/../api/user",
+        "/grafana/public/%2e%2e/api/user",
+        "/grafana/api/public/dashboards/invalid",
+        &query,
+    ] {
+        let r = p.get(path, None).await;
+        assert!(!r.status.is_success(), "{path}");
+    }
+}
+
+mod publishing;

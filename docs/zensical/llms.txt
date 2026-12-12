@@ -40,6 +40,7 @@
 - [Security and Tokens](https://meerschaum.io/reference/api-instance/tokens/): Meerschaum tokens are long-lived API keys that grant programmatic access to a Meerschaum instance. They are a secure way to authenticate for services like IoT devices or CI/CD pipelines without using
 - [Permissions and Rate Limits](https://meerschaum.io/reference/api-instance/permissions/): Control who can reach your API server and what they can run under api:permissions (mrsm edit config api):
 - [Teams on One Instance](https://meerschaum.io/reference/api-instance/teams/): Multiple teams can share one Meerschaum API instance—using the same web console, HTTP API, and MCP server—while seeing only their own pipes, jobs, connectors, and plugins. An isolated team is walled o
+- [Share Grafana dashboards](https://meerschaum.io/reference/api-instance/grafana/): Open Grafana from the console's account menu and save the dashboard in your team's organization. Choose how visitors should interact with it.
 - [Team Execution Environments](https://meerschaum.io/reference/team-executors/): Run an isolated team's jobs, plugins, virtual environments, and web terminals in its own container or remote executor while the main API keeps ownership of login, permissions, and routing.
 - [Pipelines, Access and Actions over HTTP](https://meerschaum.io/reference/api-instance/routes/): In addition to core pipe, user, token, plugin, and job routes, the API server exposes endpoints for saved Pipelines, engine runs, teams and pipe access, and background actions. Browse the live OpenAPI
 - [NGINX](https://meerschaum.io/reference/api-instance/nginx/): Hosting Meerschaum behind NGINX is a great way set up TLS/SSL with Let's Encrypt (certbot), especially when several sites share port 443. (The API server can also serve HTTPS by itself: see TLS / SSL
@@ -94,7 +95,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Isolated-team members can rebuild their environment from the web console, a team terminal, or a local CLI. Releases now run that whole workflow under the production sandbox before publishing. #328
+- [v5](https://meerschaum.io/changelog/v5/): - Check custom Stack mounts. Keep the team secret key mount and private tmpfs in the Stack configuration. Editing only the generated Compose file can leave team jobs without credentials after the next
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.

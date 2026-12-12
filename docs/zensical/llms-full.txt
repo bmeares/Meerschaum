@@ -6681,6 +6681,8 @@ A fresh file open sees a completed rotation. A running consumer may still hold a
           - /meerschaum/api/team-secret-runtime:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000
     ```
 
+    For Stack, use `mrsm edit config stack` to keep both the tmpfs and the read-only master key bind mount under `docker-compose.yaml.services.api`. An edit to the generated Compose file alone disappears on the next `mrsm stack up`. Keep the other API volumes and use `bind.create_host_path: false` for the key.
+
 3. Start the API with enforced host team execution. Back up `api/team-secrets/catalog.id` with `api/team-secrets/records`. Back up the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore the instance containing the original team IDs and `mrsm_team_secret_catalog` table, then restore the matching enrollment file, records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
 
 A team rename preserves its credentials. Opening the team or revoking its code execution removes the published files. Deleting the team removes its encrypted record. If the master key is lost, stop the service and its team processes, unmount the runtime filesystem and recover from a matching backup. When recovery is impossible, discard the affected UUID records offline before provisioning a new key and registering replacement credentials.
@@ -6824,7 +6826,9 @@ api:
 
 Apply with `mrsm stack up -d`. Grafana is served at `/grafana/`, team members become Grafana Editors, managers become Org Admins, and the Stack's **Meerschaum Main** data source uses read-only `mrsm__main_ro` ([Grafana's read-only data source](/reference/stack/#grafanas-read-only-data-source)).
 
-??? note "All `api:grafana` configuration keys"
+[Share a dashboard](grafana.md) with a Grafana external link or publish an interactive copy with template variables. Both work with Grafana anonymous access disabled.
+
+??? note "`api:grafana` configuration keys"
 
     | Key | Default | Meaning |
     |---|---|---|
@@ -6833,9 +6837,76 @@ Apply with `mrsm stack up -d`. Grafana is served at `/grafana/`, team members be
     | `root_url` | auto | Public URL of `/grafana/`. |
     | `proxy_whitelist` / `proxy_subnet` | Stack API / `10.213.71.0/29` | Trusted proxy IP(s) and dedicated bridge network. |
     | `database_url` | Connector host:port | DB `host:port` for team data sources. |
+    | `public_dashboards` | Off | [Public organization and Viewer account per team](grafana.md#operator-setup). |
 
 !!! warning "Anonymous Grafana dashboards"
     If `GF_AUTH_ANONYMOUS_ENABLED` is on, signed-out visitors can query any data source in the anonymous org. Keep those data sources read-only and public-only.
+
+
+---
+
+# Share Grafana dashboards
+
+Source: https://meerschaum.io/reference/api-instance/grafana/
+
+# Share Grafana dashboards
+
+Open **Grafana** from the console's account menu and save the dashboard in your [team's organization](teams.md#grafana). Choose how visitors should interact with it.
+
+| If you need… | Use | What visitors can query |
+|---|---|---|
+| A public link to the saved panels | **Share externally** in Grafana | Saved queries on that dashboard |
+| Filters, query variables, or a data source variable like `${DS}` | **Publish** in Meerschaum | All data available to the public database user |
+
+## Share externally
+
+1. Select **Share → Share externally → Anyone with the link** in Grafana.
+2. Confirm you want to share the entire dashboard, then copy the external link.
+3. Open the link in a private window to test the panels.
+
+Keep the generated `/grafana/public-dashboards/…` URL. Grafana checks each share and lets you pause or revoke it. Leave anonymous access disabled. [Grafana's external sharing](https://grafana.com/docs/grafana/latest/visualizations/dashboards/share-dashboards-panels/shared-dashboards/) does not support template variables. Choose the data source directly on each panel or publish an interactive copy.
+
+## Publish an interactive copy
+
+Ask the operator to [set up a public organization](#operator-setup) once. A team manager can then publish, update, and withdraw selected dashboards.
+
+1. Save the dashboard in the team's private Grafana organization. Copy the UID immediately after `/d/` in its URL.
+2. While signed in to the console, open `/grafana/publish` on the same HTTPS host. Choose your team and enter the UID.
+3. Review the saved dashboard, including its SQL, links, variables, saved selections and panel content. **Anyone can see the copy.** Remove private values first.
+4. Choose **Publish or update public copy** and share the **Open public dashboard** link. Test it signed out. Visitors can change filters and time ranges in kiosk mode.
+
+The copy runs queries against the live public data source. Edits to the private dashboard appear only when you publish again. Use **Withdraw public copy** on the same form to delete the public copy and stop its queries. An open browser may still display data it already received.
+
+## Operator setup
+
+!!! warning "Use a public-only database login"
+    A Viewer can issue arbitrary queries against the public source, even outside the panels. Kiosk mode hides navigation. It does not restrict queries. Use a separate PostgreSQL database containing only public data or a role granted access only to reviewed public views. Never reuse the team's normal read-only role. Verify grants as that login, including inherited access and grants to `PUBLIC`.
+
+1. Enable the [Grafana integration](teams.md#grafana). Disable anonymous access. In Stack, set `GF_AUTH_ANONYMOUS_ENABLED` to `"false"` under `stack → docker-compose.yaml → services → grafana → environment`. This also disables existing anonymous links to ordinary dashboards. Use a separate, empty Grafana organization for each team's public copies, with a distinct name such as **Public Rivers**. Keep the server administrator as an Admin there. Give team members access only to their private organization.
+2. Add exactly one PostgreSQL data source in the public organization with **Server** access and the dedicated public login. Set query timeouts and connection limits. Verify the public login can read the intended data and cannot read private tables or write data.
+3. Create a **Viewer** service account in the public organization. Mount its token as an owner-readable file in the Main API, outside team directories. The browser never receives this token.
+4. Add the following under `api.grafana`, keyed by the team's stable Meerschaum UUID. Use the numeric ID of the **public** Grafana organization, the private and public data source UIDs, and the public PostgreSQL connection details. Match the host and port in Grafana’s **Host URL** field exactly.
+
+```yaml
+api:
+  grafana:
+    enabled: true
+    public_dashboards:
+      "00000000-0000-4000-8000-000000000001":
+        org_id: 7
+        viewer_token_file: /run/secrets/grafana/rivers-viewer
+        source_uid: rivers_internal
+        public_uid: rivers_public
+        database_user: rivers_public_reader
+        database: rivers_public
+        database_url: db:5432
+```
+
+Restart the API. For Stack, persist token mounts in the API service's `volumes` in `mrsm edit config stack`, then run `mrsm stack up -d`. Changes made only to generated Compose files are lost when Stack regenerates them.
+
+The publisher maps explicit references to `source_uid` to the public source. A data source variable resolves within the public organization. Use standard Grafana panels and PostgreSQL queries. Organization annotations, alert rules, unrelated apps and dashboard browsing are unavailable through the public link. Check the page after upgrading Grafana because the interactive view depends on its frontend.
+
+To disable access immediately, revoke the Viewer token. Withdraw copies before removing the configuration if they should stay offline when you enable the organization again.
 
 
 ---
@@ -14145,6 +14216,23 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.2.7
+
+### Before upgrading
+
+- **Check custom Stack mounts.** Keep the team secret key mount and private tmpfs in the [Stack configuration](https://meerschaum.io/reference/api-instance/teams/#configure-secret-storage-on-the-api-host). Editing only the generated Compose file can leave team jobs without credentials after the next Stack restart.
+- **Keep Grafana anonymous access off.** Interactive publishing is optional. Before enabling it, set up a separate Grafana organization for each publishing team and a PostgreSQL login limited to public data. Anyone with an interactive link can query everything that login can read.
+
+### Share Grafana dashboards
+
+- **Open external links without a console login.** Select **Share → Share externally → Anyone with the link** in Grafana. Visitors can use the generated URL directly, and Grafana checks whether the share is still active. Private dashboards retain their usual sign-in requirements. [#337](https://github.com/bmeares/Meerschaum/issues/337)
+- **Publish a copy with template variables.** Team managers can open `/grafana/publish`, select a team and enter a saved dashboard UID. The public copy uses a dedicated Viewer account and data source. Visitors can change filters and time ranges in kiosk mode. [#338](https://github.com/bmeares/Meerschaum/issues/338)
+- **Control when changes go live.** Update the copy after editing the private dashboard or withdraw it to stop new page loads and queries. See [Share Grafana dashboards](https://meerschaum.io/reference/api-instance/grafana/) for setup and limitations.
+
+### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
 
 ## 5.2.6
 

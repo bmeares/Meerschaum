@@ -208,6 +208,8 @@ A fresh file open sees a completed rotation. A running consumer may still hold a
           - /meerschaum/api/team-secret-runtime:rw,nosuid,nodev,noexec,mode=0700,uid=1000,gid=1000
     ```
 
+    For Stack, use `mrsm edit config stack` to keep both the tmpfs and the read-only master key bind mount under `docker-compose.yaml.services.api`. An edit to the generated Compose file alone disappears on the next `mrsm stack up`. Keep the other API volumes and use `bind.create_host_path: false` for the key.
+
 3. Start the API with enforced host team execution. Back up `api/team-secrets/catalog.id` with `api/team-secrets/records`. Back up the master key separately. Keep the key out of root-volume backups that contain the records. To restore, stop the API, restore the instance containing the original team IDs and `mrsm_team_secret_catalog` table, then restore the matching enrollment file, records and key with the service user's ownership and permissions, mount the private tmpfs, and start the API. An operator holding both can decrypt the credentials.
 
 A team rename preserves its credentials. Opening the team or revoking its code execution removes the published files. Deleting the team removes its encrypted record. If the master key is lost, stop the service and its team processes, unmount the runtime filesystem and recover from a matching backup. When recovery is impossible, discard the affected UUID records offline before provisioning a new key and registering replacement credentials.
@@ -351,7 +353,9 @@ api:
 
 Apply with `mrsm stack up -d`. Grafana is served at `/grafana/`, team members become Grafana Editors, managers become Org Admins, and the Stack's **Meerschaum Main** data source uses read-only `mrsm__main_ro` ([Grafana's read-only data source](/reference/stack/#grafanas-read-only-data-source)).
 
-??? note "All `api:grafana` configuration keys"
+[Share a dashboard](grafana.md) with a Grafana external link or publish an interactive copy with template variables. Both work with Grafana anonymous access disabled.
+
+??? note "`api:grafana` configuration keys"
 
     | Key | Default | Meaning |
     |---|---|---|
@@ -360,6 +364,7 @@ Apply with `mrsm stack up -d`. Grafana is served at `/grafana/`, team members be
     | `root_url` | auto | Public URL of `/grafana/`. |
     | `proxy_whitelist` / `proxy_subnet` | Stack API / `10.213.71.0/29` | Trusted proxy IP(s) and dedicated bridge network. |
     | `database_url` | Connector host:port | DB `host:port` for team data sources. |
+    | `public_dashboards` | Off | [Public organization and Viewer account per team](grafana.md#operator-setup). |
 
 !!! warning "Anonymous Grafana dashboards"
     If `GF_AUTH_ANONYMOUS_ENABLED` is on, signed-out visitors can query any data source in the anonymous org. Keep those data sources read-only and public-only.

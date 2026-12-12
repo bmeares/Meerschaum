@@ -23,3 +23,4 @@ summarize is §3 of [`docs/design/v5.0.0.md`](../design/v5.0.0.md).
 | [0014](0014-atomic-pipe-rename.md) | Atomic pipe rename is an explicit offline single-instance migration | 5.2.1 pipes |
 | [0015](0015-team-terminals-request-plugin-installs-in-band.md) | Team terminals request plugin installs (5.2.6: and deletes) in-band; the server acts as the member | 5.2.4 teams |
 | [0016](0016-isolated-team-secret-files.md) | Isolated teams own named credential files | 5.2.5 teams |
+| [0017](0017-public-grafana-dashboards.md) | Public interactive dashboards use a separate Grafana organization | 5.2.7 dashboards |
