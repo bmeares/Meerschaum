@@ -3,9 +3,9 @@ The instance façade reuses one connection pool per connector.
 
 Repeated reads (`exists`, `get_rowcount`, `get_sync_time`, `get_data`, `get_columns_types`)
 on one pipe, and on fresh `Pipe` objects with the same keys, must not open new database
-connections once the pools are warm. The connector's URI carries a unique `application_name`, so
-`pg_stat_activity` lists exactly this test's backends (SQLAlchemy's and
-the Rust pool's). A pool rebuilt per call (or per `Pipe`) shows up as new backend PIDs.
+connections once the pools are warm. Only the read connector carries the unique
+`application_name` counted in `pg_stat_activity`. A pool rebuilt per call or per
+`Pipe` shows up as new backend PIDs.
 
 Runs against PostgreSQL (the `postgis` test container) when `postgis` is in `MRSM_TEST_FLAVORS`.
 Schema `w9u`.
@@ -45,21 +45,17 @@ def _backend_pids(observer, app_name: str) -> set:
 def test_repeated_reads_open_no_new_connections():
     app_name = f"w9u_pool_{uuid.uuid4().hex[:10]}"
     label = f"w9u_pool_{uuid.uuid4().hex[:6]}"
-    conn = mrsm.get_connector(
-        'sql', label,
-        uri=f"{PG_BASE_URI}?application_name={app_name}",
-        schema=SCHEMA,
-    )
     observer = mrsm.get_connector(
         'sql', label + '_obs', uri=PG_BASE_URI, schema=SCHEMA,
     )
     create_schema(observer, SCHEMA)
     pipe_keys = ('w9u', 'pool', label)
-    pipe = mrsm.Pipe(*pipe_keys, instance=conn, columns={'datetime': 'ts', 'id': 'id'})
-    pipe.delete()
-    pipe = mrsm.Pipe(*pipe_keys, instance=conn, columns={'datetime': 'ts', 'id': 'id'})
+    ### Sync and its background writes may leave extra idle backends in a warm pool.
+    ### Keep them on the observer so only reads contribute to the connection count.
+    mrsm.Pipe(*pipe_keys, instance=observer).delete()
+    setup_pipe = mrsm.Pipe(*pipe_keys, instance=observer, columns={'datetime': 'ts', 'id': 'id'})
     base = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    success, msg = pipe.sync([
+    success, msg = setup_pipe.sync([
         {'ts': base + timedelta(minutes=i), 'id': i % 3, 'val': float(i)}
         for i in range(12)
     ])
@@ -76,6 +72,12 @@ def test_repeated_reads_open_no_new_connections():
         ### Finish setup's background status/metrics writes and their cold initialization
         ### before measuring connections opened by reads.
         _core.flush_sync_statuses(timeout=10.0)
+        conn = mrsm.get_connector(
+            'sql', label,
+            uri=f"{PG_BASE_URI}?application_name={app_name}",
+            schema=SCHEMA,
+        )
+        pipe = mrsm.Pipe(*pipe_keys, instance=conn)
         ### Warm up every pool this connector uses.
         for _ in range(3):
             read_round(pipe)
@@ -92,7 +94,7 @@ def test_repeated_reads_open_no_new_connections():
             f"new connections were opened by repeated reads: "
             f"warm={sorted(warm_pids)}, after={sorted(after_pids)}"
         )
-        ### One SQLAlchemy pool and one Rust pool, used sequentially.
+        ### Bound the warm pool as well as checking for growth after warm-up.
         assert len(after_pids) <= 4, sorted(after_pids)
     finally:
-        pipe.delete()
+        setup_pipe.delete()
