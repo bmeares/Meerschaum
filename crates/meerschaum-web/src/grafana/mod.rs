@@ -1484,10 +1484,7 @@ async fn forward(State(state): State<WebState>, mut req: Request) -> Response {
     let Some(proxy) = state.grafana.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if req.uri().path() == "/grafana/publish"
-        || req.uri().path().starts_with("/grafana/published/")
-        || req.uri().path().starts_with("/grafana/publish/")
-    {
+    if publishing::matches_path(req.uri().path()) {
         let mut response = publishing::handle(&state, req).await.into_response();
         response
             .headers_mut()
@@ -1572,7 +1569,16 @@ async fn forward(State(state): State<WebState>, mut req: Request) -> Response {
         .http
         .request(method, format!("{}{path_and_query}", client.settings.url))
         .headers(reqwest_headers(&headers));
-    if has_body {
+    if external {
+        upstream = upstream.timeout(Duration::from_secs(60));
+        if has_body {
+            let body = match sharing::query_body(req.into_body()).await {
+                Ok(body) => body,
+                Err(code) => return code.into_response(),
+            };
+            upstream = upstream.body(body);
+        }
+    } else if has_body {
         upstream = upstream.body(reqwest::Body::wrap_stream(
             req.into_body().into_data_stream(),
         ));

@@ -6,6 +6,10 @@ use super::*;
 struct Published {
     copy: Option<Json>,
     wrong_org: bool,
+    missing_policy: bool,
+    wrong_database: bool,
+    fail_grant: bool,
+    revision: usize,
     editor: bool,
     extra_source: bool,
     granted: bool,
@@ -28,24 +32,46 @@ async fn handle_public(State(store): State<Store>, req: Request) -> Response {
         .is_some_and(|v| v == "Bearer visitor")
     {
         assert!(!headers.contains_key("x-grafana-org-id"));
-        return match (method,path) {
-            ("GET","/api/user")=>reply(200,json!({"uid":"service-account:7","orgId":if s.wrong_org{2}else{3},"isGrafanaAdmin":false})),
-            ("GET","/api/datasources")=>{
-                let mut sources=vec![json!({"uid":"published","orgId":3,"type":"grafana-postgresql-datasource","user":"reader","access":"proxy"})];
-                if s.extra_source {sources.push(json!({"uid":"private"}));}
-                reply(200,json!(sources))
+        return match (method, path) {
+            ("GET", "/api/user") => reply(
+                200,
+                json!({
+                    "uid": "service-account:7",
+                    "orgId": if s.wrong_org { 2 } else { 3 },
+                    "isGrafanaAdmin": false
+                }),
+            ),
+            ("GET", "/api/datasources") => {
+                let database = if s.wrong_database { "another" } else { "demo" };
+                let mut sources = vec![json!({
+                    "uid": "published", "orgId": 3, "type": "grafana-postgresql-datasource",
+                    "user": "reader", "url": "db:5432", "jsonData": {"database":database},
+                    "access": "proxy"
+                })];
+                if s.extra_source {
+                    sources.push(json!({"uid":"private"}));
+                }
+                reply(200, json!(sources))
             }
-            ("GET","/api/dashboards/uid/rivers") if s.granted => reply(200,json!({"dashboard":s.copy,"meta":{"url":"/grafana/d/rivers/rivers"}})),
-            ("GET","/grafana/d/rivers/view")=>axum::response::Html(
-                "<base href=\"/grafana/\" />\nwindow.grafanaBootData = {\n        settings: {\"appSubUrl\":\"/grafana\",\"apps\":{\"secret\":true}},\n};"
-            ).into_response(),
-            ("POST","/api/ds/query")=>{
-                assert_eq!(body["queries"][0]["datasource"]["uid"],"published");
+            ("GET", "/api/dashboards/uid/rivers") if s.granted => reply(
+                200,
+                json!({"dashboard":s.copy,"meta":{"url":"/grafana/d/rivers/rivers"}}),
+            ),
+            ("GET", "/grafana/d/rivers/view") => axum::response::Html(
+                r#"<base href="/grafana/" />
+window.grafanaBootData = {
+  user: {"permissions":{"provisioning.settings:read":true}},
+  settings: {"appSubUrl":"/grafana","apps":{"secret":true}},
+};"#,
+            )
+            .into_response(),
+            ("POST", "/api/ds/query") => {
+                assert_eq!(body["queries"][0]["datasource"]["uid"], "published");
                 assert!(body["queries"][0]["datasourceId"].is_null());
-                s.queries+=1;
-                reply(200,body)
+                s.queries += 1;
+                reply(200, body)
             }
-            _=>reply(404,Json::Null)
+            _ => reply(404, Json::Null),
         };
     }
     assert_eq!(basic(&headers).unwrap().0, "root");
@@ -54,7 +80,10 @@ async fn handle_public(State(store): State<Store>, req: Request) -> Response {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     match (method, path, org) {
+        ("GET", "/api/org", "2") => reply(200, json!({"id":2})),
+        ("GET", "/api/org", "3") => reply(200, json!({"id":3})),
         ("GET", "/api/user", "") => reply(200, json!({"isGrafanaAdmin":true})),
+        ("GET", "/api/admin/settings", "") if s.missing_policy => reply(200, json!({})),
         ("GET", "/api/admin/settings", "") => {
             reply(200, json!({"auth.anonymous":{"enabled":"false"}}))
         }
@@ -65,7 +94,7 @@ async fn handle_public(State(store): State<Store>, req: Request) -> Response {
         ("GET", "/api/dashboards/uid/rivers", "2") => reply(
             200,
             json!({"dashboard":{
-                "id":42,"version":21,"uid":"rivers","panels":[{"datasource":{"uid":"private"},"targets":[{"rawSql":"SELECT $station"}]}],
+                "id":42,"version":21,"title":format!("Revision {}",s.revision),"uid":"rivers","panels":[{"datasource":{"uid":"private"},"targets":[{"rawSql":"SELECT $station"}]}],
                 "templating":{"list":[{"name":"station","datasource":{"uid":"private"}}]}
             }}),
         ),
@@ -74,12 +103,19 @@ async fn handle_public(State(store): State<Store>, req: Request) -> Response {
         }
         ("POST", "/api/dashboards/db", "3") => {
             assert_ne!(body["dashboard"]["id"], 42);
+            assert!(body["dashboard"]["tags"][0].as_str().unwrap().len() <= 50);
             assert_eq!(body["overwrite"], false);
-            s.copy = Some(body["dashboard"].clone());
+            let mut saved = body["dashboard"].clone();
+            saved["id"] = json!(9);
+            saved["version"] = json!(saved["version"].as_u64().unwrap_or_default() + 1);
+            s.copy = Some(saved);
             reply(200, json!({"uid":"rivers"}))
         }
         ("POST", "/api/dashboards/uid/rivers/permissions", "3") => {
             assert_eq!(body, json!({"items":[{"userId":7,"permission":1}]}));
+            if s.fail_grant {
+                return reply(500, json!({}));
+            }
             s.granted = true;
             reply(200, json!({}))
         }
@@ -119,7 +155,7 @@ async fn fixture() -> (Proxy, Store, String) {
     let id = team.id.unwrap();
     let settings = json!({
         "enabled":true,"url":url,"admin_user":"root","admin_password":"fixture",
-        "public_dashboards":{id.clone():{"org_id":3,"viewer_token_file":token,"source_uid":"private","public_uid":"published","database_user":"reader"}}
+        "public_dashboards":{id.clone():{"org_id":3,"viewer_token_file":token,"source_uid":"private","public_uid":"published","database_user":"reader","database_url":"db:5432","database":"demo"}}
     });
     cfg.grafana = Value::from_json_str(&settings.to_string())
         .unwrap()
@@ -238,7 +274,8 @@ async fn manager_publishes_a_copy_and_withdraws_its_page_and_live_queries() {
             .status,
         404
     );
-    store.lock().unwrap().extra_source = false;
+    // Withdrawal must work even if the Viewer is no longer usable.
+    store.lock().unwrap().editor = true;
     assert_eq!(
         post(
             &p,
@@ -259,4 +296,102 @@ async fn manager_publishes_a_copy_and_withdraws_its_page_and_live_queries() {
         404
     );
     assert_eq!(store.lock().unwrap().queries, 1);
+}
+
+#[tokio::test]
+async fn failure_to_grant_access_never_commits_new_content() {
+    let (p, store, id) = fixture().await;
+    let manager = p.sign_in("manager").await;
+    let save = format!("/grafana/publish/{id}/rivers/save");
+    let page = format!("/grafana/published/{id}/rivers/d/rivers/view");
+    let cookie = |sid: &str| Some(format!("mrsm-session-id={sid}"));
+    assert_eq!(
+        p.get("/grafana/publish", cookie(&p.sign_in("member").await))
+            .await
+            .status,
+        403
+    );
+    let options = p.get("/grafana/publish", cookie(&manager)).await;
+    assert!(options.text().contains(&id));
+    let publish = || post(&p, &save, &manager, "same-origin", Json::Null);
+    store.lock().unwrap().fail_grant = true;
+    assert_eq!(publish().await.status, 502);
+    let draft = store.lock().unwrap().copy.clone().unwrap();
+    assert_eq!(draft["panels"], json!([]));
+    store.lock().unwrap().granted = true;
+    assert_eq!(p.get(&page, None).await.status, 404);
+    store.lock().unwrap().fail_grant = false;
+    assert_eq!(publish().await.status, 200);
+    let original = store.lock().unwrap().copy.clone().unwrap();
+    assert_eq!(original["title"], "Revision 0");
+    store.lock().unwrap().revision = 1;
+    store.lock().unwrap().fail_grant = true;
+    assert_eq!(publish().await.status, 502);
+    assert_eq!(store.lock().unwrap().copy.as_ref(), Some(&original));
+    assert_eq!(p.get(&page, None).await.status, 200);
+    store.lock().unwrap().missing_policy = true;
+    assert_eq!(p.get(&page, None).await.status, 404);
+    store.lock().unwrap().missing_policy = false;
+    store.lock().unwrap().wrong_database = true;
+    assert_eq!(p.get(&page, None).await.status, 404);
+}
+/// Run with Docker, Python requests and Playwright Chromium installed:
+/// cargo test -p meerschaum-web --test integration -- grafana_browser --ignored
+#[tokio::test]
+#[ignore = "requires Docker and Playwright Chromium"]
+async fn grafana_browser() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cfg = common::config(root.path());
+    let instance = Arc::new(common::MemoryInstance::new("grafana-browser"));
+    instance.seed_user("manager", "pass", None);
+    let mut team = team_with_org("Lab", Some(2), &[("manager", TeamRole::Manager)]);
+    assert!(instance.register_team(&mut team).await.success);
+    let team_id = team.id.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let token = root.path().join("viewer");
+    let password = uuid::Uuid::new_v4().to_string();
+    let settings = json!({
+        "enabled":true,"url":format!("http://127.0.0.1:{port}"),"admin_password":password,
+        "public_dashboards":{team_id.clone():{
+            "org_id":3, "viewer_token_file":token, "source_uid":"samples", "public_uid":"published",
+            "database_user":"visitor", "database_url":"db:5432", "database":"demo"
+        }}
+    });
+    cfg.grafana = Value::from_json_str(&settings.to_string())
+        .unwrap()
+        .to_map();
+    let state = meerschaum_server::AppState::builder(cfg, instance)
+        .secret(common::SECRET.to_vec())
+        .build()
+        .unwrap();
+    let web = meerschaum_web::WebConfig::for_state(&state);
+    let session = uuid::Uuid::new_v4().to_string();
+    web.sessions
+        .set(&session, console_session(&state, "manager").await, 3600)
+        .await
+        .unwrap();
+    let app = meerschaum_web::app(state, web).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/integration/grafana/browser.py");
+    let result = tokio::process::Command::new("python3")
+        .arg(script)
+        .arg(proxy)
+        .arg(port.to_string())
+        .arg(team_id)
+        .arg(token)
+        .env("TEST_GRAFANA_PASSWORD", password)
+        .env("TEST_MANAGER_SESSION", session)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .status()
+        .await
+        .unwrap();
+    assert!(result.success());
 }

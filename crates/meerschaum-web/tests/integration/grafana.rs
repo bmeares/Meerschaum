@@ -1004,6 +1004,10 @@ async fn external_shares_reach_grafana_without_any_identity() {
     let r = common::send(&p.app, request).await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.json()["user"].is_null() && r.json()["cookie"].is_null());
+    let oversized = axum::http::Request::post(&query)
+        .body(Body::from(vec![0u8; (1 << 20) + 1]))
+        .unwrap();
+    assert_eq!(common::send(&p.app, oversized).await.status, 413);
     for path in [
         "/grafana/api/ds/query",
         "/grafana/api/admin/settings",

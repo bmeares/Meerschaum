@@ -22,6 +22,8 @@ struct Publication {
     source_uid: String,
     public_uid: String,
     database_user: String,
+    database: String,
+    database_url: String,
 }
 
 fn uid(s: &str) -> bool {
@@ -69,6 +71,8 @@ impl<'a> Site<'a> {
             || !uid(&config.public_uid)
             || config.org_id <= MAIN_ORG_ID
             || config.database_user.trim().is_empty()
+            || config.database.trim().is_empty()
+            || config.database_url.trim().is_empty()
             || !config.viewer_token_file.is_absolute()
             || settings
                 .values()
@@ -144,42 +148,69 @@ impl<'a> Site<'a> {
                 .is_some_and(|tags| tags.contains(&json!(self.marker())))
     }
 
-    async fn update(&self, withdraw: bool, viewer_id: u64) -> ResultCode<Response> {
+    async fn update(&self, withdraw: bool) -> ResultCode<Response> {
         let path = self.dashboard_path();
         let org = self.config.org_id;
+        // Refuse writes if an intermediary drops Grafana's organization header.
+        for target in [Some(org), (!withdraw).then_some(self.private)]
+            .into_iter()
+            .flatten()
+        {
+            if self.admin(Method::GET, "/api/org", target, None).await?["id"] != target {
+                return Err(CLOSED);
+            }
+        }
+        let draft = format!("mrsm-draft-{}", self.team.id.as_deref().unwrap_or_default());
+        // Never overwrite or remove an unrelated dashboard with a matching UID.
+        let owned = |doc: &Json| {
+            self.published(doc)
+                || (doc["dashboard"]["uid"] == self.dashboard
+                    && doc["dashboard"]["tags"] == json!([draft]))
+        };
         let old = self.admin(Method::GET, &path, org, None).await;
         let existing = match old {
-            Ok(doc) if self.published(&doc) => Some(doc),
+            Ok(doc) if owned(&doc) => Some(doc),
             Ok(_) => return Err(StatusCode::CONFLICT),
             Err(CLOSED) if !withdraw => None,
             Err(code) => return Err(code),
         };
+        // The operator may have revoked the Viewer token to stop access immediately.
+        // A manager must still be able to withdraw that copy.
         if withdraw {
             self.admin(Method::DELETE, &path, org, None).await?;
-            return Ok("Dashboard withdrawn.".into_response());
+            return Ok(page("<p>Dashboard withdrawn.</p>"));
         }
+        let (viewer_id, _) = self.viewer().await?;
         let source = self.admin(Method::GET, &path, self.private, None).await?;
         let mut copy = source["dashboard"].clone();
         if copy["uid"] != self.dashboard || !copy["panels"].is_array() {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
         self.config.map_sources(&mut copy)?;
-        copy["id"] = existing
-            .as_ref()
-            .map(|d| d["dashboard"]["id"].clone())
-            .unwrap_or_default();
-        copy["version"] = existing
-            .as_ref()
-            .map(|d| d["dashboard"]["version"].clone())
-            .unwrap_or(json!(0));
+        // Set permissions before committing new content. Grafana requires an existing
+        // dashboard for the grant. On first publish reserve the UID with an empty,
+        // unservable draft that the next save can reuse after an interrupted publish.
+        let previous = if let Some(doc) = existing {
+            doc
+        } else {
+            let shell = json!({"uid":self.dashboard,"title":format!("Draft {}",self.dashboard),
+                "tags":[draft],"panels":[],"schemaVersion":39});
+            self.admin(
+                Method::POST,
+                "/api/dashboards/db",
+                org,
+                Some(json!({"dashboard":shell,"overwrite":false})),
+            )
+            .await?;
+            let doc = self.admin(Method::GET, &path, org, None).await?;
+            if !owned(&doc) {
+                return Err(StatusCode::CONFLICT);
+            }
+            doc
+        };
+        copy["id"] = previous["dashboard"]["id"].clone();
+        copy["version"] = previous["dashboard"]["version"].clone();
         copy["tags"] = json!([self.marker()]);
-        self.admin(
-            Method::POST,
-            "/api/dashboards/db",
-            org,
-            Some(json!({"dashboard":copy,"overwrite":false})),
-        )
-        .await?;
         // Grafana service accounts may need an explicit dashboard grant even with
         // the Viewer role. Limit the copy to this account and organization admins.
         self.admin(
@@ -189,11 +220,17 @@ impl<'a> Site<'a> {
             Some(json!({"items":[{"userId":viewer_id,"permission":1}]})),
         )
         .await?;
-        Ok(Html(format!(
-            "<p>Dashboard published.</p><a href=\"{}/d/{}/view?kiosk\">Open public dashboard</a>",
+        self.admin(
+            Method::POST,
+            "/api/dashboards/db",
+            org,
+            Some(json!({"dashboard":copy,"overwrite":false})),
+        )
+        .await?;
+        Ok(page(&format!(
+            r#"<h1>Dashboard published</h1><a href="{}/d/{}/view?kiosk">Open public dashboard</a>"#,
             self.prefix, self.dashboard
-        ))
-        .into_response())
+        )))
     }
 }
 
@@ -226,17 +263,28 @@ impl Publication {
     }
 }
 
+pub(super) fn matches_path(path: &str) -> bool {
+    path == MANAGE
+        || path.starts_with("/grafana/publish/")
+        || path.starts_with("/grafana/published/")
+}
+
 pub(super) async fn handle(state: &WebState, req: Request) -> ResultCode<Response> {
     let path = req.uri().path().to_owned();
     if path == MANAGE && req.method() == Method::GET {
         return chooser(state, req).await;
     }
-    let (manage, tail) = if let Some(tail) = path.strip_prefix("/grafana/publish/") {
+    let (manage, tail) = if let Some(tail) = path
+        .strip_prefix(MANAGE)
+        .and_then(|tail| tail.strip_prefix('/'))
+    {
         (true, tail)
     } else {
         (
             false,
-            path.strip_prefix("/grafana/published/").ok_or(CLOSED)?,
+            path.strip_prefix(PUBLISHED)
+                .and_then(|tail| tail.strip_prefix('/'))
+                .ok_or(CLOSED)?,
         )
     };
     let (id, tail) = tail.split_once('/').ok_or(CLOSED)?;
@@ -285,8 +333,11 @@ pub(super) async fn handle(state: &WebState, req: Request) -> ResultCode<Respons
                 .publication_lock
                 .try_lock()
                 .map_err(|_| StatusCode::CONFLICT)?;
-            let (viewer_id, _) = site.viewer().await?;
-            site.update(rest == "withdraw", viewer_id).await
+            match site.update(rest == "withdraw").await {
+                Err(StatusCode::UNPROCESSABLE_ENTITY) => Ok((StatusCode::UNPROCESSABLE_ENTITY,
+                    page("<p>Check that the saved dashboard uses standard panels and only the configured PostgreSQL source or a data source variable.</p>")).into_response()),
+                result => result,
+            }
         }
         _ => Err(CLOSED),
     }

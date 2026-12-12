@@ -31,10 +31,10 @@ The copy runs queries against the live public data source. Edits to the private 
 !!! warning "Use a public-only database login"
     A Viewer can issue arbitrary queries against the public source, even outside the panels. Kiosk mode hides navigation. It does not restrict queries. Use a separate PostgreSQL database containing only public data or a role granted access only to reviewed public views. Never reuse the team's normal read-only role. Verify grants as that login, including inherited access and grants to `PUBLIC`.
 
-1. Enable the [Grafana integration](teams.md#grafana). Leave Grafana anonymous access off. Use a separate, empty Grafana organization for each team's public copies, with a distinct name such as **Public Rivers**. Keep the server administrator as an Admin there. Give team members access only to their private organization.
+1. Enable the [Grafana integration](teams.md#grafana). Disable anonymous access. In Stack, set `GF_AUTH_ANONYMOUS_ENABLED` to `"false"` under `stack → docker-compose.yaml → services → grafana → environment`. This also disables existing anonymous links to ordinary dashboards. Use a separate, empty Grafana organization for each team's public copies, with a distinct name such as **Public Rivers**. Keep the server administrator as an Admin there. Give team members access only to their private organization.
 2. Add exactly one PostgreSQL data source in the public organization with **Server** access and the dedicated public login. Set query timeouts and connection limits. Verify the public login can read the intended data and cannot read private tables or write data.
 3. Create a **Viewer** service account in the public organization. Mount its token as an owner-readable file in the Main API, outside team directories. The browser never receives this token.
-4. Add the following under `api.grafana`, keyed by the team's stable Meerschaum UUID. Use the numeric ID of the **public** Grafana organization, the private and public data source UIDs, and the public PostgreSQL username.
+4. Add the following under `api.grafana`, keyed by the team's stable Meerschaum UUID. Use the numeric ID of the **public** Grafana organization, the private and public data source UIDs, and the public PostgreSQL connection details. Match the host and port in Grafana’s **Host URL** field exactly.
 
 ```yaml
 api:
@@ -47,6 +47,8 @@ api:
         source_uid: rivers_internal
         public_uid: rivers_public
         database_user: rivers_public_reader
+        database: rivers_public
+        database_url: db:5432
 ```
 
 Restart the API. For Stack, persist token mounts in the API service's `volumes` in `mrsm edit config stack`, then run `mrsm stack up -d`. Changes made only to generated Compose files are lost when Stack regenerates them.

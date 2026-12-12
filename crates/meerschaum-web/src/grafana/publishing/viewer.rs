@@ -3,6 +3,17 @@
 //! only data source the operator approved for anonymous visitors.
 use super::*;
 
+async fn bounded(mut response: reqwest::Response) -> ResultCode<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| BUSY)? {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 async fn read(request: reqwest::RequestBuilder) -> ResultCode<Json> {
     let res = request
         .timeout(Duration::from_secs(10))
@@ -12,7 +23,7 @@ async fn read(request: reqwest::RequestBuilder) -> ResultCode<Json> {
     if res.status() != StatusCode::OK {
         return Err(CLOSED);
     }
-    res.json().await.map_err(|_| BUSY)
+    serde_json::from_slice(&bounded(res).await?).map_err(|_| BUSY)
 }
 
 pub(super) async fn asset(state: &WebState, rest: &str, req: Request) -> ResultCode<Response> {
@@ -48,13 +59,14 @@ impl Site<'_> {
 
     pub(super) async fn viewer(&self) -> ResultCode<(u64, String)> {
         let cfg = &self.config;
-        if self
+        // A missing or stale anonymous policy is not proof of disabled access.
+        let (status, settings) = self
             .client
-            .anonymous_policy()
+            .call(Method::GET, "/api/admin/settings", None, None)
             .await
-            .map_err(|_| BUSY)?
-            .enabled
-        {
+            .map_err(|_| BUSY)?;
+        let enabled = &settings["auth.anonymous"]["enabled"];
+        if status != 200 || !(enabled == false || enabled == "false") {
             return Err(CLOSED);
         }
         let token = tokio::fs::read_to_string(&cfg.viewer_token_file)
@@ -96,6 +108,11 @@ impl Site<'_> {
             || source["orgId"] != cfg.org_id
             || source["type"] != POSTGRES
             || source["user"] != cfg.database_user
+            || source["url"] != cfg.database_url
+            || source["jsonData"]["database"] != cfg.database
+            || source["database"]
+                .as_str()
+                .is_some_and(|db| !db.is_empty() && db != cfg.database)
             || source["access"] != "proxy"
         {
             return Err(CLOSED);
@@ -120,7 +137,8 @@ impl Site<'_> {
             }
         }
         let page = matches!(rest.split('/').collect::<Vec<_>>().as_slice(),
-            ["d",dash,slug] if *dash==self.dashboard && uid(slug));
+            ["d",dash,slug] if *dash==self.dashboard && !slug.is_empty() && slug.len()<=256
+                && slug.bytes().all(|b|b.is_ascii_alphanumeric() || b"-_".contains(&b)));
         let query = rest == "api/ds/query" && req.method() == Method::POST;
         let legacy = rest == self.dashboard_path().trim_start_matches('/');
         let resource = ["v1", "v1beta1", "v2", "v2beta1"].iter().any(|v| {
@@ -133,6 +151,13 @@ impl Site<'_> {
         if !query && (req.method() != Method::GET || !(page || legacy || resource)) {
             return Err(CLOSED);
         }
+        // Finish the upload before checking the live grant and dashboard. A slow
+        // request must not retain authority from before a withdrawal.
+        let body = if query {
+            Some(sharing::query_body(req.into_body()).await?)
+        } else {
+            None
+        };
         let (_, token) = self.viewer().await?;
         let mut doc = read(self.get(&token, &self.dashboard_path())).await?;
         if !self.published(&doc) {
@@ -154,10 +179,7 @@ impl Site<'_> {
             }
             return Ok(axum::Json(doc).into_response());
         }
-        if query {
-            let body = axum::body::to_bytes(req.into_body(), 1 << 20)
-                .await
-                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        if let Some(body) = body {
             let mut payload: Json =
                 serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
             let queries = payload["queries"].as_array().ok_or(CLOSED)?;
@@ -203,7 +225,7 @@ impl Site<'_> {
         if res.status() != StatusCode::OK {
             return Err(CLOSED);
         }
-        let html = res.text().await.map_err(|_| BUSY)?;
+        let html = String::from_utf8(bounded(res).await?).map_err(|_| BUSY)?;
         Ok(Html(scope_page(&html, &self.prefix)?).into_response())
     }
 }
@@ -217,9 +239,16 @@ fn scope_page(html: &str, prefix: &str) -> ResultCode<String> {
     if !start.contains(BASE) {
         return Err(BUSY);
     }
-    let (user, rest) = tail.split_once("\n        settings: ").ok_or(BUSY)?;
-    let (line, rest) = rest.split_once(",\n").ok_or(BUSY)?;
-    let mut settings: Json = serde_json::from_str(line).map_err(|_| BUSY)?;
+    // Permissions inside the user JSON include strings like "provisioning.settings:read".
+    // Match the JavaScript property at the start of a line, allowing different indentation.
+    let rest = tail
+        .match_indices('\n')
+        .find_map(|(i, _)| tail[i + 1..].trim_start().strip_prefix("settings:"))
+        .ok_or(BUSY)?;
+    let user = &tail[..tail.len() - rest.len()];
+    let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Json>();
+    let mut settings = stream.next().ok_or(BUSY)?.map_err(|_| BUSY)?;
+    let rest = &rest[stream.byte_offset()..];
     if settings["appSubUrl"] != PATH {
         return Err(BUSY);
     }
@@ -232,6 +261,6 @@ fn scope_page(html: &str, prefix: &str) -> ResultCode<String> {
         .replace('&', "\\u0026");
     let start = start.replace(BASE, &format!(r#"<base href="{prefix}/""#));
     Ok(format!(
-        "{start}window.grafanaBootData = {{{user}\n        settings: {encoded},\n{rest}"
+        "{start}window.grafanaBootData = {{{user} {encoded}{rest}"
     ))
 }

@@ -63,3 +63,10 @@ pub(super) fn public_headers(headers: &HeaderMap) -> HeaderMap {
     }
     out
 }
+
+pub(super) async fn query_body(body: Body) -> Result<axum::body::Bytes, StatusCode> {
+    tokio::time::timeout(Duration::from_secs(15), axum::body::to_bytes(body, 1 << 20))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)
+}
