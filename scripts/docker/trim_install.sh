@@ -26,7 +26,6 @@ prefix="${1:?usage: trim_install.sh PREFIX}"
 before=$(du -sm "$prefix" | cut -f1)
 
 find "$prefix" -type d -name __pycache__ -prune -exec rm -rf {} +
-find "$prefix" -type f -name '*.pyc' -delete
 find "$prefix" -path '*/site-packages/*' -type d \( -name tests -o -name test -o -name mycli_test \) -prune -exec rm -rf {} +
 find "$prefix" -path '*/site-packages/*.dist-info/sboms' -type d -prune -exec rm -rf {} +
 
