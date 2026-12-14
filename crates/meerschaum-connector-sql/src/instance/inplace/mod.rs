@@ -388,8 +388,8 @@ impl SqlConnector {
         } else {
             None
         };
-        let parent = match self.resolve_fetch_parent(pipe).await {
-            Ok(parent) => parent,
+        let parents = match self.resolve_fetch_parents(pipe).await {
+            Ok(parents) => parents,
             Err(error) => return SuccessTuple::fail(error.to_string()),
         };
         let metadef = match self.get_pipe_metadef_for_sync(
@@ -400,7 +400,7 @@ impl SqlConnector {
                 check_existing,
                 params: params.map(|p| p.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
                 sync_time,
-                parent,
+                parents,
             },
         ) {
             Ok(Some(m)) => m,

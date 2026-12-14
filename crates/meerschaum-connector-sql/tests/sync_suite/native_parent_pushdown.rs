@@ -112,13 +112,13 @@ async fn bounded_window(flavor: &'static str, inplace: bool, schema: Option<&str
                 &FetchArgs {
                     begin: Bound::Int(2),
                     end: Bound::Int(4),
-                    parent: Some(ParentSpec {
+                    parents: vec![ParentSpec {
                         target: parent.target(None).unwrap(),
                         schema: c.conn.pipe_table_schema(&parent),
                         dt_col: None,
                         dt_typ: None,
                         precision_unit: "second".into(),
-                    }),
+                    }],
                     ..Default::default()
                 },
             )
@@ -239,4 +239,69 @@ async fn native_fetch_postgresql_schema() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_inplace_postgresql_schema() {
     bounded_window("postgresql", true, Some("parent_pushdown")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn union_bounds_each_parent_before_aggregation() {
+    let c = common::ctx("sqlite", "union_window").await.unwrap();
+    let mut parents = Vec::new();
+    let mut branches = Vec::new();
+    for (metric, col, scale, unit) in [
+        ("a", "ts", 1, "second"),
+        ("b", "stamp", 1000, "millisecond"),
+    ] {
+        let parent = c.pipe(
+            "source",
+            metric,
+            None,
+            &serde_json::json!({
+                "columns":{"datetime":col}, "dtypes":{(col):"int"}, "precision":unit,
+            })
+            .to_string(),
+        );
+        assert!(c.conn.register_pipe(&parent).await.success);
+        ok(c.sync(
+            &parent,
+            (1..=4).map(|ts| doc(vec![(col, i(ts * scale))])).collect(),
+        )
+        .await);
+        parents.push(format!(
+            "Pipe('{}', '{metric}', instance='{}')",
+            parent.connector_keys(),
+            c.conn.keys()
+        ));
+        let table = c.conn.pipe_table_name(&c.conn.sql_pipe(&parent).unwrap());
+        branches.push(format!(
+            "SELECT MIN({col}) / {scale} AS ts, COUNT(*) AS n FROM {table}"
+        ));
+    }
+    let child = c.pipe(
+        "source",
+        "union_window",
+        None,
+        &serde_json::json!({
+            "columns":{"datetime":"ts"}, "dtypes":{"ts":"int"}, "precision":"second",
+            "parents":parents, "sql":branches.join(" UNION ALL "),
+        })
+        .to_string(),
+    );
+    let frame = c
+        .conn
+        .fetch(
+            &child,
+            &FetchArgs {
+                begin: Bound::Int(2),
+                end: Bound::Int(4),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = frame_to_docs(&frame);
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(as_int(&row["ts"]), Some(2), "{rows:?}");
+        assert_eq!(as_int(&row["n"]), Some(2), "{rows:?}");
+    }
 }

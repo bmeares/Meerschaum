@@ -99,8 +99,8 @@ pub struct MetadefArgs<'a> {
     pub check_existing: bool,
     /// `pipe.get_sync_time()`, used when `begin` is [`Bound::Default`].
     pub sync_time: Bound,
-    /// `pipe.parent`, if any.
-    pub parent: Option<ParentSpec>,
+    /// Declared parents, in definition order.
+    pub parents: &'a [ParentSpec],
 }
 
 impl<'a> MetadefArgs<'a> {
@@ -113,7 +113,7 @@ impl<'a> MetadefArgs<'a> {
             end: Bound::None,
             check_existing: true,
             sync_time: Bound::None,
-            parent: None,
+            parents: &[],
         }
     }
 }
@@ -245,7 +245,10 @@ fn metadef_impl(
         dateadd_str
     };
     let pipe = args.pipe;
-    let parent = args.parent.as_ref();
+    let parent = match args.parents {
+        [only] => Some(only),
+        _ => None,
+    };
     let parent_dt_col = parent.and_then(|p| p.dt_col.clone());
     let parent_dt_typ = parent_dt_col.as_ref().map(|_| {
         parent
@@ -357,17 +360,31 @@ fn metadef_impl(
         return Ok(None);
     };
 
-    // Attempt to push down the predicate onto the parent's table.
-    let mut handled_bounding = false;
-    if let (Some(parent), Some(parent_dt_col), Some(parent_dt_typ)) =
-        (parent, parent_dt_col.as_ref(), parent_dt_typ.as_ref())
-        && (!begin.is_unset() || end != Bound::None)
-    {
+    let mut pushdowns = Vec::new();
+    for parent in args.parents {
+        if begin.is_unset() && end == Bound::None {
+            break;
+        }
+        let Some(parent_dt_col) = parent.dt_col.as_deref() else {
+            continue;
+        };
+        let parent_dt_typ = parent.dt_typ.as_deref().unwrap_or("datetime");
+        let name = if pushdowns.is_empty() {
+            "_mrsm_pushdown".to_string()
+        } else {
+            format!("_mrsm_{}_pushdown", pushdowns.len() + 1)
+        };
+        let Some(body) = replace_parent(&definition, parent, flavor, &name, args.parents.len() > 1)
+        else {
+            continue;
+        };
+        definition = body;
         let parent_dt_name = sql_item_name(parent_dt_col, flavor, None);
         let parent_db_dt_typ = get_db_type_from_pd_type(parent_dt_typ, Some(flavor));
         let (mut p_begin, mut p_end, mut p_btm) = (begin.clone(), end.clone(), btm);
-        if parent_dt_typ.to_lowercase().contains("int") {
-            let p_precision_unit = parent.precision_unit.clone();
+        let parent_is_int = parent_dt_typ.to_lowercase().contains("int");
+        if parent_is_int || is_int_typ {
+            let p_precision_unit = &parent.precision_unit;
             let scalar_for = |unit: &str| {
                 precision_unit_scalar(precision_unit_alias(unit).unwrap_or(unit))
                     .map(|s| s.as_f64())
@@ -384,14 +401,19 @@ fn metadef_impl(
                     _ => None,
                 }
             };
-            if let Some(d) = to_dt(&begin) {
-                p_begin = Bound::Int(datetime_to_epoch_int(&d, &p_precision_unit));
-            }
-            if let Some(d) = to_dt(&end) {
-                p_end = Bound::Int(datetime_to_epoch_int(&d, &p_precision_unit));
-            }
+            let convert = |b: &Bound| match to_dt(b) {
+                Some(d) if parent_is_int => Bound::Int(datetime_to_epoch_int(&d, p_precision_unit)),
+                Some(d) => Bound::DateTime(d),
+                None => b.clone(),
+            };
+            p_begin = convert(&begin);
+            p_end = convert(&end);
             if let ChunkInterval::Delta(d) = backtrack_interval {
-                p_btm = (total_seconds(d) * scalar_for(&p_precision_unit)) as i64;
+                p_btm = if parent_is_int {
+                    (total_seconds(d) * scalar_for(p_precision_unit)) as i64
+                } else {
+                    (total_seconds(d) / 60.0) as i64
+                };
             }
         }
 
@@ -419,55 +441,34 @@ fn metadef_impl(
             )?)
         };
 
-        let parent_target = parent.target.as_str();
-        let parent_item_name = sql_item_name(parent_target, flavor, None);
-        let parent_item_name_full = sql_item_name(parent_target, flavor, parent.schema.as_deref());
-        if definition.contains(&parent_item_name)
-            || definition.contains(&parent_item_name_full)
-            || definition.contains(parent_target)
-        {
-            let pushdown_cte_name = sql_item_name("_mrsm_pushdown", flavor, None);
-            let mut pushdown_where = String::new();
-            let parent_text_datetimes = sync
-                && matches!(flavor, Flavor::Sqlite | Flavor::Geopackage)
-                && !parent_dt_typ.to_lowercase().contains("int");
-            if let Some(b) = &parent_begin_da {
-                if parent_text_datetimes {
-                    pushdown_where.push_str(&sqlite_datetime_bound(&parent_dt_name, ">=", b));
-                } else {
-                    pushdown_where.push_str(&format!("\n    {parent_dt_name} >= {b}"));
-                }
-            }
-            if parent_begin_da.is_some() && parent_end_da.is_some() {
-                pushdown_where.push_str("\n    AND");
-            }
-            if let Some(e) = &parent_end_da {
-                if parent_text_datetimes {
-                    pushdown_where.push_str(&sqlite_datetime_bound(&parent_dt_name, "<", e));
-                } else {
-                    pushdown_where.push_str(&format!("\n    {parent_dt_name} < {e}"));
-                }
-            }
-            let pushdown_query =
-                format!("SELECT *\nFROM {parent_item_name_full}\nWHERE {pushdown_where}");
-            let mut new_body = definition.clone();
-            let mut parent_found = false;
-            for pattern in [
-                parent_item_name_full.as_str(),
-                parent_item_name.as_str(),
-                parent_target,
-            ] {
-                if new_body.contains(pattern) {
-                    new_body = new_body.replace(pattern, &pushdown_cte_name);
-                    parent_found = true;
-                }
-            }
-            if parent_found {
-                definition =
-                    wrap_query_with_cte(&pushdown_query, &new_body, flavor, "_mrsm_pushdown")?;
-                handled_bounding = true;
+        let parent_item_name_full = sql_item_name(&parent.target, flavor, parent.schema.as_deref());
+        let mut pushdown_where = String::new();
+        let parent_text_datetimes =
+            sync && matches!(flavor, Flavor::Sqlite | Flavor::Geopackage) && !parent_is_int;
+        if let Some(b) = &parent_begin_da {
+            if parent_text_datetimes {
+                pushdown_where.push_str(&sqlite_datetime_bound(&parent_dt_name, ">=", b));
+            } else {
+                pushdown_where.push_str(&format!("\n    {parent_dt_name} >= {b}"));
             }
         }
+        if parent_begin_da.is_some() && parent_end_da.is_some() {
+            pushdown_where.push_str("\n    AND");
+        }
+        if let Some(e) = &parent_end_da {
+            if parent_text_datetimes {
+                pushdown_where.push_str(&sqlite_datetime_bound(&parent_dt_name, "<", e));
+            } else {
+                pushdown_where.push_str(&format!("\n    {parent_dt_name} < {e}"));
+            }
+        }
+        let pushdown_query =
+            format!("SELECT *\nFROM {parent_item_name_full}\nWHERE {pushdown_where}");
+        pushdowns.push((name, pushdown_query));
+    }
+    let handled_bounding = !pushdowns.is_empty();
+    for (name, query) in pushdowns.into_iter().rev() {
+        definition = wrap_query_with_cte(&query, &definition, flavor, &name)?;
     }
 
     // The experimental `join_fetch` path (`_join_fetch_query`) is not ported: the setting
@@ -549,4 +550,73 @@ fn metadef_impl(
     Ok(Some(
         meerschaum_core::pyfmt::py_rstrip(&meta_def).to_string(),
     ))
+}
+
+/// Rewrite references before inserting any CTEs, so a second parent cannot rewrite
+/// the source table of an earlier one. Keep the original single-parent SQL verbatim.
+fn replace_parent(
+    definition: &str,
+    parent: &ParentSpec,
+    flavor: Flavor,
+    name: &str,
+    multiple: bool,
+) -> Option<String> {
+    let target = parent.target.as_str();
+    let quoted = sql_item_name(target, flavor, None);
+    let full = sql_item_name(target, flavor, parent.schema.as_deref());
+    let cte = sql_item_name(name, flavor, None);
+    if !multiple {
+        let mut body = definition.to_string();
+        for pattern in [full.as_str(), quoted.as_str(), target] {
+            body = body.replace(pattern, &cte);
+        }
+        return (body != definition).then_some(body);
+    }
+
+    // Match whole identifiers, including a schema, without touching literals,
+    // comments, or longer targets which share the same prefix.
+    static TOKENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let ident = r#""(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\w$]+"#;
+        regex::Regex::new(&format!(
+            r"(?s)--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|(?P<id>(?:{ident})(?:\.(?:{ident}|\*))*)"
+        ))
+        .unwrap()
+    });
+    let bare = match parent.schema.as_deref() {
+        Some(schema) => format!("{schema}.{target}"),
+        None => target.to_string(),
+    };
+    let names = [full.as_str(), bare.as_str(), quoted.as_str(), target];
+    let mut body = String::new();
+    let mut found = false;
+    let mut last = 0;
+    let mut relation = false;
+    for captures in TOKENS.captures_iter(definition) {
+        let Some(token) = captures.name("id") else {
+            continue;
+        };
+        let text = token.as_str();
+        let matched = if relation {
+            let table = names.contains(&text);
+            found |= table;
+            table.then_some(text)
+        } else {
+            // Qualified columns may precede the table reference in the SELECT list.
+            names.iter().copied().find(|name| {
+                text.strip_prefix(name)
+                    .is_some_and(|suffix| suffix.starts_with('.'))
+            })
+        };
+        if let Some(prefix) = matched {
+            body.push_str(&definition[last..token.start()]);
+            body.push_str(&cte);
+            last = token.start() + prefix.len();
+        }
+        relation = text.eq_ignore_ascii_case("from") || text.eq_ignore_ascii_case("join");
+    }
+    if !found {
+        return None;
+    }
+    body.push_str(&definition[last..]);
+    Some(body)
 }

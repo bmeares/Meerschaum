@@ -175,12 +175,13 @@ def get_pipe_metadef(
     if (pipe.columns or {}).get('id', None) and get_config('system', 'experimental', 'join_fetch'):
         _warn_join_fetch_ignored()
 
-    parent = pipe.parent
-    parent_spec = None
-    if parent is not None:
+    parent_specs = []
+    for parent in pipe.parents:
+        if parent is None:
+            continue
         parent_dt_col = parent.columns.get('datetime', None)
         parent_instance = parent.instance_connector
-        parent_spec = {
+        parent_specs.append({
             'target': parent.target,
             'schema': (
                 parent_instance.get_pipe_schema(parent)
@@ -194,9 +195,11 @@ def get_pipe_metadef(
                 else None
             ),
             'precision_unit': (parent.precision or {}).get('unit', 'second'),
-        }
+        })
     sync_time = pipe.get_sync_time(debug=debug) if begin == '' else None
-    _check_bounds_are_comparable(pipe, parent, begin, end, sync_time)
+    _check_bounds_are_comparable(
+        pipe, pipe.parent if len(parent_specs) == 1 else None, begin, end, sync_time,
+    )
     meta_def = _core.get_pipe_metadef(
         self._core_connector(),
         pipe,
@@ -205,7 +208,7 @@ def get_pipe_metadef(
         end,
         check_existing,
         sync_time,
-        parent_spec,
+        parent_specs,
     )
     if meta_def is None:
         raise ValueError(f"No SQL definition could be found for {pipe}.")

@@ -146,23 +146,20 @@ fn metadef_bound(obj: Option<&Bound<'_, PyAny>>) -> PyResult<MBound> {
     )))
 }
 
-fn parent_spec(parent: Option<&Bound<'_, PyDict>>) -> PyResult<Option<ParentSpec>> {
-    let Some(d) = parent else {
-        return Ok(None);
-    };
+fn parent_spec(d: &Bound<'_, PyDict>) -> PyResult<ParentSpec> {
     let text = |k: &str| -> PyResult<Option<String>> {
         match d.get_item(k)? {
             Some(v) if !v.is_none() => Ok(Some(v.str()?.to_string())),
             _ => Ok(None),
         }
     };
-    Ok(Some(ParentSpec {
+    Ok(ParentSpec {
         target: text("target")?.unwrap_or_default(),
         schema: text("schema")?,
         dt_col: text("dt_col")?,
         dt_typ: text("dt_typ")?,
         precision_unit: text("precision_unit")?.unwrap_or_else(|| "second".to_string()),
-    }))
+    })
 }
 
 fn params_of(params: Option<&Bound<'_, PyAny>>) -> PyResult<Option<IndexMap<String, Value>>> {
@@ -186,11 +183,11 @@ fn rust_conn(
 
 /// `get_pipe_metadef(pipe, params, begin, end, check_existing)` on the Rust connector `conn`.
 ///
-/// `sync_time` is `pipe.get_sync_time()` (used when `begin == ''`), `parent` the `pipe.parent`
+/// `sync_time` is `pipe.get_sync_time()` (used when `begin == ''`), `parents` the `pipe.parents`
 /// attributes (`target`, `schema`, `dt_col`, `dt_typ`, `precision_unit`) or `None`.
 /// Returns `None` when the pipe has no SQL definition.
 #[pyfunction]
-#[pyo3(name = "get_pipe_metadef", signature = (conn, pipe, params=None, begin=None, end=None, check_existing=true, sync_time=None, parent=None))]
+#[pyo3(name = "get_pipe_metadef", signature = (conn, pipe, params=None, begin=None, end=None, check_existing=true, sync_time=None, parents=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn d14_get_pipe_metadef(
     conn: &Bound<'_, PyAny>,
@@ -200,7 +197,7 @@ pub fn d14_get_pipe_metadef(
     end: Option<&Bound<'_, PyAny>>,
     check_existing: bool,
     sync_time: Option<&Bound<'_, PyAny>>,
-    parent: Option<&Bound<'_, PyDict>>,
+    parents: Option<Vec<Bound<'_, PyDict>>>,
 ) -> PyResult<Option<String>> {
     let c = rust_conn(conn)?;
     let p = core_pipe(pipe, ParamsView::Resolved)?;
@@ -211,7 +208,11 @@ pub fn d14_get_pipe_metadef(
         check_existing,
         params: params_of(params)?,
         sync_time: date_bound(&ctx, sync_time)?,
-        parent: parent_spec(parent)?,
+        parents: parents
+            .unwrap_or_default()
+            .iter()
+            .map(parent_spec)
+            .collect::<PyResult<_>>()?,
     };
     c.get_pipe_metadef(&p, &args)
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
