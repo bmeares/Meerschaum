@@ -99,8 +99,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 arrow = { version = "60", default-features = false, features = ["ipc"] }
 # Only the Polars features a code path needs (17b, sizes in crates/meerschaum-py/PERF.md): the
 # kernel uses eager frames, IPC (its Arrow bridge), string and temporal kernels, time zones, and
-# the concrete integer/decimal/temporal/categorical dtypes (omitting unused f16, u128, array,
-# struct, and extension monomorphizations).
+# the concrete integer/decimal/temporal/categorical/array/struct dtypes (omitting unused f16,
+# u128, and extension monomorphizations).
 polars = { version = "0.55", default-features = false, features = [
     "dtype-i8",
     "dtype-i16",
@@ -113,6 +113,8 @@ polars = { version = "0.55", default-features = false, features = [
     "dtype-duration",
     "dtype-time",
     "dtype-categorical",
+    "dtype-array",
+    "dtype-struct",
     "ipc",
     "strings",
     "temporal",
