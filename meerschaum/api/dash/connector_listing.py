@@ -612,18 +612,27 @@ def _teams_allow(attributes: Dict[str, Any], viewer: Any, keys: Optional[str] = 
     return core().can_use_connector(principal, teams, keys)
 
 
-def _connector_team_attribute(keys: str) -> Any:
-    """Read the configured or registered `teams` attribute without constructing the connector."""
+def _connector_team_and_configured(keys: str) -> Tuple[Any, bool]:
+    """Read the configured or runtime `teams` attribute and whether the connector exists."""
     from meerschaum.connectors.parse import parse_connector_keys
     configured = parse_connector_keys(str(keys), construct=False)
-    attributes = dict(configured) if isinstance(configured, dict) else {}
+    is_configured = isinstance(configured, dict)
+    attributes = dict(configured) if is_configured else {}
     typ, _, label = str(keys).partition(':')
     from meerschaum.connectors import connectors as runtime_connectors
     conn = (runtime_connectors.get(typ) or {}).get(label)
     runtime = vars(conn) if conn is not None else {}
-    if not isinstance(configured, dict) and 'teams' in runtime:
-        attributes['teams'] = runtime['teams']
-    return attributes.get('teams')
+    if not is_configured and conn is not None:
+        is_configured = True
+        if 'teams' in runtime:
+            attributes['teams'] = runtime['teams']
+    return attributes.get('teams'), is_configured
+
+
+def _connector_team_attribute(keys: str) -> Any:
+    """Read the configured or registered `teams` attribute without constructing the connector."""
+    teams, _ = _connector_team_and_configured(keys)
+    return teams
 
 
 def connector_team_allows(keys: str, viewer: Any) -> bool:
@@ -631,6 +640,22 @@ def connector_team_allows(keys: str, viewer: Any) -> bool:
     if viewer.no_auth or viewer.is_admin:
         return True
     return _teams_allow({'teams': _connector_team_attribute(keys)}, viewer, keys=str(keys))
+
+
+def connector_source_allows(keys: str, viewer: Any) -> bool:
+    """
+    Check whether `viewer` may see/name `keys` as a pipe's source connector (`can_name_connector`):
+    `plugin:<name>` requires the plugin grant, configured connectors follow `can_use_connector`,
+    and unconfigured labels are allowed.
+    """
+    if viewer.no_auth or viewer.is_admin:
+        return True
+    teams, is_configured = _connector_team_and_configured(keys)
+    if teams is not None and not isinstance(teams, (str, list, tuple, set, frozenset)):
+        return False
+    from meerschaum.api.dash.viewer import core, principal_of
+    principal = viewer.principal or principal_of(viewer)
+    return core().can_name_connector(principal, str(keys), teams, is_configured)
 
 
 def connector_reservation(instance: Any) -> Tuple[str, ...]:

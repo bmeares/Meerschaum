@@ -32,8 +32,13 @@ fn libpq_options(options: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Prepared statements kept per PostgreSQL connection: caps server-side backend memory across
+/// pooled connections while retaining hot parameterized catalog and write statements.
+const STATEMENT_CACHE_CAPACITY: usize = 64;
+
 pub(crate) fn connect_options(spec: &ConnectionSpec) -> Result<PgConnectOptions> {
-    let mut opts = PgConnectOptions::new_without_pgpass();
+    let mut opts =
+        PgConnectOptions::new_without_pgpass().statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
     if let Some(host) = &spec.host {
         opts = opts.host(host);
     }

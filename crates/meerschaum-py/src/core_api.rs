@@ -7,7 +7,7 @@ use meerschaum_core::template::TemplateResolver;
 use meerschaum_core::{Map, Pipe, Value};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt};
+use pyo3::types::{PyDict, PyInt, PyTuple};
 
 use crate::convert::{core_to_py, py_to_core};
 
@@ -206,16 +206,59 @@ impl TemplateResolver for PyResolver<'_> {
     }
 }
 
-/// The pipe-constructor defaults, with the instance from the Python config.
+fn call_get_config(
+    get_config: &Bound<'_, PyAny>,
+    kw: &Bound<'_, PyDict>,
+    keys: &[&str],
+) -> Option<Value> {
+    let args = PyTuple::new(get_config.py(), keys).ok()?;
+    let v = get_config.call(args, Some(kw)).ok()?;
+    if v.is_none() {
+        return None;
+    }
+    py_to_core(&v).ok()
+}
+
+/// Read `*keys` from the live Python config (`get_config(*keys, warn=False)`), returning `None`
+/// when unset or unavailable. Never caches so `set_config` and env patches are visible at once.
+pub(crate) fn py_config(py: Python<'_>, keys: &[&str]) -> Option<Value> {
+    let get_config = py
+        .import("meerschaum.config")
+        .and_then(|m| m.getattr("get_config"))
+        .ok()?;
+    let kw = PyDict::new(py);
+    kw.set_item("warn", false).ok()?;
+    call_get_config(&get_config, &kw, keys)
+}
+
+/// The pipe-constructor defaults, read from the live Python config with the same keys and
+/// fallbacks as [`PipeDefaults::from_config`].
 pub(crate) fn py_defaults(py: Python<'_>) -> PyResult<PipeDefaults> {
     let mut defaults = PipeDefaults::default();
-    if let Ok(instance) = py
-        .import("meerschaum.config")?
-        .getattr("get_config")?
-        .call1(("meerschaum", "instance"))
-        .and_then(|v| v.str())
+    let get_config = py.import("meerschaum.config")?.getattr("get_config")?;
+    let kw = PyDict::new(py);
+    kw.set_item("warn", false)?;
+    if let Some(v) = call_get_config(&get_config, &kw, &["meerschaum", "instance"]) {
+        defaults.instance_keys = meerschaum_core::pyfmt::py_str(&v);
+    }
+    if let Some(m) = call_get_config(
+        &get_config,
+        &kw,
+        &["pipes", "parameters", "verify", "chunk_minutes"],
+    )
+    .and_then(|v| meerschaum_core::pyfmt::py_int(&v))
     {
-        defaults.instance_keys = instance.to_str()?.to_string();
+        defaults.chunk_minutes = m;
+    }
+    if let Some(v) = call_get_config(
+        &get_config,
+        &kw,
+        &["pipes", "autotime", "column_name_if_datetime_missing"],
+    ) {
+        defaults.autotime_column = meerschaum_core::pyfmt::py_str(&v);
+    }
+    if let Some(v) = call_get_config(&get_config, &kw, &["pipes", "cache", "enabled"]) {
+        defaults.cache_enabled = v.truthy();
     }
     Ok(defaults)
 }
@@ -228,15 +271,7 @@ pub fn replace_pipes_syntax<'py>(
     text: &str,
     _pipe: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let mut defaults = PipeDefaults::default();
-    if let Ok(instance) = py
-        .import("meerschaum.config")?
-        .getattr("get_config")?
-        .call1(("meerschaum", "instance"))
-        .and_then(|v| v.str())
-    {
-        defaults.instance_keys = instance.to_str()?.to_string();
-    }
+    let defaults = py_defaults(py)?;
     let self_pipe = match _pipe.filter(|p| !p.is_none()) {
         None => None,
         Some(obj) => {

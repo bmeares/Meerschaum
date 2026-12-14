@@ -55,18 +55,7 @@ fn run_err(e: impl std::fmt::Display) -> PyErr {
 
 /// A `get_config(*keys)` value from the live Python config.
 fn live_config(py: Python<'_>, keys: &[&str]) -> Option<Value> {
-    let get_config = py
-        .import("meerschaum.config")
-        .and_then(|m| m.getattr("get_config"))
-        .ok()?;
-    let kw = PyDict::new(py);
-    kw.set_item("warn", false).ok()?;
-    let args = PyTuple::new(py, keys).ok()?;
-    let v = get_config.call(args, Some(&kw)).ok()?;
-    if v.is_none() {
-        return None;
-    }
-    py_to_core(&v).ok()
+    crate::core_api::py_config(py, keys)
 }
 
 fn live_int(py: Python<'_>, keys: &[&str]) -> Option<i64> {
@@ -75,16 +64,7 @@ fn live_int(py: Python<'_>, keys: &[&str]) -> Option<i64> {
 
 /// The pipe defaults and the two numbers the v4 bodies read from the live config.
 fn live_env(py: Python<'_>) -> PyResult<(PipeDefaults, i64, usize)> {
-    let mut defaults = crate::core_api::py_defaults(py)?;
-    if let Some(minutes) = live_int(py, &["pipes", "parameters", "verify", "chunk_minutes"]) {
-        defaults.chunk_minutes = minutes;
-    }
-    if let Some(Value::Str(col)) = live_config(
-        py,
-        &["pipes", "autotime", "column_name_if_datetime_missing"],
-    ) {
-        defaults.autotime_column = col;
-    }
+    let defaults = crate::core_api::py_defaults(py)?;
     let backtrack = live_int(py, &["pipes", "parameters", "fetch", "backtrack_minutes"])
         .unwrap_or(meerschaum_core::pipe::DEFAULT_BACKTRACK_MINUTES);
     let limit = live_int(py, &["pipes", "sync", "filter_params_index_limit"])

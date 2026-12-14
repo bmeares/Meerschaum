@@ -20,11 +20,28 @@ Keep the generated `/grafana/public-dashboards/…` URL. Grafana checks each sha
 Ask the operator to [set up a public organization](#operator-setup) once. A team manager can then publish, update, and withdraw selected dashboards.
 
 1. Save the dashboard in the team's private Grafana organization. Copy the UID immediately after `/d/` in its URL.
-2. While signed in to the console, open `/grafana/publish` on the same HTTPS host. Choose your team and enter the UID.
+2. In the console's account menu, select **Publish dashboards** (next to **Grafana**, or open `/grafana/publish` directly on the same HTTPS host). Choose your team and enter the UID.
 3. Review the saved dashboard, including its SQL, links, variables, saved selections and panel content. **Anyone can see the copy.** Remove private values first.
 4. Choose **Publish or update public copy** and share the **Open public dashboard** link. Test it signed out. Visitors can change filters and time ranges in kiosk mode.
 
 The copy runs queries against the live public data source. Edits to the private dashboard appear only when you publish again. Use **Withdraw public copy** on the same form to delete the public copy and stop its queries. An open browser may still display data it already received.
+
+### Publish from the CLI
+
+Team managers can also list, publish, update, and withdraw public copies from a local CLI (using an authenticated `api:` connector) or from an isolated team's web terminal:
+
+```bash
+# Publish or update a dashboard copy (omit --team when you manage one configured team)
+mrsm publish dashboards <uid> --team <team> -i api:main
+
+# List published copies across the teams you manage
+mrsm show dashboards -i api:main
+
+# Withdraw a public copy
+mrsm withdraw dashboards <uid> --team <team> -i api:main
+```
+
+Pass `-y` (or `-f`) to skip confirmation prompts and overwrite an existing public copy; pass `--nopretty` for JSON output. Inside an isolated team's web terminal, omit `-i` and `--team` — requests run through the terminal bridge for that team only.
 
 ## Operator setup
 

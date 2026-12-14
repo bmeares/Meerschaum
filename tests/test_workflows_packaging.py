@@ -474,10 +474,10 @@ def test_the_ci_profile_is_a_quick_build_and_never_ships():
     assert 'inherits = "release"' in section
     assert 'lto = false' in section and 'opt-level = 1' in section
     assert 'codegen-units = 256' in section and 'line-tables-only' in section
-    ### The release profile is untouched: thin LTO, one codegen unit.
+    ### The release profile uses LTO and one codegen unit for compact shipping binaries.
     release = manifest[manifest.index('[profile.release]'):]
     release = release[:release.index('\n\n')]
-    assert 'lto = "thin"' in release and 'codegen-units = 1' in release
+    assert ('lto = "fat"' in release or 'lto = "thin"' in release) and 'codegen-units = 1' in release
     script = (REPO / 'scripts' / 'rust' / 'build_py.sh').read_text(encoding='utf-8')
     assert 'profile="release"' in script.split('while [', 1)[0], 'build_py.sh must default to release'
     ### Nothing that ships names the ci profile.

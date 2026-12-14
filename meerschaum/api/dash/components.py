@@ -698,7 +698,10 @@ def _build_user_menu(state: Dict[str, Any], paths: Optional[Dict[str, Any]], act
         ))
     ### Grafana, signed in with this session (`api:grafana`): a page of its own, not a console route.
     try:
-        from meerschaum.api.dash.team_setup import grafana_enabled
+        from meerschaum.api.dash.team_setup import (
+            grafana_enabled,
+            can_publish_grafana_dashboards,
+        )
         if grafana_enabled():
             items.append(dbc.DropdownMenuItem(
                 'Grafana',
@@ -707,6 +710,14 @@ def _build_user_menu(state: Dict[str, Any], paths: Optional[Dict[str, Any]], act
                 target='_blank',
                 id='console-nav-grafana',
             ))
+            if can_publish_grafana_dashboards(state.get('viewer')):
+                items.append(dbc.DropdownMenuItem(
+                    'Publish dashboards',
+                    href='/grafana/publish',
+                    external_link=True,
+                    target='_blank',
+                    id='console-nav-grafana-publish',
+                ))
     except Exception:
         pass
     if not no_auth:

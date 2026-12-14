@@ -209,6 +209,7 @@ pub fn not_ready(state: &AppState) -> Option<NotReady> {
     if let Some(supervisor) = state.host.as_ref().and_then(|host| host.supervisor())
         && supervisor.is_needed()
         && !supervisor.is_serving()
+        && !supervisor.is_lazy_idle()
     {
         supervisor.start_in_background();
         return Some(NotReady::HostUnavailable);

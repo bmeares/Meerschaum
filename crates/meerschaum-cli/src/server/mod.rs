@@ -33,7 +33,31 @@ use native_backend::NativeBackend;
 // supervised API host runs Python plugins with ordinary print() diagnostics.
 // The host is a `HostChild`: its stdin is a pipe this process holds, so a host whose server is
 // killed (SIGKILL, the OOM killer) exits instead of running on as an orphan.
-struct StderrHostLauncher(PythonHostLauncher, Option<Vec<(String, String)>>);
+struct StderrHostLauncher {
+    launcher: PythonHostLauncher,
+    environment: Option<Vec<(String, String)>>,
+    manifest_plugins: Arc<std::sync::Mutex<String>>,
+}
+
+struct PluginTrackingManifest<S> {
+    inner: S,
+    manifest_plugins: Arc<std::sync::Mutex<String>>,
+}
+
+#[async_trait]
+impl<S: meerschaum_server::host::ManifestSource> meerschaum_server::host::ManifestSource
+    for PluginTrackingManifest<S>
+{
+    async fn load(&self) -> std::io::Result<HostManifest> {
+        let manifest = self.inner.load().await?;
+        let plugins = manifest.web_plugin_names().join(",");
+        *self
+            .manifest_plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = plugins;
+        Ok(manifest)
+    }
+}
 
 #[async_trait]
 impl HostLauncher for StderrHostLauncher {
@@ -45,10 +69,15 @@ impl HostLauncher for StderrHostLauncher {
         &self,
         endpoint: &HostEndpoint,
     ) -> std::io::Result<Box<dyn HostProcess>> {
-        let mut command = tokio::process::Command::new(&self.0.python);
-        if let Some(environment) = &self.1 {
+        let mut command = tokio::process::Command::new(&self.launcher.python);
+        if let Some(environment) = &self.environment {
             command.env_clear().envs(environment.iter().cloned());
         }
+        let manifest_plugins = self
+            .manifest_plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut child = meerschaum_server::host::HostChild::spawn(
             command
                 .args([
@@ -58,7 +87,8 @@ impl HostLauncher for StderrHostLauncher {
                 ])
                 .args(PythonHostLauncher::endpoint_args(endpoint))
                 .envs(PythonHostLauncher::endpoint_env(endpoint))
-                .envs(self.0.env.iter().map(|(key, value)| (key, value)))
+                .envs(self.launcher.env.iter().map(|(key, value)| (key, value)))
+                .env(meerschaum_server::host::HOST_PLUGINS_ENV, manifest_plugins)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::inherit())
                 .kill_on_drop(true),
@@ -69,6 +99,58 @@ impl HostLauncher for StderrHostLauncher {
             });
         }
         Ok(Box::new(child))
+    }
+}
+
+fn available_cpus() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2)
+}
+
+fn default_server_worker_threads(cpus: usize) -> usize {
+    cpus.clamp(2, 8)
+}
+
+fn default_polars_max_threads(cpus: usize) -> usize {
+    cpus.clamp(1, 4)
+}
+
+/// Set a bounded default `POLARS_MAX_THREADS` before Polars initializes its Rayon pool.
+/// Returns `true` when the caller already set `POLARS_MAX_THREADS` in the environment.
+#[allow(unsafe_code)]
+fn clamp_default_polars_threads() -> bool {
+    if std::env::var_os("POLARS_MAX_THREADS").is_some() {
+        return true;
+    }
+    let threads = default_polars_max_threads(available_cpus());
+    // SAFETY: Called once at the beginning of `start()` before the Tokio server runtime,
+    // background tasks, or Polars thread pool are created.
+    unsafe {
+        std::env::set_var("POLARS_MAX_THREADS", threads.to_string());
+    }
+    false
+}
+
+/// Idle shutdown timeout for a console-only Python API host (`api:host:idle_seconds`, default
+/// 900 s; `<= 0` disables idle shutdown).
+fn host_idle_timeout(config: &Config) -> Option<Duration> {
+    use meerschaum_core::Value;
+    let default = Some(Duration::from_secs(
+        meerschaum_server::host::DEFAULT_IDLE_SECONDS,
+    ));
+    match config.get(&["api", "host", "idle_seconds"]) {
+        None | Some(Value::Null) => default,
+        Some(Value::Int(secs)) => (secs > 0).then(|| Duration::from_secs(secs as u64)),
+        Some(Value::Float(secs)) => {
+            (secs.is_finite() && secs > 0.0).then(|| Duration::from_secs_f64(secs))
+        }
+        Some(Value::Str(text)) => match text.trim().parse::<f64>() {
+            Ok(secs) if secs.is_finite() && secs > 0.0 => Some(Duration::from_secs_f64(secs)),
+            Ok(_) => None,
+            Err(_) => default,
+        },
+        _ => default,
     }
 }
 
@@ -202,6 +284,18 @@ fn tls_events(rt: &mut Runtime<'_>, config: Option<Config>) -> meerschaum_server
 }
 
 fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
+    // Clamp Polars' thread pool before any Tokio workers or DataFrame operations run.
+    let user_set_polars_threads = clamp_default_polars_threads();
+    let worker_threads = match native::int(args, "workers") {
+        Some(workers) if workers < 1 => {
+            return Err(ActionError::new(
+                "ValueError",
+                "workers must be greater than zero",
+            ));
+        }
+        Some(workers) => workers as usize,
+        None => default_server_worker_threads(available_cpus()),
+    };
     // The server waits on SIGINT / SIGTERM itself (`ShutdownSignal`): the spinner of its startup
     // must not take them.
     crate::native::jobs::own_signals();
@@ -224,7 +318,17 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
     // configured invalid snapshot never silently becomes ambient/private compilation.
     let source_compiler = crate::executor::compiler::provisioning::load()
         .map_err(|message| ActionError::new("ExecutionUnavailable", message))?;
-    let session = native::session(rt);
+    // Build the single multi-threaded Tokio runtime up front and share it with `Session` so the
+    // server process does not run a second full-sized Tokio worker pool alongside it.
+    let server_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .enable_all()
+        .build()
+        .map_err(io_error)?;
+    let (session, owns_session) = match rt.native.as_ref() {
+        Some(existing) => (existing.clone(), false),
+        None => (Session::with_runtime(server_runtime.handle().clone()), true),
+    };
     let plugin_manifest = session.manifest(rt.config())?;
     let instance = session.instance(&config.instance_keys, rt.config())?;
     let mut options = ConfigOptions::from_process();
@@ -291,16 +395,27 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
         .map_err(io_error)?
         .with_console(console_available);
     let mut launcher = PythonHostLauncher::for_config(&config, python);
+    launcher.set_manifest_plugins(&manifest);
+    if !user_set_polars_threads {
+        launcher.env.retain(|(key, _)| key != "POLARS_MAX_THREADS");
+        launcher.env.push(("POLARS_MAX_THREADS".into(), "2".into()));
+    }
     launcher.env.push((
         "MRSM_SHADOWED_PYTHON_PLUGINS".into(),
         serde_json::to_string(&plugin_manifest.shadowed_plugins).expect("plugin names"),
     ));
+    let manifest_plugins = Arc::new(std::sync::Mutex::new(manifest.web_plugin_names().join(",")));
     let supervisor = HostSupervisor::new(
         &manifest,
-        Arc::new(StderrHostLauncher(launcher, None)),
+        Arc::new(StderrHostLauncher {
+            launcher,
+            environment: None,
+            manifest_plugins: manifest_plugins.clone(),
+        }),
         default_socket_path(&config.root_dir),
         SupervisorOptions::default(),
     );
+    supervisor.set_idle_timeout(host_idle_timeout(rt.config()));
     for notice in &config.notices {
         rt.eprint(&format!("{notice}\n"));
     }
@@ -424,10 +539,11 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
     ));
     // Resolve extra allowed instances through the process's configured connectors. Native
     // host calls and ordinary HTTP routes then use the same instance boundary.
+    let natives = session.native_plugins(rt.config())?;
     let plugin_host = crate::native_plugins::HostEnv::new(
         session.clone(),
         crate::native_plugins::host_config(rt.config()),
-        session.native_plugins(rt.config())?,
+        natives.clone(),
         Some(instance.keys()),
     );
     let grafana_teams = meerschaum_web::grafana::GrafanaTeams::from_section(
@@ -491,12 +607,7 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
     );
     // Native plugins' MCP tools, resources and prompts are served in-process (both transports).
     let mut mcp_notices = Vec::new();
-    let native_mcp = crate::native_plugins::mcp(
-        &session.native_plugins(rt.config())?,
-        &mut mcp_notices,
-        &plugin_host,
-        &state,
-    );
+    let native_mcp = crate::native_plugins::mcp(&natives, &mut mcp_notices, &plugin_host, &state);
     for notice in mcp_notices {
         rt.eprint(&format!("{notice}\n"));
     }
@@ -505,17 +616,22 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
             .with_backend(backend)
             .with_native(native_mcp),
     );
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    if let Some(workers) = native::int(args, "workers") {
-        if workers < 1 {
-            return Err(ActionError::new(
-                "ValueError",
-                "workers must be greater than zero",
-            ));
+    // Build the console and native plugin routers before entering `server_runtime.block_on` so
+    // session helpers never nest `block_on` inside the shared runtime.
+    let console = if stdio {
+        None
+    } else {
+        let (routes, notices) = crate::native_plugins::routes(&state, &natives, &plugin_host);
+        for notice in notices {
+            rt.eprint(&format!("{notice}\n"));
         }
-        builder.worker_threads(workers as usize);
-    }
-    let server_runtime = builder.enable_all().build().map_err(io_error)?;
+        Some(
+            match console_with_session(&state, &plugin_manifest, &session, &natives, rt)? {
+                Some(console) => console.merge(routes),
+                None => routes,
+            },
+        )
+    };
     let result = server_runtime.block_on(async {
         let executor_heartbeat = tokio::spawn(executors.maintain());
         {
@@ -550,13 +666,12 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
         // Register synchronously before either serving future can expose readiness. An async
         // ctrl_c() constructor would register only when select! first polls that branch.
         let mut shutdown = ShutdownSignal::new().map_err(io_error)?;
-        let console = if stdio {
-            None
-        } else {
-            // Start the host in the background (it serves the Dash console and the plugins) and
-            // learn whether it mounted the console; serving does not wait for Python.
+        if !stdio {
+            // Eagerly start the Python API host only when plugins require HTTP routes or MCP tools.
+            // A console-only host starts lazily on the first `/dash` or `/_pages` visit and shuts
+            // down after idle inactivity.
             if let Some(host) = host_proxy.clone()
-                && supervisor.is_needed()
+                && supervisor.is_eager()
             {
                 let secret = state.secret().to_vec();
                 // `/healthcheck/ready` answers 503 ("starting") until the host answered or
@@ -570,27 +685,19 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
                     lifecycle.set_starting(false);
                 });
             }
-            // Native plugin routes (no host process) are merged with the console's routes.
-            let natives = session.native_plugins(rt.config())?;
-            let (routes, notices) =
-                crate::native_plugins::routes(&state, &natives, &plugin_host);
-            for notice in notices {
-                rt.eprint(&format!("{notice}\n"));
-            }
-            Some(match console(&state, &plugin_manifest, rt)? {
-                Some(console) => console.merge(routes),
-                None => routes,
-            })
-        };
+        }
         let watcher = spawn_manifest_watcher(
-            Arc::new(WithConsole(FileManifest(manifest_path), console_available)),
+            Arc::new(PluginTrackingManifest {
+                inner: WithConsole(FileManifest(manifest_path), console_available),
+                manifest_plugins,
+            }),
             supervisor.clone(),
             mcp.federation.clone(),
             Duration::from_secs(1),
         );
         let result = if stdio {
             let serve = async {
-                if supervisor.is_needed()
+                if supervisor.is_eager()
                     && let Some(federation) = &mcp.federation
                 {
                     let _ = federation.refresh().await;
@@ -647,6 +754,9 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
         meerschaum_server::webterm::stop_owned_servers();
         result
     });
+    if owns_session {
+        session.shutdown();
+    }
     // Tokio stdin uses a blocking reader which may still await input after Ctrl-C.
     server_runtime.shutdown_timeout(Duration::from_millis(100));
     result
@@ -659,6 +769,21 @@ fn start(args: &ArgsMap, rt: &mut Runtime<'_>, stdio: bool) -> ActionResult {
 pub fn console(
     state: &AppState,
     manifest: &meerschaum_worker::manifest::Manifest,
+    rt: &mut Runtime<'_>,
+) -> Result<Option<axum::Router>, ActionError> {
+    if state.config.no_dash {
+        return Ok(None);
+    }
+    let session = native::session(rt);
+    let natives = session.native_plugins(rt.config())?;
+    console_with_session(state, manifest, &session, &natives, rt)
+}
+
+fn console_with_session(
+    state: &AppState,
+    manifest: &meerschaum_worker::manifest::Manifest,
+    session: &Session,
+    natives: &Arc<meerschaum_plugin::NativePlugins>,
     rt: &mut Runtime<'_>,
 ) -> Result<Option<axum::Router>, ActionError> {
     if state.config.no_dash {
@@ -677,16 +802,14 @@ pub fn console(
         ));
         web.webterm = Some(meerschaum_web::WebtermSettings::new(shell));
     }
-    let session = native::session(rt);
-    let natives = session.native_plugins(rt.config())?;
     // The pages' host calls run for their viewer, on the server's own config.
     let plugin_host = crate::native_plugins::HostEnv::new(
-        session,
+        session.clone(),
         crate::native_plugins::host_config(rt.config()),
         natives.clone(),
         Some(state.config.instance_keys.clone()),
     );
-    web.pages = crate::native_plugins::pages(manifest, &natives, &plugin_host, state);
+    web.pages = crate::native_plugins::pages(manifest, natives, &plugin_host, state);
     match meerschaum_web::router(state.clone(), web.clone()) {
         Ok(router) => Ok(Some(router)),
         Err(error) => {

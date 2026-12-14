@@ -250,9 +250,14 @@ impl Default for Session {
 const LEASE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl Session {
-    /// A new session with a multi-threaded runtime.
+    /// A new session with a bounded multi-threaded runtime (`2..=8` worker threads).
     pub fn new() -> Session {
+        let threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(2)
+            .clamp(2, 8);
         let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
             .enable_all()
             .build()
             .expect("tokio runtime");

@@ -1101,7 +1101,11 @@ impl Engine {
         on_lap: Arc<dyn Fn(LapEvent) + Send + Sync>,
     ) -> LoopResult {
         let stop = loop_opts.stop.clone();
-        let min_seconds = loop_opts.min_seconds;
+        let min_seconds = if loop_opts.min_seconds.is_finite() {
+            loop_opts.min_seconds.max(0.0)
+        } else {
+            0.0
+        };
         let base_cooldown = 2.0 * (min_seconds + 1.0);
         let mut cooldown = base_cooldown;
         let mut laps: std::collections::VecDeque<LapSummary> = std::collections::VecDeque::new();
@@ -1192,7 +1196,7 @@ impl Engine {
                         let wait = schedules
                             .next_due()
                             .map(|t| (t - lap_now).to_std().unwrap_or(Duration::ZERO))
-                            .unwrap_or_else(|| Duration::from_secs_f64(min_seconds.max(1.0)));
+                            .unwrap_or_else(|| cooldown_duration(min_seconds.max(1.0)));
                         if self
                             .wait_with_triggers(triggers.as_mut(), &stop, Some(wait))
                             .await
@@ -1237,17 +1241,13 @@ impl Engine {
                     message,
                 });
                 if self
-                    .wait_with_triggers(
-                        triggers.as_mut(),
-                        &stop,
-                        Some(Duration::from_secs_f64(cooldown.max(0.0))),
-                    )
+                    .wait_with_triggers(triggers.as_mut(), &stop, Some(cooldown_duration(cooldown)))
                     .await
                 {
                     last = Some(result);
                     break;
                 }
-                cooldown = (cooldown * 1.5).trunc();
+                cooldown = next_cooldown(cooldown, base_cooldown);
                 last = Some(result);
                 if loop_opts.max_laps.is_some_and(|m| lap >= m) {
                     break;
@@ -1286,7 +1286,7 @@ impl Engine {
                     .wait_with_triggers(
                         triggers.as_mut(),
                         &stop,
-                        Some(Duration::from_secs_f64(sleep_seconds)),
+                        Some(cooldown_duration(sleep_seconds)),
                     )
                     .await
                 {
@@ -1600,7 +1600,54 @@ impl StateWriter for NoRunHistory {
     }
 }
 
+/// Maximum exponential failure cooldown in `--loop` mode (one hour, matching `LapPacer`).
+const MAX_COOLDOWN_SECONDS: f64 = 3600.0;
+
+fn next_cooldown(current: f64, base_cooldown: f64) -> f64 {
+    let cap = MAX_COOLDOWN_SECONDS.max(if base_cooldown.is_finite() {
+        base_cooldown.max(0.0)
+    } else {
+        0.0
+    });
+    let grown = (current * 1.5).trunc();
+    if grown.is_finite() {
+        grown.clamp(0.0, cap)
+    } else {
+        cap
+    }
+}
+
+fn cooldown_duration(seconds: f64) -> Duration {
+    if !seconds.is_finite() {
+        return Duration::from_secs(MAX_COOLDOWN_SECONDS as u64);
+    }
+    Duration::try_from_secs_f64(seconds.max(0.0))
+        .unwrap_or_else(|_| Duration::from_secs(MAX_COOLDOWN_SECONDS as u64))
+}
+
 /// `params` helper for callers building [`NodeSyncOptions::params`].
 pub fn params_from_json(json: &str) -> Option<Map> {
     Value::from_json_str(json).ok().map(|v| v.to_map())
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::*;
+
+    #[test]
+    fn failure_cooldown_caps_at_one_hour_and_never_panics() {
+        let base = 4.0;
+        let mut cooldown = base;
+        for _ in 0..100 {
+            let wait = cooldown_duration(cooldown);
+            assert!(wait <= Duration::from_secs(3600));
+            cooldown = next_cooldown(cooldown, base);
+        }
+        assert_eq!(cooldown, MAX_COOLDOWN_SECONDS);
+        assert_eq!(cooldown_duration(f64::INFINITY), Duration::from_secs(3600));
+        assert_eq!(cooldown_duration(f64::NAN), Duration::from_secs(3600));
+        assert_eq!(next_cooldown(f64::INFINITY, base), MAX_COOLDOWN_SECONDS);
+        // A base cooldown already longer than an hour is preserved without growing further.
+        assert_eq!(next_cooldown(7202.0, 7202.0), 7202.0);
+    }
 }

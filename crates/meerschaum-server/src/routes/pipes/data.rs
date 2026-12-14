@@ -113,6 +113,7 @@ pub(super) async fn get_pipe_data(ctx: Ctx, Path((ck, mk, lk)): Keys3) -> ApiRes
         geometry_format,
     };
     let encoded = data_to_json(&df, &opts);
+    drop(df);
     original.finish(&ctx, &h.pipe, &query, &window).await?;
     Ok(raw_json(StatusCode::OK, encoded))
 }
@@ -147,11 +148,12 @@ pub(super) async fn get_pipe_docs(ctx: Ctx, Path((ck, mk, lk)): Keys3) -> ApiRes
         .await
         .map_err(|e| ApiError::exception("get_pipe_docs", e))?;
     let value = Value::List(
-        docs.iter()
-            .map(|d| Value::Map(d.iter().map(|(k, v)| (k.clone(), doc_value(v))).collect()))
+        docs.into_iter()
+            .map(|d| Value::Map(d.into_iter().map(|(k, v)| (k, doc_value(&v))).collect()))
             .collect(),
     );
     let encoded = python_json(&value);
+    drop(value);
     original.finish(&ctx, &h.pipe, &query, &window).await?;
     Ok(raw_json(StatusCode::OK, encoded))
 }
@@ -193,6 +195,9 @@ pub(super) async fn get_pipe_chunk_bounds(ctx: Ctx, Path((ck, mk, lk)): Keys3) -
     let bounded = q.bool("bounded", true)?;
     let chunk_interval_minutes = q.opt_int("chunk_interval_minutes")?;
     let (conn, h) = visible(&ctx, &access, &ck, &mk, &lk, false).await?;
+    if crate::web::session_target(&target(&h.pipe)) {
+        return Err(ApiError::new(403, "The session table is internal."));
+    }
     let defaults = &ctx.state.config.pipe_defaults;
     let begin = pipe_methods::parse_date_bound(&conn, &h.pipe, q.get("begin"), defaults).await?;
     let end = pipe_methods::parse_date_bound(&conn, &h.pipe, q.get("end"), defaults).await?;
@@ -273,10 +278,12 @@ pub(super) async fn get_pipe_csv(ctx: Ctx, Path((ck, mk, lk)): Keys3) -> ApiResu
         // PARITY: `df.to_csv` on `None` raises `AttributeError`, a 500.
         return Err(ApiError::internal());
     };
+    let csv = to_csv(&df);
+    drop(df);
     let mut resp = (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
-        to_csv(&df),
+        csv,
     )
         .into_response();
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename={filename}")) {
@@ -303,6 +310,9 @@ pub(super) async fn get_pipe_rowcount(
     let remote = ctx.query.bool("remote", false)?;
     let estimate = ctx.query.bool("estimate", false)?;
     let (conn, h) = visible(&ctx, &access, &ck, &mk, &lk, false).await?;
+    if crate::web::session_target(&target(&h.pipe)) {
+        return Err(ApiError::new(403, "The session table is internal."));
+    }
     let defaults = &ctx.state.config.pipe_defaults;
     let q = &ctx.query;
     let begin = pipe_methods::parse_date_bound(&conn, &h.pipe, q.get("begin"), defaults).await?;

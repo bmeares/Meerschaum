@@ -109,6 +109,7 @@ def analyze(
 def repartition(
     self,
     chunk_minutes: Optional[int] = None,
+    rewrite: bool = False,
     debug: bool = False,
     **kw: Any
 ) -> SuccessTuple:
@@ -116,13 +117,19 @@ def repartition(
     Call the Pipe's instance connector's `partition_pipe()` method to rebuild the target table
     to a new partition (chunk) width.
 
-    On TimescaleDB this changes the chunk interval for future chunks. On PostgreSQL / PostGIS,
-    MySQL / MariaDB, and MSSQL it rebuilds the natively range-partitioned table at the new width.
+    On TimescaleDB, `rewrite=False` changes the chunk interval for future chunks only while
+    `rewrite=True` rebuilds existing chunks via an atomic shadow-table swap. On PostgreSQL /
+    PostGIS, MySQL / MariaDB, and MSSQL it rebuilds the natively range-partitioned table at the
+    new width.
 
     Parameters
     ----------
     chunk_minutes: Optional[int], default None
         The new partition width in minutes. Defaults to the pipe's `verify.chunk_minutes`.
+
+    rewrite: bool, default False
+        When `True` on TimescaleDB, rebuild existing chunks into a new shadow hypertable and
+        swap atomically.
 
     debug: bool, default False
         Verbosity toggle.
@@ -134,8 +141,10 @@ def repartition(
     from meerschaum.utils.venv import Venv
     from meerschaum.connectors import get_connector_plugin
 
-    ### Repartitioning rebuilds the table (`drop`) and records its width (`parameters`).
-    for op in ('schema', 'edit'):
+    ### Repartitioning rebuilds the table (`drop`) and records its width (`parameters`);
+    ### rewriting existing data also swaps the table (`flush`).
+    lock_ops = ('schema', 'edit', 'flush') if rewrite else ('schema', 'edit')
+    for op in lock_ops:
         refusal = self._lock_refusal(op, debug=debug)
         if refusal:
             return False, refusal
@@ -143,9 +152,10 @@ def repartition(
     try:
         with Venv(get_connector_plugin(self.instance_connector)):
             if hasattr(self.instance_connector, 'partition_pipe'):
-                result = self.instance_connector.partition_pipe(
-                    self, chunk_minutes=chunk_minutes, debug=debug, **kw
-                )
+                call_kw = {'chunk_minutes': chunk_minutes, 'debug': debug, **kw}
+                if rewrite:
+                    call_kw['rewrite'] = True
+                result = self.instance_connector.partition_pipe(self, **call_kw)
             else:
                 result = (
                     False,

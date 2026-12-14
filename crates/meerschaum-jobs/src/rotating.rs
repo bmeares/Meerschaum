@@ -62,6 +62,12 @@ struct Current {
     in_dict: bool,
 }
 
+enum WriteAction {
+    Refresh,
+    Rotate,
+    Keep(u64),
+}
+
 /// A file-like object which writes into rotating subfiles.
 #[derive(Debug)]
 pub struct RotatingFile {
@@ -91,7 +97,7 @@ impl RotatingFile {
         Ok(RotatingFile {
             file_path: file_path.into(),
             options,
-            subfile_regex: Regex::new(r"^(.*)\.log(?:\.\d+)?").expect("valid regex"),
+            subfile_regex: Regex::new(r"^(.*)\.log(?:\.\d+)?$").expect("valid regex"),
             cursor: (0, 0),
             current: None,
             handles: Vec::new(),
@@ -163,10 +169,20 @@ impl RotatingFile {
             return Vec::new();
         };
         let base = self.base_name();
+        let is_subfile = |n: &str| -> bool {
+            let Some(rest) = n.strip_prefix(&base) else {
+                return false;
+            };
+            let suffix_ok = rest.is_empty()
+                || rest.strip_prefix('.').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                });
+            suffix_ok && self.subfile_regex.is_match(n)
+        };
         let mut names: Vec<(String, i64)> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().to_string())
-            .filter(|n| n.starts_with(&base) && self.subfile_regex.is_match(n))
+            .filter(|n| is_subfile(n))
             .map(|n| {
                 let ix = self.get_index_from_subfile_name(&n);
                 (n, ix)
@@ -330,13 +346,52 @@ impl RotatingFile {
         Ok(())
     }
 
+    /// Inspect the open subfile descriptor without scanning the log directory.
+    /// Returns `None` when the file was externally unlinked or cannot be inspected.
+    fn current_file_len(&self, current: &Current) -> Option<u64> {
+        let meta = current.file.metadata().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() == 0 {
+                return None;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if !self.get_subfile_path_from_index(current.index).exists() {
+                return None;
+            }
+        }
+        Some(meta.len())
+    }
+
     /// Append raw bytes to the latest subfile (the file-descriptor path the daemon's output takes).
-    /// Rotation happens before the write when the latest subfile has reached `max_file_size`.
+    /// Rotation happens before the write when the open subfile has reached `max_file_size` or this
+    /// write would push a non-empty subfile past `max_file_size`.
     pub fn write_raw(&mut self, data: &[u8]) -> std::io::Result<()> {
-        if self.current.is_none() {
-            self.refresh_files(0)?;
-        } else if self.is_subfile_too_large(self.get_latest_subfile_index(), 0) {
-            self.increment_subfiles(1)?;
+        let max_size = self.options.max_file_size as u64;
+        let action = match self.current.as_ref() {
+            None => WriteAction::Refresh,
+            Some(current) => match self.current_file_len(current) {
+                None => WriteAction::Refresh,
+                Some(len)
+                    if len >= max_size
+                        || (len > 0 && len.saturating_add(data.len() as u64) > max_size) =>
+                {
+                    WriteAction::Rotate
+                }
+                Some(len) => WriteAction::Keep(len),
+            },
+        };
+        match action {
+            WriteAction::Refresh => self.refresh_files(0)?,
+            WriteAction::Rotate => self.increment_subfiles(1)?,
+            WriteAction::Keep(len) => {
+                if let Some(current) = self.current.as_mut() {
+                    current.pos = len;
+                }
+            }
         }
         self.write_current(data)
     }
@@ -599,5 +654,85 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn subfile_matching_is_anchored_and_scoped_to_base_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path();
+        for name in [
+            "foo.log.0",
+            "foo.log.1",
+            "foo.log.log.0",
+            "foo.log.0.bak",
+            "foo.log2.0",
+            "foo.log.",
+            "other.log.0",
+        ] {
+            fs::write(logs.join(name), b"x").unwrap();
+        }
+        let mut rf = RotatingFile::new(
+            logs.join("foo.log"),
+            RotatingFileOptions {
+                num_files_to_keep: 1,
+                max_file_size: 100,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let matched: Vec<String> = rf
+            .get_existing_subfile_paths()
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(matched, vec!["foo.log.0", "foo.log.1"]);
+
+        // Deleting all subfiles of `foo` must leave `foo.log.log.0` and unrelated files intact.
+        rf.delete(false);
+        assert!(!logs.join("foo.log.0").exists());
+        assert!(!logs.join("foo.log.1").exists());
+        assert!(logs.join("foo.log.log.0").exists());
+        assert!(logs.join("foo.log.0.bak").exists());
+        assert!(logs.join("foo.log2.0").exists());
+        assert!(logs.join("other.log.0").exists());
+    }
+
+    #[test]
+    fn write_raw_avoids_rescanning_directory_on_small_chunks_and_recovers_on_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path();
+        let mut rf = RotatingFile::new(
+            logs.join("job.log"),
+            RotatingFileOptions {
+                num_files_to_keep: 2,
+                max_file_size: 120,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        rf.write_raw(b"first chunk\n").unwrap();
+        assert!(logs.join("job.log.0").exists());
+
+        // Plant an oversized higher-indexed sibling after the handle is opened.
+        // If `write_raw` scanned the directory on every small chunk, it would observe `job.log.99`
+        // as too large and spuriously rotate to `job.log.100`.
+        fs::write(logs.join("job.log.99"), [b'z'; 200]).unwrap();
+        rf.write_raw(b"second chunk\n").unwrap();
+        assert!(!logs.join("job.log.100").exists());
+        assert_eq!(
+            fs::read_to_string(logs.join("job.log.0")).unwrap(),
+            "first chunk\nsecond chunk\n"
+        );
+        fs::remove_file(logs.join("job.log.99")).unwrap();
+
+        // Exceeding `max_file_size` rotates and creates `job.log.1`.
+        rf.write_raw(&[b'a'; 100]).unwrap();
+        assert!(logs.join("job.log.1").exists());
+
+        // Externally unlinking the active subfile causes the next write to reopen cleanly.
+        fs::remove_file(logs.join("job.log.1")).unwrap();
+        rf.write_raw(b"after unlink\n").unwrap();
+        assert!(rf.read().contains("after unlink\n"));
     }
 }

@@ -335,10 +335,20 @@ fn chunk_interval_display(iv: &ChunkInterval) -> String {
     }
 }
 
-/// `partition pipes [--chunk-minutes N]`.
+/// `partition pipes [--chunk-minutes N | --chunk-hours N | --chunk-days N] [--rewrite]`.
 pub fn partition_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let nopretty = flag(args, "nopretty");
-    let chunk_minutes = int(args, "chunk_minutes");
+    let rewrite = flag(args, "rewrite");
+    let chunk_minutes = int(args, "chunk_minutes").or_else(|| match args.get("chunk_interval") {
+        Some(crate::value::PyValue::TimeDelta(td)) => {
+            let delta = chrono::TimeDelta::days(td.days)
+                + chrono::TimeDelta::seconds(td.seconds)
+                + chrono::TimeDelta::microseconds(td.microseconds);
+            Some((total_seconds(delta) / 60.0) as i64)
+        }
+        Some(crate::value::PyValue::Int(i)) => i64::try_from(*i).ok(),
+        _ => None,
+    });
     let (inst, mut pipes) = selected_pipes(rt, args)?;
     if pipes.is_empty() {
         return Ok(SuccessTuple::fail("No pipes to repartition."));
@@ -347,10 +357,17 @@ pub fn partition_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         Some(m) => interval_str(m as f64 * 60.0),
         None => "each pipe's configured `verify.chunk_minutes`".to_string(),
     };
-    let question = format!(
-        "Repartition the target tables for these pipes to {width_str}?\n    Non-TimescaleDB tables are rebuilt (read, dropped, and re-synced), which may take a while and load each table into memory.\n\n{}",
-        pipe_list(&pipes)
-    );
+    let question = if rewrite {
+        format!(
+            "Repartition and rewrite the target tables for these pipes to {width_str}?\n    Existing rows are copied in bounded chunks into a shadow table and swapped atomically (the live table stays intact if anything fails).\n\n{}",
+            pipe_list(&pipes)
+        )
+    } else {
+        format!(
+            "Repartition the target tables for these pipes to {width_str}?\n    Non-TimescaleDB tables are rebuilt atomically via a shadow table where supported (TimescaleDB updates future chunks only unless `--rewrite` is passed).\n\n{}",
+            pipe_list(&pipes)
+        )
+    };
     if !confirm(rt, args, &question)? {
         return Ok(SuccessTuple::fail("No pipes were repartitioned."));
     }
@@ -364,7 +381,11 @@ pub fn partition_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         if !nopretty {
             info(rt, &format!("Repartitioning {}...", sp.pipe));
         }
-        let res = session.block_on(inst.conn().partition_pipe(&sp.pipe, chunk_minutes));
+        let res = session.block_on(inst.conn().partition_pipe_with_options(
+            &sp.pipe,
+            chunk_minutes,
+            rewrite,
+        ));
         if res.success {
             successes += 1;
         } else {

@@ -140,7 +140,11 @@ pub fn router(server: AppState, config: WebConfig) -> Result<Router, String> {
     if server.config.no_dash {
         return Ok(Router::new());
     }
-    let webterm = webterm::config(&server, &config);
+    let grafana = grafana::GrafanaProxy::from_state(&server);
+    let dashboards = grafana
+        .as_ref()
+        .map(|proxy| grafana::dashboard_publisher(server.clone(), proxy.clone()));
+    let webterm = webterm::config(&server, &config).map(|wt| wt.with_dashboards(dashboards));
     let server_state = server.clone();
     let browser_auth: Arc<dyn meerschaum_server::sse::BrowserAuth> = Arc::new(
         engine_auth::ConsoleSessionAuth::new(config.sessions.clone()),
@@ -152,11 +156,7 @@ pub fn router(server: AppState, config: WebConfig) -> Result<Router, String> {
         config: config.clone(),
         streams: meerschaum_server::sse::StreamSlots::new("log streams"),
         browser_auth,
-        grafana: None,
-    };
-    let state = WebState {
-        grafana: grafana::GrafanaProxy::from_state(&state.server),
-        ..state
+        grafana,
     };
     let mut router = Router::new().route("/_mrsm/team-scopes/refresh", post(refresh_team_scopes));
     // The job-log stream follows the `jobs` route group, like `/logs/{name}`.

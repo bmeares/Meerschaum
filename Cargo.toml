@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "5.2.7"
+version = "5.2.8"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/bmeares/Meerschaum"
@@ -49,21 +49,21 @@ unimplemented = "deny"
 [workspace.dependencies]
 # Workspace crates are versioned in lockstep: every `version = "=X"` below must equal
 # `[workspace.package] version` (scripts/check_packaging.py checks it; cargo cannot inherit it here).
-meerschaum-core = { path = "crates/meerschaum-core", version = "=5.2.7" }
-meerschaum-kernel = { path = "crates/meerschaum-kernel", version = "=5.2.7" }
-meerschaum-connector = { path = "crates/meerschaum-connector", version = "=5.2.7" }
-meerschaum-connector-sql = { path = "crates/meerschaum-connector-sql", version = "=5.2.7" }
-meerschaum-connector-valkey = { path = "crates/meerschaum-connector-valkey", version = "=5.2.7" }
-meerschaum-connector-api = { path = "crates/meerschaum-connector-api", version = "=5.2.7", default-features = false }
-meerschaum-engine = { path = "crates/meerschaum-engine", version = "=5.2.7" }
-meerschaum-jobs = { path = "crates/meerschaum-jobs", version = "=5.2.7" }
-meerschaum-compose = { path = "crates/meerschaum-compose", version = "=5.2.7" }
-meerschaum-server = { path = "crates/meerschaum-server", version = "=5.2.7" }
-meerschaum-web = { path = "crates/meerschaum-web", version = "=5.2.7" }
-meerschaum-plugin = { path = "crates/meerschaum-plugin", version = "=5.2.7" }
-meerschaum-worker = { path = "crates/meerschaum-worker", version = "=5.2.7" }
+meerschaum-core = { path = "crates/meerschaum-core", version = "=5.2.8" }
+meerschaum-kernel = { path = "crates/meerschaum-kernel", version = "=5.2.8" }
+meerschaum-connector = { path = "crates/meerschaum-connector", version = "=5.2.8" }
+meerschaum-connector-sql = { path = "crates/meerschaum-connector-sql", version = "=5.2.8" }
+meerschaum-connector-valkey = { path = "crates/meerschaum-connector-valkey", version = "=5.2.8" }
+meerschaum-connector-api = { path = "crates/meerschaum-connector-api", version = "=5.2.8", default-features = false }
+meerschaum-engine = { path = "crates/meerschaum-engine", version = "=5.2.8" }
+meerschaum-jobs = { path = "crates/meerschaum-jobs", version = "=5.2.8" }
+meerschaum-compose = { path = "crates/meerschaum-compose", version = "=5.2.8" }
+meerschaum-server = { path = "crates/meerschaum-server", version = "=5.2.8" }
+meerschaum-web = { path = "crates/meerschaum-web", version = "=5.2.8" }
+meerschaum-plugin = { path = "crates/meerschaum-plugin", version = "=5.2.8" }
+meerschaum-worker = { path = "crates/meerschaum-worker", version = "=5.2.8" }
 # The CLI library: the front crate's `cli` feature (`cargo install meerschaum`) and `meerschaum-py`. Its features are chosen by the dependent.
-meerschaum-cli = { path = "crates/meerschaum-cli", version = "=5.2.7", default-features = false }
+meerschaum-cli = { path = "crates/meerschaum-cli", version = "=5.2.8", default-features = false }
 
 anyhow = "1"
 thiserror = "2"
@@ -98,8 +98,26 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Arrow 60 needs Rust 1.88.
 arrow = { version = "60", default-features = false, features = ["ipc"] }
 # Only the Polars features a code path needs (17b, sizes in crates/meerschaum-py/PERF.md): the
-# kernel uses eager frames, IPC (its Arrow bridge), string and temporal kernels and time zones.
-polars = { version = "0.55", default-features = false, features = ["dtype-full", "ipc", "strings", "temporal", "timezones"] }
+# kernel uses eager frames, IPC (its Arrow bridge), string and temporal kernels, time zones, and
+# the concrete integer/decimal/temporal/categorical dtypes (omitting unused f16, u128, array,
+# struct, and extension monomorphizations).
+polars = { version = "0.55", default-features = false, features = [
+    "dtype-i8",
+    "dtype-i16",
+    "dtype-u8",
+    "dtype-u16",
+    "dtype-i128",
+    "dtype-decimal",
+    "dtype-date",
+    "dtype-datetime",
+    "dtype-duration",
+    "dtype-time",
+    "dtype-categorical",
+    "ipc",
+    "strings",
+    "temporal",
+    "timezones",
+] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "mysql", "sqlite", "chrono", "uuid", "json", "rust_decimal"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "system-proxy"] }
 clap = { version = "4", features = ["derive", "env", "string"] }
@@ -125,9 +143,29 @@ portable-pty = "0.9"
 # which is what a 4-vCPU CI runner pays, drops by 28%. The largest rustc peaks at ~6 GB (fat: 5 GB).
 # The smaller binaries are what let the `slim` image fit 200 MB (docs/design/v5.0.0.md §12.1).
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Keep hot data-kernel and SQLite crates at opt-level = 3 so throughput stays fast while
+# CLI/server/routing/formatting/clap/axum/utoipa/crypto code optimizes for size.
+[profile.release.package.meerschaum-kernel]
+opt-level = 3
+[profile.release.package.polars-core]
+opt-level = 3
+[profile.release.package.polars-ops]
+opt-level = 3
+[profile.release.package.polars-arrow]
+opt-level = 3
+[profile.release.package.arrow-array]
+opt-level = 3
+[profile.release.package.arrow-cast]
+opt-level = 3
+[profile.release.package.arrow-ipc]
+opt-level = 3
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
 
 # CI profile: a working build that is quick to produce, for the jobs that only need the code to run
 # (the pytest job's `_core` extension: `scripts/rust/build_py.sh --profile ci`). It inherits `release`
@@ -147,3 +185,19 @@ incremental = false
 # Dependencies carry no debug info (Polars alone is ~1 GB per feature set with it), as in `[profile.dev]`.
 [profile.ci.package."*"]
 debug = false
+[profile.ci.package.meerschaum-kernel]
+opt-level = 1
+[profile.ci.package.polars-core]
+opt-level = 1
+[profile.ci.package.polars-ops]
+opt-level = 1
+[profile.ci.package.polars-arrow]
+opt-level = 1
+[profile.ci.package.arrow-array]
+opt-level = 1
+[profile.ci.package.arrow-cast]
+opt-level = 1
+[profile.ci.package.arrow-ipc]
+opt-level = 1
+[profile.ci.package.libsqlite3-sys]
+opt-level = 1

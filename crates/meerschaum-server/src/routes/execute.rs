@@ -258,6 +258,9 @@ pub fn is_temporary(name: &str, meta: &Json) -> bool {
         .unwrap_or_else(|| name.starts_with(JOB_PREFIX))
 }
 
+/// Minimum interval between inline execution-archive prune passes on `start_execution`.
+const INLINE_PRUNE_INTERVAL_SECONDS: u64 = 60;
+
 /// Archive output before removing a completed worker. Active and paused work never expires.
 pub async fn prune_finished(state: &AppState) {
     let _maintenance = state.execution_maintenance.lock().await;
@@ -340,9 +343,17 @@ pub fn start_cleanup(state: &AppState) {
         let upgrade = state.weak_upgrade();
         runtime.spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            let mut periodic = false;
             loop {
                 interval.tick().await;
                 let Some(state) = upgrade() else { break };
+                if periodic {
+                    let now = chrono::Utc::now().timestamp().max(0) as u64;
+                    state
+                        .last_execution_prune
+                        .store(now, std::sync::atomic::Ordering::Relaxed);
+                }
+                periodic = true;
                 prune_finished(&state).await;
             }
         });
@@ -453,6 +464,31 @@ async fn execute(ctx: Ctx, body: Body) -> ApiResult {
     }
 }
 
+/// Run `prune_finished` at most once every [`INLINE_PRUNE_INTERVAL_SECONDS`] from request
+/// handlers so bursts of `POST /execute` do not synchronously scan `runs/*.json` on every request.
+async fn prune_finished_throttled(state: &AppState) {
+    let now = chrono::Utc::now().timestamp().max(0) as u64;
+    let prev = state
+        .last_execution_prune
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(prev) < INLINE_PRUNE_INTERVAL_SECONDS {
+        return;
+    }
+    if state
+        .last_execution_prune
+        .compare_exchange(
+            prev,
+            now,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        return;
+    }
+    prune_finished(state).await;
+}
+
 /// Start `sysargs` as a temporary execution job `name` owned by the caller (the jobs
 /// `POST /execute` and `POST /pipelines/{name}/sync` start): retention as configured, `metadata`
 /// merged into the job's `mrsm_execution` property. `409` when the job exists.
@@ -463,7 +499,7 @@ pub async fn start_execution(
     sysargs: &[String],
     metadata: Json,
 ) -> Result<meerschaum_core::SuccessTuple, ApiError> {
-    prune_finished(state).await;
+    prune_finished_throttled(state).await;
     let mut properties = Map::new();
     let owner = crate::executor::gateway::current()
         .map(|verified| verified.claims.actor.owner)
@@ -569,5 +605,55 @@ mod tests {
         assert!(!is_temporary("execute-kept", &kept));
         assert!(is_temporary("execute-legacy", &json!({})));
         assert!(!is_temporary("user-job", &json!({})));
+    }
+
+    #[tokio::test]
+    async fn inline_prune_is_throttled_within_interval() {
+        let root = tempfile::tempdir().unwrap();
+        let conn = std::sync::Arc::new(
+            meerschaum_connector_sql::SqlConnector::from_uri("main", "sqlite:///:memory:")
+                .await
+                .unwrap(),
+        );
+        let state = AppState::builder(crate::ServerConfig::for_root("sql:main", root.path()), conn)
+            .build()
+            .unwrap();
+        let runs = root.path().join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        let expired = chrono::Utc::now().timestamp() - 60;
+        let first = runs.join("execute-first001.json");
+        std::fs::write(
+            &first,
+            json!({"name": "execute-first001", "metadata": {}, "summary_expires": expired})
+                .to_string(),
+        )
+        .unwrap();
+
+        // First call prunes immediately and records the timestamp.
+        prune_finished_throttled(&state).await;
+        assert!(!first.exists());
+
+        // A second call within the throttle window skips rescanning `runs/`.
+        let second = runs.join("execute-second02.json");
+        std::fs::write(
+            &second,
+            json!({"name": "execute-second02", "metadata": {}, "summary_expires": expired})
+                .to_string(),
+        )
+        .unwrap();
+        prune_finished_throttled(&state).await;
+        assert!(
+            second.exists(),
+            "second call within interval must skip scan"
+        );
+
+        // Once the throttle interval elapses, the next call prunes again.
+        let past = (chrono::Utc::now().timestamp() as u64)
+            .saturating_sub(INLINE_PRUNE_INTERVAL_SECONDS + 1);
+        state
+            .last_execution_prune
+            .store(past, std::sync::atomic::Ordering::Relaxed);
+        prune_finished_throttled(&state).await;
+        assert!(!second.exists());
     }
 }

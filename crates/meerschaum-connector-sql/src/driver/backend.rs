@@ -2,6 +2,8 @@
 //! and `value` over a `sqlx` pool. Each family supplies a [`Backend`] that maps its column types
 //! to [`ColumnKind`](super::ColumnKind)s and decodes cells.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
 use futures_util::StreamExt;
@@ -139,13 +141,14 @@ pub(super) fn make_batch<B: Backend>(
     )?)
 }
 
-/// The output schema of a statement that returned no rows, from `describe`.
+/// The output schema of a statement that returned no rows, from `prepare` metadata.
 ///
-/// `sqlx` describes through a named statement it caches on the connection. A table dropped and
-/// recreated (or altered) since an earlier describe of the same text leaves that statement
-/// stale, and PostgreSQL rejects it ("cached plan must not change result type"), which used to
-/// turn the empty read into a frame without columns. On failure the connection's statement
-/// cache is cleared and the statement described again on the same connection.
+/// `sqlx` 0.9 has no uncached `describe` outside `offline` mode, so empty reads prepare a
+/// comment-marked copy of the statement keyed by [`SCHEMA_EPOCH`]. Unlike wiping the connection
+/// with `clear_cached_statements` (`DEALLOCATE ALL`) on every empty read, this preserves the
+/// connection's prepared statement cache while still picking up schema changes after DDL. If an
+/// external session altered the table and PostgreSQL rejects the cached plan (`0A000` / `26000`),
+/// we clear the connection's cache and retry once.
 async fn describe_schema<B: Backend>(pool: &Pool<B::DB>, sql: &str) -> SchemaRef
 where
     for<'c> &'c mut <B::DB as Database>::Connection: Executor<'c, Database = B::DB>,
@@ -161,25 +164,57 @@ where
     let Ok(mut conn) = pool.acquire().await else {
         return SchemaRef::new(Schema::empty());
     };
-    let marked = format!("{sql}{DESCRIBE_MARKER}");
-    // `sqlx` 0.9 has no uncached describe (`Executor::describe` is `offline`-only), and `prepare`
-    // hands back the connection's cached statement with its old columns after a table was
-    // altered or recreated. An empty read is rare, so the cache is cleared first.
-    // A SQLite pool reloads a changed schema when it hands the connection out.
-    let _ = sqlx::Connection::clear_cached_statements(&mut *conn).await;
+    let marked = describe_sql(sql);
     match (&mut *conn)
         .prepare(AssertSqlSafe(marked.as_str()).into_sql_str())
         .await
     {
         Ok(desc) => schema_of(&desc),
+        Err(e) if is_stale_statement(&e) => {
+            let _ = sqlx::Connection::clear_cached_statements(&mut *conn).await;
+            match (&mut *conn)
+                .prepare(AssertSqlSafe(marked.as_str()).into_sql_str())
+                .await
+            {
+                Ok(desc) => schema_of(&desc),
+                Err(_) => SchemaRef::new(Schema::empty()),
+            }
+        }
         Err(_) => SchemaRef::new(Schema::empty()),
     }
 }
 
-/// The marker appended to statements prepared only to be described, so `sqlx`'s statement
-/// cache never hands their named statement to a real execution of the same text (which reuses a
-/// cached statement even when it asked for an unnamed one).
-pub(super) const DESCRIBE_MARKER: &str = "\n/* mrsm:describe */";
+/// Process-wide DDL epoch appended to [`describe_sql`] so schema mutations (`ALTER`, `DROP`,
+/// `CREATE`, `RENAME`, `REPLACE`) produce a fresh describe key without sending `DEALLOCATE ALL`.
+static SCHEMA_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Build the comment-tagged SQL text used to describe an empty read at the current DDL epoch.
+/// The comment keeps `sqlx`'s statement cache from sharing a describe-only entry with real
+/// executions of the same SQL text.
+pub(super) fn describe_sql(sql: &str) -> String {
+    let epoch = SCHEMA_EPOCH.load(Ordering::Relaxed);
+    format!("{sql}\n/* mrsm:describe:{epoch} */")
+}
+
+/// Whether `sql` contains a DDL keyword that can change a relation's columns.
+pub(super) fn contains_ddl(sql: &str) -> bool {
+    sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|tok| {
+            tok.eq_ignore_ascii_case("ALTER")
+                || tok.eq_ignore_ascii_case("DROP")
+                || tok.eq_ignore_ascii_case("CREATE")
+                || tok.eq_ignore_ascii_case("RENAME")
+                || tok.eq_ignore_ascii_case("REPLACE")
+        })
+}
+
+/// Advance [`SCHEMA_EPOCH`] when `sql` looks like DDL so subsequent empty reads re-describe
+/// without invalidating unrelated prepared statements.
+pub(super) fn note_possible_ddl(sql: &str) {
+    if contains_ddl(sql) {
+        SCHEMA_EPOCH.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// PostgreSQL's `0A000` "cached plan must not change result type": a statement in `sqlx`'s
 /// per-connection cache whose result columns changed (`ALTER TABLE ... ADD`, a recreated table).
@@ -351,6 +386,7 @@ where
     for<'c> &'c mut <B::DB as Database>::Connection: Executor<'c, Database = B::DB>,
 {
     let result = sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await?;
+    note_possible_ddl(sql);
     Ok(B::rows_affected(&result))
 }
 
@@ -534,7 +570,10 @@ macro_rules! tx_ops {
                     )
                     .await
                     {
-                        Ok(r) => results.push(Some(B::rows_affected(&r))),
+                        Ok(r) => {
+                            super::note_possible_ddl(query);
+                            results.push(Some(B::rows_affected(&r)));
+                        }
                         Err(e) => {
                             tracing::warn!("Encountered error while executing:\n{e}");
                             results.push(None);
@@ -568,6 +607,7 @@ macro_rules! tx_ops {
                         tracing::warn!("Encountered error while executing:\n{e}");
                         return Ok(false);
                     }
+                    super::note_possible_ddl(query);
                 }
                 Ok(true)
             }
@@ -579,6 +619,7 @@ macro_rules! tx_ops {
             ) -> Result<u64> {
                 let r =
                     sqlx::Executor::execute(&mut **tx, sqlx::raw_sql(AssertSqlSafe(sql))).await?;
+                super::note_possible_ddl(sql);
                 Ok(B::rows_affected(&r))
             }
 
@@ -594,23 +635,35 @@ macro_rules! tx_ops {
                 )
                 .await?;
                 if rows.is_empty() {
-                    let marked = format!("{sql}{}", super::DESCRIBE_MARKER);
-                    let _ = sqlx::Connection::clear_cached_statements(&mut **tx).await;
+                    let marked = super::describe_sql(sql);
                     if let Some(refresh) = B::SCHEMA_REFRESH {
                         let _ = sqlx::Executor::execute(&mut **tx, sqlx::raw_sql(refresh)).await;
                     }
+                    let schema_of = |desc: &<Db as Database>::Statement| {
+                        let mut plans = B::plan(desc.columns());
+                        let empty = vec![Vec::new(); plans.len()];
+                        B::refine(&mut plans, &empty);
+                        batch::resolve_decimal_scales(&mut plans, &[]);
+                        batch::schema_for(&plans)
+                    };
                     let schema = match sqlx::Executor::prepare(
                         &mut **tx,
                         AssertSqlSafe(marked.as_str()).into_sql_str(),
                     )
                     .await
                     {
-                        Ok(desc) => {
-                            let mut plans = B::plan(desc.columns());
-                            let empty = vec![Vec::new(); plans.len()];
-                            B::refine(&mut plans, &empty);
-                            batch::resolve_decimal_scales(&mut plans, &[]);
-                            batch::schema_for(&plans)
+                        Ok(desc) => schema_of(&desc),
+                        Err(e) if super::is_stale_statement(&e) => {
+                            let _ = sqlx::Connection::clear_cached_statements(&mut **tx).await;
+                            match sqlx::Executor::prepare(
+                                &mut **tx,
+                                AssertSqlSafe(marked.as_str()).into_sql_str(),
+                            )
+                            .await
+                            {
+                                Ok(desc) => schema_of(&desc),
+                                Err(_) => SchemaRef::new(Schema::empty()),
+                            }
                         }
                         Err(_) => SchemaRef::new(Schema::empty()),
                     };
@@ -629,6 +682,7 @@ macro_rules! tx_ops {
                 params: &[SqlParam],
             ) -> Result<u64> {
                 let r = sqlx::Executor::execute(&mut **tx, bound::<B>(sql, params)).await?;
+                super::note_possible_ddl(sql);
                 Ok(B::rows_affected(&r))
             }
 
@@ -645,19 +699,32 @@ macro_rules! tx_ops {
                 }
                 let rows = sqlx::Executor::fetch_all(&mut **tx, bound::<B>(sql, params)).await?;
                 if rows.is_empty() {
-                    let marked = format!("{sql}{}", super::DESCRIBE_MARKER);
+                    let marked = super::describe_sql(sql);
+                    let schema_of = |desc: &<Db as Database>::Statement| {
+                        let mut plans = B::plan(desc.columns());
+                        let empty = vec![Vec::new(); plans.len()];
+                        B::refine(&mut plans, &empty);
+                        batch::resolve_decimal_scales(&mut plans, &[]);
+                        batch::schema_for(&plans)
+                    };
                     let schema = match sqlx::Executor::prepare(
                         &mut **tx,
                         AssertSqlSafe(marked.as_str()).into_sql_str(),
                     )
                     .await
                     {
-                        Ok(desc) => {
-                            let mut plans = B::plan(desc.columns());
-                            let empty = vec![Vec::new(); plans.len()];
-                            B::refine(&mut plans, &empty);
-                            batch::resolve_decimal_scales(&mut plans, &[]);
-                            batch::schema_for(&plans)
+                        Ok(desc) => schema_of(&desc),
+                        Err(e) if super::is_stale_statement(&e) => {
+                            let _ = sqlx::Connection::clear_cached_statements(&mut **tx).await;
+                            match sqlx::Executor::prepare(
+                                &mut **tx,
+                                AssertSqlSafe(marked.as_str()).into_sql_str(),
+                            )
+                            .await
+                            {
+                                Ok(desc) => schema_of(&desc),
+                                Err(_) => SchemaRef::new(Schema::empty()),
+                            }
                         }
                         Err(_) => SchemaRef::new(Schema::empty()),
                     };
@@ -827,4 +894,33 @@ where
         accept(super::batches_to_frame(&[batch])?)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ddl_detection_distinguishes_schema_changes_from_dml() {
+        assert!(contains_ddl("ALTER TABLE t ADD COLUMN b TEXT"));
+        assert!(contains_ddl("drop table if exists t"));
+        assert!(contains_ddl("CREATE TABLE t (a INT)"));
+        assert!(contains_ddl("CREATE OR REPLACE VIEW v AS SELECT 1"));
+        assert!(!contains_ddl("SELECT * FROM t WHERE 1 = 0"));
+        assert!(!contains_ddl("INSERT INTO t (a) VALUES (1)"));
+        assert!(!contains_ddl("UPDATE t SET a = 2 WHERE a = 1"));
+        assert!(!contains_ddl("DELETE FROM t WHERE a = 1"));
+    }
+
+    #[test]
+    fn describe_sql_bumps_only_after_ddl() {
+        let before = describe_sql("SELECT * FROM t WHERE 1 = 0");
+        note_possible_ddl("SELECT 1");
+        note_possible_ddl("INSERT INTO t VALUES (1)");
+        assert_eq!(describe_sql("SELECT * FROM t WHERE 1 = 0"), before);
+        note_possible_ddl("ALTER TABLE t ADD COLUMN b INT");
+        let after = describe_sql("SELECT * FROM t WHERE 1 = 0");
+        assert_ne!(after, before);
+        assert!(after.contains("/* mrsm:describe:"), "{after}");
+    }
 }

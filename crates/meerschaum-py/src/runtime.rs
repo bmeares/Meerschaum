@@ -24,15 +24,20 @@ pub fn runtime() -> &'static Runtime {
     {
         return rt;
     }
+    let default_threads = if std::env::var("MRSM_API_HOST").as_deref() == Ok("1")
+        || std::env::var("MRSM_WORKER").as_deref() == Ok("1")
+    {
+        2
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 8))
+            .unwrap_or(4)
+    };
     let rt: &'static Runtime = Box::leak(Box::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("mrsm-core")
-            .worker_threads(
-                std::thread::available_parallelism()
-                    .map(|n| n.get().clamp(2, 8))
-                    .unwrap_or(4),
-            )
+            .worker_threads(default_threads)
             .build()
             .expect("failed to build the Tokio runtime"),
     ));

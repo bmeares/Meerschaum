@@ -356,3 +356,143 @@ async fn child_is_terminated_with_sigterm_first() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(marker.exists(), "the host did not receive SIGTERM");
 }
+
+#[test]
+fn eager_host_distinguishes_api_and_mcp_plugins_from_console_only() {
+    let empty = HostManifest::default();
+    assert!(!empty.needs_host());
+    assert!(!empty.needs_eager_host());
+    assert!(empty.web_plugin_names().is_empty());
+
+    let console_only = HostManifest {
+        console: true,
+        dash_plugins: vec!["dash_b".into()],
+        web_pages: vec!["page_a".into(), "dash_b".into()],
+        ..Default::default()
+    };
+    assert!(console_only.needs_host());
+    assert!(!console_only.needs_eager_host());
+    assert_eq!(console_only.web_plugin_names(), vec!["dash_b", "page_a"]);
+
+    let with_api = HostManifest {
+        api_plugins: vec!["portal".into()],
+        console: true,
+        ..Default::default()
+    };
+    assert!(with_api.needs_eager_host());
+    assert_eq!(with_api.web_plugin_names(), vec!["portal"]);
+
+    let with_mcp = HostManifest {
+        mcp_tools: vec!["tool_x".into()],
+        ..Default::default()
+    };
+    assert!(with_mcp.needs_eager_host());
+    assert!(with_mcp.has_mcp_tools());
+
+    let root = tempfile::tempdir().unwrap();
+    let cfg = crate::config::ServerConfig::for_root("sql:main", root.path());
+    let mut launcher = PythonHostLauncher::for_config(&cfg, PathBuf::from("python3"));
+    launcher.set_manifest_plugins(&console_only);
+    assert_eq!(
+        launcher
+            .env
+            .iter()
+            .find(|(k, _)| k == HOST_PLUGINS_ENV)
+            .map(|(_, v)| v.as_str()),
+        Some("dash_b,page_a")
+    );
+    for (key, expected) in HOST_MEMORY_ENV_DEFAULTS {
+        if std::env::var_os(key).is_some() {
+            continue;
+        }
+        assert_eq!(
+            launcher
+                .env
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str()),
+            Some(expected),
+            "missing default clamp for {key}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn console_only_host_is_lazy_idle_stops_when_idle_and_restarts_on_next_request() {
+    struct ListenerProc(Option<tokio::task::JoinHandle<()>>);
+
+    #[async_trait]
+    impl HostProcess for ListenerProc {
+        async fn wait(&mut self) -> std::io::Result<Option<i32>> {
+            if let Some(h) = self.0.as_mut() {
+                let _ = h.await;
+                self.0 = None;
+            }
+            Ok(Some(0))
+        }
+
+        async fn kill(&mut self) -> std::io::Result<()> {
+            if let Some(h) = self.0.take() {
+                h.abort();
+            }
+            Ok(())
+        }
+    }
+
+    struct SocketLauncher;
+
+    #[async_trait]
+    impl HostLauncher for SocketLauncher {
+        async fn launch(&self, socket: &Path) -> std::io::Result<Box<dyn HostProcess>> {
+            let _ = std::fs::remove_file(socket);
+            let listener = tokio::net::UnixListener::bind(socket)?;
+            let task = tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    drop(stream);
+                }
+            });
+            Ok(Box::new(ListenerProc(Some(task))))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = HostManifest::default().with_console(true);
+    let sup = HostSupervisor::with_transport(
+        &manifest,
+        Arc::new(SocketLauncher),
+        dir.path().join("api").join("host.sock"),
+        SupervisorOptions {
+            ready_timeout: Duration::from_secs(2),
+            health_interval: Duration::from_secs(60),
+            ..SupervisorOptions::default()
+        },
+        HostTransport::Unix,
+    );
+    sup.set_idle_timeout(Some(Duration::from_millis(120)));
+
+    // Before first request: lazy-idle, zero processes started.
+    assert!(sup.is_lazy_idle());
+    assert_eq!(sup.starts(), 0);
+
+    // First console visit starts the host.
+    sup.ensure_started().await.unwrap();
+    assert_eq!(sup.starts(), 1);
+    assert!(!sup.is_lazy_idle());
+
+    // After the idle timeout elapses with no activity, the host stops and returns to lazy-idle.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while sup.is_running().await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "idle console-only host did not stop"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(sup.is_lazy_idle());
+
+    // Next console visit starts it again cleanly.
+    sup.ensure_started().await.unwrap();
+    assert_eq!(sup.starts(), 2);
+    sup.shutdown().await;
+}

@@ -540,6 +540,21 @@ impl InstanceState {
         let pipe = engine_pipe_on(conn.as_ref(), instance, kind)
             .await
             .map_err(|e| unreachable(instance, e))?;
+        self.read_pipe_rows(conn.as_ref(), instance, &pipe, kind, params, select, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn read_pipe_rows(
+        &self,
+        conn: &dyn InstanceConnector,
+        instance: &str,
+        pipe: &Pipe,
+        kind: EnginePipe,
+        params: Map,
+        select: Option<&[&str]>,
+        begin: Option<DateBound>,
+    ) -> Result<Vec<Doc>, StateError> {
         // Bounded readers do not retrieve arbitrary extra JSON columns from state tables.
         let narrow: Option<&[&str]> = if self.read_limit.is_some() {
             match kind {
@@ -558,6 +573,7 @@ impl InstanceState {
             None
         };
         let q = DataQuery {
+            begin,
             params: Some(params),
             select_columns: select
                 .or(narrow)
@@ -565,7 +581,7 @@ impl InstanceState {
             limit: self.read_limit.map(|limit| limit as i64 + 1),
             ..Default::default()
         };
-        match conn.get_pipe_data(&pipe, &q).await {
+        match conn.get_pipe_data(pipe, &q).await {
             Ok(Some(df)) if self.read_limit.is_some_and(|limit| df.height() > limit) => Err(
                 StateError::Other("Engine metadata exceeds the planner's read limit.".into()),
             ),
@@ -1311,14 +1327,31 @@ impl StateSource for InstanceState {
         parent: &PipeRef,
         after_seq: i64,
     ) -> Result<Vec<LedgerEntry>, StateError> {
-        let docs = self
-            .read_rows(
+        if after_seq == i64::MAX {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn(state_instance)?;
+        let params = str_map(&[("pipe_ref", Value::Str(parent.to_string()))]);
+        let docs = if conn.connector_type() == "sql" {
+            let pipe = ledger_seq_pipe(
+                engine_pipe_on(conn.as_ref(), state_instance, EnginePipe::Ledger)
+                    .await
+                    .map_err(|e| unreachable(state_instance, e))?,
+            );
+            self.read_pipe_rows(
+                conn.as_ref(),
                 state_instance,
+                &pipe,
                 EnginePipe::Ledger,
-                str_map(&[("pipe_ref", Value::Str(parent.to_string()))]),
+                params,
                 None,
+                Some(DateBound::Int(after_seq.saturating_add(1))),
             )
-            .await?;
+            .await?
+        } else {
+            self.read_rows(state_instance, EnginePipe::Ledger, params, None)
+                .await?
+        };
         let mut out: Vec<LedgerEntry> = docs
             .iter()
             .filter_map(|d| {
@@ -1341,8 +1374,38 @@ impl StateSource for InstanceState {
         state_instance: &str,
         parent: &PipeRef,
     ) -> Result<Option<i64>, StateError> {
+        let conn = self.conn(state_instance)?;
+        if conn.connector_type() == "sql" {
+            let pipe = ledger_seq_pipe(
+                engine_pipe_on(conn.as_ref(), state_instance, EnginePipe::Ledger)
+                    .await
+                    .map_err(|e| unreachable(state_instance, e))?,
+            );
+            let params = str_map(&[("pipe_ref", Value::Str(parent.to_string()))]);
+            return match conn.get_sync_time(&pipe, Some(&params), true).await {
+                Ok(Some(DateBound::Int(seq))) => Ok(Some(seq)),
+                Ok(_) => Ok(None),
+                Err(ConnectorError::NotImplemented(m)) => Err(StateError::ReadOnly { instance: m }),
+                Err(e) => Err(unreachable(state_instance, e)),
+            };
+        }
         Ok(self.seqs(state_instance, parent).await?.into_iter().max())
     }
+}
+
+/// View of the `engine_ledger` temporary pipe with `seq` as its integer axis so SQL instances
+/// push `MAX(seq)` (`get_sync_time`) and `seq >= after_seq + 1` (`DataQuery.begin`) into SQL
+/// instead of loading a pipe's full ledger history into memory.
+fn ledger_seq_pipe(mut pipe: Pipe) -> Pipe {
+    let mut columns = match pipe.parameters().get("columns") {
+        Some(Value::Map(m)) => m.clone(),
+        _ => Map::new(),
+    };
+    columns.insert("datetime".into(), Value::Str("seq".into()));
+    columns.shift_remove("seq");
+    pipe.parameters_mut()
+        .insert("columns".into(), Value::Map(columns));
+    pipe
 }
 
 fn cursor_doc(cursor: &EdgeCursor) -> Doc {
@@ -1566,37 +1629,4 @@ impl StateWriter for InstanceState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn bounds_round_trip_as_json() {
-        let dt = Bound::Datetime(Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap());
-        assert_eq!(bound_from_json(&bound_to_json(&dt)), Some(dt));
-        assert_eq!(
-            bound_from_json(&bound_to_json(&Bound::Int(-5))),
-            Some(Bound::Int(-5))
-        );
-        assert_eq!(
-            bound_from_json(&serde_json::json!("2026-01-02T03:04:05Z")),
-            Some(dt)
-        );
-    }
-
-    #[test]
-    fn node_rows_round_trip() {
-        let mut row = NodeRow::new(
-            "r1",
-            &PipeRef::from_string("a|b|c|None"),
-            Action::Backfill,
-            "x",
-        );
-        row.status = NodeStatus::UpstreamFailed;
-        row.begin = Some(Bound::Int(3));
-        row.inserted = 7;
-        row.duration_seconds = Some(1.5);
-        let back = node_from_doc(&node_doc(&row, Utc::now())).unwrap();
-        assert_eq!(back, row);
-    }
-}
+mod tests;

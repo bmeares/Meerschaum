@@ -34,7 +34,12 @@ pub(super) fn start(
     let port = flags.port.unwrap_or(3128);
     native::info(rt, &format!("Executor {role} starting on {host}."));
     crate::native::jobs::own_signals();
+    let threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2)
+        .clamp(2, 4);
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
         .enable_all()
         .build()
         .map_err(io_error)?;

@@ -382,6 +382,15 @@ impl InstanceConnector for APIConnector {
         APIConnector::partition_pipe(self, pipe, chunk_minutes).await
     }
 
+    async fn partition_pipe_with_options(
+        &self,
+        pipe: &Pipe,
+        chunk_minutes: Option<i64>,
+        rewrite: bool,
+    ) -> SuccessTuple {
+        APIConnector::partition_pipe_with_options(self, pipe, chunk_minutes, rewrite).await
+    }
+
     async fn acquire_pipe_lease(
         &self,
         pipe: &Pipe,

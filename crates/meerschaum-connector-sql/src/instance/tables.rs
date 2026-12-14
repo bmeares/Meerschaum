@@ -403,13 +403,21 @@ impl SqlConnector {
             self.forget_temp_table(table);
         }
         if !dropped.is_empty() {
+            const DELETE_BATCH_SIZE: usize = 500;
             let f = self.flavor;
-            let query = format!(
-                "DELETE FROM {table_name} WHERE {table_name}.{col} IN ({})",
-                crate::driver::params::placeholders(f, 1, dropped.len())
-            );
-            let params: Vec<SqlParam> = dropped.iter().cloned().map(SqlParam::Text).collect();
-            let _ = self.driver().exec_with(&query, &params).await;
+            for chunk in dropped.chunks(DELETE_BATCH_SIZE) {
+                let query = format!(
+                    "DELETE FROM {table_name} WHERE {table_name}.{col} IN ({})",
+                    crate::driver::params::placeholders(f, 1, chunk.len())
+                );
+                let params: Vec<SqlParam> = chunk.iter().cloned().map(SqlParam::Text).collect();
+                if let Err(e) = self.driver().exec_with(&query, &params).await {
+                    tracing::warn!(
+                        "Failed to remove {} dropped temporary table record(s) from {table_name}: {e}",
+                        chunk.len()
+                    );
+                }
+            }
         }
         let n = tables_to_drop.len();
         if failed.is_empty() {
@@ -657,6 +665,59 @@ mod tests {
         conn.set_stale_check(lapsed);
         assert!(conn.drop_old_temporary_tables(false).await.0);
         assert_eq!(count("_stale_b").await, 0, "the window lapsed: scan again");
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Dropping more temporary tables than SQLite's 999 bind-parameter limit chunks the
+    /// `DELETE FROM mrsm_temp_tables` query so every bookkeeping row is cleaned up.
+    #[tokio::test]
+    async fn drop_temporary_tables_chunks_large_delete_batches() {
+        let path = std::env::temp_dir().join(format!(
+            "_mrsm_rs_temp_batch_{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let conn =
+            SqlConnector::from_uri("rs_temp_batch", &format!("sqlite:///{}", path.display()))
+                .await
+                .expect("sqlite connects");
+        assert!(conn.ensure_instance_tables(true).await);
+        let table = conn.instance_table_name("mrsm_temp_tables");
+        let now = utc_now_naive();
+        let total = 1_200usize;
+        let mut names = Vec::with_capacity(total);
+        for i in 0..total {
+            names.push(format!("_tmp_batch_{i}"));
+        }
+        let mut tx = conn.driver().begin_write().await.expect("begin tx");
+        for name in &names {
+            tx.exec_with(
+                &format!(
+                    "INSERT INTO {table} (date_created, \"table\", ready_to_drop) VALUES (?, ?, ?)"
+                ),
+                &[
+                    conn.timestamp_param(now),
+                    SqlParam::Text(name.clone()),
+                    conn.timestamp_param(now),
+                ],
+            )
+            .await
+            .expect("seed ready_to_drop row");
+        }
+        tx.commit().await.expect("commit seed");
+        conn.record_temp_tables(&names, true);
+
+        let (ok, msg) = conn.drop_temporary_tables().await;
+        assert!(ok, "{msg}");
+        let remaining = conn
+            .value(&format!("SELECT COUNT(*) FROM {table}"))
+            .await
+            .and_then(|v| v.as_i64())
+            .unwrap_or(-1);
+        assert_eq!(
+            remaining, 0,
+            "all {total} mrsm_temp_tables records should be deleted in bounded batches"
+        );
         drop(conn);
         let _ = std::fs::remove_file(&path);
     }

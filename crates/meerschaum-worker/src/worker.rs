@@ -615,6 +615,10 @@ pub struct Reply {
     pub chunks: Vec<FetchChunk>,
 }
 
+/// Bounded per-call incoming channel capacity so a streaming worker cannot buffer an entire
+/// Python generator in RAM ahead of a slow or dropped consumer.
+const CALL_CHANNEL_CAPACITY: usize = 16;
+
 enum Incoming {
     Chunk(FetchChunk),
     Done(Reply),
@@ -623,7 +627,7 @@ enum Incoming {
 
 struct Shared {
     writer: tokio::sync::Mutex<WriteHalf>,
-    pending: Mutex<HashMap<u64, mpsc::UnboundedSender<Incoming>>>,
+    pending: Mutex<HashMap<u64, mpsc::Sender<Incoming>>>,
     handler: Mutex<Option<Arc<dyn CallbackHandler>>>,
     alive: AtomicBool,
     next_id: AtomicU64,
@@ -1218,7 +1222,7 @@ impl Worker {
             });
         }
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(CALL_CHANNEL_CAPACITY);
         self.shared
             .pending
             .lock()
@@ -1258,41 +1262,55 @@ impl Worker {
             });
         }
 
-        let chunk_sink = opts.chunks.clone();
-        let wait = async {
-            let mut chunks = Vec::new();
-            let r: Result<Reply, Option<WorkerError>> = loop {
-                match rx.recv().await {
-                    Some(Incoming::Chunk(c)) => match &chunk_sink {
-                        Some(sink) => {
-                            let _ = sink.send(c).await;
+        let mut consumer_closed = false;
+        let outcome = {
+            let chunk_sink = opts.chunks.clone();
+            let closed_flag = &mut consumer_closed;
+            let wait = async move {
+                let mut chunks = Vec::new();
+                let r: Result<Reply, Option<WorkerError>> = loop {
+                    match rx.recv().await {
+                        Some(Incoming::Chunk(c)) => match &chunk_sink {
+                            Some(sink) => {
+                                if sink.send(c).await.is_err() {
+                                    *closed_flag = true;
+                                    break Err(Some(WorkerError::Protocol(
+                                        "chunk consumer closed before the worker finished streaming"
+                                            .into(),
+                                    )));
+                                }
+                            }
+                            None => chunks.push(c),
+                        },
+                        Some(Incoming::Done(mut reply)) => {
+                            reply.chunks = chunks;
+                            break Ok(reply);
                         }
-                        None => chunks.push(c),
-                    },
-                    Some(Incoming::Done(mut reply)) => {
-                        reply.chunks = chunks;
-                        break Ok(reply);
+                        Some(Incoming::Failed(e)) => break Err(Some(e)),
+                        None => break Err(None),
                     }
-                    Some(Incoming::Failed(e)) => break Err(Some(e)),
-                    None => break Err(None),
-                }
+                };
+                r
             };
-            r
+            match opts.timeout {
+                Some(t) => match tokio::time::timeout(t, wait).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        self.forget(id);
+                        self.kill().await;
+                        return Err(WorkerError::Timeout {
+                            op: op.to_string(),
+                            after: t,
+                        });
+                    }
+                },
+                None => wait.await,
+            }
         };
-        let outcome = match opts.timeout {
-            Some(t) => match tokio::time::timeout(t, wait).await {
-                Ok(r) => r,
-                Err(_) => {
-                    self.forget(id);
-                    self.kill().await;
-                    return Err(WorkerError::Timeout {
-                        op: op.to_string(),
-                        after: t,
-                    });
-                }
-            },
-            None => wait.await,
-        };
+        if consumer_closed {
+            self.forget(id);
+            self.kill().await;
+        }
         if debug {
             meerschaum_core::dprint!(
                 "Worker {} call '{op}' finished in {:?} ({}).",
@@ -1373,6 +1391,31 @@ fn python_error(msg: &Msg) -> WorkerError {
     }
 }
 
+async fn route_incoming(
+    pending: &Mutex<HashMap<u64, mpsc::Sender<Incoming>>>,
+    id: u64,
+    incoming: Incoming,
+    done: bool,
+) {
+    let tx = {
+        let mut map = pending.lock().unwrap_or_else(|e| e.into_inner());
+        if done {
+            map.remove(&id)
+        } else {
+            map.get(&id).cloned()
+        }
+    };
+    if let Some(tx) = tx
+        && tx.send(incoming).await.is_err()
+        && !done
+    {
+        pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+    }
+}
+
 async fn read_loop(shared: Arc<Shared>, mut reader: ReadHalf) {
     loop {
         let env = match read_envelope(&mut reader).await {
@@ -1385,39 +1428,43 @@ async fn read_loop(shared: Arc<Shared>, mut reader: ReadHalf) {
         let mut msg = env.msg;
         let mut frames = env.frames;
         let id = msg.u64("id").unwrap_or(0);
-        let route = |incoming: Incoming, done: bool| {
-            let mut pending = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let tx = if done {
-                pending.remove(&id)
-            } else {
-                pending.get(&id).cloned()
-            };
-            if let Some(tx) = tx {
-                let _ = tx.send(incoming);
-            }
-        };
         match msg.str("t") {
             Some("chunk") => {
                 let kind = msg.str("kind").unwrap_or("none").to_string();
                 let value = msg.take("value").unwrap_or(Wire::Nil);
                 match FetchChunk::from_wire(&kind, &value, &mut frames) {
-                    Ok(Some(chunk)) => route(Incoming::Chunk(chunk), false),
+                    Ok(Some(chunk)) => {
+                        route_incoming(&shared.pending, id, Incoming::Chunk(chunk), false).await;
+                    }
                     Ok(None) => {}
-                    Err(e) => route(Incoming::Failed(e), true),
+                    Err(e) => {
+                        route_incoming(&shared.pending, id, Incoming::Failed(e), true).await;
+                    }
                 }
             }
             Some("result") => {
                 let value = msg.take("value").unwrap_or(Wire::Nil);
-                route(
+                route_incoming(
+                    &shared.pending,
+                    id,
                     Incoming::Done(Reply {
                         value,
                         frames,
                         chunks: Vec::new(),
                     }),
                     true,
-                );
+                )
+                .await;
             }
-            Some("error") => route(Incoming::Failed(python_error(&msg)), true),
+            Some("error") => {
+                route_incoming(
+                    &shared.pending,
+                    id,
+                    Incoming::Failed(python_error(&msg)),
+                    true,
+                )
+                .await;
+            }
             Some("callback") => {
                 let shared = Arc::clone(&shared);
                 tokio::spawn(async move {
@@ -1597,5 +1644,50 @@ mod tests {
         ));
         let wrong = Msg::new().set("t", "result");
         assert!(matches!(hello_from(&wrong), Err(WorkerError::Handshake(_))));
+    }
+
+    #[tokio::test]
+    async fn bounded_call_channel_applies_backpressure_and_prunes_dropped_receivers() {
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, mut rx) = mpsc::channel(CALL_CHANNEL_CAPACITY);
+        pending.lock().unwrap().insert(7, tx);
+
+        for _ in 0..CALL_CHANNEL_CAPACITY {
+            route_incoming(
+                &pending,
+                7,
+                Incoming::Chunk(FetchChunk::Docs(Vec::new())),
+                false,
+            )
+            .await;
+        }
+
+        // Next chunk must block until the consumer drains at least one item.
+        let pending_clone = Arc::clone(&pending);
+        let blocked = tokio::spawn(async move {
+            route_incoming(
+                &pending_clone,
+                7,
+                Incoming::Chunk(FetchChunk::Docs(Vec::new())),
+                false,
+            )
+            .await;
+        });
+        tokio::task::yield_now().await;
+        assert!(!blocked.is_finished());
+
+        assert!(rx.recv().await.is_some());
+        blocked.await.unwrap();
+
+        // Dropping the receiver cleanly removes the pending entry on the next routed message.
+        drop(rx);
+        route_incoming(
+            &pending,
+            7,
+            Incoming::Chunk(FetchChunk::Docs(Vec::new())),
+            false,
+        )
+        .await;
+        assert!(!pending.lock().unwrap().contains_key(&7));
     }
 }

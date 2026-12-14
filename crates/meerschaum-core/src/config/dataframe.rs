@@ -294,12 +294,18 @@ pub fn pin_process_root() -> Option<PinOutcome> {
         false,
     )
     .ok()?;
-    Some(pin_old_root(&paths.config_dir))
+    let backups = paths.path("CONFIG_BACKUPS_RESOURCES_PATH");
+    Some(pin_old_root_with_backups(&paths.config_dir, Some(&backups)))
 }
 
-/// Give a root created before rc15 `dataframe: pandas` (see the module docs). Idempotent: a root
-/// whose `meerschaum` file sets `dataframe` (or that has no such file yet) is left alone.
+/// Give a root created before rc15 `dataframe: pandas` (see the module docs) and migrate v4's
+/// default `pipes.parameters.verify.chunk_minutes: 1440` when present. Idempotent: a root whose
+/// `meerschaum` file sets `dataframe` (or that has no such file yet) is left alone.
 pub fn pin_old_root(config_dir: &Path) -> PinOutcome {
+    pin_old_root_with_backups(config_dir, None)
+}
+
+fn pin_old_root_with_backups(config_dir: &Path, backups_root: Option<&Path>) -> PinOutcome {
     if let Err(outcome) = check(config_dir) {
         return outcome;
     }
@@ -312,12 +318,19 @@ pub fn pin_old_root(config_dir: &Path) -> PinOutcome {
     let Some(new_text) = pinned_text(&text, &mapping, &path, json) else {
         return PinOutcome::Skipped;
     };
-    match write_pin(&path, &text, &new_text) {
+    let pin_result = write_pin(&path, &text, &new_text);
+    let pipes_notice =
+        super::migrate_v4::migrate_pipes_chunk_minutes(config_dir, backups_root).into_notice();
+    let combine = |base: String| match pipes_notice {
+        Some(extra) => format!("{base}\n{extra}"),
+        None => base,
+    };
+    match pin_result {
         Ok(()) => PinOutcome::Pinned {
-            notice: pinned_notice(&path),
+            notice: combine(pinned_notice(&path)),
         },
         Err(e) => PinOutcome::Failed {
-            notice: failed_notice(&path, &e.to_string()),
+            notice: combine(failed_notice(&path, &e.to_string())),
         },
     }
 }

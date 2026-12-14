@@ -315,6 +315,7 @@ impl LocalPtyAdapter {
             },
             _ => RevokeAction::None,
         };
+        let dashboards = config.dashboards.clone();
         let terminal = Self::spawn(
             config,
             launched,
@@ -325,16 +326,19 @@ impl LocalPtyAdapter {
                 trace_launch: None,
             },
         );
-        // Terminal requests (ADR 0015): a member's team terminal asks for plugin installs.
+        // Terminal requests (ADR 0015): a member's team terminal asks for plugin and dashboard actions.
         let terminal = match mode {
-            TermMode::Team(team) if !inner.is_executor() => super::plugin_requests::intercept(
-                inner.state.clone(),
-                super::plugin_requests::Member {
-                    username: term_name.to_string(),
-                    team: team.clone(),
-                },
-                terminal,
-            ),
+            TermMode::Team(team) if !inner.is_executor() => {
+                super::plugin_requests::intercept_with_dashboards(
+                    inner.state.clone(),
+                    super::plugin_requests::Member {
+                        username: term_name.to_string(),
+                        team: team.clone(),
+                    },
+                    terminal,
+                    dashboards,
+                )
+            }
             _ => terminal,
         };
         Ok(TerminalSession::new(terminal, on_revoke))

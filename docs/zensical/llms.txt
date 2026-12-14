@@ -95,7 +95,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): - Check custom Stack mounts. Keep the team secret key mount and private tmpfs in the Stack configuration. Editing only the generated Compose file can leave team jobs without credentials after the next
+- [v5](https://meerschaum.io/changelog/v5/): Adds CLI and console navigation for interactive Grafana dashboard publishing, fixes Python Pipe config defaults and isolated-team Performance metrics, cleans up inherited v4 1440-minute TimescaleDB ch
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.

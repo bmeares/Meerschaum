@@ -198,7 +198,14 @@ impl LoopRunner {
             failures: 0,
             lap_starts: Vec::new(),
         };
-        let mut cooldown = Self::cooldown(self.min_seconds);
+        let min_seconds = if self.min_seconds.is_finite() {
+            self.min_seconds.max(0.0)
+        } else {
+            0.0
+        };
+        let initial_cooldown = Self::cooldown(min_seconds);
+        let cooldown_cap = MAX_COOLDOWN_SECONDS.max(initial_cooldown);
+        let mut cooldown = initial_cooldown;
         loop {
             if !Self::wait_unpaused(&mut rx).await {
                 break;
@@ -213,19 +220,22 @@ impl LoopRunner {
             let ok = lap(n).await.is_ok();
             if !ok {
                 summary.failures += 1;
-                let deadline = Instant::now() + Duration::from_secs_f64(cooldown.max(0.0));
+                let wait = Duration::try_from_secs_f64(cooldown.max(0.0))
+                    .unwrap_or_else(|_| Duration::from_secs(MAX_COOLDOWN_SECONDS as u64));
+                let deadline = Instant::now() + wait;
                 if !Self::sleep_until(&mut rx, deadline).await {
                     break;
                 }
-                cooldown = (cooldown * 1.5).trunc();
+                cooldown = (cooldown * 1.5).trunc().min(cooldown_cap);
                 continue;
             }
-            cooldown = Self::cooldown(self.min_seconds);
+            cooldown = initial_cooldown;
             if self.max_laps.is_some_and(|m| summary.laps >= m) {
                 break;
             }
-            if self.min_seconds > 0.0 {
-                let min = Duration::from_secs_f64(self.min_seconds);
+            if min_seconds > 0.0 {
+                let min = Duration::try_from_secs_f64(min_seconds)
+                    .unwrap_or_else(|_| Duration::from_secs(MAX_COOLDOWN_SECONDS as u64));
                 let deadline = match self.sleep_from {
                     SleepFrom::LapBegin => lap_begin + min,
                     SleepFrom::LapEnd => Instant::now() + min,
@@ -459,5 +469,19 @@ mod tests {
         // Cooldowns: 2 * (1 + 1) = 4, then int(4 * 1.5) = 6, then 9.
         assert_eq!(summary.failures, 3);
         assert_eq!(summary.lap_starts, secs(&[0.0, 4.0, 10.0, 19.0]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loop_runner_cooldown_caps_at_one_hour_without_overflow() {
+        let runner = LoopRunner::new(1.0).max_laps(45);
+        let summary = runner.run(|_| async { Err::<(), ()>(()) }).await;
+        assert_eq!(summary.failures, 45);
+        let gaps: Vec<Duration> = summary.lap_starts.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(gaps[0], Duration::from_secs(4));
+        assert_eq!(gaps[1], Duration::from_secs(6));
+        assert_eq!(gaps[2], Duration::from_secs(9));
+        let max_gap = Duration::from_secs(MAX_COOLDOWN_SECONDS as u64);
+        assert!(gaps.iter().all(|g| *g <= max_gap), "{gaps:?}");
+        assert_eq!(gaps.last(), Some(&max_gap));
     }
 }

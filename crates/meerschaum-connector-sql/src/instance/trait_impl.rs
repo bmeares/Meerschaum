@@ -748,6 +748,15 @@ impl InstanceConnector for SqlConnector {
         SqlConnector::partition_pipe(self, pipe, chunk_minutes).await
     }
 
+    async fn partition_pipe_with_options(
+        &self,
+        pipe: &Pipe,
+        chunk_minutes: Option<i64>,
+        rewrite: bool,
+    ) -> SuccessTuple {
+        SqlConnector::partition_pipe_with_options(self, pipe, chunk_minutes, rewrite).await
+    }
+
     // Users (`_users.py`): the `mrsm_users` table.
 
     fn get_users_pipe(&self) -> Pipe {

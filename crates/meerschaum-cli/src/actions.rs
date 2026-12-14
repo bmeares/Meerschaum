@@ -61,6 +61,8 @@ pub const V5_ONLY_ACTIONS: &[&str] = &[
     "rename",
     "reconcile",
     "abandon",
+    "publish",
+    "withdraw",
 ];
 
 /// Additive v5 subactions (`(action, subaction)`), visible like every core subaction.
@@ -112,6 +114,10 @@ pub const V5_ONLY_SUBACTIONS: &[(&str, &str)] = &[
     ("rename", "pipes"),
     ("reconcile", "runs"),
     ("abandon", "runs"),
+    // Interactive public Grafana dashboards.
+    ("publish", "dashboards"),
+    ("withdraw", "dashboards"),
+    ("show", "dashboards"),
 ];
 
 /// Whether `(action, subaction)` is v5-only.
@@ -301,6 +307,8 @@ pub static CORE_ACTIONS: &[ActionDef] = &[
     action("rename", &[sub("pipes", "_rename_pipes")]),
     action("reconcile", &[sub("runs", "_reconcile_runs")]),
     action("abandon", &[sub("runs", "_abandon_runs")]),
+    action("publish", &[sub("dashboards", "_publish_dashboards")]),
+    action("withdraw", &[sub("dashboards", "_withdraw_dashboards")]),
     action(
         "show",
         &[
@@ -311,6 +319,7 @@ pub static CORE_ACTIONS: &[ActionDef] = &[
             sub("config", "_show_config"),
             sub("connectors", "_show_connectors"),
             sub("daemons", "_show_daemons"),
+            sub("dashboards", "_show_dashboards"),
             sub("data", "_show_data"),
             sub("drivers", "_show_drivers"),
             sub("environment", "_show_environment"),

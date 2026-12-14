@@ -487,3 +487,100 @@ fn a_quiet_unfinished_run_is_flagged() {
     let (text, _) = m.status().expect("a notice");
     assert!(text.contains("may have died"), "{text}");
 }
+
+#[test]
+fn seen_sequence_set_is_bounded_and_skips_evicted_duplicates() {
+    let mut state = RunState::new("run1");
+    let total = (MAX_SEEN_SEQS + 250) as u64;
+    for seq in 0..total {
+        // Leave a gap at an active-window sequence to verify out-of-order inserts still work.
+        if seq == total - 10 {
+            continue;
+        }
+        let e = ev(
+            seq,
+            seq as i64,
+            Some("raw"),
+            EventKind::ChunkFinished {
+                chunk: seq as usize,
+                success: true,
+                message: String::new(),
+                source: ChunkSource::Fetch,
+                rows: Some(1),
+                inserted: 1,
+                updated: 0,
+                upserted: 0,
+                begin: None,
+                end: None,
+                duration_ms: None,
+            },
+        );
+        assert!(state.apply(&e), "seq {seq} should apply");
+    }
+    assert_eq!(state.seen.len(), MAX_SEEN_SEQS);
+    assert_eq!(state.log.len(), LOG_LINES);
+    assert!(state.seen_floor.is_some());
+
+    // Evicted older sequences are rejected in O(1) via the watermark.
+    let evicted = ev(
+        0,
+        0,
+        Some("raw"),
+        EventKind::ChunkFinished {
+            chunk: 0,
+            success: true,
+            message: String::new(),
+            source: ChunkSource::Fetch,
+            rows: Some(1),
+            inserted: 1,
+            updated: 0,
+            upserted: 0,
+            begin: None,
+            end: None,
+            duration_ms: None,
+        },
+    );
+    assert!(!state.apply(&evicted));
+    let at_floor = ev(
+        state.seen_floor.unwrap(),
+        0,
+        Some("raw"),
+        EventKind::ChunkFinished {
+            chunk: 0,
+            success: true,
+            message: String::new(),
+            source: ChunkSource::Fetch,
+            rows: Some(1),
+            inserted: 1,
+            updated: 0,
+            upserted: 0,
+            begin: None,
+            end: None,
+            duration_ms: None,
+        },
+    );
+    assert!(!state.apply(&at_floor));
+
+    // A previously unseen out-of-order sequence above the watermark still applies.
+    let gap = ev(
+        total - 10,
+        (total - 10) as i64,
+        Some("raw"),
+        EventKind::ChunkFinished {
+            chunk: (total - 10) as usize,
+            success: true,
+            message: String::new(),
+            source: ChunkSource::Fetch,
+            rows: Some(1),
+            inserted: 1,
+            updated: 0,
+            upserted: 0,
+            begin: None,
+            end: None,
+            duration_ms: None,
+        },
+    );
+    assert!(state.apply(&gap));
+    assert!(!state.apply(&gap));
+    assert_eq!(state.seen.len(), MAX_SEEN_SEQS);
+}

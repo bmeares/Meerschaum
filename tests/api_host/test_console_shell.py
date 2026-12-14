@@ -867,3 +867,84 @@ print('JSON:' + json.dumps({
     assert out['runtime'] == {'source': 'Runtime', 'flavor': 'sqlite', 'database': ':memory:'}
     assert out['test']['success'] is True and out['test']['message'] == 'widget answered'
     assert out['leak'] is False
+
+
+def test_account_menu_publish_dashboards_visibility_and_no_eager_pandas(sandbox):
+    """
+    `Publish dashboards` appears next to `Grafana` only when Grafana is enabled, auth is active,
+    `api.grafana.public_dashboards` configures at least one team, and the signed-in user manages
+    that team. Also verifies the Dash console builds without eagerly importing pandas.
+    """
+    root, plugins = sandbox
+    out = _out(run_python(root, plugins, ROUTE + '''
+import json, sys
+from starlette.testclient import TestClient
+import meerschaum as mrsm
+from meerschaum.config import get_config, set_config
+from meerschaum.config._patch import apply_patch_to_config
+from meerschaum.api import get_api_connector
+from meerschaum.api.host import build_app
+from meerschaum.api.dash import dash_app
+from meerschaum.api.dash import viewer as dash_viewer
+
+app = build_app()
+pandas_loaded_on_startup = 'pandas' in sys.modules
+client = TestClient(app)
+client.get('/dash/_dash-layout')
+
+conn = get_api_connector()
+for uname, utype in (
+    ('mgr_pub', None),
+    ('mem_pub', None),
+    ('mgr_unpub', None),
+    ('admin_only', 'admin'),
+):
+    sign_in(uname, user_type=utype, session_id=f'00000000-0000-4000-8000-{abs(hash(uname)) % 10**12:012d}')
+
+t_pub = mrsm.Team('rivers', managers=['mgr_pub'], members=['mem_pub'], instance=conn)
+assert t_pub.register()[0]
+t_unpub = mrsm.Team('lakes', managers=['mgr_unpub'], instance=conn)
+assert t_unpub.register()[0]
+pub_id = conn.get_team('rivers')['id']
+
+def nav_items_for(uname):
+    sid = f'00000000-0000-4000-8000-{abs(hash(uname)) % 10**12:012d}'
+    client.cookies.set('mrsm-session-id', sid)
+    dash_viewer.forget()
+    page = route(client, dash_app, '/dash', session_id=sid)
+    nav = find(page, 'pages-navbar-div')
+    return {
+        node['props']['id']: node['props'].get('href')
+        for node in walk(nav)
+        if isinstance(node.get('props', {}).get('id'), str)
+        and node['props']['id'].startswith('console-nav-grafana')
+    }
+
+orig_api = json.loads(json.dumps(get_config('api')))
+set_config({'api': apply_patch_to_config(orig_api, {'grafana': {
+    'enabled': True,
+    'public_dashboards': {pub_id: {'org_id': 7, 'source_uid': 'src', 'public_uid': 'pub'}},
+}})})
+enabled = {u: nav_items_for(u) for u in ('mgr_pub', 'mem_pub', 'mgr_unpub', 'admin_only')}
+
+set_config({'api': apply_patch_to_config(orig_api, {'grafana': {
+    'enabled': False,
+    'public_dashboards': {pub_id: {'org_id': 7, 'source_uid': 'src', 'public_uid': 'pub'}},
+}})})
+disabled = nav_items_for('mgr_pub')
+
+print('JSON:' + json.dumps({
+    'pandas_loaded_on_startup': pandas_loaded_on_startup,
+    'enabled': enabled,
+    'disabled': disabled,
+}))
+'''))
+    assert out['pandas_loaded_on_startup'] is False, 'Dash console startup must not eagerly import pandas'
+    assert out['enabled']['mgr_pub'] == {
+        'console-nav-grafana': '/grafana/',
+        'console-nav-grafana-publish': '/grafana/publish',
+    }
+    assert out['enabled']['mem_pub'] == {'console-nav-grafana': '/grafana/'}
+    assert out['enabled']['mgr_unpub'] == {'console-nav-grafana': '/grafana/'}
+    assert out['enabled']['admin_only'] == {'console-nav-grafana': '/grafana/'}
+    assert out['disabled'] == {}

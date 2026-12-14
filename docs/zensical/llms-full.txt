@@ -6871,11 +6871,28 @@ Keep the generated `/grafana/public-dashboards/…` URL. Grafana checks each sha
 Ask the operator to [set up a public organization](#operator-setup) once. A team manager can then publish, update, and withdraw selected dashboards.
 
 1. Save the dashboard in the team's private Grafana organization. Copy the UID immediately after `/d/` in its URL.
-2. While signed in to the console, open `/grafana/publish` on the same HTTPS host. Choose your team and enter the UID.
+2. In the console's account menu, select **Publish dashboards** (next to **Grafana**, or open `/grafana/publish` directly on the same HTTPS host). Choose your team and enter the UID.
 3. Review the saved dashboard, including its SQL, links, variables, saved selections and panel content. **Anyone can see the copy.** Remove private values first.
 4. Choose **Publish or update public copy** and share the **Open public dashboard** link. Test it signed out. Visitors can change filters and time ranges in kiosk mode.
 
 The copy runs queries against the live public data source. Edits to the private dashboard appear only when you publish again. Use **Withdraw public copy** on the same form to delete the public copy and stop its queries. An open browser may still display data it already received.
+
+### Publish from the CLI
+
+Team managers can also list, publish, update, and withdraw public copies from a local CLI (using an authenticated `api:` connector) or from an isolated team's web terminal:
+
+```bash
+# Publish or update a dashboard copy (omit --team when you manage one configured team)
+mrsm publish dashboards <uid> --team <team> -i api:main
+
+# List published copies across the teams you manage
+mrsm show dashboards -i api:main
+
+# Withdraw a public copy
+mrsm withdraw dashboards <uid> --team <team> -i api:main
+```
+
+Pass `-y` (or `-f`) to skip confirmation prompts and overwrite an existing public copy; pass `--nopretty` for JSON output. Inside an isolated team's web terminal, omit `-i` and `--team` — requests run through the terminal bridge for that team only.
 
 ## Operator setup
 
@@ -13502,11 +13519,23 @@ See the [v5 changelog](../changelog/v5.md) for new features and [Stack upgrades]
 | **Timeouts** | 30 s+ retries on unreachable servers | Fails fast on refused/DNS/auth errors, or after `connect_timeout` / [`MRSM_CONNECT_TIMEOUT`](environment.md#mrsm_connect_timeout) (default `5` s). Raise for serverless DBs. |
 | **Python DB errors** | `read`/`exec`/`value` and `pipe.get_data`/`get_rowcount`/`get_sync_time` returned `None`/`0` | Raise DB / `5xx` errors; pass `silent=True` for v4 behavior. Unsynced pipes still read empty. |
 | **DataFrames** | Always pandas; `as_dask=True` supported | Fresh roots default to **Polars**; upgraded 4.x roots auto-pin `dataframe: pandas`. Dask removed (`TypeError`—use `as_iterator=True` or `as_polars=True`). |
+| **Chunk interval** | `pipes.parameters.verify.chunk_minutes: 1440` (1 day) | Defaults to `43200` (30 days). Upgraded 4.x roots back up `pipes.*` and clear stale `1440` on first run; rewrite existing TimescaleDB hypertables with `mrsm partition pipes --rewrite`. |
 | **Null-like strings** | `'None'`, `'NA'`, `'nan'`, `''` stored/queried as `NULL` | Literal text in declared text and text index columns (use `None` / `'_None'` for SQL NULL; Oracle `''` stays `NULL`). |
 | **Unique keys & `mrsm` pipes** | Duplicate pipe/user/plugin rows allowed; `mrsm` pipes shown | Adds unique indexes `uq_mrsm_pipes_keys`, `uq_mrsm_users_username`, `uq_mrsm_plugins_plugin_name` (`mrsm doctor` flags duplicates). `mrsm` pipes hidden unless `-c mrsm`. |
 | **Debug & colors** | `dprint()` to stdout; colors when piped; `--nopretty` exited `0` | [`--debug` / `dprint()`](troubleshooting.md#debug-output) write to **stderr** (secrets redacted). Colors disable when piped (`NO_COLOR`/`FORCE_COLOR`). `--nopretty` exits `1` on failure. |
 | **CLI & editors** | `--engine laps`, CLI daemons, `pyvim` fallback | `--loop` replaces `--engine laps`; CLI daemons retired; editors use `$VISUAL` → `$EDITOR` → `vi`. `mrsm python script.py [args]` runs the script. |
 | **Auth & limits** | Open defaults; failed scope reads granted all; no body limit | First user is admin; self-registration off; default role `editor`. Permissions fail closed (`503`). Pre-v5 JWTs/sessions re-login once (API keys stay). Request limits enforced (`api:limits`, `413`). |
+
+### TimescaleDB chunk intervals (`chunk_minutes`)
+
+v4 persisted `parameters.verify.chunk_minutes: 1440` (1 day) in `pipes.json`/`pipes.yaml`; v5 defaults to `43200` (30 days) so long-history hypertables do not accumulate thousands of sparse chunks. On the first v5 run against a pre-v5 root, Meerschaum backs up `pipes.*` and removes a literal `1440` override (custom values and existing v5 roots are left alone).
+
+Run `mrsm doctor` after upgrading to flag any remaining `1440` config or over-chunked TimescaleDB hypertables. Changing a hypertable's chunk interval only affects future chunks unless you rewrite the table—use `--rewrite` to rebuild existing hypertables into a shadow table and swap atomically:
+
+```bash
+mrsm doctor
+mrsm partition pipes -c sql:main -m my_metric --rewrite
+```
 
 ## Jobs, CLI, and Compose
 
@@ -14216,6 +14245,47 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.2.8
+
+Adds CLI and console navigation for interactive Grafana dashboard publishing, fixes Python `Pipe` config defaults and isolated-team Performance metrics, cleans up inherited v4 `1440`-minute TimescaleDB chunk intervals, hardens SQL/server reliability, and significantly reduces Web API memory usage and Docker image sizes.
+
+### Public Grafana dashboards
+
+- **Open the publisher from the console account menu.** Managers of teams configured in `api:grafana:public_dashboards` now see a **Publish dashboards** link next to **Grafana** in the account dropdown, opening `/grafana/publish` directly. [#340](https://github.com/bmeares/Meerschaum/issues/340)
+- **Publish, list, and withdraw from the CLI and team terminals.** New `mrsm publish dashboards`, `mrsm show dashboards`, and `mrsm withdraw dashboards` actions work over Bearer-authenticated API connections (`-i api:<label>`) and inside isolated team web terminals without exposing credentials to the sandbox. See [Share Grafana dashboards](https://meerschaum.io/reference/api-instance/grafana/#publish-from-the-cli). [#341](https://github.com/bmeares/Meerschaum/issues/341)
+
+  ```bash
+  mrsm publish dashboards my-dashboard-uid -i api:main
+  mrsm show dashboards -i api:main
+  mrsm withdraw dashboards my-dashboard-uid -i api:main
+  ```
+
+### Pipe defaults, TimescaleDB chunks & Performance page
+
+- **Python `Pipe` honors live `pipes:*` config defaults.** `mrsm.Pipe(...)` now reads `pipes:parameters:verify:chunk_minutes`, `pipes:autotime:column_name_if_datetime_missing`, and `pipes:cache:enabled` from live configuration instead of falling back to hardcoded constants. [#342](https://github.com/bmeares/Meerschaum/issues/342)
+- **Clean up inherited v4 `chunk_minutes: 1440` defaults and rewrite hypertables safely.** First-run v4 root migration backs up and removes unmodified `verify.chunk_minutes: 1440` entries, `mrsm doctor` flags both `1440`-minute config pins and overly fragmented TimescaleDB hypertables, and `mrsm partition pipes --rewrite` (plus non-TimescaleDB repartitioning) rebuilds chunks into a shadow table and swaps atomically without dropping live data. See [Migrating to Meerschaum 5](https://meerschaum.io/reference/migrating-to-v5/#timescaledb-chunk-intervals-chunk_minutes). [#343](https://github.com/bmeares/Meerschaum/issues/343)
+
+  ```bash
+  mrsm doctor
+  mrsm partition pipes -c sql:main -m my_metric --chunk-days 30 --rewrite
+  ```
+
+- **Show isolated-team plugin pipe syncs on `/dash/performance`.** The Performance page now filters pipe source connectors with `can_name_connector` instead of rejecting `plugin:<name>` labels for isolated principals, restoring sync counts and engine history for team members and admins switching to a team. [#344](https://github.com/bmeares/Meerschaum/issues/344)
+
+### Web API memory & Docker image size reductions
+
+- **Lazy console host, idle shutdown, and bounded pools.** Console-only API servers now start `meerschaum.api.host` on demand, shut it down after `api:host:idle_seconds` (default 15 minutes) while keeping `/healthcheck/ready` healthy, and skip loading non-web plugins via `MRSM_API_HOST_PLUGINS`. Removing eager `pandas` imports from the Dash console, clamping Tokio/Polars/BLAS/WSGI/SQL pools, streaming pipe serialization directly into one buffer, and pruning expired console sessions cuts idle Web API RSS by over 75% and active console RSS by roughly half.
+- **Smaller shipping binaries and Docker images.** Trimming unused Polars dtype monomorphizations, optimizing release code size with `opt-level = "s"` + fat LTO (keeping core data/kernel crates at `opt-level = 3`), stripping the confined Rust toolchain and DuckDB library, removing `gcc-c++`, `cmake`, `lto1`, `sqlglotc`, `pywebview`, and third-party typing/dev bundles trims `mrsm` by ~30% and reduces Docker image footprints by ~21–35% across `rust`, `slim`, `rust-full`, and `full` with zero removed runtime extras.
+
+### Reliability & security fixes
+
+- **SQL & Syncing Engine.** Fixed `sync_pipe_inplace` skipping updates when `upsert=True` and `check_existing=False`, eliminated 24-hour temporary staging table leaks on fast-return paths, chunked `mrsm_temp_tables` cleanup deletes past SQLite's bind limit, replaced unconditional `DEALLOCATE ALL` on zero-row queries with DDL-epoch invalidation, escaped single quotes in TimescaleDB columnstore policy removal, pushed SQL `seq` bounds into engine ledger reads, and added backpressure to streaming sinks and Python worker calls.
+- **Server, jobs & CLI.** Scoped cached team sessions and worker pools by principal so callers in the same team cannot share guards, fixed rate-limiter cross-group eviction, capped exponential failure cooldowns at 1 hour, eliminated per-chunk `read_dir` calls in rotating log writers, prevented deadlocks on >64 KiB `tmux` output and blocking `tmux` teardown, guarded job PID cleanup across early exits, and avoided database scans in `protect_sessions`.
+
+### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
 
 ## 5.2.7
 

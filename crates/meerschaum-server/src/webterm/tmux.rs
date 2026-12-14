@@ -305,30 +305,63 @@ pub fn refresh_tmux_config(tmux: &TmuxSettings) -> bool {
     tmux_output(&mut command).is_some_and(|output| output.status.success())
 }
 
+/// Maximum bytes read from a single tmux helper command's stdout or stderr.
+const MAX_TMUX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Run a tmux command within [`TMUX_TIMEOUT`] (killed when it takes longer): its output, or
 /// `None` when it could not start or did not finish in time. Every tmux command a terminal runs
 /// while it is open goes through here, so a hung tmux server never holds a terminal's tasks.
+///
+/// Stdout and stderr are drained concurrently on reader threads before waiting so outputs larger
+/// than the OS pipe buffer (~64 KiB) never deadlock the child process.
 pub(super) fn tmux_output(command: &mut std::process::Command) -> Option<std::process::Output> {
+    use std::io::Read;
     let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout {
+            let _ = out.take(MAX_TMUX_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(err) = stderr {
+            let _ = err.take(MAX_TMUX_OUTPUT_BYTES).read_to_end(&mut buf);
+        }
+        buf
+    });
     let deadline = std::time::Instant::now() + TMUX_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(Some(status)) => break status,
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
+                // Do not block on grandchildren that may have inherited the pipes.
+                drop(out_reader);
+                drop(err_reader);
                 return None;
             }
         }
-    }
+    };
+    let stdout = out_reader.join().unwrap_or_default();
+    let stderr = err_reader.join().unwrap_or_default();
+    Some(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// Stop the tmux servers this process started for its web terminals (`tmux -S <socket>
@@ -394,4 +427,29 @@ pub fn tmux_available(binary: &str, env: &[(String, String)]) -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tmux_output_drains_large_stdout_and_stderr_without_pipe_deadlock() {
+        // Produce >128 KiB on stdout and >128 KiB on stderr (exceeding Linux's 64 KiB pipe buffer).
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args([
+            "-c",
+            "python3 -c \"import sys; sys.stdout.write('A'*140000); sys.stderr.write('B'*140000)\"",
+        ]);
+        let start = std::time::Instant::now();
+        let output = tmux_output(&mut cmd).expect("large output should not time out or deadlock");
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 140_000);
+        assert_eq!(output.stderr.len(), 140_000);
+        assert!(
+            start.elapsed() < TMUX_TIMEOUT,
+            "drained in {:?}",
+            start.elapsed()
+        );
+    }
 }

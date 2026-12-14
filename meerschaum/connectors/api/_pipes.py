@@ -516,11 +516,15 @@ def partition_pipe(
     self,
     pipe: mrsm.Pipe,
     chunk_minutes: Optional[int] = None,
+    rewrite: bool = False,
     debug: bool = False,
     **kw: Any
 ) -> SuccessTuple:
     """Repartition a pipe's table on the API instance."""
-    return self._rust_client().partition_pipe(pipe, chunk_minutes=chunk_minutes)
+    client = self._rust_client()
+    if rewrite:
+        return client.partition_pipe(pipe, chunk_minutes=chunk_minutes, rewrite=True)
+    return client.partition_pipe(pipe, chunk_minutes=chunk_minutes)
 
 
 def analyze_pipe(

@@ -2,15 +2,17 @@
 //! what the `mrsm` CLI in a team terminal writes into its own output for the terminal bridge, and
 //! what the bridge writes back into the terminal's input.
 //!
-//! - **Request**: `ESC ] 7701 ; mrsm.<verb> ; <name> BEL` (or `ESC \`), and nothing else: no
-//!   user, flags or repository. The [`Verb`]s are `install` (ADR 0015), `delete` and `publish`. Under tmux the CLI wraps it in tmux's passthrough
-//!   (`ESC P tmux; ... ESC \`, every `ESC` doubled), which tmux unwraps for the bridge.
+//! - **Request**: `ESC ] 7701 ; mrsm.<verb> ; <payload> BEL` (or `ESC \`), and nothing else: no
+//!   user, flags or repository. The [`Verb`]s are `install` (ADR 0015), `delete`, `publish`,
+//!   `dashboard.show`, `dashboard.publish` and `dashboard.withdraw`. Under tmux the CLI wraps it
+//!   in tmux's passthrough (`ESC P tmux; ... ESC \`, every `ESC` doubled), which tmux unwraps for
+//!   the bridge.
 //! - **Recognition** ([`Scanner`]): only a complete request of printable ASCII shorter than
 //!   [`MAX_REQUEST_BYTES`]. Any other character before its terminator (a newline, an escape, a
 //!   non-ASCII character) abandons it, and everything held passes through to the browser
-//!   unchanged, so output interleaved into a request never becomes part of a name. A request split
-//!   across writes is reassembled. A complete request whose name breaks the plugin-name rule is
-//!   [`Found::Invalid`].
+//!   unchanged, so output interleaved into a request never becomes part of a payload. A request
+//!   split across writes is reassembled. A complete request whose payload breaks its verb's rule
+//!   is [`Found::Invalid`].
 //! - **Reply** ([`encode_reply`]): `ESC ] 7701 ; mrsm.reply ; <status> ; <hex message> BEL`. Its
 //!   body is letters, digits, `.` and `;`, so a reply that lands in a prompt is inert text.
 
@@ -28,6 +30,10 @@ pub const OSC: &str = "7701";
 pub const MAX_REQUEST_BYTES: usize = 160;
 /// The longest plugin name a request may carry.
 pub const MAX_NAME_BYTES: usize = 64;
+/// The longest Grafana dashboard UID a request may carry.
+pub const MAX_DASHBOARD_UID_BYTES: usize = 40;
+/// The longest wire reply buffered by [`ReplyReader`] (fits a 32 KiB hex-encoded message).
+pub const MAX_REPLY_BYTES: usize = 128 * 1024;
 
 const ESC: char = '\x1b';
 const BEL: char = '\x07';
@@ -43,7 +49,25 @@ pub fn is_plugin_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// What a request asks the bridge to do with a plugin.
+/// The Grafana dashboard UID rule: ASCII letters, digits, `-` and `_`, length `1..=40`.
+pub fn is_dashboard_uid(uid: &str) -> bool {
+    (1..=MAX_DASHBOARD_UID_BYTES).contains(&uid.len())
+        && uid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Parse the payload of [`Verb::DashboardPublish`]: `<uid>` or `<uid>;overwrite` (never a team
+/// name or flags).
+pub fn parse_dashboard_publish_payload(payload: &str) -> Option<(&str, bool)> {
+    if let Some(uid) = payload.strip_suffix(";overwrite") {
+        is_dashboard_uid(uid).then_some((uid, true))
+    } else {
+        is_dashboard_uid(payload).then_some((payload, false))
+    }
+}
+
+/// What a request asks the bridge to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     /// Unpack-install the plugin from this server's repository (`install plugins`).
@@ -53,29 +77,58 @@ pub enum Verb {
     /// Publish the plugin from the terminal team's plugin store to this server's repository as
     /// the member (`register plugins`); the server packages it.
     Publish,
+    /// List published interactive Grafana dashboards for the terminal's team (`show dashboards`).
+    DashboardShow,
+    /// Publish or update a Grafana dashboard copy for the terminal's team (`publish dashboards`).
+    DashboardPublish,
+    /// Withdraw a published Grafana dashboard copy for the terminal's team (`withdraw dashboards`).
+    DashboardWithdraw,
 }
 
 impl Verb {
     /// Every verb the bridge recognizes.
-    pub const ALL: [Verb; 3] = [Verb::Install, Verb::Delete, Verb::Publish];
+    pub const ALL: [Verb; 6] = [
+        Verb::Install,
+        Verb::Delete,
+        Verb::Publish,
+        Verb::DashboardShow,
+        Verb::DashboardPublish,
+        Verb::DashboardWithdraw,
+    ];
 
-    /// The request up to the plugin name: `ESC ] 7701 ; mrsm.<verb> ;`.
+    /// The request up to the payload: `ESC ] 7701 ; mrsm.<verb> ;`.
     fn prefix(self) -> &'static str {
         match self {
             Verb::Install => "\x1b]7701;mrsm.install;",
             Verb::Delete => "\x1b]7701;mrsm.delete;",
             Verb::Publish => "\x1b]7701;mrsm.publish;",
+            Verb::DashboardShow => "\x1b]7701;mrsm.dashboard.show;",
+            Verb::DashboardPublish => "\x1b]7701;mrsm.dashboard.publish;",
+            Verb::DashboardWithdraw => "\x1b]7701;mrsm.dashboard.withdraw;",
+        }
+    }
+
+    /// Whether `payload` satisfies this verb's strict input rule.
+    pub fn valid_payload(self, payload: &str) -> bool {
+        match self {
+            Verb::Install | Verb::Delete | Verb::Publish => is_plugin_name(payload),
+            Verb::DashboardShow => payload.is_empty(),
+            Verb::DashboardPublish => parse_dashboard_publish_payload(payload).is_some(),
+            Verb::DashboardWithdraw => is_dashboard_uid(payload),
         }
     }
 }
 
-/// The request to `verb` the plugin `name`, as the CLI writes it (`tmux`: wrapped in tmux's
-/// passthrough); `None` for a name that breaks the plugin-name rule.
-pub fn request(verb: Verb, name: &str, tmux: bool) -> Option<String> {
-    if !is_plugin_name(name) {
+/// The request for `verb` with `payload`, as the CLI writes it (`tmux`: wrapped in tmux's
+/// passthrough); `None` when `payload` breaks the verb's rule.
+pub fn request(verb: Verb, payload: &str, tmux: bool) -> Option<String> {
+    if !verb.valid_payload(payload) {
         return None;
     }
-    let request = format!("{}{name}{BEL}", verb.prefix());
+    let request = format!("{}{payload}{BEL}", verb.prefix());
+    if request.len() > MAX_REQUEST_BYTES {
+        return None;
+    }
     Some(if tmux {
         format!("{ESC}Ptmux;{}{ESC}\\", request.replace(ESC, "\x1b\x1b"))
     } else {
@@ -86,9 +139,9 @@ pub fn request(verb: Verb, name: &str, tmux: bool) -> Option<String> {
 /// A request the [`Scanner`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
-    /// Do `Verb` with the plugin of this name.
+    /// Execute `Verb` with its validated payload.
     Request(Verb, String),
-    /// A complete request whose name breaks the plugin-name rule.
+    /// A complete request whose payload breaks its verb's rule.
     Invalid,
 }
 
@@ -221,9 +274,9 @@ impl Scanner {
             return;
         };
         let held = self.release();
-        let name = &held[verb.prefix().len()..];
-        found.push(if is_plugin_name(name) {
-            Found::Request(verb, name.to_string())
+        let payload = &held[verb.prefix().len()..];
+        found.push(if verb.valid_payload(payload) {
+            Found::Request(verb, payload.to_string())
         } else {
             Found::Invalid
         });
@@ -239,6 +292,8 @@ pub enum Status {
     Done,
     /// The request was refused (nothing was started).
     Refused,
+    /// The target already exists and requires explicit overwrite confirmation.
+    Conflict,
     /// The request ran and failed.
     Failed,
 }
@@ -249,6 +304,7 @@ impl Status {
             Status::Accepted => "accepted",
             Status::Done => "done",
             Status::Refused => "refused",
+            Status::Conflict => "conflict",
             Status::Failed => "failed",
         }
     }
@@ -258,6 +314,7 @@ impl Status {
             "accepted" => Status::Accepted,
             "done" => Status::Done,
             "refused" => Status::Refused,
+            "conflict" => Status::Conflict,
             "failed" => Status::Failed,
             _ => return None,
         })
@@ -308,7 +365,7 @@ impl ReplyReader {
             };
             self.pending.drain(..start);
             let Some(end) = self.pending.iter().position(|b| *b == BEL as u8) else {
-                if self.pending.len() > 64 * 1024 {
+                if self.pending.len() > MAX_REPLY_BYTES {
                     self.pending.clear();
                 }
                 return replies;

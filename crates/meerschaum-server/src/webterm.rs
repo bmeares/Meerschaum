@@ -391,6 +391,8 @@ pub struct WebtermConfig {
     pub policy: Policy,
     /// Where the policy socket lives (the webterm resources directory).
     pub policy_dir: PathBuf,
+    /// Optional Grafana dashboard publisher for in-band team terminal requests (ADR 0015 / 0017).
+    pub dashboards: Option<Arc<dyn crate::backends::DashboardPublisher>>,
 }
 
 impl WebtermConfig {
@@ -454,6 +456,7 @@ impl WebtermConfig {
             reauthorize_every: REAUTHORIZE_EVERY,
             policy: Policy::default(),
             policy_dir: state.config.webterm_resources_path.clone(),
+            dashboards: None,
         };
         // The probe runs at start-up when it matters (and again after a team change).
         let _ = config.tmux_refused();
@@ -549,6 +552,15 @@ impl WebtermConfig {
     /// Replace the tmux settings (`None` forces the plain path).
     pub fn with_tmux(mut self, tmux: Option<TmuxSettings>) -> WebtermConfig {
         self.tmux = tmux;
+        self
+    }
+
+    /// Attach the Grafana dashboard publisher for in-band team terminal requests.
+    pub fn with_dashboards(
+        mut self,
+        dashboards: Option<Arc<dyn crate::backends::DashboardPublisher>>,
+    ) -> WebtermConfig {
+        self.dashboards = dashboards;
         self
     }
 

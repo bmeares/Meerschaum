@@ -372,6 +372,11 @@ fn is_lost_connection(error: &crate::error::SqlError) -> bool {
 /// A pooled connection idle for less than this is handed out without a liveness check.
 pub(crate) const PING_IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Idle timeout for networked SQLx connection pools (`PgPool`, `MySqlPool`): releasing idle
+/// backends after 60 s instead of SQLx's 10-minute default avoids holding idle server memory
+/// across worker processes.
+const POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A cold internal initialization owns a dedicated connection until its metadata and DDL are
 /// ready. These connections never enter a pool, so cancellation also releases session locks.
 pub(crate) enum InternalInitializationGuard {
@@ -655,7 +660,8 @@ impl SqlDriver {
                                 .min(readers.options().get_max_connections())
                                 .max(1),
                         )
-                        .min_connections(0),
+                        .min_connections(0)
+                        .idle_timeout(Some(POOL_IDLE_TIMEOUT)),
                 )
                 .acquire_timeout(readers.options().get_acquire_timeout())
                 .connect_lazy_with((*readers.connect_options()).clone()),
@@ -761,12 +767,20 @@ impl SqlDriver {
         let max = spec.max_connections();
         let pool = match spec.flavor.driver_family() {
             DriverFamily::Postgres => Pool::Postgres(
-                ping_idle_connections(sqlx::postgres::PgPoolOptions::new().max_connections(max))
-                    .connect_lazy_with(postgres::connect_options(spec)?),
+                ping_idle_connections(
+                    sqlx::postgres::PgPoolOptions::new()
+                        .max_connections(max)
+                        .idle_timeout(Some(POOL_IDLE_TIMEOUT)),
+                )
+                .connect_lazy_with(postgres::connect_options(spec)?),
             ),
             DriverFamily::Mysql => Pool::Mysql(
-                ping_idle_connections(sqlx::mysql::MySqlPoolOptions::new().max_connections(max))
-                    .connect_lazy_with(mysql::connect_options(spec)?),
+                ping_idle_connections(
+                    sqlx::mysql::MySqlPoolOptions::new()
+                        .max_connections(max)
+                        .idle_timeout(Some(POOL_IDLE_TIMEOUT)),
+                )
+                .connect_lazy_with(mysql::connect_options(spec)?),
             ),
             DriverFamily::Sqlite => Pool::Sqlite(
                 sqlite::pool_options(spec).connect_lazy_with(sqlite::connect_options(spec)?),
@@ -809,9 +823,11 @@ impl SqlDriver {
         self.read_stream_as(sql, chunksize, false, false).await
     }
 
-    /// Whether catalog statements are prepared once per connection on this driver: the
-    /// PostgreSQL family, where introspection queries over `information_schema` cost a few
-    /// milliseconds of planning each (see [`SqlDriver::read_frame_catalog`]).
+    /// Whether parameterized catalog statements are prepared once per connection on this driver:
+    /// the PostgreSQL family, where repeated parameterized introspection queries benefit from
+    /// plan reuse (see [`SqlDriver::read_frame_with_catalog`] and [`SqlDriver::value_with_catalog`]).
+    /// Unparameterized dynamic catalog queries stay `persistent(false)` so interpolated table
+    /// literals never bloat the per-connection prepared statement cache.
     fn catalog_persistent(&self) -> bool {
         matches!(self.pool, Pool::Postgres(_))
     }
@@ -1060,17 +1076,13 @@ impl SqlDriver {
         self.read_frame_as(sql, false).await
     }
 
-    /// [`read_frame`](SqlDriver::read_frame) for a catalog (introspection) query whose text
-    /// repeats: on PostgreSQL the statement is prepared once per pooled connection and its
-    /// plan reused.
+    /// [`read_frame`](SqlDriver::read_frame) for a dynamic catalog (introspection) query.
     ///
-    /// PARITY: v4's psycopg 3 prepares any statement a connection runs five times
-    /// (`prepare_threshold`), which is what keeps its repeated `information_schema` queries
-    /// cheap. Only queries with explicit result columns may use this (a cached `SELECT *` plan
-    /// fails once the table's columns change).
+    /// Keeps `persistent(false)` because unparameterized catalog queries interpolate table and
+    /// schema literals; use [`Self::read_frame_with_catalog`] for parameterized catalog queries
+    /// that reuse one server-side prepared plan.
     pub async fn read_frame_catalog(&self, sql: &str) -> Result<Frame> {
-        let persistent = self.catalog_persistent();
-        self.read_frame_as(sql, persistent).await
+        self.read_frame_as(sql, false).await
     }
 
     async fn read_frame_as(&self, sql: &str, persistent: bool) -> Result<Frame> {
@@ -1148,11 +1160,10 @@ impl SqlDriver {
         self.value_as(sql, false).await
     }
 
-    /// [`value`](SqlDriver::value) for a catalog query (see
+    /// [`value`](SqlDriver::value) for a dynamic catalog query (keeps `persistent(false)`; see
     /// [`read_frame_catalog`](SqlDriver::read_frame_catalog)).
     pub async fn value_catalog(&self, sql: &str) -> Result<Option<SqlValue>> {
-        let persistent = self.catalog_persistent();
-        self.value_as(sql, persistent).await
+        self.value_as(sql, false).await
     }
 
     async fn value_as(&self, sql: &str, persistent: bool) -> Result<Option<SqlValue>> {

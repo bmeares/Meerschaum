@@ -310,74 +310,70 @@ pub enum SyncPayload {
     Docs(Vec<Map>),
 }
 
-fn json_doc(o: &serde_json::Map<String, Json>) -> IndexMap<String, KValue> {
-    o.iter()
-        .map(|(k, v)| (k.clone(), json_to_value(v.clone())))
-        .collect()
+fn json_doc_owned(o: serde_json::Map<String, Json>) -> IndexMap<String, KValue> {
+    o.into_iter().map(|(k, v)| (k, json_to_value(v))).collect()
 }
 
 /// Convert a payload into the frame input of `Pipe.enforce_dtypes`: a list of documents, a
 /// dict of lists, or a dict of `{index: value}` dicts (`to_json(orient='columns')`).
-pub fn payload_input(payload: &SyncPayload) -> Option<PipeInput> {
+/// Takes `SyncPayload` by value so keys and values move without duplicating the request payload.
+pub fn payload_input(payload: SyncPayload) -> Option<PipeInput> {
     match payload {
         SyncPayload::Docs(docs) => Some(PipeInput::Docs(
-            docs.iter()
-                .map(|d| {
-                    d.iter()
-                        .map(|(k, v)| (k.clone(), KValue::from(v)))
-                        .collect()
-                })
+            docs.into_iter()
+                .map(|d| d.into_iter().map(|(k, v)| (k, KValue::from(&v))).collect())
                 .collect(),
         )),
         SyncPayload::Json(Json::Array(items)) => Some(PipeInput::Docs(
             items
-                .iter()
-                .filter_map(|i| i.as_object().map(json_doc))
+                .into_iter()
+                .filter_map(|i| match i {
+                    Json::Object(o) => Some(json_doc_owned(o)),
+                    _ => None,
+                })
                 .collect(),
         )),
         SyncPayload::Json(Json::Object(o)) => {
             if o.values().all(Json::is_object) {
                 // `pd.DataFrame({col: {index: value}})`: align on the union of the indices.
                 let mut index: Vec<String> = Vec::new();
+                let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
                 for v in o.values() {
                     for k in v.as_object().into_iter().flat_map(|m| m.keys()) {
-                        if !index.contains(k) {
+                        if seen.insert(k.clone()) {
                             index.push(k.clone());
                         }
                     }
                 }
                 let cols = o
-                    .iter()
+                    .into_iter()
                     .map(|(c, v)| {
-                        let m = v.as_object();
+                        let mut m = match v {
+                            Json::Object(m) => m,
+                            _ => serde_json::Map::new(),
+                        };
                         let vals = index
                             .iter()
-                            .map(|i| {
-                                m.and_then(|m| m.get(i))
-                                    .cloned()
-                                    .map(json_to_value)
-                                    .unwrap_or(KValue::Null)
-                            })
+                            .map(|i| m.remove(i).map(json_to_value).unwrap_or(KValue::Null))
                             .collect();
-                        (c.clone(), vals)
+                        (c, vals)
                     })
                     .collect();
                 Some(PipeInput::Columns(cols))
             } else if o.values().all(Json::is_array) {
                 Some(PipeInput::Columns(
-                    o.iter()
+                    o.into_iter()
                         .map(|(c, v)| {
-                            (
-                                c.clone(),
-                                v.as_array()
-                                    .map(|a| a.iter().cloned().map(json_to_value).collect())
-                                    .unwrap_or_default(),
-                            )
+                            let vals = match v {
+                                Json::Array(a) => a.into_iter().map(json_to_value).collect(),
+                                _ => Vec::new(),
+                            };
+                            (c, vals)
                         })
                         .collect(),
                 ))
             } else {
-                Some(PipeInput::Docs(vec![json_doc(o)]))
+                Some(PipeInput::Docs(vec![json_doc_owned(o)]))
             }
         }
         SyncPayload::Json(_) => None,
@@ -498,6 +494,19 @@ pub(crate) async fn sync_with_admission(
     conn: &Arc<dyn InstanceConnector>,
     pipe: &Pipe,
     payload: &SyncPayload,
+    kw: &SyncKwargs,
+    defaults: &PipeDefaults,
+    admission: Option<Arc<dyn SyncAdmission>>,
+) -> Result<SuccessTuple, ApiError> {
+    sync_with_admission_owned(conn, pipe, payload.clone(), kw, defaults, admission).await
+}
+
+/// Owned-payload variant of [`sync_with_admission`] so HTTP data routes move the parsed JSON
+/// payload into the frame without cloning every key and cell.
+pub(crate) async fn sync_with_admission_owned(
+    conn: &Arc<dyn InstanceConnector>,
+    pipe: &Pipe,
+    payload: SyncPayload,
     kw: &SyncKwargs,
     defaults: &PipeDefaults,
     admission: Option<Arc<dyn SyncAdmission>>,
@@ -664,7 +673,7 @@ impl meerschaum_connector::mutation::PendingDataCommit for DriverPending {
 async fn sync_admitted_inner(
     conn: &Arc<dyn InstanceConnector>,
     pipe: &Pipe,
-    payload: &SyncPayload,
+    payload: SyncPayload,
     kw: &SyncKwargs,
     defaults: &PipeDefaults,
     admission: Option<&dyn SyncAdmission>,
@@ -868,13 +877,13 @@ mod tests {
     #[test]
     fn orient_columns_payload() {
         let p = SyncPayload::Json(json!({"a": {"0": 1, "1": 2}, "b": {"1": "x"}}));
-        match payload_input(&p).unwrap() {
+        match payload_input(p).unwrap() {
             PipeInput::Columns(cols) => {
                 assert_eq!(cols["a"], vec![KValue::Int(1), KValue::Int(2)]);
                 assert_eq!(cols["b"], vec![KValue::Null, KValue::Str("x".into())]);
             }
             other => panic!("unexpected {other:?}"),
         }
-        assert!(payload_input(&SyncPayload::Json(json!(1))).is_none());
+        assert!(payload_input(SyncPayload::Json(json!(1))).is_none());
     }
 }

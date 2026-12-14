@@ -72,17 +72,22 @@ def _build_bundle(
             identity = snapshot.assemble(toolchain, vendor, lock, pinfile, output / 'rootfs')
         else:
             identity = snapshot.assemble_material(toolchain, vendor, lock, pinfile, output / 'rootfs')
-        # Keep the regular full-image Rustup shims and settings. Its one toolchain
-        # resolves to the same frozen material as confined compilation, avoiding a
-        # second toolchain copy and preserving ordinary Cargo/rustfmt/clippy commands.
+        # Keep ordinary Cargo/rustc/rustfmt/clippy commands on PATH without shipping the 21 MB
+        # rustup multicall binary: link `/usr/local/cargo/bin/*` and the Rustup toolchain alias
+        # directly to the same frozen compiler material used by confined compilation.
         compat = output / 'compat/usr/local/rustup'
         (compat / 'toolchains').mkdir(parents=True)
-        # The installed Rustup shims check this directory even for `cargo --version`.
         (compat / 'update-hashes').mkdir(mode=0o555)
         (compat / 'settings.toml').write_bytes(rustup_bytes)
         (compat / 'settings.toml').chmod(0o444)
+        frozen_toolchain = snapshot.PREFIX / identity / 'toolchain'
         (compat / 'toolchains' / name).symlink_to(
-            snapshot.PREFIX / identity / 'toolchain', target_is_directory=True)
+            frozen_toolchain, target_is_directory=True)
+        cargo_bin = output / 'compat/usr/local/cargo/bin'
+        cargo_bin.mkdir(parents=True)
+        for tool in sorted((toolchain / 'bin').iterdir()):
+            if tool.is_file() and not tool.is_symlink():
+                (cargo_bin / tool.name).symlink_to(frozen_toolchain / 'bin' / tool.name)
         return identity
     except BaseException:
         # Only this invocation's never-published new output directory is removable.

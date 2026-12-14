@@ -186,6 +186,8 @@ pub const NON_ADMIN_OMIT_ACTIONS: &[&str] = &[
     "setup",
     "bootstrap",
     "login",
+    "publish",
+    "withdraw",
     // The hidden serialized wrapper can conceal actions and patched arguments from this gate.
     // Ordinary `+` chains remain supported: every visible step is checked below.
     "chain",
@@ -210,6 +212,7 @@ pub const DENIED_SUBACTIONS: &[(&str, &[&str])] = &[
             "log",
             "user",
             "secret",
+            "dashboard",
         ],
     ),
     (
@@ -750,6 +753,7 @@ pub const NON_ADMIN_REFUSED: &[(&str, &[&str])] = &[
             "completions",
             "config",
             "connectors",
+            "dashboards",
             "drivers",
             "environment",
             "graph",
@@ -832,6 +836,8 @@ pub const NON_ADMIN_REFUSED: &[(&str, &[&str])] = &[
     ("rename", &["", "pipes"]),
     ("reconcile", &["", "runs"]),
     ("abandon", &["", "runs"]),
+    ("publish", &["", "dashboards"]),
+    ("withdraw", &["", "dashboards"]),
 ];
 
 /// `show` / `pipes` as the lists compare them ([`normalize`]): lower case, no `-` or `_`,

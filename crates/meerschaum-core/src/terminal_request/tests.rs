@@ -207,3 +207,113 @@ fn each_verb_is_its_own_request() {
         assert!(found.is_empty(), "{text:?}");
     }
 }
+
+#[test]
+fn dashboard_verbs_validate_payloads_and_reject_team_or_flag_injection() {
+    let show = request(Verb::DashboardShow, "", false).unwrap();
+    assert_eq!(show, "\x1b]7701;mrsm.dashboard.show;\x07");
+    let pub_req = request(Verb::DashboardPublish, "rivers-1_a", false).unwrap();
+    assert_eq!(pub_req, "\x1b]7701;mrsm.dashboard.publish;rivers-1_a\x07");
+    let pub_over = request(Verb::DashboardPublish, "rivers;overwrite", true).unwrap();
+    assert_eq!(
+        pub_over,
+        "\x1bPtmux;\x1b\x1b]7701;mrsm.dashboard.publish;rivers;overwrite\x07\x1b\\"
+    );
+    let withdraw = request(Verb::DashboardWithdraw, "rivers", false).unwrap();
+    assert_eq!(withdraw, "\x1b]7701;mrsm.dashboard.withdraw;rivers\x07");
+
+    let (out, found) = scan(&[&format!(
+        "a{show}b{pub_req}c\x1b]7701;mrsm.dashboard.publish;rivers;overwrite\x07d{withdraw}e"
+    )]);
+    assert_eq!(out, "abcde");
+    assert_eq!(
+        found,
+        [
+            Found::Request(Verb::DashboardShow, "".into()),
+            Found::Request(Verb::DashboardPublish, "rivers-1_a".into()),
+            Found::Request(Verb::DashboardPublish, "rivers;overwrite".into()),
+            Found::Request(Verb::DashboardWithdraw, "rivers".into()),
+        ]
+    );
+    assert_eq!(
+        parse_dashboard_publish_payload("rivers"),
+        Some(("rivers", false))
+    );
+    assert_eq!(
+        parse_dashboard_publish_payload("rivers;overwrite"),
+        Some(("rivers", true))
+    );
+
+    // Split across writes inside the verb and payload.
+    let (out, found) = scan(&[
+        "x\x1b]7701;mrsm.dash",
+        "board.pub",
+        "lish;rivers;over",
+        "write\x07y",
+    ]);
+    assert_eq!(out, "xy");
+    assert_eq!(
+        found,
+        [Found::Request(
+            Verb::DashboardPublish,
+            "rivers;overwrite".into()
+        )]
+    );
+
+    // Hostile payloads: team names, flags, traversal, empty UID, >40 chars, extra segments.
+    let too_long = "a".repeat(MAX_DASHBOARD_UID_BYTES + 1);
+    for (verb, bad) in [
+        (Verb::DashboardShow, "Lab"),
+        (Verb::DashboardShow, ";team=other"),
+        (Verb::DashboardPublish, ""),
+        (Verb::DashboardPublish, ";overwrite"),
+        (Verb::DashboardPublish, "rivers;team=other"),
+        (Verb::DashboardPublish, "rivers;overwrite;team=other"),
+        (Verb::DashboardPublish, "rivers --team other"),
+        (Verb::DashboardPublish, "../rivers"),
+        (Verb::DashboardPublish, too_long.as_str()),
+        (Verb::DashboardWithdraw, ""),
+        (Verb::DashboardWithdraw, "rivers;overwrite"),
+        (Verb::DashboardWithdraw, "rivers;team=other"),
+        (Verb::DashboardWithdraw, "../rivers"),
+        (Verb::DashboardWithdraw, too_long.as_str()),
+    ] {
+        assert!(request(verb, bad, false).is_none(), "{verb:?} {bad:?}");
+        let wire = format!(
+            "\x1b]7701;mrsm.{};{bad}\x07",
+            match verb {
+                Verb::DashboardShow => "dashboard.show",
+                Verb::DashboardPublish => "dashboard.publish",
+                Verb::DashboardWithdraw => "dashboard.withdraw",
+                _ => unreachable!(),
+            }
+        );
+        let (out, found) = scan(&[&wire]);
+        assert_eq!(out, "", "{verb:?} {bad:?}");
+        assert_eq!(found, [Found::Invalid], "{verb:?} {bad:?}");
+    }
+}
+
+#[test]
+fn conflict_status_and_large_dashboard_list_replies_round_trip() {
+    let conflict = Reply {
+        status: Status::Conflict,
+        message: "Dashboard 'rivers' is already published.".into(),
+    };
+    assert!(conflict.status.is_final());
+    let wire = encode_reply(&conflict);
+    assert!(wire.starts_with("\x1b]7701;mrsm.reply;conflict;"));
+    let mut reader = ReplyReader::default();
+    assert_eq!(reader.push(wire.as_bytes()), [conflict]);
+
+    // A 32 KiB JSON list hex-encodes to >64 KiB and must still reassemble cleanly across chunks.
+    let big = Reply {
+        status: Status::Done,
+        message: "x".repeat(32 * 1024),
+    };
+    let wire = encode_reply(&big);
+    let (head, tail) = wire.split_at(wire.len() / 2);
+    let mut reader = ReplyReader::default();
+    assert!(reader.push(head.as_bytes()).is_empty());
+    assert_eq!(reader.push(tail.as_bytes()), [big]);
+}

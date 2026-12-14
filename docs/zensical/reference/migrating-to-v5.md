@@ -53,11 +53,23 @@ See the [v5 changelog](../changelog/v5.md) for new features and [Stack upgrades]
 | **Timeouts** | 30 s+ retries on unreachable servers | Fails fast on refused/DNS/auth errors, or after `connect_timeout` / [`MRSM_CONNECT_TIMEOUT`](environment.md#mrsm_connect_timeout) (default `5` s). Raise for serverless DBs. |
 | **Python DB errors** | `read`/`exec`/`value` and `pipe.get_data`/`get_rowcount`/`get_sync_time` returned `None`/`0` | Raise DB / `5xx` errors; pass `silent=True` for v4 behavior. Unsynced pipes still read empty. |
 | **DataFrames** | Always pandas; `as_dask=True` supported | Fresh roots default to **Polars**; upgraded 4.x roots auto-pin `dataframe: pandas`. Dask removed (`TypeError`—use `as_iterator=True` or `as_polars=True`). |
+| **Chunk interval** | `pipes.parameters.verify.chunk_minutes: 1440` (1 day) | Defaults to `43200` (30 days). Upgraded 4.x roots back up `pipes.*` and clear stale `1440` on first run; rewrite existing TimescaleDB hypertables with `mrsm partition pipes --rewrite`. |
 | **Null-like strings** | `'None'`, `'NA'`, `'nan'`, `''` stored/queried as `NULL` | Literal text in declared text and text index columns (use `None` / `'_None'` for SQL NULL; Oracle `''` stays `NULL`). |
 | **Unique keys & `mrsm` pipes** | Duplicate pipe/user/plugin rows allowed; `mrsm` pipes shown | Adds unique indexes `uq_mrsm_pipes_keys`, `uq_mrsm_users_username`, `uq_mrsm_plugins_plugin_name` (`mrsm doctor` flags duplicates). `mrsm` pipes hidden unless `-c mrsm`. |
 | **Debug & colors** | `dprint()` to stdout; colors when piped; `--nopretty` exited `0` | [`--debug` / `dprint()`](troubleshooting.md#debug-output) write to **stderr** (secrets redacted). Colors disable when piped (`NO_COLOR`/`FORCE_COLOR`). `--nopretty` exits `1` on failure. |
 | **CLI & editors** | `--engine laps`, CLI daemons, `pyvim` fallback | `--loop` replaces `--engine laps`; CLI daemons retired; editors use `$VISUAL` → `$EDITOR` → `vi`. `mrsm python script.py [args]` runs the script. |
 | **Auth & limits** | Open defaults; failed scope reads granted all; no body limit | First user is admin; self-registration off; default role `editor`. Permissions fail closed (`503`). Pre-v5 JWTs/sessions re-login once (API keys stay). Request limits enforced (`api:limits`, `413`). |
+
+### TimescaleDB chunk intervals (`chunk_minutes`)
+
+v4 persisted `parameters.verify.chunk_minutes: 1440` (1 day) in `pipes.json`/`pipes.yaml`; v5 defaults to `43200` (30 days) so long-history hypertables do not accumulate thousands of sparse chunks. On the first v5 run against a pre-v5 root, Meerschaum backs up `pipes.*` and removes a literal `1440` override (custom values and existing v5 roots are left alone).
+
+Run `mrsm doctor` after upgrading to flag any remaining `1440` config or over-chunked TimescaleDB hypertables. Changing a hypertable's chunk interval only affects future chunks unless you rewrite the table—use `--rewrite` to rebuild existing hypertables into a shadow table and swap atomically:
+
+```bash
+mrsm doctor
+mrsm partition pipes -c sql:main -m my_metric --rewrite
+```
 
 ## Jobs, CLI, and Compose
 

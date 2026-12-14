@@ -25,14 +25,19 @@ pub use decisions::{
     DriverFact, INODE_FAIL_PERCENT, INODE_WARN_PERCENT, JobFact, MIN_PYTHON, PluginFacts,
     ProcessState, ServiceFact, VenvFact, deprecated_keys, driver_users, exit_code, human_bytes,
     judge_api_version, judge_config, judge_dir, judge_disk, judge_driver, judge_extra, judge_jobs,
-    judge_manifest, judge_plugins, judge_service, judge_unique_key, judge_venvs, parse_major_minor,
-    parse_services, plugin_facts, split_env_vars, unique_key_check_name, versions_match,
+    judge_manifest, judge_pipes_chunk_minutes, judge_plugins, judge_service, judge_unique_key,
+    judge_venvs, parse_major_minor, parse_services, plugin_facts, split_env_vars,
+    unique_key_check_name, versions_match,
 };
 pub(crate) use gather::probe_python;
 use gather::*;
 pub use gather::{flavor_of, sqlite_path};
 use instance::*;
-pub use instance::{DuckdbGate, judge_duckdb_gate};
+pub use instance::{
+    DuckdbGate, HYPERTABLE_FINE_MAX_INTERVAL_SECONDS, HYPERTABLE_FINE_MIN_CHUNKS,
+    HYPERTABLE_SPARSE_MAX_AVG_ROWS, HYPERTABLE_SPARSE_MIN_CHUNKS, HypertableChunkFact,
+    judge_duckdb_gate, judge_hypertable_chunks,
+};
 use python::*;
 pub use python::{
     CopyProbe, EXTRA_MODULES, ModuleProbe, PROBE_MODULES, PackageProbe, PyProbe, judge_interpreter,
@@ -578,6 +583,7 @@ fn run_checks(args: &ArgsMap, rt: &mut Runtime<'_>) -> Report {
         };
         report.extend(timed(|| extension_checks(&ctx)));
         report.extend(timed(|| unique_key_checks(&ctx)));
+        report.extend(timed(|| hypertable_chunk_checks(&ctx)));
         report.extend(stack_handle.join().unwrap_or_default());
     });
     report

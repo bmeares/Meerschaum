@@ -151,3 +151,81 @@ assert performance.number(9007199254740993)=='9,007,199,254,740,993'
 assert performance.number(float('nan'))=='n/a'
 assert performance.duration(float('inf'))=='n/a'
 '''))
+
+
+def test_performance_counts_isolated_team_plugin_sources_and_hides_ungranted(sandbox):
+    """
+    Isolated team members and admins acting as an isolated team see performance metrics for
+    pipes whose source is `plugin:<granted>` (or an unconfigured label), while pipes with an
+    ungranted plugin stay hidden (#344).
+    """
+    root, plugins = sandbox
+    check(run_python(root, plugins, SIGN_IN + '''
+import datetime, json, os
+team_db = os.path.join(os.environ['MRSM_ROOT_DIR'], 'team_perf.db')
+os.environ['MRSM_PATCH'] = json.dumps({'meerschaum': {'connectors': {'sql': {
+    'teamperf': {'flavor': 'sqlite', 'database': team_db, 'teams': ['Rivers']},
+}}}})
+from meerschaum.config.environment import apply_environment_patches
+apply_environment_patches()
+import meerschaum as mrsm
+from meerschaum.api import get_api_connector
+from meerschaum.api.dash import performance
+from meerschaum.api.dash.components import console_nav_context
+
+main = get_api_connector()
+team_conn = mrsm.get_connector('sql:teamperf')
+
+admin = sign_in('perf-team-admin', user_type='admin')
+member = sign_in('perf-team-member', role='viewer')
+
+team = mrsm.Team(
+    'Rivers',
+    members=['perf-team-member'],
+    instance=main,
+    attributes={
+        'isolated': True,
+        'instance': 'sql:teamperf',
+        'connectors': ['sql:teamperf'],
+        'plugins': ['granted_src'],
+    },
+)
+assert team.register()[0]
+
+now = datetime.datetime.now(datetime.timezone.utc)
+granted_pipe = mrsm.Pipe(
+    'plugin:granted_src', 'flow',
+    instance=team_conn,
+    columns={'datetime': 'ts', 'id': 'id'},
+    parameters={'access': {'team': 'Rivers'}},
+)
+assert granted_pipe.register()[0]
+assert granted_pipe.sync([{'ts': now, 'id': 1}], debug=False)[0]
+
+denied_pipe = mrsm.Pipe(
+    'plugin:ungranted_src', 'secret_flow',
+    instance=team_conn,
+    columns={'datetime': 'ts', 'id': 'id'},
+    parameters={'access': {'team': 'Rivers'}},
+)
+assert denied_pipe.register()[0]
+assert denied_pipe.sync([{'ts': now, 'id': 2}], debug=False)[0]
+
+granted_ref = 'sql:teamperf|plugin:granted_src|flow|None'
+denied_ref = 'sql:teamperf|plugin:ungranted_src|secret_flow|None'
+
+# Isolated member sees granted_src and NOT ungranted_src.
+member_result = performance.metrics('sql:teamperf', member, '24h')
+assert granted_ref in (member_result['_visible_refs'] or []), member_result['_visible_refs']
+assert denied_ref not in (member_result['_visible_refs'] or []), member_result['_visible_refs']
+assert member_result['summary']['syncs'] >= 1, member_result['summary']
+assert all(p['pipe_ref'] != denied_ref for p in member_result.get('pipes', [])), member_result['pipes']
+
+# Admin acting as the isolated team via the navbar Team switcher sees the same team view.
+with console_nav_context(acting_team='Rivers'):
+    acting_result = performance.metrics('sql:teamperf', admin, '24h')
+assert granted_ref in (acting_result['_visible_refs'] or []), acting_result['_visible_refs']
+assert denied_ref not in (acting_result['_visible_refs'] or []), acting_result['_visible_refs']
+assert acting_result['summary']['syncs'] >= 1, acting_result['summary']
+assert all(p['pipe_ref'] != denied_ref for p in acting_result.get('pipes', [])), acting_result['pipes']
+'''))

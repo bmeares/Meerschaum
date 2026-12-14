@@ -44,18 +44,7 @@ fn backend_err(e: impl std::fmt::Display) -> PyErr {
 /// `get_config(*keys)` through the Python façade (which serves the Rust registry), as a core
 /// value.
 fn py_config(py: Python<'_>, keys: &[&str]) -> Option<Value> {
-    let get_config = py
-        .import("meerschaum.config")
-        .and_then(|m| m.getattr("get_config"))
-        .ok()?;
-    let kw = PyDict::new(py);
-    kw.set_item("warn", false).ok()?;
-    let args = PyTuple::new(py, keys).ok()?;
-    let v = get_config.call(args, Some(&kw)).ok()?;
-    if v.is_none() {
-        return None;
-    }
-    py_to_core(&v).ok()
+    crate::core_api::py_config(py, keys)
 }
 
 fn py_int(v: Option<Value>) -> Option<i64> {
@@ -155,23 +144,8 @@ fn settings_from_py(py: Python<'_>, flavor: Flavor) -> InstanceSettings {
     )) {
         s.backtrack_minutes = n;
     }
-    if let Some(v) = py_config(py, &["meerschaum", "instance"]) {
-        s.pipe_defaults.instance_keys = v.py_str();
-    }
-    if let Some(n) = py_int(py_config(
-        py,
-        &["pipes", "parameters", "verify", "chunk_minutes"],
-    )) {
-        s.pipe_defaults.chunk_minutes = n;
-    }
-    if let Some(v) = py_config(
-        py,
-        &["pipes", "autotime", "column_name_if_datetime_missing"],
-    ) {
-        s.pipe_defaults.autotime_column = v.py_str();
-    }
-    if let Some(v) = py_config(py, &["pipes", "cache", "enabled"]) {
-        s.pipe_defaults.cache_enabled = v.truthy();
+    if let Ok(defaults) = crate::core_api::py_defaults(py) {
+        s.pipe_defaults = defaults;
     }
     if let Some(secs) =
         py_config(py, &["pipes", "dtypes", "columns_types_cache_seconds"]).and_then(|v| v.as_f64())
@@ -1372,18 +1346,20 @@ impl PySqlConnector {
         success_to_py(py, &res)
     }
 
-    #[pyo3(signature = (pipe, chunk_minutes=None, **_kw))]
+    #[pyo3(signature = (pipe, chunk_minutes=None, rewrite=false, **_kw))]
     fn partition_pipe<'py>(
         &self,
         py: Python<'py>,
         pipe: &Bound<'py, PyAny>,
         chunk_minutes: Option<i64>,
+        rewrite: bool,
         _kw: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let p = core_pipe(pipe, ParamsView::Resolved)?;
         let c = self.conn();
         let (res, patch) = block_on(py, async move {
-            c.partition_pipe_with_parameters(&p, chunk_minutes).await
+            c.partition_pipe_with_parameters_options(&p, chunk_minutes, rewrite)
+                .await
         });
         if !patch.is_empty() {
             let kw = PyDict::new(py);

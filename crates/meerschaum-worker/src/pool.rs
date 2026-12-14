@@ -217,6 +217,7 @@ impl PoolConfig {
                 serde_json::to_string(&dirs).unwrap_or_default(),
             ));
         }
+        apply_default_memory_env(&mut env);
         PoolConfig {
             size,
             worker: WorkerOptions {
@@ -245,6 +246,24 @@ impl PoolConfig {
         settings.scope = Some(scope);
         settings.live = Some(live);
         settings
+    }
+}
+
+/// Clamp worker thread pools and glibc malloc arenas when the operator has not explicitly set
+/// them, so each Python worker does not allocate dozens of arenas or full-host BLAS/Polars pools.
+const WORKER_MEMORY_ENV_DEFAULTS: [(&str, &str); 5] = [
+    ("POLARS_MAX_THREADS", "2"),
+    ("OPENBLAS_NUM_THREADS", "1"),
+    ("OMP_NUM_THREADS", "1"),
+    ("MKL_NUM_THREADS", "1"),
+    ("MALLOC_ARENA_MAX", "2"),
+];
+
+fn apply_default_memory_env(env: &mut Vec<(String, String)>) {
+    for (key, value) in WORKER_MEMORY_ENV_DEFAULTS {
+        if std::env::var_os(key).is_none() && !env.iter().any(|(k, _)| k == key) {
+            env.push((key.to_string(), value.to_string()));
+        }
     }
 }
 
@@ -946,6 +965,28 @@ mod tests {
     fn default_size_is_bounded() {
         let n = default_python_workers();
         assert!((1..=4).contains(&n));
+    }
+
+    #[test]
+    fn default_memory_env_sets_unset_clamps_without_overriding_explicit_entries() {
+        let mut env = vec![("MALLOC_ARENA_MAX".to_string(), "4".to_string())];
+        apply_default_memory_env(&mut env);
+        assert_eq!(
+            env.iter()
+                .find(|(k, _)| k == "MALLOC_ARENA_MAX")
+                .map(|(_, v)| v.as_str()),
+            Some("4")
+        );
+        for (key, expected) in WORKER_MEMORY_ENV_DEFAULTS {
+            if key == "MALLOC_ARENA_MAX" || std::env::var_os(key).is_some() {
+                continue;
+            }
+            assert_eq!(
+                env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()),
+                Some(expected),
+                "missing default for {key}"
+            );
+        }
     }
 }
 

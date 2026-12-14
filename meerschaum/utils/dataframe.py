@@ -1527,7 +1527,7 @@ def to_simple_lines(df: 'pd.DataFrame') -> str:
     if df is None or len(df) == 0:
         return ''
 
-    docs = df.to_dict(orient='records')
+    docs = df if isinstance(df, list) else df.to_dict(orient='records')
     return '\n'.join(to_simple_dict(doc) for doc in docs)
 
 
