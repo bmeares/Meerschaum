@@ -1048,7 +1048,7 @@ fn run(func: &str, a: &Value) -> Outcome {
             args.end = bound(get(a, "end"), false);
             args.check_existing = b(a, "check_existing");
             args.sync_time = bound(get(a, "sync_time"), false);
-            args.parent = parent;
+            args.parents = parent.as_slice();
             res(get_pipe_metadef(f, &args), v_opt)
         }
         other => panic!("No Rust dispatcher for fixture function '{other}'"),

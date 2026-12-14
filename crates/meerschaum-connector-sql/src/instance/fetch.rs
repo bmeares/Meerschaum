@@ -33,8 +33,8 @@ pub struct FetchArgs {
     pub params: Option<IndexMap<String, Value>>,
     /// `pipe.get_sync_time()` on the pipe's instance (used when `begin` is the default).
     pub sync_time: Option<DateBound>,
-    /// `pipe.parent`, for predicate pushdown.
-    pub parent: Option<ParentSpec>,
+    /// Declared parents for predicate pushdown.
+    pub parents: Vec<ParentSpec>,
 }
 
 impl Default for FetchArgs {
@@ -45,7 +45,7 @@ impl Default for FetchArgs {
             check_existing: true,
             params: None,
             sync_time: None,
-            parent: None,
+            parents: Vec::new(),
         }
     }
 }
@@ -60,14 +60,26 @@ pub fn metadef_bound(b: Option<&DateBound>) -> Bound {
 }
 
 impl SqlConnector {
-    /// Resolve the same first parent the Python facade supplies to the query builder.
-    pub(crate) async fn resolve_fetch_parent(
+    /// Resolve the same parents the Python facade supplies to the query builder.
+    pub(crate) async fn resolve_fetch_parents(
         &self,
         pipe: &Pipe,
-    ) -> ConnectorResult<Option<ParentSpec>> {
-        let Some(mut parent) = pipe.parent(&self.settings.pipe_defaults).map_err(be)? else {
-            return Ok(None);
-        };
+    ) -> ConnectorResult<Vec<ParentSpec>> {
+        let mut specs = Vec::new();
+        for parent in pipe
+            .parents(&self.settings.pipe_defaults)
+            .map_err(be)?
+            .into_iter()
+            .flatten()
+        {
+            if let Some(spec) = self.fetch_parent_spec(parent).await? {
+                specs.push(spec);
+            }
+        }
+        Ok(specs)
+    }
+
+    async fn fetch_parent_spec(&self, mut parent: Pipe) -> ConnectorResult<Option<ParentSpec>> {
         let provider = self.instance_provider();
         let external = if parent.instance_keys() == self.keys() {
             None
@@ -135,7 +147,7 @@ impl SqlConnector {
         m.end = args.end.clone();
         m.check_existing = args.check_existing;
         m.sync_time = metadef_bound(args.sync_time.as_ref());
-        m.parent = args.parent.clone();
+        m.parents = &args.parents;
         get_pipe_metadef(self.flavor, &m).map_err(be)
     }
 
@@ -154,7 +166,7 @@ impl SqlConnector {
         m.end = args.end.clone();
         m.check_existing = args.check_existing;
         m.sync_time = metadef_bound(args.sync_time.as_ref());
-        m.parent = args.parent.clone();
+        m.parents = &args.parents;
         get_pipe_metadef_for_sync(self.flavor, &m).map_err(be)
     }
 
@@ -169,8 +181,8 @@ impl SqlConnector {
         // Resolve cross-pipe templates (`{{ Pipe() }}` in the SQL definition) first.
         let pipe = self.prepare_pipe(pipe).await;
         let mut args = args.clone();
-        if args.parent.is_none() {
-            args.parent = self.resolve_fetch_parent(&pipe).await?;
+        if args.parents.is_empty() {
+            args.parents = self.resolve_fetch_parents(&pipe).await?;
         }
         self.get_pipe_metadef_for_sync(&pipe, &args)?.ok_or_else(|| {
             be(format!(
