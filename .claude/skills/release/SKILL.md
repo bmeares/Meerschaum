@@ -24,7 +24,7 @@ maintainer to add a missing one.
 | `CRATES_IO_TOKEN` | 5.5 | crates.io API token (`cargo login` reads it from stdin) |
 | `DOCKER_USERNAME` | 5.7, v4 §7 | the Docker Hub account that pushes `bmeares/meerschaum` |
 | `MRSM_DOCS_SSH` | 5.8, v4 §7 | the `ssh` arguments that reach the host serving the docs site (`-p <port> <user>@<host>`) |
-| `MRSM_DOCS_DIR` | 5.8, v4 §7 | the Meerschaum checkout on that host (absolute, or relative to the login directory) |
+| `MRSM_DOCS_DIR` | 5.8, v4 §7 | the directory on that host holding the built `site/` and `pdoc/` that nginx serves (absolute, or relative to the login directory). It is not a checkout |
 | `MRSM_RUNNER_DIR` | v4 §4 | the directory of the self-hosted GitHub Actions runner |
 
 State at the end of an rc: one commit on `main`
@@ -330,9 +330,17 @@ unrelated containers, images or builders.
 ## 5.8 Docs
 
 `./scripts/docs.sh` (also run by `./scripts/build.sh`) rebuilds the site docs and regenerates root
-`CHANGELOG.md`. The public docs site is rebuilt on the host that serves it **[needs explicit user
-authorization]**: `ssh $MRSM_DOCS_SSH` (from `.env`), `cd "$MRSM_DOCS_DIR"`, check out the release tag and
-run `./scripts/docs.sh`. Never build or run Docker images there. Commit the regenerated `CHANGELOG.md` and `requirements/*.txt`
+`CHANGELOG.md`. The docs host keeps only the built output (no checkout, no docs toolchain), so build
+locally from the release tag and upload it **[needs explicit user authorization]**:
+
+```bash
+set -a; source .env; set +a
+./scripts/docs.sh                    # from a checkout of the release tag: writes docs/site and docs/pdoc
+tar -C docs -czf - site pdoc | ssh $MRSM_DOCS_SSH "set -e; cd '$MRSM_DOCS_DIR'; rm -rf .incoming; mkdir .incoming; tar -xzf - -C .incoming; for d in site pdoc; do rm -rf \$d.old; if [ -d \$d ]; then mv \$d \$d.old; fi; mv .incoming/\$d \$d; done; rm -rf site.old pdoc.old .incoming"
+curl -sI https://meerschaum.io/ https://docs.meerschaum.io/ | grep -E '^HTTP'
+```
+
+Never build or run Docker images on the docs host. Commit the regenerated `CHANGELOG.md` and `requirements/*.txt`
 in the release commit (5.1), not after the tag.
 
 ## 5.9 Final and patch release differences
@@ -446,17 +454,10 @@ Create a GitHub release for the tag (`gh release create vX.Y.Z --title "<same as
 Docker images are built and pushed from the build host (logged in to Docker Hub with a personal access token,
 see 5.7), not from the docs host: `./scripts/docker/buildx.sh --push` from a checkout of the release tag.
 
-The docs site is rebuilt on the host that serves it (variables from `.env`):
+The docs host keeps only the built `site/` and `pdoc/`: build the docs locally (`./scripts/build.sh` calls
+`docs.sh`) and upload them with the `tar | ssh` command in 5.8.
 
-```bash
-set -a; source .env; set +a
-ssh $MRSM_DOCS_SSH          # then, on that host:
-cd "$MRSM_DOCS_DIR"
-git pull
-./scripts/build.sh                  # rebuild on Ubuntu/older Python (catches last-minute bugs); calls docs.sh which rebuilds the website docs
-```
-
-Optionally run `./scripts/setup.sh` (locally and on the docs host) to ensure latest dev packages before building.
+Optionally run `./scripts/setup.sh` locally to ensure latest dev packages before building.
 
 ## Checklist
 

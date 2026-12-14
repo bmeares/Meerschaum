@@ -214,7 +214,6 @@ def test_dockerfile_separates_stable_and_volatile_layers_for_caching():
     for shared_copy in (
         'COPY --link --from=confined-compiler /confined-compiler/rootfs/usr/local/lib/meerschaum/compiler/ /usr/local/lib/meerschaum/compiler/',
         'COPY --link --from=confined-compiler /confined-compiler/compat/ /',
-        'COPY --link --from=rust-toolchain /usr/local/cargo/bin/ /usr/local/cargo/bin/',
         'COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm',
         'COPY --link --from=compiler-policy /compiler-policy/etc/meerschaum/ /etc/meerschaum/',
     ):

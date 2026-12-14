@@ -16,6 +16,7 @@ mod actions;
 pub mod authentication;
 mod batch_sender;
 mod chunked;
+mod dashboards;
 mod engine;
 mod engine_target;
 mod execution_alias;
@@ -56,6 +57,7 @@ pub use crate::graph_plan::{
     MAX_GRAPH_PLAN_BYTES,
 };
 pub use access::{PipeAccessInfo, SecretOperation, UserAccess, UserTeam};
+pub use dashboards::{DashboardApiError, PublishOutcome, PublishedDashboard};
 pub use engine::{EngineRunEventStream, FollowRunOptions};
 pub use jobs::LogsMonitor;
 mod log_channel;

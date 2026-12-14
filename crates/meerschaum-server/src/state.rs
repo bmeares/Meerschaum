@@ -58,10 +58,25 @@ impl PipeHandle {
             Some((Instant::now(), types));
     }
 
+    /// Whether this handle was created within `max_age_seconds`.
+    pub(crate) fn is_fresh(&self, max_age_seconds: f64) -> bool {
+        self.created.elapsed().as_secs_f64() < max_age_seconds
+    }
+
     /// `pipe._invalidate_cache(hard=True)`.
     pub fn invalidate(&self) {
         *self.columns_types.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
+}
+
+/// Result of checking the in-memory pipe cache without triggering a full catalog load.
+pub(crate) enum CachedPipeLookup {
+    /// The instance's pipe catalog has not been loaded into the in-memory cache yet.
+    Cold,
+    /// The pipe was found in the cached catalog.
+    Hit(Arc<PipeHandle>),
+    /// The catalog is cached and does not contain this pipe.
+    Miss,
 }
 
 /// `{connector_keys: {metric_key: {location_key: Pipe}}}`.
@@ -103,6 +118,8 @@ pub struct Inner {
     pub rate_limiter: RateLimiter,
     /// Serialize worker expiration and promotion.
     pub(crate) execution_maintenance: tokio::sync::Mutex<()>,
+    /// Unix timestamp (seconds) of the last execution-archive prune pass.
+    pub(crate) last_execution_prune: std::sync::atomic::AtomicU64,
     pipes: tokio::sync::Mutex<HashMap<String, Arc<PipesDict>>>,
     instances: Mutex<HashMap<String, Arc<dyn InstanceConnector>>>,
     /// Identities behind credentials and pipes' access ([`crate::access`]).
@@ -254,6 +271,7 @@ impl AppStateBuilder {
             host,
             rate_limiter,
             execution_maintenance: tokio::sync::Mutex::new(()),
+            last_execution_prune: std::sync::atomic::AtomicU64::new(0),
             pipes: tokio::sync::Mutex::new(HashMap::new()),
             instances: Mutex::new(instances),
             access_cache: Default::default(),
@@ -555,6 +573,35 @@ impl AppState {
         }
     }
 
+    /// Look up a pipe in the in-memory `pipes` cache without loading the full catalog on a cold
+    /// server.
+    pub(crate) async fn cached_pipe_lookup(
+        &self,
+        connector_keys: &str,
+        metric_key: &str,
+        location_key: Option<&str>,
+        instance_keys: Option<&str>,
+    ) -> CachedPipeLookup {
+        let Ok(conn) = self.get_api_connector(instance_keys) else {
+            return CachedPipeLookup::Cold;
+        };
+        let key = conn.connector_keys();
+        let norm_lk = normalize_location(location_key);
+        let guard = self.pipes.lock().await;
+        let Some(dict) = guard.get(&key) else {
+            return CachedPipeLookup::Cold;
+        };
+        match dict
+            .get(connector_keys)
+            .and_then(|m| m.get(metric_key))
+            .and_then(|l| l.get(&norm_lk))
+            .cloned()
+        {
+            Some(handle) => CachedPipeLookup::Hit(handle),
+            None => CachedPipeLookup::Miss,
+        }
+    }
+
     /// `get_pipe(connector_keys, metric_key, location_key, instance_keys, refresh)`.
     pub async fn get_pipe(
         &self,
@@ -567,15 +614,18 @@ impl AppState {
         let location_key = normalize_location(location_key);
         let conn = self.get_api_connector(instance_keys)?;
         check_pipe_connector_keys(connector_keys)?;
+        let mut stale_handle: Option<Arc<PipeHandle>> = None;
         if !refresh {
             let dict = self.pipes(instance_keys, false).await?;
             if let Some(h) = dict
                 .get(connector_keys)
                 .and_then(|m| m.get(metric_key))
                 .and_then(|l| l.get(&location_key))
-                && h.created.elapsed().as_secs_f64() < self.config.attributes_cache_seconds
             {
-                return Ok(h.clone());
+                if h.created.elapsed().as_secs_f64() < self.config.attributes_cache_seconds {
+                    return Ok(h.clone());
+                }
+                stale_handle = Some(h.clone());
             }
         }
         let mut pipe = self.build_pipe(
@@ -585,8 +635,45 @@ impl AppState {
             location_key.as_deref(),
             None,
         )?;
-        hydrate(&conn, &mut pipe).await?;
-        Ok(Arc::new(PipeHandle::new(pipe)))
+        let hydrated = hydrate(&conn, &mut pipe).await?;
+        let fresh = Arc::new(PipeHandle::new(pipe));
+        if !refresh
+            && let Some(old) = stale_handle
+            && Arc::ptr_eq(&conn, &self.get_api_connector(instance_keys)?)
+        {
+            let key = conn.connector_keys();
+            let mut guard = self.pipes.lock().await;
+            if let Some(dict_arc) = guard.get_mut(&key) {
+                let is_still_old = dict_arc
+                    .get(connector_keys)
+                    .and_then(|m| m.get(metric_key))
+                    .and_then(|l| l.get(&location_key))
+                    .is_some_and(|current| Arc::ptr_eq(current, &old));
+                if is_still_old {
+                    let dict = Arc::make_mut(dict_arc);
+                    if hydrated {
+                        if let Some(slot) = dict
+                            .get_mut(connector_keys)
+                            .and_then(|m| m.get_mut(metric_key))
+                            .and_then(|l| l.get_mut(&location_key))
+                        {
+                            *slot = fresh.clone();
+                        }
+                    } else if let Some(metrics) = dict.get_mut(connector_keys) {
+                        if let Some(locs) = metrics.get_mut(metric_key) {
+                            locs.shift_remove(&location_key);
+                            if locs.is_empty() {
+                                metrics.shift_remove(metric_key);
+                            }
+                        }
+                        if metrics.is_empty() {
+                            dict.shift_remove(connector_keys);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(fresh)
     }
 
     /// `is_pipe_registered(pipe, pipes(instance_keys, refresh=True))`: whether the instance
@@ -691,6 +778,12 @@ pub async fn hydrate(conn: &Arc<dyn InstanceConnector>, pipe: &mut Pipe) -> Resu
         .get_pipe_attributes(pipe)
         .await
         .map_err(|e| ApiError::exception("Failed to load a pipe's attributes", e))?;
+    if let Some(id) = attrs.get("pipe_id").and_then(|identity| match identity {
+        Value::Int(_) | Value::Str(_) => Some(identity.py_str()),
+        _ => None,
+    }) {
+        pipe.set_registration_id(Some(id));
+    }
     if let Some(params) = parameters_of(&attrs) {
         let merged = meerschaum_core::value::apply_patch_maps(&params, pipe.raw_parameters());
         pipe.set_parameters(merged);
@@ -742,4 +835,62 @@ pub async fn pipe_attributes(
         &instance_attrs,
         &local,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerschaum_connector_sql::SqlConnector;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn expired_pipe_handle_is_replaced_and_reused_in_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let conn = Arc::new(
+            SqlConnector::from_uri("main", "sqlite:///:memory:")
+                .await
+                .unwrap(),
+        );
+        let pipe = Pipe::builder("sql:src", "metric")
+            .instance("sql:main")
+            .build()
+            .unwrap();
+        assert!(conn.register_pipe(&pipe).await.success);
+
+        let mut cfg = ServerConfig::for_root("sql:main", root.path());
+        cfg.attributes_cache_seconds = 0.05;
+        let state = AppState::builder(cfg, conn).build().unwrap();
+
+        let h1 = state
+            .get_pipe("sql:src", "metric", None, None, false)
+            .await
+            .unwrap();
+        let h1_again = state
+            .get_pipe("sql:src", "metric", None, None, false)
+            .await
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&h1, &h1_again),
+            "fresh cache hit must reuse handle"
+        );
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let h2 = state
+            .get_pipe("sql:src", "metric", None, None, false)
+            .await
+            .unwrap();
+        assert!(
+            !Arc::ptr_eq(&h1, &h2),
+            "expired handle must be refreshed from the instance"
+        );
+        let h2_again = state
+            .get_pipe("sql:src", "metric", None, None, false)
+            .await
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&h2, &h2_again),
+            "refreshed handle must be stored back in the cache and reused"
+        );
+    }
 }

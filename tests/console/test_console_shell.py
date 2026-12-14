@@ -377,3 +377,81 @@ def test_overview_shows_next_runs_and_whole_pipeline_names(server, tab):
     finally:
         server.mrsm('stop', 'jobs', name, '--yes', '--nopretty')
         server.mrsm('delete', 'jobs', name, '--yes', '--nopretty')
+
+
+def test_account_menu_publish_dashboards_link(browser):
+    """
+    Account menu shows `Publish dashboards` -> `/grafana/publish` only for a manager of a team
+    configured in `api.grafana.public_dashboards`, and hides it for non-managers, managers of
+    unconfigured teams, and when Grafana is disabled.
+    """
+    import json
+    from tests.console.conftest import PASSWORD, Server
+
+    def _run_case(grafana_enabled: bool):
+        srv = Server('grafana-menu', native=False, webterm=False)
+        try:
+            setup = srv.python(f"""
+import meerschaum as mrsm
+from meerschaum.core import User
+conn = mrsm.get_connector('sql:w7console')
+for uname in ('gf_mgr', 'gf_member', 'gf_other_mgr'):
+    assert conn.register_user(User(uname, {PASSWORD!r}, attributes={{'role': 'editor'}}))[0]
+t_pub = mrsm.Team('gf_pub_team', managers=['gf_mgr'], members=['gf_member'], instance=conn)
+assert t_pub.register()[0]
+t_other = mrsm.Team('gf_other_team', managers=['gf_other_mgr'], instance=conn)
+assert t_other.register()[0]
+print(conn.get_team('gf_pub_team')['id'])
+""")
+            assert setup.returncode == 0, setup.stderr[-2000:]
+            pub_id = setup.stdout.strip().splitlines()[-1]
+            cfg = json.loads(srv.env.get('MRSM_CONFIG', '{}'))
+            cfg.setdefault('api', {})['grafana'] = {
+                'enabled': grafana_enabled,
+                'url': 'http://127.0.0.1:9',
+                'admin_password': 'synthetic-grafana-password',
+                'public_dashboards': {
+                    pub_id: {
+                        'org_id': 7,
+                        'viewer_token_file': str(srv.root / 'viewer.token'),
+                        'source_uid': 'private_pg',
+                        'public_uid': 'public_pg',
+                        'database_user': 'public_reader',
+                        'database': 'public_db',
+                        'database_url': '127.0.0.1:5432',
+                    },
+                },
+            }
+            srv.env['MRSM_CONFIG'] = json.dumps(cfg)
+            srv.start(prepare=False)
+
+            results = {}
+            for uname in ('gf_mgr', 'gf_member', 'gf_other_mgr'):
+                ctx = browser.new_context()
+                try:
+                    page = ctx.new_page()
+                    tab = Tab(page, srv.base_url)
+                    tab.login(uname, PASSWORD, path='/dash')
+                    page.wait_for_selector('#console-nav-user')
+                    page.click('#console-nav-user .dropdown-toggle')
+                    publish_item = page.locator('#console-nav-grafana-publish')
+                    grafana_item = page.locator('#console-nav-grafana')
+                    results[uname] = {
+                        'grafana': grafana_item.count(),
+                        'publish': publish_item.count(),
+                        'href': publish_item.get_attribute('href') if publish_item.count() else None,
+                    }
+                    assert _errors(tab) == [], _errors(tab)
+                finally:
+                    ctx.close()
+            return results
+        finally:
+            srv.stop()
+
+    enabled = _run_case(True)
+    assert enabled['gf_mgr'] == {'grafana': 1, 'publish': 1, 'href': '/grafana/publish'}
+    assert enabled['gf_member'] == {'grafana': 1, 'publish': 0, 'href': None}
+    assert enabled['gf_other_mgr'] == {'grafana': 1, 'publish': 0, 'href': None}
+
+    disabled = _run_case(False)
+    assert disabled['gf_mgr'] == {'grafana': 0, 'publish': 0, 'href': None}

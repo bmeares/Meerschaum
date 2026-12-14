@@ -22,6 +22,7 @@ pub mod cache;
 pub mod compose_instance;
 pub mod connector_mask;
 pub mod connectors;
+mod dashboards;
 pub mod definition;
 pub mod doctor;
 pub mod drivers;
@@ -124,6 +125,9 @@ pub fn run(function: &str, args: &ArgsMap, rt: &mut Runtime<'_>) -> Option<Actio
             secrets::run(function, args, rt)
         }
         "_show_teams" => teams::show_teams(args, rt),
+        "_show_dashboards" => dashboards::show_dashboards(args, rt),
+        "_publish_dashboards" => dashboards::publish_dashboards(args, rt),
+        "_withdraw_dashboards" => dashboards::withdraw_dashboards(args, rt),
         "_show_sizes" => show::show_sizes(args, rt),
         "_show_partitions" => show::show_partitions(args, rt),
         "_show_tags" => show::show_tags(args, rt),

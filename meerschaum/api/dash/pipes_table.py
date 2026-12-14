@@ -706,8 +706,8 @@ def _visible_jobs_index(index: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Lis
         viewer = access.current_viewer()
         if viewer.no_auth or viewer.is_admin:
             return index
-        from meerschaum.jobs import get_jobs
-        visible = set(access.filter_jobs(viewer, get_jobs() or {}))
+        from meerschaum.api.dash.jobs import get_job_snapshots
+        visible = set(access.filter_jobs(viewer, get_job_snapshots() or {}))
     except Exception:
         return {}
     filtered = {

@@ -39,6 +39,10 @@ pub use event_text::{describe, event_line, event_of_row, short_label};
 /// The most event lines the log keeps.
 const LOG_LINES: usize = 2000;
 
+/// The most sequence numbers kept in the deduplication set; older evicted sequence numbers are
+/// skipped in O(1) via [`RunState::seen_floor`].
+const MAX_SEEN_SEQS: usize = LOG_LINES * 2;
+
 /// A node's state as the monitor shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -260,8 +264,10 @@ pub struct RunState {
     pub nodes: IndexMap<PipeRef, NodeState>,
     /// The event log.
     pub log: VecDeque<LogLine>,
-    /// Sequence numbers already applied (live and stored events overlap).
+    /// Sequence numbers already applied within the active window (live and stored events overlap).
     seen: BTreeSet<u64>,
+    /// Watermark of the highest sequence number evicted from [`Self::seen`].
+    seen_floor: Option<u64>,
     /// The highest sequence number applied.
     pub last_seq: Option<u64>,
     /// When the newest applied event happened.
@@ -283,6 +289,7 @@ impl RunState {
             nodes: IndexMap::new(),
             log: VecDeque::new(),
             seen: BTreeSet::new(),
+            seen_floor: None,
             last_seq: None,
             last_event: None,
         }
@@ -305,8 +312,16 @@ impl RunState {
     /// change its state or times, and the log stays in sequence order.
     /// Returns whether it changed anything.
     pub fn apply(&mut self, event: &Event) -> bool {
-        if event.run_id != self.run_id || !self.seen.insert(event.seq) {
+        if event.run_id != self.run_id {
             return false;
+        }
+        if self.seen_floor.is_some_and(|floor| event.seq <= floor) || !self.seen.insert(event.seq) {
+            return false;
+        }
+        while self.seen.len() > MAX_SEEN_SEQS {
+            if let Some(oldest) = self.seen.pop_first() {
+                self.seen_floor = Some(self.seen_floor.map_or(oldest, |floor| floor.max(oldest)));
+            }
         }
         self.last_seq = Some(self.last_seq.map_or(event.seq, |s| s.max(event.seq)));
         let ts = event.ts;

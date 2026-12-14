@@ -70,6 +70,60 @@ def grafana_enabled() -> bool:
     return bool(section.get('enabled', False))
 
 
+def _valid_grafana_uid(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    return 1 <= len(value) <= 40 and all(
+        ch.isascii() and (ch.isalnum() or ch in ('-', '_'))
+        for ch in value
+    )
+
+
+def grafana_public_dashboards() -> Dict[str, Any]:
+    """`api:grafana:public_dashboards` when Grafana is enabled (`{}` otherwise)."""
+    if not grafana_enabled():
+        return {}
+    raw = grafana_config().get('public_dashboards', None)
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def can_publish_grafana_dashboards(viewer: Any, conn: Any = None) -> bool:
+    """
+    Whether the signed-in `viewer` may open `/grafana/publish`: Grafana is enabled, auth is
+    active, `api:grafana:public_dashboards` is configured for at least one non-Everyone team,
+    and the user manages that team (matching `meerschaum-web::grafana::publishing::chooser`).
+    """
+    if viewer is None or not getattr(viewer, 'signed_in', False) or getattr(viewer, 'no_auth', False):
+        return False
+    username = getattr(viewer, 'username', None)
+    if not username:
+        return False
+    configured = grafana_public_dashboards()
+    if not configured:
+        return False
+    from meerschaum.api.dash.viewer import _cached_teams, core
+    access_core = core()
+    for record in _cached_teams(conn):
+        if isinstance(record, dict):
+            team_id = record.get('id', None) or record.get('team_id', None)
+            team_name = str(record.get('name', '') or '')
+            members = record.get('members', None) or {}
+            role = members.get(username, None) if isinstance(members, dict) else None
+        else:
+            team_id = getattr(record, 'id', None)
+            team_name = str(getattr(record, 'name', '') or '')
+            role = record.role_of(username) if hasattr(record, 'role_of') else None
+        if not _valid_grafana_uid(team_id) or team_id not in configured:
+            continue
+        if not isinstance(configured.get(team_id), dict):
+            continue
+        if not team_name or access_core.is_everyone(team_name):
+            continue
+        if str(role or '').strip().lower() == 'manager':
+            return True
+    return False
+
+
 def _connectors_section() -> Dict[str, Any]:
     from meerschaum.config import get_config
     section = get_config('meerschaum', 'connectors', warn=False)

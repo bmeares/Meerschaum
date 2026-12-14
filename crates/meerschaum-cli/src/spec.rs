@@ -959,6 +959,12 @@ pub static ARGUMENTS: &[ArgSpec] = &[
         "Destination location key when renaming a pipe (`None` or `\"\"` clears the location to `None`).",
         G::Pipes,
     ),
+    flag(
+        "rewrite",
+        &["--rewrite"],
+        "When running `partition pipes` on TimescaleDB, also rewrite existing chunks at the new width.",
+        G::Pipes,
+    ),
 ];
 
 /// The arguments added since v4.1 (absent from the v4 parser fixture `tests/fixtures/parser.json`).
@@ -974,6 +980,7 @@ pub const V5_ONLY_DESTS: &[&str] = &[
     "to_connector",
     "to_metric",
     "to_location",
+    "rewrite",
 ];
 
 /// Find an argument by `dest`.

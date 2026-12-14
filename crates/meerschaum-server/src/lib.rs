@@ -137,7 +137,13 @@ pub async fn serve_with_tls(
     console: Option<axum::Router>,
     https: Option<tls::Https>,
 ) -> std::io::Result<()> {
-    if let Some(federation) = mcp.federation.clone() {
+    if let Some(federation) = mcp.federation.clone()
+        && state
+            .host
+            .as_ref()
+            .and_then(|host| host.supervisor())
+            .is_none_or(|sup| sup.is_eager())
+    {
         tokio::spawn(async move {
             let _ = federation.refresh().await;
         });

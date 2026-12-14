@@ -164,6 +164,9 @@ pub(crate) fn check_data_destination(
     }
     access::guard::check_pipe_target(conn, pipe, hidden)?;
     let table = target(pipe);
+    if crate::web::session_target(&table) {
+        return Err(ApiError::new(403, "The session table is internal."));
+    }
     if meerschaum_connector_api::routes::PROTECTED_TARGETS.contains(&table.as_str()) {
         return Err(ApiError::new(
             409,
@@ -741,6 +744,14 @@ pub(super) async fn sync_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body) -
         }
         None => return Ok(tuple(true, "No data to sync.")),
     };
+    // Release the raw body buffer as soon as it is parsed unless a native batch claim still
+    // needs to digest it (and release it right after the claim below).
+    let batch_body = if batch_request.is_some() {
+        Some(body)
+    } else {
+        drop(body);
+        None
+    };
     let selected = ctx.selected_engine(&caller)?;
     let graph = ctx
         .state
@@ -779,13 +790,15 @@ pub(super) async fn sync_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body) -
     } else {
         (configured, h.pipe.clone(), None)
     };
-    let batch = match batch_request {
-        Some(request) => Some(
-            request
-                .claim(&ctx, &logical_reference, "data", &body)
-                .await?,
-        ),
-        None => None,
+    let batch = match (batch_request, batch_body) {
+        (Some(request), Some(raw)) => {
+            let claimed = request
+                .claim(&ctx, &logical_reference, "data", &raw)
+                .await?;
+            drop(raw);
+            Some(claimed)
+        }
+        _ => None,
     };
     let admission = Arc::new(DataAdmission {
         batch: batch.clone(),
@@ -855,10 +868,10 @@ pub(super) async fn sync_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body) -
     if !blocking {
         let msg = format!("Spawned asyncronous sync for {pipe}.");
         tokio::spawn(async move {
-            let res = match pipe_methods::sync_with_admission(
+            let res = match pipe_methods::sync_with_admission_owned(
                 &conn,
                 &pipe,
-                &payload,
+                payload,
                 &kw,
                 &defaults,
                 Some(admission.clone()),
@@ -883,10 +896,10 @@ pub(super) async fn sync_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body) -
         // PARITY: the typo `asyncronous` is v4's (`core/Pipe/_sync.py:539`).
         return Ok(tuple(true, msg));
     }
-    let res = pipe_methods::sync_with_admission(
+    let res = pipe_methods::sync_with_admission_owned(
         &conn,
         &pipe,
-        &payload,
+        payload,
         &kw,
         &defaults,
         Some(admission.clone()),

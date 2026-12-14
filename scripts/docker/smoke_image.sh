@@ -299,7 +299,7 @@ for image in "${full_images[@]}"; do
   check "git" "$image" git --version
   check "ssh" "$image" ssh -V
   check "mrsm" "$image" mrsm --version
-  check "Python full dependencies" "$image" python -c "import meerschaum, dash, dash_bootstrap_components, dash_ace, dash_extensions, fastapi, uvicorn, a2wsgi, pandas, pyarrow, pyodbc, oracledb, duckdb, duckdb_engine, sqlalchemy_cockroachdb, webview; print(meerschaum.__version__)"
+  check "Python full dependencies" "$image" python -c "import meerschaum, dash, dash_bootstrap_components, dash_ace, dash_extensions, fastapi, uvicorn, a2wsgi, pandas, pyarrow, pyodbc, oracledb, duckdb, duckdb_engine, sqlalchemy_cockroachdb; print(meerschaum.__version__)"
   check "Scoped Rust route using the attested compiler" "$image" bash -c "$scoped_route_script"
   check "Native DuckDB offline" "$image" bash -c '
     set -euo pipefail

@@ -108,17 +108,23 @@ class CompilerBundle(unittest.TestCase):
         alias = compat / 'toolchains' / self.toolchain.name
         self.assertTrue(alias.is_symlink())
         self.assertEqual(os.readlink(alias), str(snapshot.PREFIX / identity / 'toolchain'))
-        # The sole absolute compatibility alias targets the exact content-addressed tree;
+        # The sole absolute compatibility aliases target the exact content-addressed tree;
         # there is no second materialized Rustup toolchain hidden elsewhere in the bundle.
         copies = []
         for directory, _, names in os.walk(self.output, followlinks=False):
             if 'rustc' in names:
-                copies.append(Path(directory) / 'rustc')
+                candidate = Path(directory) / 'rustc'
+                if not candidate.is_symlink():
+                    copies.append(candidate)
         self.assertEqual(copies, [material / 'toolchain/bin/rustc'])
+        cargo_bin = self.output / 'compat/usr/local/cargo/bin'
         for name in ['cargo', 'rustc', 'rustfmt', 'clippy-driver']:
             tool = material / 'toolchain/bin' / name
             self.assertEqual(tool.read_bytes(), elf(name))
             self.assertEqual(stat.S_IMODE(tool.stat().st_mode), 0o555)
+            link = cargo_bin / name
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), str(snapshot.PREFIX / identity / 'toolchain/bin' / name))
         self.assertEqual(stat.S_IMODE(compat.joinpath('settings.toml').stat().st_mode), 0o444)
 
     def test_settings_must_select_the_actual_toolchain_and_stay_bounded(self):

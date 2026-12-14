@@ -14,21 +14,26 @@
 //!   plugins), then `POST /plugins/{name}` as a full login of the member
 //!   (`routes::plugins::publish_as`): same rules, same answers, and the plugin is recorded for
 //!   the member's writing team.
+//! - [`Verb::DashboardShow`], [`Verb::DashboardPublish`], [`Verb::DashboardWithdraw`]: interactive
+//!   public Grafana dashboard actions ([`DashboardPublisher`]) scoped strictly to the terminal's
+//!   own `member.team` and authorized for `member.username` as a `TeamRole::Manager`.
 //!
-//! The member is the session's, never the request's: a request carries only a plugin name. Every
-//! verb shares the member's limits: one request at a time, and at most [`PER_MINUTE`] a minute.
+//! The member and team are always the session's, never the request's. Every verb shares the
+//! member's limits: one request at a time, and at most [`PER_MINUTE`] a minute.
 //!
 //! [`ActionsBackend::run_plugin_unpack`]: crate::backends::ActionsBackend::run_plugin_unpack
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use meerschaum_connector::PluginRecord;
 use meerschaum_core::access as rules;
 use meerschaum_core::job_access::JobAccess;
 use meerschaum_core::plugin_unpack;
-use meerschaum_core::terminal_request::{Found, Reply, Scanner, Status, Verb, encode_reply};
+use meerschaum_core::terminal_request::{
+    Found, Reply, Scanner, Status, Verb, encode_reply, parse_dashboard_publish_payload,
+};
 use meerschaum_core::{Map, Value};
 use tokio::sync::mpsc;
 
@@ -36,15 +41,20 @@ use super::remote::{Event, Input, QUEUE, Terminal};
 use crate::AppState;
 use crate::access::Access;
 use crate::auth::{self, Scopes};
-use crate::backends::UnpackJob;
+use crate::backends::{
+    DashboardError, DashboardPublisher, NoDashboardPublisher, PublishedDashboard, UnpackJob,
+};
 use crate::error::ApiError;
 use crate::plugin_jobs::{MANAGE_REFUSAL, PluginAction, console_run_record, unpack_env};
 
 /// Requests a member may make in a minute.
 pub const PER_MINUTE: usize = 5;
 
-/// The longest job message a reply carries.
+/// The longest job or error message a reply carries.
 const MAX_MESSAGE_CHARS: usize = 600;
+
+/// Maximum serialized JSON payload returned for `Verb::DashboardShow`.
+const MAX_DASHBOARD_LIST_BYTES: usize = 32 * 1024;
 
 /// The member a team terminal belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,10 +70,23 @@ const REPLY_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Wrap a team terminal: requests are taken out of its output and answered in its input.
 pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Terminal {
+    intercept_with_dashboards(state, member, terminal, None)
+}
+
+/// Wrap a team terminal with an optional Grafana [`DashboardPublisher`] for in-band dashboard
+/// management.
+pub fn intercept_with_dashboards(
+    state: AppState,
+    member: Member,
+    terminal: Terminal,
+    dashboards: Option<Arc<dyn DashboardPublisher>>,
+) -> Terminal {
     let Terminal { input, mut events } = terminal;
     // The bridge's sender ends the terminal when it drops: hold only a weak one.
     let replies = input.downgrade();
     let (shown_tx, shown) = mpsc::channel::<Event>(QUEUE);
+    let dashboards: Arc<dyn DashboardPublisher> =
+        dashboards.unwrap_or_else(|| Arc::new(NoDashboardPublisher));
     tokio::spawn(async move {
         let mut scanner = Scanner::default();
         while let Some(event) = events.recv().await {
@@ -80,26 +103,40 @@ pub fn intercept(state: AppState, member: Member, terminal: Terminal) -> Termina
                                 continue;
                             }
                         };
-                        let Found::Request(verb, name) = request else {
+                        let Found::Request(verb, payload) = request else {
                             drop(permit);
                             try_send_reply(
                                 &replies,
                                 Status::Refused,
-                                "Plugin names may only hold letters, digits, `_` and `-`.".into(),
+                                "Invalid terminal request payload.".into(),
                             );
                             continue;
                         };
                         let to = Replies(replies.clone());
-                        let (state, member) = (state.clone(), member.clone());
+                        let (state, member, dashboards) =
+                            (state.clone(), member.clone(), dashboards.clone());
                         match verb {
                             Verb::Install => {
-                                tokio::spawn(install(state, member, to, permit, name));
+                                tokio::spawn(install(state, member, to, permit, payload));
                             }
                             Verb::Delete => {
-                                tokio::spawn(delete(state, member, to, permit, name));
+                                tokio::spawn(delete(state, member, to, permit, payload));
                             }
                             Verb::Publish => {
-                                tokio::spawn(publish(state, member, to, permit, name));
+                                tokio::spawn(publish(state, member, to, permit, payload));
+                            }
+                            Verb::DashboardShow => {
+                                tokio::spawn(dashboard_show(state, member, dashboards, to, permit));
+                            }
+                            Verb::DashboardPublish => {
+                                tokio::spawn(dashboard_publish(
+                                    state, member, dashboards, to, permit, payload,
+                                ));
+                            }
+                            Verb::DashboardWithdraw => {
+                                tokio::spawn(dashboard_withdraw(
+                                    state, member, dashboards, to, permit, payload,
+                                ));
                             }
                         }
                     }
@@ -444,6 +481,133 @@ fn truncate(message: &str) -> String {
     }
 }
 
+/// Encode a bounded list of published dashboards as valid JSON within [`MAX_DASHBOARD_LIST_BYTES`].
+fn encode_dashboard_list(mut items: Vec<PublishedDashboard>) -> String {
+    while let Ok(encoded) = serde_json::to_string(&items) {
+        if encoded.len() <= MAX_DASHBOARD_LIST_BYTES || items.is_empty() {
+            return encoded;
+        }
+        items.pop();
+    }
+    "[]".into()
+}
+
+fn dashboard_error_reply(error: DashboardError) -> (Status, String) {
+    let status = if error.existing_copy {
+        Status::Conflict
+    } else if error.status < 500 {
+        Status::Refused
+    } else {
+        Status::Failed
+    };
+    (status, truncate(&error.message))
+}
+
+/// Answer one admitted `show dashboards` request for `member.team`.
+async fn dashboard_show(
+    state: AppState,
+    member: Member,
+    dashboards: Arc<dyn DashboardPublisher>,
+    to: Replies,
+    permit: Permit,
+) {
+    to.send(
+        Status::Accepted,
+        format!("Listing published dashboards for team '{}'...", member.team),
+    )
+    .await;
+    if let Err(refusal) = load_member(&state, &member.username).await {
+        drop(permit);
+        return to.send(Status::Refused, refusal).await;
+    }
+    let result = dashboards.list(&member.username, Some(&member.team)).await;
+    drop(permit);
+    match result {
+        Ok(items) => to.send(Status::Done, encode_dashboard_list(items)).await,
+        Err(error) => {
+            let (status, message) = dashboard_error_reply(error);
+            to.send(status, message).await;
+        }
+    }
+}
+
+/// Answer one admitted `publish dashboards` request for `member.team`.
+async fn dashboard_publish(
+    state: AppState,
+    member: Member,
+    dashboards: Arc<dyn DashboardPublisher>,
+    to: Replies,
+    permit: Permit,
+    payload: String,
+) {
+    let Some((uid, overwrite)) = parse_dashboard_publish_payload(&payload) else {
+        drop(permit);
+        return to
+            .send(Status::Refused, "Invalid dashboard publish request.".into())
+            .await;
+    };
+    let uid = uid.to_string();
+    to.send(
+        Status::Accepted,
+        format!("Publishing dashboard '{uid}' for team '{}'...", member.team),
+    )
+    .await;
+    if let Err(refusal) = load_member(&state, &member.username).await {
+        drop(permit);
+        return to.send(Status::Refused, refusal).await;
+    }
+    let result = dashboards
+        .publish(&member.username, Some(&member.team), &uid, overwrite)
+        .await;
+    drop(permit);
+    match result {
+        Ok(outcome) => {
+            let encoded = serde_json::to_string(&outcome).unwrap_or_else(|_| {
+                format!("Published dashboard '{}': {}", outcome.uid, outcome.url)
+            });
+            to.send(Status::Done, encoded).await;
+        }
+        Err(error) => {
+            let (status, message) = dashboard_error_reply(error);
+            to.send(status, message).await;
+        }
+    }
+}
+
+/// Answer one admitted `withdraw dashboards` request for `member.team`.
+async fn dashboard_withdraw(
+    state: AppState,
+    member: Member,
+    dashboards: Arc<dyn DashboardPublisher>,
+    to: Replies,
+    permit: Permit,
+    uid: String,
+) {
+    to.send(
+        Status::Accepted,
+        format!(
+            "Withdrawing dashboard '{uid}' from team '{}'...",
+            member.team
+        ),
+    )
+    .await;
+    if let Err(refusal) = load_member(&state, &member.username).await {
+        drop(permit);
+        return to.send(Status::Refused, refusal).await;
+    }
+    let result = dashboards
+        .withdraw(&member.username, Some(&member.team), &uid)
+        .await;
+    drop(permit);
+    match result {
+        Ok(detail) => to.send(Status::Done, truncate(&detail)).await,
+        Err(error) => {
+            let (status, message) = dashboard_error_reply(error);
+            to.send(status, message).await;
+        }
+    }
+}
+
 /// Each member's requests: whether one is running, and when the last minute's were made.
 #[derive(Default)]
 struct Limits {
@@ -480,10 +644,12 @@ impl Limits {
         });
         let limits = all.entry(username.to_string()).or_default();
         if limits.busy {
-            return Err("Another plugin request of yours is still running: wait for it to finish.");
+            return Err(
+                "Another terminal request of yours is still running: wait for it to finish.",
+            );
         }
         if limits.made.len() >= PER_MINUTE {
-            return Err("Too many plugin requests: wait a minute and try again.");
+            return Err("Too many terminal requests: wait a minute and try again.");
         }
         limits.made.push_back(now);
         limits.busy = true;

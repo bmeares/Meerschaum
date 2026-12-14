@@ -6,6 +6,8 @@
 //! native datetime columns, which pandas renders itself: ISO 8601 with the `date_unit`'s
 //! fractional digits and a `Z` suffix for tz-aware columns, or epoch integers in `date_unit`.
 
+use std::fmt::Write as _;
+
 use meerschaum_connector::DateBound;
 use meerschaum_connector_api::wire::{ToJsonOptions, to_json_value, ujson_string};
 use meerschaum_kernel::Frame;
@@ -37,15 +39,6 @@ impl DateUnit {
             _ => None,
         }
     }
-
-    fn digits(self) -> usize {
-        match self {
-            DateUnit::S => 0,
-            DateUnit::Ms => 3,
-            DateUnit::Us => 6,
-            DateUnit::Ns => 9,
-        }
-    }
 }
 
 /// The options of `GET .../data`.
@@ -61,7 +54,12 @@ pub struct DataJsonOptions {
     pub geometry_format: GeometryFormat,
 }
 
-fn native_datetime(dt: &DateTimeValue, aware: bool, opts: &DataJsonOptions) -> String {
+fn write_native_datetime(
+    out: &mut String,
+    dt: &DateTimeValue,
+    aware: bool,
+    opts: &DataJsonOptions,
+) {
     let micros = dt.utc.and_utc().timestamp_micros();
     if opts.epoch {
         let v = match opts.date_unit {
@@ -70,18 +68,35 @@ fn native_datetime(dt: &DateTimeValue, aware: bool, opts: &DataJsonOptions) -> S
             DateUnit::Us => micros,
             DateUnit::Ns => micros.saturating_mul(1_000),
         };
-        return v.to_string();
+        let _ = write!(out, "{v}");
+        return;
     }
-    let base = dt.utc.format("%Y-%m-%dT%H:%M:%S").to_string();
+    out.push('"');
+    let _ = write!(out, "{}", dt.utc.format("%Y-%m-%dT%H:%M:%S"));
     let frac_micros = micros.rem_euclid(1_000_000);
-    let frac = match opts.date_unit {
-        DateUnit::S => String::new(),
-        DateUnit::Ms => format!(".{:03}", frac_micros / 1000),
-        DateUnit::Us => format!(".{frac_micros:06}"),
-        DateUnit::Ns => format!(".{:09}", frac_micros * 1000),
-    };
-    let _ = opts.date_unit.digits();
-    format!("\"{base}{frac}{}\"", if aware { "Z" } else { "" })
+    match opts.date_unit {
+        DateUnit::S => {}
+        DateUnit::Ms => {
+            let _ = write!(out, ".{:03}", frac_micros / 1000);
+        }
+        DateUnit::Us => {
+            let _ = write!(out, ".{frac_micros:06}");
+        }
+        DateUnit::Ns => {
+            let _ = write!(out, ".{:09}", frac_micros * 1000);
+        }
+    }
+    if aware {
+        out.push('Z');
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+fn native_datetime(dt: &DateTimeValue, aware: bool, opts: &DataJsonOptions) -> String {
+    let mut out = String::with_capacity(32);
+    write_native_datetime(&mut out, dt, aware, opts);
+    out
 }
 
 /// `meerschaum.utils.dataframe.to_json(df, orient='records', ...)` for `GET .../data`.
@@ -92,78 +107,123 @@ pub fn data_to_json(df: &Frame, opts: &DataJsonOptions) -> String {
         geometry_format: opts.geometry_format,
         epoch_dates: opts.epoch,
     };
-    let columns: Vec<(String, bool, Option<bool>, Vec<KValue>)> = df
+    let columns: Vec<(String, bool, bool, &ColumnData)> = df
         .columns()
         .iter()
         .map(|c| {
             let dtype = c.data.dtype_str();
             let native_dt =
                 matches!(c.data, ColumnData::Native(_)) && dtype.starts_with("datetime64");
-            let aware = native_dt.then(|| dtype.contains(','));
-            (c.name.clone(), native_dt, aware, c.data.values())
+            let aware = native_dt && dtype.contains(',');
+            let mut key_prefix = ujson_string(&c.name);
+            key_prefix.push(':');
+            (key_prefix, native_dt, aware, &c.data)
         })
         .collect();
-    let rows: Vec<String> = (0..df.height())
-        .map(|i| {
-            let cells: Vec<String> = columns
-                .iter()
-                .map(|(name, native_dt, aware, values)| {
-                    let v = &values[i];
-                    let cell = match v {
-                        KValue::Datetime(dt) if *native_dt => {
-                            native_datetime(dt, aware.unwrap_or(false), opts)
-                        }
-                        _ => to_json_value(v, &wire_opts),
-                    };
-                    format!("{}:{cell}", ujson_string(name))
-                })
-                .collect();
-            format!("{{{}}}", cells.join(","))
-        })
-        .collect();
-    format!("[{}]", rows.join(","))
+    let height = df.height();
+    let est = height
+        .saturating_mul(columns.len().saturating_mul(24).max(2))
+        .saturating_add(2)
+        .min(16 * 1024 * 1024);
+    let mut out = String::with_capacity(est);
+    out.push('[');
+    for i in 0..height {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        for (j, (key_prefix, native_dt, aware, data)) in columns.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(key_prefix);
+            let v = data.value_ref(i);
+            match v.as_ref() {
+                KValue::Datetime(dt) if *native_dt => {
+                    write_native_datetime(&mut out, dt, *aware, opts);
+                }
+                other => {
+                    out.push_str(&to_json_value(other, &wire_opts));
+                }
+            }
+        }
+        out.push('}');
+    }
+    out.push(']');
+    out
 }
 
-/// One CSV cell as pandas' `to_csv` writes it (`str()` of the value, nulls empty, timestamps as
-/// `str(pd.Timestamp)`).
-fn csv_cell(v: &KValue) -> String {
+/// `csv.QUOTE_MINIMAL` quoting directly into `out`.
+fn write_csv_quoted(out: &mut String, s: &str) {
+    if s.contains([',', '"', '\n', '\r']) {
+        out.push('"');
+        for ch in s.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+    } else {
+        out.push_str(s);
+    }
+}
+
+/// Write one CSV cell as pandas' `to_csv` writes it (`str()` of the value, nulls empty,
+/// timestamps as `str(pd.Timestamp)`).
+fn write_csv_cell(out: &mut String, v: &KValue) {
     if v.is_na() {
-        return String::new();
+        return;
     }
     match v {
-        KValue::Float(f) => meerschaum_core::pyfmt::float_repr(*f),
-        other => other.py_str(),
+        KValue::Str(s) => write_csv_quoted(out, s),
+        KValue::Int(i) => {
+            let _ = write!(out, "{i}");
+        }
+        KValue::Bool(b) => out.push_str(if *b { "True" } else { "False" }),
+        KValue::Float(f) => out.push_str(&meerschaum_core::pyfmt::float_repr(*f)),
+        other => write_csv_quoted(out, &other.py_str()),
     }
 }
 
-/// `csv.QUOTE_MINIMAL` quoting.
+#[cfg(test)]
+fn csv_cell(v: &KValue) -> String {
+    let mut out = String::new();
+    write_csv_cell(&mut out, v);
+    out
+}
+
+#[cfg(test)]
 fn csv_quote(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
+    let mut out = String::new();
+    write_csv_quoted(&mut out, s);
+    out
 }
 
 /// `df.to_csv(index=False)`.
 pub fn to_csv(df: &Frame) -> String {
-    let mut out = String::new();
-    let names = df.names();
-    out.push_str(
-        &names
-            .iter()
-            .map(|n| csv_quote(n))
-            .collect::<Vec<_>>()
-            .join(","),
-    );
+    let cols = df.columns();
+    let height = df.height();
+    let est = height
+        .saturating_mul(cols.len().saturating_mul(12).max(2))
+        .saturating_add(cols.len().saturating_mul(12))
+        .min(16 * 1024 * 1024);
+    let mut out = String::with_capacity(est);
+    for (j, col) in cols.iter().enumerate() {
+        if j > 0 {
+            out.push(',');
+        }
+        write_csv_quoted(&mut out, &col.name);
+    }
     out.push('\n');
-    let columns: Vec<Vec<KValue>> = df.columns().iter().map(|c| c.data.values()).collect();
-    for i in 0..df.height() {
-        let row: Vec<String> = columns
-            .iter()
-            .map(|vals| csv_quote(&csv_cell(&vals[i])))
-            .collect();
-        out.push_str(&row.join(","));
+    for i in 0..height {
+        for (j, col) in cols.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            let v = col.data.value_ref(i);
+            write_csv_cell(&mut out, v.as_ref());
+        }
         out.push('\n');
     }
     out

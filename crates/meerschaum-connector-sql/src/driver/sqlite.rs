@@ -35,7 +35,7 @@ pub(crate) fn connect_options(spec: &ConnectionSpec) -> Result<SqliteConnectOpti
     // Python's `sqlite3` leaves foreign keys off and keeps the rollback journal (`DELETE`);
     // sqlx turns foreign keys on and switches files to WAL by default.
     Ok(opts
-        .row_buffer_size(8192)
+        .row_buffer_size(1024)
         .foreign_keys(false)
         .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete))
 }

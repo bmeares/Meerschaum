@@ -630,6 +630,14 @@ class SQLConnector(InstanceConnector):
                 attributes['database'] = shared
             ### Only a configured schema: the Rust connector discovers the default itself.
             attributes['schema'] = self.__dict__.get('schema', None)
+            ### The Python API host only runs occasional console/session/plugin queries; cap its
+            ### default connection pool unless explicitly configured on the connector so it does not
+            ### hold 20 idle database connections alongside the Rust server's pool.
+            if os.environ.get('MRSM_API_HOST') == '1':
+                if attributes.get('pool_size') is None:
+                    attributes['pool_size'] = 2
+                if attributes.get('max_overflow') is None:
+                    attributes['max_overflow'] = 2
             try:
                 rust = _core.SqlConnector(self.label, attributes)
             except Exception as e:

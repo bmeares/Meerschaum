@@ -322,3 +322,95 @@ fn mcp_reads_sqlite_with_row_limit() {
         session.block_on(backend.read_sql("sql:local", "SELECT * FROM wiring_missing_table", 1));
     assert_eq!(invalid, Err(SqlReadError::Failed));
 }
+
+#[test]
+fn thread_pool_defaults_are_clamped() {
+    assert_eq!(default_server_worker_threads(1), 2);
+    assert_eq!(default_server_worker_threads(2), 2);
+    assert_eq!(default_server_worker_threads(4), 4);
+    assert_eq!(default_server_worker_threads(8), 8);
+    assert_eq!(default_server_worker_threads(64), 8);
+
+    assert_eq!(default_polars_max_threads(1), 1);
+    assert_eq!(default_polars_max_threads(2), 2);
+    assert_eq!(default_polars_max_threads(4), 4);
+    assert_eq!(default_polars_max_threads(32), 4);
+}
+
+#[test]
+fn host_idle_timeout_reads_config_and_allows_disabling() {
+    let root = tempfile::tempdir().unwrap();
+    let config_with = |patch: Option<&str>| {
+        let mut env = vec![("MRSM_ROOT_DIR".into(), root.path().display().to_string())];
+        if let Some(patch) = patch {
+            env.push(("MRSM_CONFIG".into(), patch.to_string()));
+        }
+        Config::new(ConfigOptions::with_env(env)).unwrap()
+    };
+
+    assert_eq!(
+        host_idle_timeout(&config_with(None)),
+        Some(Duration::from_secs(
+            meerschaum_server::host::DEFAULT_IDLE_SECONDS
+        ))
+    );
+    assert_eq!(
+        host_idle_timeout(&config_with(Some(
+            r#"{"api": {"host": {"idle_seconds": 120}}}"#
+        ))),
+        Some(Duration::from_secs(120))
+    );
+    assert_eq!(
+        host_idle_timeout(&config_with(Some(
+            r#"{"api": {"host": {"idle_seconds": 0}}}"#
+        ))),
+        None
+    );
+    assert_eq!(
+        host_idle_timeout(&config_with(Some(
+            r#"{"api": {"host": {"idle_seconds": -5}}}"#
+        ))),
+        None
+    );
+}
+
+#[test]
+fn plugin_tracking_manifest_updates_web_plugin_env_value() {
+    use meerschaum_server::host::ManifestSource;
+
+    struct StaticSource(std::sync::Mutex<HostManifest>);
+    #[async_trait]
+    impl ManifestSource for StaticSource {
+        async fn load(&self) -> std::io::Result<HostManifest> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let manifest_plugins = Arc::new(std::sync::Mutex::new(String::new()));
+    let inner = StaticSource(std::sync::Mutex::new(HostManifest {
+        console: true,
+        api_plugins: vec!["beta".into()],
+        dash_plugins: vec!["alpha".into()],
+        web_pages: vec!["alpha".into()],
+        mcp_tools: vec!["gamma".into()],
+    }));
+    let source = PluginTrackingManifest {
+        inner,
+        manifest_plugins: manifest_plugins.clone(),
+    };
+    let loaded = rt.block_on(source.load()).unwrap();
+    assert!(loaded.needs_eager_host());
+    assert_eq!(*manifest_plugins.lock().unwrap(), "alpha,beta,gamma");
+
+    *source.inner.0.lock().unwrap() = HostManifest {
+        console: true,
+        ..Default::default()
+    };
+    let reloaded = rt.block_on(source.load()).unwrap();
+    assert!(!reloaded.needs_eager_host());
+    assert_eq!(*manifest_plugins.lock().unwrap(), "");
+}

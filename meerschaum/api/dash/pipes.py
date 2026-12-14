@@ -16,7 +16,7 @@ from meerschaum.utils import fetch_pipes_keys
 from meerschaum.utils.typing import List, Optional, Dict, Any, Tuple, Union, SuccessTuple
 from meerschaum.utils.misc import get_connector_labels
 from meerschaum.connectors import instance_types
-from meerschaum.utils.packages import attempt_import, import_dcc, import_html, import_pandas
+from meerschaum.utils.packages import attempt_import, import_dcc, import_html
 from meerschaum.utils.sql import get_pd_type, sql_item_name
 from meerschaum.utils.misc import _format_timespan
 from meerschaum.utils.yaml import yaml
@@ -38,7 +38,6 @@ import meerschaum as mrsm
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-pd = import_pandas()
 
 INDEX_PREFIX_EMOJI: Dict[str, str] = {
     'datetime': '🕓',
@@ -888,18 +887,12 @@ def build_sql_body(
     ])
 
 
+from meerschaum.api.dash._table_format import build_recent_data_table, docs_to_table
+
+
 def build_recent_data_body(pipe: mrsm.Pipe, limit: int = 10) -> Any:
     """The Recent Data section: the newest rows of the backtrack window as a table."""
-    try:
-        df = pipe.get_backtrack_data(
-            backtrack_minutes=10, limit=limit, as_pandas=True, debug=debug,
-        )
-        if df is None or len(df) == 0:
-            return html.P("No recent data.")
-        table = dbc.Table.from_dataframe(df.astype(str), bordered=False, hover=True)
-        return html.Div(table, style={'overflowX': 'auto'})
-    except Exception as e:
-        return html.P(f"Could not retrieve recent data:\n{e}")
+    return build_recent_data_table(pipe, limit=limit, debug=debug)
 
 
 def build_query_data_body(pipe: mrsm.Pipe) -> Any:
@@ -1407,6 +1400,12 @@ def build_relations_body(
     ], id={'type': 'pipe-relations-div', 'index': pipe_meta_str})
 
 
+def _json_default(obj: Any) -> Any:
+    if hasattr(obj, 'isoformat'):
+        return obj.isoformat()
+    return str(obj)
+
+
 def get_backtrack_text(
     pipe: mrsm.Pipe,
     lines: bool = False,
@@ -1415,23 +1414,22 @@ def get_backtrack_text(
     """
     Return the backtrack documents as text for the sync editor.
     """
-    backtrack_df = pipe.get_backtrack_data(debug=debug, limit=limit, as_pandas=True)
+    backtrack_docs = pipe.get_backtrack_data(debug=debug, limit=limit, as_docs=True)
     if lines:
-        return to_simple_lines(backtrack_df)
+        return to_simple_lines(backtrack_docs)
     try:
-        json_text = to_json(
-            backtrack_df,
-            orient='records',
-            date_format='iso',
-            force_ascii=False,
+        if not backtrack_docs:
+            return '[]'
+        return json.dumps(
+            backtrack_docs,
             indent=4,
-            date_unit='us',
-        ) if backtrack_df is not None else '[]'
+            separators=(',', ': '),
+            ensure_ascii=False,
+            default=_json_default,
+        )
     except Exception as e:
         warn(e)
-        json_text = '[]'
-
-    return json.dumps(json.loads(json_text), indent=4, separators=(',', ': '))
+        return '[]'
 
 
 def build_pipes_dropdown_keys_row(

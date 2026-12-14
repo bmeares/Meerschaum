@@ -504,7 +504,7 @@ def mount_console(fastapi_app, debug: bool = False, *, supervised: bool = True) 
 
     fastapi_app.mount(
         DASH_PREFIX,
-        ConsoleApp(a2wsgi.WSGIMiddleware(dash_app.server)),
+        ConsoleApp(a2wsgi.WSGIMiddleware(dash_app.server, workers=4)),
         name='dash',
     )
     _set_status(True)

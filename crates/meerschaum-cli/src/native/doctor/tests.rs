@@ -951,3 +951,115 @@ fn the_json_document_has_stable_keys() {
     assert_eq!(checks[1]["fix"], "free it");
     assert!(checks[1].get("duration_ms").is_none());
 }
+
+#[test]
+fn pipes_v4_chunk_minutes_default_warns_in_config_check() {
+    let (mut top, mrsm) = known();
+    top.push("pipes".into());
+
+    let legacy = vec![file(
+        "pipes.json",
+        Some(r#"{"parameters": {"verify": {"chunk_minutes": 1440}}}"#),
+        None,
+    )];
+    let verdict = judge_pipes_chunk_minutes(&legacy).expect("legacy 1440 warns");
+    assert_eq!(verdict.status, Status::Warn);
+    assert!(verdict.detail.contains("pipes.json"), "{}", verdict.detail);
+    assert!(verdict.detail.contains("1440"), "{}", verdict.detail);
+    assert!(verdict.detail.contains("43200"), "{}", verdict.detail);
+    let fix = verdict.fix.unwrap();
+    assert!(
+        fix.contains("mrsm partition pipes --rewrite"),
+        "fix should recommend --rewrite: {fix}"
+    );
+    let checks = judge_config(&legacy, &top, &mrsm);
+    let chunk_check = checks
+        .iter()
+        .find(|(name, _)| *name == "chunk interval")
+        .expect("judge_config includes chunk interval check");
+    assert_eq!(chunk_check.1.status, Status::Warn);
+
+    // Custom values or v5 default do not warn.
+    for value in [
+        r#"{"parameters": {"verify": {"chunk_minutes": 43200}}}"#,
+        r#"{"parameters": {"verify": {"chunk_minutes": 60}}}"#,
+        r#"{"parameters": {"verify": {"bound_days": 366}}}"#,
+    ] {
+        let ok_files = vec![file("pipes.yaml", Some(value), None)];
+        assert!(judge_pipes_chunk_minutes(&ok_files).is_none(), "{value}");
+    }
+}
+
+#[test]
+fn timescaledb_hypertable_chunk_health_thresholds() {
+    let fact = |schema: &str, name: &str, chunks: i64, rows: i64, interval: Option<i64>| {
+        HypertableChunkFact {
+            schema: schema.into(),
+            name: name.into(),
+            chunks,
+            estimated_rows: rows,
+            time_interval_seconds: interval,
+        }
+    };
+
+    // Unavailable views or zero hypertables skip cleanly (never fail doctor).
+    assert_eq!(
+        judge_hypertable_chunks(Err("permission denied")).status,
+        Status::Skip
+    );
+    assert_eq!(judge_hypertable_chunks(Ok(&[])).status, Status::Skip);
+
+    // Healthy hypertables pass.
+    let healthy = vec![
+        fact("public", "metrics", 12, 500_000, Some(30 * 86_400)),
+        fact("analytics", "small_recent", 20, 40, Some(86_400)),
+        fact("public", "dense_daily", 150, 1_500_000, Some(86_400)),
+    ];
+    let pass = judge_hypertable_chunks(Ok(&healthy));
+    assert_eq!(pass.status, Status::Pass, "{pass:?}");
+    assert!(pass.detail.contains("3 hypertables"), "{}", pass.detail);
+
+    // Sparse hypertable (>= 50 chunks, < 50 avg rows/chunk) warns.
+    let sparse = vec![fact("public", "sparse_tbl", 60, 1200, Some(30 * 86_400))];
+    let v_sparse = judge_hypertable_chunks(Ok(&sparse));
+    assert_eq!(v_sparse.status, Status::Warn, "{v_sparse:?}");
+    assert!(
+        v_sparse
+            .detail
+            .contains("sparse_tbl (60 chunks, ~20 rows/chunk)"),
+        "{}",
+        v_sparse.detail
+    );
+    assert!(
+        v_sparse
+            .fix
+            .as_deref()
+            .unwrap()
+            .contains("mrsm partition pipes --rewrite")
+    );
+
+    // Fine-interval hypertable (>= 200 chunks, <= 1 day interval) warns even with dense rows,
+    // and sorts worst first while bounding the list to 5 entries.
+    let mut many: Vec<HypertableChunkFact> = (0..7)
+        .map(|i| {
+            fact(
+                "custom",
+                &format!("ht_{i}"),
+                200 + i * 50,
+                5_000_000,
+                Some(86_400),
+            )
+        })
+        .collect();
+    many.push(fact("public", "ok_tbl", 10, 100_000, Some(30 * 86_400)));
+    let v_many = judge_hypertable_chunks(Ok(&many));
+    assert_eq!(v_many.status, Status::Warn, "{v_many:?}");
+    assert!(v_many.detail.contains("7 hypertables"), "{}", v_many.detail);
+    assert!(
+        v_many.detail.contains("custom.ht_6 (500 chunks"),
+        "{}",
+        v_many.detail
+    );
+    assert!(v_many.detail.contains("; and 2 more"), "{}", v_many.detail);
+    assert!(!v_many.detail.contains("ok_tbl"), "{}", v_many.detail);
+}

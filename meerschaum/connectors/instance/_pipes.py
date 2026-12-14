@@ -648,6 +648,7 @@ def partition_pipe(
     self,
     pipe: mrsm.Pipe,
     chunk_minutes: Optional[int] = None,
+    rewrite: bool = False,
     debug: bool = False,
     **kwargs: Any
 ) -> mrsm.SuccessTuple:
@@ -661,6 +662,10 @@ def partition_pipe(
 
     chunk_minutes: Optional[int], default None
         The new partition width in minutes. Defaults to the pipe's `verify.chunk_minutes`.
+
+    rewrite: bool, default False
+        When `True` on TimescaleDB, rebuild existing chunks into a fresh shadow hypertable and
+        swap atomically instead of updating future chunks only.
 
     Returns
     -------

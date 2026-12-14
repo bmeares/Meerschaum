@@ -363,7 +363,7 @@ pub(crate) fn columnstore_after_clause(ctx: &ConnectorCtx, pipe: &SqlPipe) -> St
 pub fn get_columnstore_remove_policy_query(ctx: &ConnectorCtx, pipe: &SqlPipe) -> String {
     format!(
         "CALL remove_columnstore_policy('{}', if_exists => true)",
-        pipe_name(ctx, pipe)
+        pipe_name(ctx, pipe).replace('\'', "''")
     )
 }
 
@@ -425,7 +425,8 @@ pub fn get_compress_query_groups(
             groups.push(vec![get_columnstore_policy_query(ctx, pipe)]);
         }
         groups.push(vec![format!(
-            "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('{name}') c"
+            "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('{}') c",
+            name.replace('\'', "''")
         )]);
     } else if flavor.mysql_partition() {
         groups.push(vec![format!("ALTER TABLE {name} ROW_FORMAT=COMPRESSED")]);
@@ -461,7 +462,8 @@ pub fn get_decompress_query_groups(
             groups.push(vec![get_columnstore_remove_policy_query(ctx, pipe)]);
         }
         groups.push(vec![format!(
-            "SELECT decompress_chunk(c, if_compressed => true) FROM show_chunks('{name}') c"
+            "SELECT decompress_chunk(c, if_compressed => true) FROM show_chunks('{}') c",
+            name.replace('\'', "''")
         )]);
         if !no_policy {
             groups.push(vec![get_columnstore_disable_query(ctx, pipe)]);
@@ -549,6 +551,23 @@ mod tests {
         assert_eq!(
             normalize_columnstore_cols(&v, Flavor::Timescaledb, true),
             vec!["\"ts\" DESC NULLS LAST", "\"a b\""]
+        );
+    }
+
+    #[test]
+    fn columnstore_remove_policy_escapes_single_quotes() {
+        let mut params = meerschaum_core::Map::new();
+        params.insert("target".into(), Value::Str("o'brien".into()));
+        let pipe = meerschaum_core::Pipe::builder("sql:main", "metric")
+            .parameters(params)
+            .build()
+            .unwrap();
+        let sp = SqlPipe::new(pipe, Flavor::Timescaledb).unwrap();
+        let ctx = ConnectorCtx::with_schema(Flavor::Timescaledb, Some("public"));
+        let sql = get_columnstore_remove_policy_query(&ctx, &sp);
+        assert_eq!(
+            sql,
+            "CALL remove_columnstore_policy('\"public\".\"o''brien\"', if_exists => true)"
         );
     }
 }

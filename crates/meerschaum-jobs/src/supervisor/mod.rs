@@ -638,13 +638,50 @@ mod imp {
 
     /// Remove `process.pid` if it names one of `pids` (never another launch's process).
     fn remove_pid_file_naming(dpaths: &DaemonPaths, pids: &[i32]) {
-        if fs::read_to_string(&dpaths.pid)
+        remove_pid_path_naming(&dpaths.pid, pids);
+    }
+
+    fn remove_pid_path_naming(pid_path: &std::path::Path, pids: &[i32]) {
+        if fs::read_to_string(pid_path)
             .ok()
             .as_deref()
             .map(str::trim)
             .is_some_and(|p| pids.iter().any(|pid| p == pid.to_string()))
         {
-            let _ = fs::remove_file(&dpaths.pid);
+            let _ = fs::remove_file(pid_path);
+        }
+    }
+
+    /// Removes `process.pid` on drop if it still names this supervisor (or its worker) and
+    /// releases the exclusive flock, including on early error returns.
+    pub(super) struct PidFileGuard {
+        pid_path: std::path::PathBuf,
+        pids: Vec<i32>,
+        lock: Option<Flock<File>>,
+    }
+
+    impl PidFileGuard {
+        pub(super) fn new(
+            pid_path: std::path::PathBuf,
+            own_pid: i32,
+            lock: Option<Flock<File>>,
+        ) -> Self {
+            Self {
+                pid_path,
+                pids: vec![own_pid],
+                lock,
+            }
+        }
+
+        pub(super) fn track_worker(&mut self, worker_pid: i32) {
+            self.pids.push(worker_pid);
+        }
+    }
+
+    impl Drop for PidFileGuard {
+        fn drop(&mut self) {
+            remove_pid_path_naming(&self.pid_path, &self.pids);
+            let _ = self.lock.take();
         }
     }
 
@@ -1008,6 +1045,7 @@ mod imp {
             Err(_) => None,
         };
         let _ = fs::write(&dpaths.pid, own_pid.to_string());
+        let mut pid_guard = PidFileGuard::new(dpaths.pid.clone(), own_pid, pid_lock);
 
         // Termination signals: before the worker exists they stop the wait at the startup gate;
         // afterwards they are forwarded to the worker. `signals.0` is the worker's PID (0 until
@@ -1086,8 +1124,7 @@ mod imp {
                             ]),
                         );
                         finish(&opts, &paths, &dpaths, &mut props, &log);
-                        drop(pid_lock);
-                        let _ = fs::remove_file(&dpaths.pid);
+                        drop(pid_guard);
                         let _ = fs::remove_file(&dpaths.stdin_block);
                         return 0;
                     }
@@ -1110,8 +1147,7 @@ mod imp {
                 ]),
             );
             finish(&opts, &paths, &dpaths, &mut props, &log);
-            drop(pid_lock);
-            remove_pid_file_naming(&dpaths, &[own_pid]);
+            drop(pid_guard);
             return 0;
         }
 
@@ -1120,7 +1156,7 @@ mod imp {
         if state != LaunchState::Current {
             drop(admission);
             abandon(&opts, &dpaths, &log, state, &[own_pid]);
-            drop(pid_lock);
+            drop(pid_guard);
             return 0;
         }
 
@@ -1206,8 +1242,7 @@ mod imp {
                 );
                 props.capture("ended");
                 drop(admission);
-                drop(pid_lock);
-                let _ = fs::remove_file(&dpaths.pid);
+                drop(pid_guard);
                 return 1;
             }
         };
@@ -1231,13 +1266,13 @@ mod imp {
             );
             props.capture("ended");
             drop(admission);
-            drop(pid_lock);
-            let _ = fs::remove_file(&dpaths.pid);
+            drop(pid_guard);
             return 1;
         }
 
         // `process.pid`: now the worker's PID (the `flock` taken above stays).
         let _ = fs::write(&dpaths.pid, pid.to_string());
+        pid_guard.track_worker(pid);
 
         // Deleted (or started again) in the moment the worker took to start: stop it, record
         // nothing.
@@ -1249,7 +1284,7 @@ mod imp {
                 let _ = fs::remove_file(file);
             }
             abandon(&opts, &dpaths, &log, state, &[pid, own_pid]);
-            drop(pid_lock);
+            drop(pid_guard);
             return 0;
         }
 
@@ -1480,8 +1515,7 @@ mod imp {
         // The PID file outlives a Python daemon until the next status check; remove it now if it
         // still names our worker (so a recycled PID is never mistaken for the job), or this
         // supervisor (a status read which found the job without its PID file wrote it back).
-        remove_pid_file_naming(&dpaths, &[pid, own_pid]);
-        drop(pid_lock);
+        drop(pid_guard);
         drop(stdin_watch);
         let _ = fs::remove_file(&dpaths.stdin_block);
         0
@@ -1489,153 +1523,4 @@ mod imp {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn typed_result_protocol_bounds_ascii_escapes_and_non_bmp_without_raising_ordinary_limits() {
-        fn envelope(message: &str) -> String {
-            use std::fmt::Write;
-            let mut output = String::from("[true,\"");
-            for character in message.chars() {
-                match character {
-                    '\"' => output.push_str("\\\""),
-                    '\\' => output.push_str("\\\\"),
-                    character if !character.is_ascii() || character.is_control() => {
-                        let mut encoded = [0u16; 2];
-                        for unit in character.encode_utf16(&mut encoded) {
-                            write!(&mut output, "\\u{unit:04x}").unwrap();
-                        }
-                    }
-                    character => output.push(character),
-                }
-            }
-            output.push_str("\"]");
-            output
-        }
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("result.json");
-        let limit = meerschaum_core::team_scope::api_execution::MAX_METADATA_BYTES;
-        for message in ["\"\\".repeat(limit / 2 - 32), "é😀".repeat(limit / 6 - 32)] {
-            let encoded = envelope(&message);
-            assert!(encoded.len() > ResultProtocol::Ordinary.envelope_limit());
-            assert!(encoded.len() <= ResultProtocol::Metadata.envelope_limit());
-            std::fs::write(&path, &encoded).unwrap();
-            assert!(!imp::read_result_file(&path).unwrap().0);
-            for protocol in [ResultProtocol::Metadata, ResultProtocol::Extension] {
-                std::fs::write(&path, &encoded).unwrap();
-                let result = imp::read_result_file_with_protocol(&path, protocol).unwrap();
-                assert!(result.0 && result.1 == message);
-            }
-        }
-        let oversized = "x".repeat(limit + 1);
-        for protocol in [ResultProtocol::Metadata, ResultProtocol::Extension] {
-            std::fs::write(&path, envelope(&oversized)).unwrap();
-            assert!(
-                !imp::read_result_file_with_protocol(&path, protocol)
-                    .unwrap()
-                    .0
-            );
-        }
-        let limit = meerschaum_core::team_scope::api_execution::MAX_REGISTRATION_BYTES;
-        let message = "é😀".repeat(limit / 6 - 32);
-        let encoded = envelope(&message);
-        assert!(encoded.len() > ResultProtocol::Ordinary.envelope_limit());
-        std::fs::write(&path, &encoded).unwrap();
-        let result =
-            imp::read_result_file_with_protocol(&path, ResultProtocol::Registration).unwrap();
-        assert!(result.0 && result.1 == message);
-        std::fs::write(&path, envelope(&"x".repeat(limit + 1))).unwrap();
-        assert!(
-            !imp::read_result_file_with_protocol(&path, ResultProtocol::Registration)
-                .unwrap()
-                .0
-        );
-    }
-
-    #[test]
-    fn unsafe_or_malformed_worker_result_is_a_failure_instead_of_exit_success() {
-        use std::os::unix::fs::symlink;
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("result.json");
-        assert!(
-            imp::read_result_file(&path).is_none(),
-            "Missing legacy result retains exit-status behavior."
-        );
-        std::fs::write(&path, br#"[true,"owned"]"#).unwrap();
-        assert_eq!(imp::read_result_file(&path), Some((true, "owned".into())));
-        for bytes in [b"malformed".as_slice(), br#"[true,123]"#] {
-            std::fs::write(&path, bytes).unwrap();
-            assert!(!imp::read_result_file(&path).unwrap().0);
-        }
-        let outside = root.path().join("outside.json");
-        std::fs::write(&outside, br#"[true,"outside"]"#).unwrap();
-        symlink(&outside, &path).unwrap();
-        assert!(!imp::read_result_file(&path).unwrap().0);
-        assert_eq!(std::fs::read(&outside).unwrap(), br#"[true,"outside"]"#);
-        std::fs::write(&path, vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
-        assert!(!imp::read_result_file(&path).unwrap().0);
-    }
-
-    #[test]
-    fn args_round_trip() {
-        let opts = SupervisorOptions {
-            compute_deadline: None,
-            daemon_id: "my job".into(),
-            jobs_dir: "/r/jobs".into(),
-            log_path: "/r/logs/my job.log".into(),
-            error_log_path: "/r/daemon_errors.log".into(),
-            log_offset_path: "/r/logs/.my job.log.offset".into(),
-            keep_output: false,
-            write_timestamps: true,
-            timestamp_format: "%H:%M".into(),
-            num_files_to_keep: 3,
-            max_file_size: 1000,
-            refresh_files_seconds: Seconds::Float(0.5),
-            capture_stdin: false,
-            cwd: "/tmp".into(),
-            command: vec!["mrsm".into(), "--".into(), "-x".into()],
-            startup: Some(StartupPolicy {
-                kind: crate::startup::StartKind::Bulk,
-                jitter_seconds: 1.5,
-                max_load: 1.5,
-                min_free_memory_percent: 10.0,
-                max_concurrent: 2,
-                slot_timeout_seconds: 300.0,
-                settle_seconds: 15.0,
-                dir: "/r/jobs/.startup".into(),
-            }),
-            launch_id: Some("aB3".into()),
-            lifecycle_owner: LifecycleOwner::current().ok(),
-            job_generation: None,
-            result_protocol: ResultProtocol::Ordinary,
-        };
-        let mut args = vec![SUPERVISOR_ARG.to_string()];
-        args.extend(opts.to_args());
-        assert!(args.iter().any(|a| a == "daemon_id='my job'"));
-        assert_eq!(SupervisorOptions::from_args(args).unwrap(), opts);
-    }
-
-    #[test]
-    fn launch_states() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("jobs").join("x");
-        let props = dir.join("properties.json");
-        assert_eq!(launch_state(&dir, &props, Some("a")), LaunchState::Deleted);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&props, r#"{"process": {"launch_id": "a"}}"#).unwrap();
-        assert_eq!(launch_state(&dir, &props, Some("a")), LaunchState::Current);
-        assert_eq!(
-            launch_state(&dir, &props, Some("b")),
-            LaunchState::Superseded
-        );
-        // A launcher without ids, or properties without one, cannot be compared.
-        assert_eq!(launch_state(&dir, &props, None), LaunchState::Current);
-        std::fs::write(&props, r#"{"label": "x"}"#).unwrap();
-        assert_eq!(launch_state(&dir, &props, Some("b")), LaunchState::Current);
-        // A file that stays unreadable is not taken for a deleted job.
-        std::fs::write(&props, "{").unwrap();
-        assert_eq!(launch_state(&dir, &props, Some("b")), LaunchState::Current);
-    }
-}
+mod tests;

@@ -563,6 +563,7 @@ fn engine_arguments(sysargs: &[String]) -> Result<(Vec<String>, ArgsMap), PyExce
     let mut rest = Vec::new();
     let mut args = ArgsMap::new();
     let access = access_command(sysargs);
+    let dashboards = is_dashboard_command(sysargs);
     let mut i = 0;
     while i < sysargs.len() {
         let token = &sysargs[i];
@@ -677,9 +678,12 @@ fn engine_arguments(sysargs: &[String]) -> Result<(Vec<String>, ArgsMap), PyExce
                 }
                 Some(PyValue::Str(value.to_owned()))
             }
-            // The access flags of their own commands (`AccessCommand`). A value may be empty
-            // (`--owner ''` clears the owner, `--team ''` means Everyone).
-            dest if access.is_some() && access_flag_command(dest) == access => {
+            // The access flags of their own commands (`AccessCommand`), plus `--team` on
+            // `publish|withdraw|show dashboards`. A value may be empty (`--owner ''` clears the
+            // owner, `--team ''` means Everyone).
+            dest if (access.is_some() && access_flag_command(dest) == access)
+                || (dest == "team" && dashboards) =>
+            {
                 let value = attached
                     .or_else(|| {
                         sysargs
@@ -771,6 +775,21 @@ fn is_show_runs(sysargs: &[String]) -> bool {
         .take_while(|s| !s.starts_with('-'))
         .collect();
     words.first() == Some(&"show") && matches!(words.get(1), Some(&"run" | &"runs"))
+}
+
+/// Whether the command is `publish|withdraw|show dashboard(s)` (the two words may follow global
+/// options such as `-i api:main`).
+fn is_dashboard_command(sysargs: &[String]) -> bool {
+    let words: Vec<&str> = sysargs
+        .iter()
+        .map(String::as_str)
+        .take_while(|s| !matches!(*s, "--" | "-A" | "+" | ":"))
+        .filter(|s| !s.starts_with('-'))
+        .collect();
+    words.windows(2).any(|pair| {
+        matches!(pair[0], "publish" | "withdraw" | "show")
+            && matches!(pair[1], "dashboard" | "dashboards")
+    })
 }
 
 #[cfg(test)]
@@ -1002,5 +1021,40 @@ mod python_script_tests {
             crate::sysargs::parse_dict_to_sysargs(&other).unwrap()[..2],
             v(&["show", "pipes"])[..]
         );
+    }
+
+    #[test]
+    fn dashboard_team_and_partition_rewrite_flags_parse() {
+        let ctx = DateContext::system();
+        for cmd in [
+            &["publish", "dashboards", "rivers", "--team", "Lab"][..],
+            &["publish", "dashboard", "rivers", "--team=Lab"][..],
+            &["withdraw", "dashboards", "rivers", "--team", "Lab"][..],
+            &["show", "dashboards", "--team", "Lab"][..],
+            &["-i", "api:main", "show", "dashboards", "--team", "Lab"][..],
+        ] {
+            let parsed = parse_arguments(&v(cmd), &ctx).unwrap();
+            assert_eq!(
+                parsed.get("team"),
+                Some(&PyValue::Str("Lab".into())),
+                "{cmd:?}"
+            );
+        }
+        // `-t` stays `--tags` globally and is readable as a single-element list.
+        let with_short =
+            parse_arguments(&v(&["publish", "dashboards", "rivers", "-t", "Lab"]), &ctx).unwrap();
+        assert_eq!(list(&with_short, "tags"), v(&["Lab"]));
+        // `--team` stays out of scope for unrelated commands (leaving plugin flags untouched).
+        let other = parse_arguments(&v(&["sync", "pipes", "--team", "Lab"]), &ctx).unwrap();
+        assert!(!other.contains_key("team"));
+
+        // `--rewrite` is a boolean flag for `partition pipes`.
+        let part = parse_arguments(
+            &v(&["partition", "pipes", "--rewrite", "--chunk-minutes", "1440"]),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(part.get("rewrite"), Some(&PyValue::Bool(true)));
+        assert_eq!(part.get("chunk_minutes"), Some(&PyValue::Int(1440)));
     }
 }

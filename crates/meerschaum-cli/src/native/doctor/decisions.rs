@@ -207,9 +207,39 @@ pub fn deprecated_keys(files: &[ConfigFile]) -> Vec<(String, String, &'static st
     out
 }
 
+/// Flag `pipes.{yaml,yml,json}` files that explicitly set `parameters.verify.chunk_minutes: 1440`
+/// (v4's 1-day default, whereas v5 defaults to 43200 / 30 days).
+pub fn judge_pipes_chunk_minutes(files: &[ConfigFile]) -> Option<Verdict> {
+    use meerschaum_core::config::migrate_v4::{V4_DEFAULT_CHUNK_MINUTES, V5_DEFAULT_CHUNK_MINUTES};
+    let legacy_files: Vec<&str> = files
+        .iter()
+        .filter(|f| f.stem == "pipes")
+        .filter(|f| {
+            f.value
+                .as_ref()
+                .and_then(|v| v.get_path(&["parameters", "verify", "chunk_minutes"]))
+                .is_some_and(|v| matches!(v, Value::Int(V4_DEFAULT_CHUNK_MINUTES)))
+        })
+        .map(|f| f.name.as_str())
+        .collect();
+    if legacy_files.is_empty() {
+        return None;
+    }
+    Some(Verdict::warn(
+        format!(
+            "{} sets `parameters.verify.chunk_minutes: {V4_DEFAULT_CHUNK_MINUTES}` \
+             (v4's 1-day default; v5 defaults to {V5_DEFAULT_CHUNK_MINUTES} / 30 days): \
+             small or long-history TimescaleDB hypertables can accumulate thousands of chunks",
+            legacy_files.join(", "),
+        ),
+        "remove or raise `pipes:parameters:verify:chunk_minutes` (`mrsm edit config pipes`), \
+         then run `mrsm partition pipes --rewrite` on affected hypertables",
+    ))
+}
+
 /// The config files and keys: parse errors, files that are not a config key, unknown
-/// `meerschaum:` sections and deprecated keys. `known_top` and `known_meerschaum` come from the
-/// registry's defaults.
+/// `meerschaum:` sections, deprecated keys, and v4 `chunk_minutes: 1440` defaults. `known_top`
+/// and `known_meerschaum` come from the registry's defaults.
 pub fn judge_config(
     files: &[ConfigFile],
     known_top: &[String],
@@ -275,6 +305,9 @@ pub fn judge_config(
                 "edit or remove them (`mrsm edit config <key>`); unknown files are ignored unless a plugin reads them",
             ),
         ));
+    }
+    if let Some(verdict) = judge_pipes_chunk_minutes(files) {
+        out.push(("chunk interval", verdict));
     }
     out
 }

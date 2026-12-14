@@ -78,8 +78,17 @@ COPY scripts/docker/native_compiler_snapshot.py scripts/docker/build_native_comp
 COPY scripts/docker/compiler_source/ /compiler-source/
 RUN CARGO_HOME=/plugin-cargo cargo vendor --locked --versioned-dirs \
       --manifest-path /compiler-source/Cargo.toml /compiler-vendor > /compiler-vendor-config.toml \
+  && sysroot="$(rustc --print sysroot)" \
+  && rm -rf "$sysroot/share/doc" "$sysroot/share/man" \
+            "$sysroot/bin/rustdoc" "$sysroot/bin/rust-gdb" "$sysroot/bin/rust-gdbgui" "$sysroot/bin/rust-lldb" \
+            "$sysroot"/lib/rustlib/*/bin/wasm-component-ld \
+            "$sysroot"/lib/rustlib/*/lib/librustc-stable_rt.*.a \
+  && find "$sysroot" -type f \( -path '*/bin/*' -o -name '*.so' -o -name '*.so.*' \) \
+       -exec sh -c 'for f; do strip --strip-unneeded "$f" 2>/dev/null || true; done' _ {} + \
+  && find "$sysroot/lib/rustlib" -type f -name '*.rlib' \
+       -exec sh -c 'for f; do strip --strip-debug "$f" 2>/dev/null || true; done' _ {} + \
   && python3 /compiler-tools/build_native_compiler_bundle.py --snapshot-only \
-      --toolchain "$(rustc --print sysroot)" --vendor /compiler-vendor \
+      --toolchain "$sysroot" --vendor /compiler-vendor \
       --lock /compiler-source/Cargo.lock \
       --settings /usr/local/rustup/settings.toml --output /confined-compiler
 
@@ -178,7 +187,7 @@ FROM py-base AS py-full-deps
 ARG TARGETARCH
 ARG dep_group=full
 
-COPY requirements/full.txt requirements/cli-tools.txt requirements/gui.txt \
+COPY requirements/full.txt requirements/cli-tools.txt \
      requirements/sql-mssql.txt requirements/sql-oracle.txt \
      requirements/sql-duckdb.txt requirements/sql-cockroachdb.txt /reqs/
 RUN --mount=type=bind,source=scripts/docker/trim_install.sh,target=/trim_install.sh \
@@ -189,11 +198,11 @@ RUN --mount=type=bind,source=scripts/docker/trim_install.sh,target=/trim_install
       *) \
         python3 -m pip install --no-compile --ignore-installed \
           --root-user-action=ignore --prefix=/install \
-          -r /reqs/full.txt -r /reqs/cli-tools.txt -r /reqs/gui.txt \
+          -r /reqs/full.txt -r /reqs/cli-tools.txt \
           -r /reqs/sql-mssql.txt -r /reqs/sql-oracle.txt \
           -r /reqs/sql-duckdb.txt -r /reqs/sql-cockroachdb.txt ;; \
     esac \
-  && MRSM_KEEP_HEADERS=1 /trim_install.sh /install \
+  && /trim_install.sh /install \
   && if [ -d /install/bin ]; then ls -l /install/bin; fi
 
 
@@ -218,10 +227,11 @@ RUN --mount=type=bind,source=scripts/rust/duckdb_lib.sh,target=/scripts/rust/duc
     --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,sharing=locked \
     mkdir -p /out \
   && if [ -n "$duckdb_driver" ]; then \
-       dnf install -y --setopt=install_weak_deps=False --nodocs python3 curl-minimal \
+       dnf install -y --setopt=install_weak_deps=False --nodocs python3 curl-minimal binutils \
        && lib="$(MRSM_CI_CACHE=/tmp/duckdb-cache bash /scripts/rust/duckdb_lib.sh)" \
        && mkdir -p /out/usr/local/lib/meerschaum/duckdb \
        && cp "$lib" /out/usr/local/lib/meerschaum/duckdb/libduckdb.so \
+       && strip --strip-unneeded /out/usr/local/lib/meerschaum/duckdb/libduckdb.so \
        && chmod 0755 /out/usr/local/lib/meerschaum/duckdb/libduckdb.so; \
      fi
 
@@ -234,9 +244,10 @@ ARG TARGETARCH
 RUN --mount=type=bind,source=scripts/rust/duckdb_lib.sh,target=/scripts/rust/duckdb_lib.sh \
     --mount=type=bind,source=crates/meerschaum-connector-sql/src/duckdb_lib,target=/crates/meerschaum-connector-sql/src/duckdb_lib \
     --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,sharing=locked \
-    dnf install -y --setopt=install_weak_deps=False --nodocs python3 curl-minimal \
+    dnf install -y --setopt=install_weak_deps=False --nodocs python3 curl-minimal binutils \
   && lib="$(MRSM_CI_CACHE=/tmp/duckdb-cache bash /scripts/rust/duckdb_lib.sh)" \
-  && install -D -m 0755 "$lib" /out/usr/local/lib/libduckdb.so
+  && install -D -m 0755 "$lib" /out/usr/local/lib/libduckdb.so \
+  && strip --strip-unneeded /out/usr/local/lib/libduckdb.so
 
 ### slim-os-rootfs: a Fedora 44 root filesystem with only python3 and its runtime libraries (and
 ### `curl`, which the stack's API healthcheck runs: `curl --fail http://localhost:<port>/healthcheck`;
@@ -268,6 +279,10 @@ RUN --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,shari
             /rootfs/usr/share/zoneinfo/posix /rootfs/etc/pki/ca-trust/extracted/java \
             /rootfs/etc/pki/ca-trust/extracted/edk2 /rootfs/usr/lib64/ossl-modules/fips.so \
             /rootfs/usr/lib64/python3*/pydoc_data /rootfs/usr/lib64/python3*/config-3* \
+            /rootfs/usr/lib64/python3*/test /rootfs/usr/lib64/python3*/turtledemo \
+            /rootfs/usr/lib64/python3*/tkinter /rootfs/usr/lib64/python3*/idlelib \
+            /rootfs/usr/lib64/python3*/ensurepip \
+            /rootfs/usr/share/doc/* /rootfs/usr/share/man/* /rootfs/usr/share/info/* \
             /rootfs/usr/share/pki/rpm-gpg /rootfs/etc/pki/rpm-gpg \
   && find /rootfs/usr/lib64/python3* -name '*.opt-[12].pyc' -delete \
   && rm -f /rootfs/usr/bin/ldconfig \
@@ -315,6 +330,9 @@ ENV MRSM_DUCKDB_LIB=${duckdb_driver:+/usr/local/lib/meerschaum/duckdb/libduckdb.
     MRSM_HOME=/home/$mrsm_user \
     HOME=/home/$mrsm_user \
     PATH=/usr/local/bin:/usr/bin \
+    MALLOC_ARENA_MAX=2 \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
     LANG=C.UTF-8
 
 # Stable OS + optional DuckDB layers first, volatile Meerschaum wheel + warmed bytecode on top.
@@ -354,16 +372,23 @@ RUN --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,shari
       --setopt=install_weak_deps=False --nodocs \
       python3 python-unversioned-command bash coreutils-single ca-certificates tzdata \
       vim-minimal libstdc++ python3-pip python3-devel ncurses tmux less htop openssl curl-minimal libcurl-minimal git-core postgresql \
-      gcc gcc-c++ make cmake pkgconf-pkg-config openssl-devel libffi-devel unixODBC unixODBC-devel \
+      gcc make pkgconf-pkg-config openssl-devel libffi-devel unixODBC unixODBC-devel \
   && dnf --installroot=/rootfs --use-host-config clean all \
   && ln -sf vi /rootfs/usr/bin/vim \
   && rm -rf /rootfs/var/cache/* /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale/* \
   && rm -rf /rootfs/usr/share/zoneinfo/right \
             /rootfs/usr/share/zoneinfo/posix /rootfs/etc/pki/ca-trust/extracted/java \
             /rootfs/etc/pki/ca-trust/extracted/edk2 \
-            /rootfs/usr/lib64/python3*/pydoc_data \
+            /rootfs/usr/lib64/python3*/pydoc_data /rootfs/usr/lib64/python3*/test \
+            /rootfs/usr/lib64/python3*/turtledemo /rootfs/usr/lib64/python3*/tkinter \
+            /rootfs/usr/lib64/python3*/idlelib \
+            /rootfs/usr/bin/lto-dump /rootfs/usr/libexec/gcc/*/*/lto1 \
+            /rootfs/usr/lib/gcc/*/*/32 \
+            /rootfs/usr/bin/gcov* /rootfs/usr/bin/dwp \
+            /rootfs/usr/share/doc/* /rootfs/usr/share/man/* /rootfs/usr/share/info/* \
             /rootfs/usr/share/pki/rpm-gpg /rootfs/etc/pki/rpm-gpg \
-  && find /rootfs/usr/lib64/python3* -name '*.opt-[12].pyc' -delete \
+  && find /rootfs/usr/lib/python3* /rootfs/usr/lib64/python3* -type d -name __pycache__ -prune -exec rm -rf {} + \
+  && find /rootfs/usr/lib/python3* /rootfs/usr/lib64/python3* -type f -name '*.pyc' -delete \
   && echo "$mrsm_user:x:$mrsm_gid:" >> /rootfs/etc/group \
   && echo "$mrsm_user:x:$mrsm_uid:$mrsm_gid::/home/$mrsm_user:/bin/bash" >> /rootfs/etc/passwd \
   && install -d -o "$mrsm_uid" -g "$mrsm_gid" \
@@ -448,6 +473,9 @@ ENV MRSM_DUCKDB_LIB=${duckdb_driver:+/usr/local/lib/meerschaum/duckdb/libduckdb.
     HOME=/home/$mrsm_user \
     PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/home/$mrsm_user/.local/bin \
     PYTHONPYCACHEPREFIX=/home/$mrsm_user/.cache/pycache \
+    MALLOC_ARENA_MAX=2 \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
     LANG=C.UTF-8
 
 # Stable layers (cached across releases; compiler + toolchain layers shared with `rust-full`).
@@ -458,7 +486,6 @@ COPY --link --from=duckdb-driver /out/ /
 COPY --link --from=full-duckdb-driver /out/ /
 COPY --link --from=confined-compiler /confined-compiler/rootfs/usr/local/lib/meerschaum/compiler/ /usr/local/lib/meerschaum/compiler/
 COPY --link --from=confined-compiler /confined-compiler/compat/ /
-COPY --link --from=rust-toolchain /usr/local/cargo/bin/ /usr/local/cargo/bin/
 COPY --chown=$mrsm_uid:$mrsm_gid --from=plugin-dependencies /plugin-cargo/registry/ /home/$mrsm_user/.cargo/registry/
 COPY --link --from=py-full-deps /install/ /usr/local/
 # Volatile layers (change per release; wheel shared with `slim`, `mrsm` shared with `rust`/`rust-full`).
@@ -492,6 +519,7 @@ RUN --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,shari
   && rm -rf /rootfs/usr/share/zoneinfo/right \
             /rootfs/usr/share/zoneinfo/posix /rootfs/etc/pki/ca-trust/extracted/java \
             /rootfs/etc/pki/ca-trust/extracted/edk2 \
+            /rootfs/usr/share/doc/* /rootfs/usr/share/man/* /rootfs/usr/share/info/* \
             /rootfs/usr/share/pki/rpm-gpg /rootfs/etc/pki/rpm-gpg \
   && ln -sf vi /rootfs/usr/bin/vim \
   && echo "$mrsm_user:x:$mrsm_gid:" >> /rootfs/etc/group \
@@ -510,12 +538,16 @@ ARG mrsm_user=meerschaum mrsm_uid=1000 mrsm_gid=1000
 RUN --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,sharing=locked \
     dnf install -y --installroot=/rootfs --use-host-config --releasever=44 \
       --setopt=install_weak_deps=False --nodocs \
-      gcc gcc-c++ make cmake pkgconf-pkg-config openssl-devel git-core \
+      gcc make pkgconf-pkg-config openssl-devel git-core \
   && dnf --installroot=/rootfs --use-host-config clean all \
   && rm -rf /rootfs/var/cache/* /rootfs/var/log/* /rootfs/var/lib/dnf /rootfs/usr/share/locale/* \
   && rm -rf /rootfs/usr/share/zoneinfo/right \
             /rootfs/usr/share/zoneinfo/posix /rootfs/etc/pki/ca-trust/extracted/java \
             /rootfs/etc/pki/ca-trust/extracted/edk2 \
+            /rootfs/usr/bin/lto-dump /rootfs/usr/libexec/gcc/*/*/lto1 \
+            /rootfs/usr/lib/gcc/*/*/32 \
+            /rootfs/usr/bin/gcov* /rootfs/usr/bin/dwp \
+            /rootfs/usr/share/doc/* /rootfs/usr/share/man/* /rootfs/usr/share/info/* \
             /rootfs/usr/share/pki/rpm-gpg /rootfs/etc/pki/rpm-gpg \
   && install -d -o "$mrsm_uid" -g "$mrsm_gid" "/rootfs/home/$mrsm_user/.cargo"
 
@@ -550,7 +582,7 @@ ENV MRSM_DUCKDB_LIB=${duckdb_driver:+/usr/local/lib/meerschaum/duckdb/libduckdb.
     MRSM_USER=$mrsm_user MRSM_DEP_GROUP=rust MRSM_NO_AUTO_INSTALL=1 \
     MRSM_UID=$mrsm_uid MRSM_GID=$mrsm_gid MRSM_ROOT_DIR=$mrsm_root_dir \
     MRSM_WORK_DIR=$mrsm_root_dir MRSM_RUNTIME=docker \
-    HOME=/home/$mrsm_user MRSM_HOME=/home/$mrsm_user PATH=/usr/local/bin:/usr/bin LANG=C.UTF-8
+    HOME=/home/$mrsm_user MRSM_HOME=/home/$mrsm_user PATH=/usr/local/bin:/usr/bin MALLOC_ARENA_MAX=2 LANG=C.UTF-8
 COPY --link --from=rust-os-rootfs /rootfs/ /
 COPY --link --from=duckdb-driver /out/ /
 COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm
@@ -568,12 +600,11 @@ ENV MRSM_DUCKDB_LIB=${duckdb_driver:+/usr/local/lib/meerschaum/duckdb/libduckdb.
     MRSM_WORK_DIR=$mrsm_root_dir MRSM_RUNTIME=docker \
     HOME=/home/$mrsm_user MRSM_HOME=/home/$mrsm_user \
     RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/home/$mrsm_user/.cargo \
-    PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/bin LANG=C.UTF-8
+    PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/bin MALLOC_ARENA_MAX=2 LANG=C.UTF-8
 COPY --link --from=rust-full-os-rootfs /rootfs/ /
 COPY --link --from=duckdb-driver /out/ /
 COPY --link --from=confined-compiler /confined-compiler/rootfs/usr/local/lib/meerschaum/compiler/ /usr/local/lib/meerschaum/compiler/
 COPY --link --from=confined-compiler /confined-compiler/compat/ /
-COPY --link --from=rust-toolchain /usr/local/cargo/bin/ /usr/local/cargo/bin/
 COPY --chown=$mrsm_uid:$mrsm_gid --from=plugin-dependencies /plugin-cargo/registry/ /home/$mrsm_user/.cargo/registry/
 COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm
 COPY --link --from=compiler-policy /compiler-policy/etc/meerschaum/ /etc/meerschaum/

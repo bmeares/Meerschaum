@@ -949,14 +949,26 @@ pub trait InstanceConnector: Connector {
         ))
     }
 
-    /// Rebuild a pipe's target table to a new partition (chunk) width (`chunk_minutes`, default
-    /// the pipe's `verify.chunk_minutes`).
-    async fn partition_pipe(&self, pipe: &Pipe, chunk_minutes: Option<i64>) -> SuccessTuple {
-        let _ = (pipe, chunk_minutes);
-        SuccessTuple::fail(format!(
-            "Repartitioning is not supported for instance connectors of type '{}'.",
-            self.connector_type()
-        ))
+    /// Rebuild a pipe's target table to a new partition width (`chunk_minutes`).
+    async fn partition_pipe(&self, _pipe: &Pipe, _chunk_minutes: Option<i64>) -> SuccessTuple {
+        let t = self.connector_type();
+        let msg = format!("Repartitioning is not supported for instance connectors of type '{t}'.");
+        SuccessTuple::fail(msg)
+    }
+
+    /// Like [`Self::partition_pipe`], with `rewrite` rebuilding existing chunks atomically.
+    async fn partition_pipe_with_options(
+        &self,
+        pipe: &Pipe,
+        chunk_minutes: Option<i64>,
+        rewrite: bool,
+    ) -> SuccessTuple {
+        if !rewrite {
+            return self.partition_pipe(pipe, chunk_minutes).await;
+        }
+        let t = self.connector_type();
+        let msg = format!("`--rewrite` is not supported for connector type '{t}'.");
+        SuccessTuple::fail(msg)
     }
 
     /// `verify schema` / `Pipe.verify_schema()`: how the pipe's table differs from its declared

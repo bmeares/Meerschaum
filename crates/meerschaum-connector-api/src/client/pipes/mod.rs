@@ -1519,9 +1519,25 @@ impl APIConnector {
 
     /// `partition_pipe(pipe, chunk_minutes)`: `POST /pipes/{keys}/partition`.
     pub async fn partition_pipe(&self, pipe: &Pipe, chunk_minutes: Option<i64>) -> SuccessTuple {
-        let extra = chunk_minutes
-            .map(|m| vec![("chunk_minutes".to_string(), QueryValue::from(m))])
-            .unwrap_or_default();
+        self.partition_pipe_with_options(pipe, chunk_minutes, false)
+            .await
+    }
+
+    /// `partition_pipe(pipe, chunk_minutes, rewrite)`: `POST /pipes/{keys}/partition` with
+    /// optional `rewrite=true` to rebuild existing TimescaleDB chunks atomically.
+    pub async fn partition_pipe_with_options(
+        &self,
+        pipe: &Pipe,
+        chunk_minutes: Option<i64>,
+        rewrite: bool,
+    ) -> SuccessTuple {
+        let mut extra = Vec::new();
+        if let Some(m) = chunk_minutes {
+            extra.push(("chunk_minutes".to_string(), QueryValue::from(m)));
+        }
+        if rewrite {
+            extra.push(("rewrite".to_string(), QueryValue::bool(true)));
+        }
         self.maintenance(pipe, "partition", "repartition", extra)
             .await
     }

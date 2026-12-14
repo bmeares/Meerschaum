@@ -1325,10 +1325,31 @@ impl GrafanaProxy {
     }
 }
 
-/// Register `/grafana` and `/grafana/*` when `api:grafana` is enabled.
+/// Construct the [`meerschaum_server::backends::DashboardPublisher`] backed by `proxy`.
+pub(crate) fn dashboard_publisher(
+    server: meerschaum_server::AppState,
+    proxy: Arc<GrafanaProxy>,
+) -> Arc<dyn meerschaum_server::backends::DashboardPublisher> {
+    publishing::publisher(server, proxy)
+}
+
+/// Register `/grafana` and `/grafana/*` when `api:grafana` is enabled, plus the Bearer-auth
+/// dashboard management JSON routes (which answer `404` when Grafana is disabled).
 pub(crate) fn routes(router: Router<WebState>, state: &WebState) -> Router<WebState> {
     if state.grafana.is_none() {
-        return router;
+        return router
+            .route(
+                "/grafana/dashboards",
+                axum::routing::get(publishing::handle_disabled_api),
+            )
+            .route(
+                "/grafana/dashboards/{uid}/publish",
+                axum::routing::post(publishing::handle_disabled_api),
+            )
+            .route(
+                "/grafana/dashboards/{uid}",
+                axum::routing::delete(publishing::handle_disabled_api),
+            );
     }
     router
         .route(PATH, any(forward))
@@ -1484,6 +1505,16 @@ async fn forward(State(state): State<WebState>, mut req: Request) -> Response {
     let Some(proxy) = state.grafana.clone() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if publishing::matches_api_request(&req) {
+        let mut response = publishing::handle_api(&state, req).await;
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+            .headers_mut()
+            .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        return response;
+    }
     if publishing::matches_path(req.uri().path()) {
         let mut response = publishing::handle(&state, req).await.into_response();
         response

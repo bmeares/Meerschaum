@@ -60,6 +60,9 @@ impl Texts {
             Verb::Install => "install",
             Verb::Delete => "delete",
             Verb::Publish => "publish",
+            Verb::DashboardShow => "list",
+            Verb::DashboardPublish => "publish",
+            Verb::DashboardWithdraw => "withdraw",
         }
     }
 
@@ -67,6 +70,7 @@ impl Texts {
     fn command(&self) -> &'static str {
         match self.0 {
             Verb::Publish => "register",
+            Verb::DashboardShow => "show",
             _ => self.action(),
         }
     }
@@ -175,6 +179,33 @@ pub(super) fn ask(
     } else {
         all
     }))
+}
+
+/// Send one terminal request and wait for its final reply; `None` when stdin/stdout is not a
+/// terminal or the bridge does not answer within [`ACK_TIMEOUT`]. When `quiet` is `true`,
+/// intermediate [`Status::Accepted`] progress text is suppressed so `--nopretty` output stays
+/// machine-readable.
+pub(super) fn ask_single(bridge: Bridge, verb: Verb, payload: &str, quiet: bool) -> Option<Reply> {
+    let mut terminal = Terminal::open()?;
+    let wire = request(verb, payload, bridge.tmux)?;
+    let _raw = Raw::on()?;
+    let first = terminal.ask(&wire)?;
+    let last = if first.status == Status::Accepted {
+        if !quiet {
+            let mut msg = first.message.replace('\n', "\r\n");
+            msg.push_str("\r\n");
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), msg.as_bytes());
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
+        terminal.wait(DONE_TIMEOUT).unwrap_or_else(|| Reply {
+            status: Status::Failed,
+            message: "Stopped waiting for the server to answer the dashboard request.".into(),
+        })
+    } else {
+        first
+    };
+    drop(_raw);
+    Some(last)
 }
 
 /// The terminal on stdin and stdout (in raw mode only while waiting for a reply).

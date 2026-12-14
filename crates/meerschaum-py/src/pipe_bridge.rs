@@ -101,6 +101,7 @@ pub fn core_pipe(obj: &Bound<'_, PyAny>, view: ParamsView) -> PyResult<Pipe> {
         crate::facade::publish_live_config(py)?;
     }
     let mut builder = Pipe::builder(&ck, &mk)
+        .defaults(crate::core_api::py_defaults(py)?)
         .location(lk.as_deref())
         .parameters(parameters)
         .kwarg("temporary", temporary);

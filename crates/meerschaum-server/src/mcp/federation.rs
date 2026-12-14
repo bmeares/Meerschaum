@@ -215,8 +215,14 @@ impl Federation {
     }
 
     async fn fetch(&self) -> Result<HostRegistry, String> {
-        // No plugin needs the host: nothing to federate, and the host must not be started.
+        // No plugin needs the host, or the host is console-only without API/MCP plugins:
+        // nothing to federate, and a lazy console-only host must not be started just for MCP.
         if !self.host.is_active() {
+            return Ok(HostRegistry::default());
+        }
+        if let Some(supervisor) = self.host.supervisor()
+            && !supervisor.is_eager()
+        {
             return Ok(HostRegistry::default());
         }
         let (status, body) = self.request(Method::GET, REGISTRY_PATH, None, None).await?;

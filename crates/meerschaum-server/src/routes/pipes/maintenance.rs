@@ -69,6 +69,7 @@ async fn maintenance<F, Fut>(
     access: Access,
     keys: (String, String, String),
     verb: &str,
+    flush_lock: bool,
     op: F,
 ) -> ApiResult
 where
@@ -78,11 +79,14 @@ where
     let ik = ctx.instance_keys();
     let (conn, h) = editable(&ctx, &access, &keys.0, &keys.1, &keys.2, true).await?;
     refuse_protected(&h.pipe, verb)?;
-    // Repartitioning changes the table (the `drop` lock).
-    if verb == "repartition"
-        && let Some(e) = access::guard::lock_conflict(&h.pipe, LockOp::Schema)
-    {
-        return Ok(tuple(false, e.detail_text()));
+    // Repartitioning changes the table (the `drop` lock); a shadow rewrite also swaps it (`flush`).
+    if verb == "repartition" {
+        if let Some(e) = access::guard::lock_conflict(&h.pipe, LockOp::Schema) {
+            return Ok(tuple(false, e.detail_text()));
+        }
+        if flush_lock && let Some(e) = access::guard::lock_conflict(&h.pipe, LockOp::Flush) {
+            return Ok(tuple(false, e.detail_text()));
+        }
     }
     let res = mutation::run(
         &ctx,
@@ -101,7 +105,7 @@ where
 
 pub(super) async fn compress_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
     let access = authorize(&ctx, PIPES_WRITE).await?;
-    maintenance(ctx, access, keys, "compress", |c, p| async move {
+    maintenance(ctx, access, keys, "compress", false, |c, p| async move {
         c.compress_pipe(&p).await
     })
     .await
@@ -110,16 +114,21 @@ pub(super) async fn compress_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
 pub(super) async fn decompress_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
     let access = authorize(&ctx, PIPES_WRITE).await?;
     let no_policy = ctx.query.bool("no_policy", false)?;
-    maintenance(ctx, access, keys, "decompress", move |c, p| async move {
-        c.decompress_pipe(&p, no_policy).await
-    })
+    maintenance(
+        ctx,
+        access,
+        keys,
+        "decompress",
+        false,
+        move |c, p| async move { c.decompress_pipe(&p, no_policy).await },
+    )
     .await
 }
 
 pub(super) async fn vacuum_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
     let access = authorize(&ctx, PIPES_WRITE).await?;
     let full = ctx.query.bool("full", false)?;
-    maintenance(ctx, access, keys, "vacuum", move |c, p| async move {
+    maintenance(ctx, access, keys, "vacuum", false, move |c, p| async move {
         c.vacuum_pipe(&p, full).await
     })
     .await
@@ -127,7 +136,7 @@ pub(super) async fn vacuum_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
 
 pub(super) async fn analyze_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
     let access = authorize(&ctx, PIPES_WRITE).await?;
-    maintenance(ctx, access, keys, "analyze", |c, p| async move {
+    maintenance(ctx, access, keys, "analyze", false, |c, p| async move {
         c.analyze_pipe(&p).await
     })
     .await
@@ -136,8 +145,17 @@ pub(super) async fn analyze_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
 pub(super) async fn partition_pipe(ctx: Ctx, Path(keys): Keys3) -> ApiResult {
     let access = authorize(&ctx, PIPES_WRITE).await?;
     let chunk_minutes = ctx.query.opt_int("chunk_minutes")?;
-    maintenance(ctx, access, keys, "repartition", move |c, p| async move {
-        c.partition_pipe(&p, chunk_minutes).await
-    })
+    let rewrite = ctx.query.bool("rewrite", false)?;
+    maintenance(
+        ctx,
+        access,
+        keys,
+        "repartition",
+        rewrite,
+        move |c, p| async move {
+            c.partition_pipe_with_options(&p, chunk_minutes, rewrite)
+                .await
+        },
+    )
     .await
 }

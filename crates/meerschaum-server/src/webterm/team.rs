@@ -364,27 +364,52 @@ async fn sweep(socket: PathBuf, every: Duration) {
         .await
         .ok()
         .flatten();
-        let mut servers = servers().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(server) = servers.get_mut(&socket) else {
-            return;
-        };
-        match live {
-            Some(live) if !live.is_empty() => {
-                server.sessions.retain(|name, _| live.contains(name));
-                // A session this process does not know (another API's, or a stale one) has no
-                // user to check: it ends.
-                for name in live.iter().filter(|n| !server.sessions.contains_key(*n)) {
-                    server.mux().end_session(name);
+        enum SweepCleanup {
+            EndSessions(TmuxMux, Vec<String>),
+            StopServer(String, TmuxSettings),
+            None,
+        }
+        let cleanup = {
+            let mut servers = servers().lock().unwrap_or_else(|e| e.into_inner());
+            let Some(server) = servers.get_mut(&socket) else {
+                return;
+            };
+            match live {
+                Some(live) if !live.is_empty() => {
+                    server.sessions.retain(|name, _| live.contains(name));
+                    // A session this process does not know (another API's, or a stale one) has no
+                    // user to check: it ends (outside the mutex, on a blocking thread).
+                    let unknown: Vec<String> = live
+                        .into_iter()
+                        .filter(|n| !server.sessions.contains_key(n))
+                        .collect();
+                    if unknown.is_empty() {
+                        SweepCleanup::None
+                    } else {
+                        SweepCleanup::EndSessions(server.mux(), unknown)
+                    }
                 }
+                _ => match servers.remove(&socket).map(|s| (s.team, s.settings)) {
+                    Some((team, settings)) => SweepCleanup::StopServer(team, settings),
+                    None => SweepCleanup::None,
+                },
             }
-            _ => {
-                let removed = servers.remove(&socket).map(|s| (s.team, s.settings));
-                drop(servers);
-                if let Some((team, settings)) = removed {
-                    stop_team_server(&team, &settings);
-                }
+        };
+        match cleanup {
+            SweepCleanup::EndSessions(mux, names) => {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for name in &names {
+                        mux.end_session(name);
+                    }
+                })
+                .await;
+            }
+            SweepCleanup::StopServer(team, settings) => {
+                let _ =
+                    tokio::task::spawn_blocking(move || stop_team_server(&team, &settings)).await;
                 return;
             }
+            SweepCleanup::None => {}
         }
     }
 }

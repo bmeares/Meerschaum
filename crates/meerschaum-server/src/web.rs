@@ -38,14 +38,54 @@ pub async fn protect_sessions(
     if parts.len() < 5 || parts[1] != "pipes" {
         return next.run(req).await;
     }
+    // On a private server, unauthenticated requests will be rejected with 401 by the route:
+    // do not load catalogs or read bodies before authentication runs.
+    if state.config.private
+        && !state.config.no_auth
+        && !req
+            .headers()
+            .contains_key(axum::http::header::AUTHORIZATION)
+    {
+        return next.run(req).await;
+    }
     let ck = decode(&parts[2]);
     let mk = decode(&parts[3]);
     let lk = decode(&parts[4]);
+    let norm_lk = crate::state::normalize_location(Some(&lk));
+    // Fast static check for a default target spelling `mrsm_sessions` without touching the DB.
+    if let Ok(candidate) = meerschaum_core::Pipe::builder(&ck, &mk)
+        .location(norm_lk.as_deref())
+        .build()
+        && candidate
+            .target(None)
+            .is_ok_and(|target| session_target(&target))
+    {
+        return (StatusCode::FORBIDDEN, "The session table is internal.").into_response();
+    }
     let query = crate::query::Query::parse(req.uri().query());
     let instance = query.opt_str("instance_keys");
-    if let Ok(pipe) = state
-        .get_pipe(&ck, &mk, Some(&lk), instance.as_deref(), true)
+    // Check the in-memory pipe cache first so warm requests never hit the database here. On a
+    // cold catalog, fall back to a keyed single-pipe lookup instead of scanning all pipes.
+    let resolved = match state
+        .cached_pipe_lookup(&ck, &mk, Some(&lk), instance.as_deref())
         .await
+    {
+        crate::state::CachedPipeLookup::Hit(cached)
+            if cached.is_fresh(state.config.attributes_cache_seconds) =>
+        {
+            Some(cached)
+        }
+        crate::state::CachedPipeLookup::Hit(_) => state
+            .get_pipe(&ck, &mk, Some(&lk), instance.as_deref(), false)
+            .await
+            .ok(),
+        crate::state::CachedPipeLookup::Miss => None,
+        crate::state::CachedPipeLookup::Cold => state
+            .get_pipe(&ck, &mk, Some(&lk), instance.as_deref(), true)
+            .await
+            .ok(),
+    };
+    if let Some(pipe) = resolved
         && pipe
             .pipe
             .target(None)
@@ -170,5 +210,92 @@ pub async fn console_entry(state: AppState, req: Request) -> Response {
             );
             resp
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::routing::get;
+    use meerschaum_connector_sql::SqlConnector;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn protect_sessions_skips_db_for_unauthenticated_private_and_warm_cache_requests() {
+        let root = tempfile::tempdir().unwrap();
+        let conn = Arc::new(
+            SqlConnector::from_uri("main", "sqlite:///:memory:")
+                .await
+                .unwrap(),
+        );
+        let pipe = meerschaum_core::Pipe::builder("sql:src", "metric")
+            .instance("sql:main")
+            .build()
+            .unwrap();
+        assert!(conn.register_pipe(&pipe).await.success);
+
+        // Private server without Authorization: protect_sessions must not query the DB.
+        let mut private_cfg = crate::ServerConfig::for_root("sql:main", root.path());
+        private_cfg.private = true;
+        private_cfg.no_auth = false;
+        let private_state = AppState::builder(private_cfg, conn.clone())
+            .build()
+            .unwrap();
+        let private_app = Router::new()
+            .route(
+                "/pipes/{ck}/{mk}/{lk}/data",
+                get(|| async { StatusCode::UNAUTHORIZED }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                private_state,
+                protect_sessions,
+            ));
+
+        conn.enable_query_log();
+        let resp = private_app
+            .oneshot(
+                Request::get("/pipes/sql:src/metric/None/data")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            conn.take_query_log().is_empty(),
+            "unauthenticated request on private server must not hit DB in protect_sessions"
+        );
+
+        // Warm catalog cache: protect_sessions reuses the cached handle with zero DB queries.
+        let mut open_cfg = crate::ServerConfig::for_root("sql:main", root.path());
+        open_cfg.no_auth = true;
+        let open_state = AppState::builder(open_cfg, conn.clone()).build().unwrap();
+        let _ = open_state.pipes(None, false).await.unwrap();
+        let open_app = Router::new()
+            .route(
+                "/pipes/{ck}/{mk}/{lk}/data",
+                get(|| async { StatusCode::OK }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                open_state,
+                protect_sessions,
+            ));
+
+        conn.enable_query_log();
+        let resp = open_app
+            .oneshot(
+                Request::get("/pipes/sql:src/metric/None/data")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            conn.take_query_log().is_empty(),
+            "warm cached pipe must not hit DB in protect_sessions"
+        );
     }
 }

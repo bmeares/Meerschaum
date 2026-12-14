@@ -38,6 +38,7 @@ def partition_pipe(
     self,
     pipe: mrsm.Pipe,
     chunk_minutes: Optional[int] = None,
+    rewrite: bool = False,
     debug: bool = False,
     **kwargs: Any
 ) -> SuccessTuple:
@@ -50,13 +51,13 @@ def partition_pipe(
 
     Strategy by flavor:
 
-    - **TimescaleDB**: call `set_chunk_time_interval()`. This changes the width of FUTURE chunks
-      only; existing chunks are not rewritten.
-    - **PostgreSQL / PostGIS, MySQL / MariaDB, MSSQL**: rebuild the table by reading its data,
-      dropping it, and re-syncing at the new width. This reuses the tested `create_pipe_table_from_df`
-      and `_create_missing_partitions` paths, and (for MSSQL) frees the partition function/scheme
-      names so they can be recreated. The whole table is read into memory; for very large tables
-      consider a manual chunked rebuild.
+    - **TimescaleDB**: with `rewrite=False` (default), call `set_chunk_time_interval()` so future
+      chunks use the new width while existing chunks stay unchanged. With `rewrite=True`, copy
+      rows in bounded chunks into a new shadow hypertable and swap it atomically without `CASCADE`.
+    - **PostgreSQL / PostGIS, MySQL / MariaDB**: copy rows in bounded chunks into a shadow
+      partitioned table and swap it atomically (live data stays intact on error or blocked views).
+    - **MSSQL**: rebuild the table via drop and re-sync because named partition schemes cannot be
+      swapped atomically.
 
     Parameters
     ----------
@@ -66,6 +67,10 @@ def partition_pipe(
     chunk_minutes: Optional[int], default None
         The new partition width in minutes. Defaults to the pipe's `verify.chunk_minutes`.
 
+    rewrite: bool, default False
+        When `True` on TimescaleDB, rebuild existing chunks into a fresh shadow hypertable and
+        swap atomically instead of updating future chunks only.
+
     debug: bool, default False
         Verbosity toggle.
 
@@ -73,7 +78,11 @@ def partition_pipe(
     -------
     A `SuccessTuple` indicating success.
     """
-    result = self._rust_method('partition_pipe')(pipe, chunk_minutes=chunk_minutes)
+    fn = self._rust_method('partition_pipe')
+    if rewrite:
+        result = fn(pipe, chunk_minutes=chunk_minutes, rewrite=True)
+    else:
+        result = fn(pipe, chunk_minutes=chunk_minutes)
     if result[0] and not pipe.temporary:
         ### v4 sets `verify.chunk_minutes` on the Python pipe (`update_parameters`);
         ### Rust persisted it, so mirror the registered value in memory.

@@ -873,10 +873,15 @@ impl SqlConnector {
                     "A window-bound data batch cannot create or replace its native target.",
                 ));
             }
+            let create_df = if unseen_df.height() == 0 {
+                update_df.as_ref().unwrap_or(&unseen_df)
+            } else {
+                &unseen_df
+            };
             let res = self
                 .create_pipe_table_from_df(
                     &sp,
-                    &unseen_df,
+                    create_df,
                     &state,
                     internal.history_datetime_precision,
                 )

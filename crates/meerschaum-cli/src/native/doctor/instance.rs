@@ -33,6 +33,228 @@ pub(super) fn extension_checks(ctx: &InstanceContext) -> Vec<Check> {
     )
 }
 
+/// Minimum chunk count before a sparse hypertable (`< 50` estimated rows/chunk) warns.
+pub const HYPERTABLE_SPARSE_MIN_CHUNKS: i64 = 50;
+/// Average rows/chunk threshold below which a hypertable with at least
+/// [`HYPERTABLE_SPARSE_MIN_CHUNKS`] chunks warns.
+pub const HYPERTABLE_SPARSE_MAX_AVG_ROWS: i64 = 50;
+/// Minimum chunk count before a fine-interval (`<= 1 day`) hypertable warns regardless of density.
+pub const HYPERTABLE_FINE_MIN_CHUNKS: i64 = 200;
+/// Maximum `time_interval` (in seconds, 1 day) treated as fine-grained for
+/// [`HYPERTABLE_FINE_MIN_CHUNKS`].
+pub const HYPERTABLE_FINE_MAX_INTERVAL_SECONDS: i64 = 86_400;
+
+/// Maximum number of hypertables inspected by the read-only doctor query.
+const HYPERTABLE_QUERY_LIMIT: usize = 500;
+
+/// Read-only chunk-health metrics for one TimescaleDB hypertable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HypertableChunkFact {
+    /// Hypertable schema (`public`, ...).
+    pub schema: String,
+    /// Hypertable table name.
+    pub name: String,
+    /// Number of physical chunks.
+    pub chunks: i64,
+    /// Estimated total live rows across chunks (sum of `pg_class.reltuples`).
+    pub estimated_rows: i64,
+    /// Primary time dimension interval in seconds (`None` for integer dimensions or unknown).
+    pub time_interval_seconds: Option<i64>,
+}
+
+impl HypertableChunkFact {
+    fn is_sparse(&self) -> bool {
+        self.chunks >= HYPERTABLE_SPARSE_MIN_CHUNKS
+            && i128::from(self.estimated_rows.max(0))
+                < i128::from(self.chunks) * i128::from(HYPERTABLE_SPARSE_MAX_AVG_ROWS)
+    }
+
+    fn is_excessive_fine_interval(&self) -> bool {
+        self.chunks >= HYPERTABLE_FINE_MIN_CHUNKS
+            && self
+                .time_interval_seconds
+                .is_some_and(|secs| secs > 0 && secs <= HYPERTABLE_FINE_MAX_INTERVAL_SECONDS)
+    }
+
+    fn is_concerning(&self) -> bool {
+        self.is_sparse() || self.is_excessive_fine_interval()
+    }
+
+    fn avg_rows(&self) -> i64 {
+        if self.chunks <= 0 {
+            0
+        } else {
+            self.estimated_rows.max(0) / self.chunks
+        }
+    }
+
+    fn qualified_name(&self) -> String {
+        if self.schema.is_empty() || self.schema == "public" {
+            self.name.clone()
+        } else {
+            format!("{}.{}", self.schema, self.name)
+        }
+    }
+}
+
+/// Judge TimescaleDB hypertable chunk density and count (pure, unit-tested).
+pub fn judge_hypertable_chunks(facts: Result<&[HypertableChunkFact], &str>) -> Verdict {
+    let tables = match facts {
+        Ok(tables) => tables,
+        Err(reason) => {
+            return Verdict::skip(format!(
+                "TimescaleDB hypertable chunk stats unavailable ({reason})"
+            ));
+        }
+    };
+    if tables.is_empty() {
+        return Verdict::skip("no TimescaleDB hypertables found");
+    }
+    let mut flagged: Vec<&HypertableChunkFact> =
+        tables.iter().filter(|t| t.is_concerning()).collect();
+    if flagged.is_empty() {
+        let total_chunks: i64 = tables.iter().map(|t| t.chunks.max(0)).sum();
+        return Verdict::pass(format!(
+            "{} hypertable{} ({} chunk{} total)",
+            tables.len(),
+            crate::native::plural(tables.len()),
+            total_chunks,
+            crate::native::plural(total_chunks as usize),
+        ));
+    }
+    flagged.sort_by(|a, b| {
+        b.chunks
+            .cmp(&a.chunks)
+            .then_with(|| a.schema.cmp(&b.schema))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let shown: Vec<String> = flagged
+        .iter()
+        .take(5)
+        .map(|t| {
+            let interval_note = match t.time_interval_seconds {
+                Some(secs) if secs > 0 && secs <= HYPERTABLE_FINE_MAX_INTERVAL_SECONDS => {
+                    if secs == HYPERTABLE_FINE_MAX_INTERVAL_SECONDS {
+                        ", 1d chunks".to_string()
+                    } else if secs % 3600 == 0 {
+                        format!(", {}h chunks", secs / 3600)
+                    } else if secs % 60 == 0 {
+                        format!(", {}m chunks", secs / 60)
+                    } else {
+                        format!(", {secs}s chunks")
+                    }
+                }
+                _ => String::new(),
+            };
+            format!(
+                "{} ({} chunks, ~{} rows/chunk{interval_note})",
+                t.qualified_name(),
+                t.chunks,
+                t.avg_rows(),
+            )
+        })
+        .collect();
+    let more = flagged.len().saturating_sub(shown.len());
+    let suffix = if more > 0 {
+        format!("; and {more} more")
+    } else {
+        String::new()
+    };
+    Verdict::warn(
+        format!(
+            "{} hypertable{} with excessive or sparse chunks: {}{suffix}",
+            flagged.len(),
+            crate::native::plural(flagged.len()),
+            shown.join("; "),
+        ),
+        "raise `verify.chunk_minutes` (v5 defaults to 43200 / 30 days) and run \
+         `mrsm partition pipes --rewrite` on affected hypertables",
+    )
+}
+
+/// Read-only TimescaleDB hypertable chunk check (skipped on non-TimescaleDB flavors or when
+/// catalog views are unavailable).
+pub(super) fn hypertable_chunk_checks(ctx: &InstanceContext) -> Vec<Check> {
+    let Some(sql) = &ctx.sql else {
+        return Vec::new();
+    };
+    if !sql.flavor().is_timescaledb() {
+        return Vec::new();
+    }
+    let query = format!(
+        "SELECT \
+            h.hypertable_schema, \
+            h.hypertable_name, \
+            COUNT(ch.chunk_name)::BIGINT AS chunk_count, \
+            COALESCE(SUM(GREATEST(c.reltuples, 0)), 0)::BIGINT AS estimated_rows, \
+            MAX(EXTRACT(EPOCH FROM d.time_interval))::BIGINT AS time_interval_seconds \
+         FROM timescaledb_information.hypertables h \
+         LEFT JOIN timescaledb_information.chunks ch \
+            ON ch.hypertable_schema = h.hypertable_schema \
+           AND ch.hypertable_name = h.hypertable_name \
+         LEFT JOIN pg_catalog.pg_namespace n \
+            ON n.nspname = ch.chunk_schema \
+         LEFT JOIN pg_catalog.pg_class c \
+            ON c.relnamespace = n.oid \
+           AND c.relname = ch.chunk_name \
+         LEFT JOIN timescaledb_information.dimensions d \
+            ON d.hypertable_schema = h.hypertable_schema \
+           AND d.hypertable_name = h.hypertable_name \
+           AND d.dimension_number = 1 \
+         GROUP BY h.hypertable_schema, h.hypertable_name \
+         ORDER BY chunk_count DESC, h.hypertable_schema, h.hypertable_name \
+         LIMIT {HYPERTABLE_QUERY_LIMIT}"
+    );
+    let queried = ctx.session.block_on(async {
+        tokio::time::timeout(PROBE_TIMEOUT, sql.read(&query))
+            .await
+            .map_err(|_| "the database did not answer in time".to_string())
+            .and_then(|r| r.map_err(|e| first_line(&e.to_string())))
+    });
+    let parsed: Result<Vec<HypertableChunkFact>, String> = queried.map(|frame| {
+        let kv_i64 = |v: Option<&meerschaum_kernel::Value>| -> Option<i64> {
+            match v? {
+                meerschaum_kernel::Value::Int(i) => Some(*i),
+                meerschaum_kernel::Value::Float(f) if f.is_finite() => Some(*f as i64),
+                meerschaum_kernel::Value::Str(s) => s.trim().parse().ok(),
+                _ => None,
+            }
+        };
+        let kv_str = |v: Option<&meerschaum_kernel::Value>| -> Option<String> {
+            match v? {
+                meerschaum_kernel::Value::Str(s) => Some(s.clone()),
+                _ => None,
+            }
+        };
+        meerschaum_connector::pipe_ops::frame_to_docs(&frame)
+            .into_iter()
+            .filter_map(|doc| {
+                let schema = kv_str(doc.get("hypertable_schema"))?;
+                let name = kv_str(doc.get("hypertable_name"))?;
+                let chunks = kv_i64(doc.get("chunk_count")).unwrap_or(0);
+                let estimated_rows = kv_i64(doc.get("estimated_rows")).unwrap_or(0);
+                let time_interval_seconds = kv_i64(doc.get("time_interval_seconds"));
+                Some(HypertableChunkFact {
+                    schema,
+                    name,
+                    chunks,
+                    estimated_rows,
+                    time_interval_seconds,
+                })
+            })
+            .collect()
+    });
+    let verdict = match &parsed {
+        Ok(facts) => judge_hypertable_chunks(Ok(facts)),
+        Err(reason) => judge_hypertable_chunks(Err(reason)),
+    };
+    vec![Check::from_verdict(
+        "instance",
+        "hypertable chunks",
+        verdict,
+    )]
+}
+
 /// The unique keys of the instance tables (5.0: pipe keys, usernames, plugin names), read-only.
 pub(super) fn unique_key_checks(ctx: &InstanceContext) -> Vec<Check> {
     let Some(sql) = &ctx.sql else {

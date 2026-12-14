@@ -362,3 +362,119 @@ flavor_tests!(
         c.delete(&pipe).await;
     }
 );
+
+// TimescaleDB: `partition_pipe_with_options(..., rewrite = true)` rewrites existing chunks
+// atomically into a shadow hypertable and aborts cleanly if a dependent view blocks swap.
+flavor_tests!(
+    test_repartition_timescaledb_rewrite_and_blocked_view,
+    |c: Ctx| async move {
+        if c.flavor != "timescaledb" {
+            return;
+        }
+        let pipe = c.pipe(
+            "test",
+            "partition",
+            Some("ts_rewrite"),
+            &partitioned_params(),
+        );
+        ok(c.sync(&pipe, partition_data()).await);
+        let before_rows = c.rowcount(&pipe, DataQuery::default()).await;
+        let sp = c.conn.sql_pipe(&pipe).unwrap();
+        let before_chunks = c.conn.get_chunk_count_timescaledb(&sp).await.unwrap_or(0);
+        assert!(
+            before_chunks > 1,
+            "expected > 1 initial chunk, got {before_chunks}"
+        );
+
+        // A dependent view must block `--rewrite` cleanly and leave the live table intact.
+        let view_name = format!("_v_{}", sp.target);
+        let table_q = c.conn.pipe_table_name(&sp);
+        let view_q = meerschaum_connector_sql::ident::sql_item_name(
+            &view_name,
+            c.conn.flavor(),
+            c.conn.get_pipe_schema(&sp).as_deref(),
+        );
+        c.conn
+            .exec(&format!("CREATE VIEW {view_q} AS SELECT * FROM {table_q}"))
+            .await
+            .expect("create dependent view");
+        let blocked = c
+            .conn
+            .partition_pipe_with_options(&pipe, Some(CHUNK_MINUTES * 4), true)
+            .await;
+        assert!(!blocked.success, "dependent view must block rewrite");
+        assert_eq!(c.rowcount(&pipe, DataQuery::default()).await, before_rows);
+        assert_eq!(
+            c.registered(&pipe)
+                .await
+                .get("verify")
+                .and_then(|v| v.get("chunk_minutes")),
+            Some(&Value::Int(CHUNK_MINUTES)),
+            "blocked rewrite must not update verify.chunk_minutes"
+        );
+        c.conn
+            .exec(&format!("DROP VIEW {view_q}"))
+            .await
+            .expect("drop dependent view");
+
+        // Now rewrite succeeds, reduces chunk count, preserves all rows, and persists new width.
+        let res = ok(c
+            .conn
+            .partition_pipe_with_options(&pipe, Some(CHUNK_MINUTES * 4), true)
+            .await);
+        assert!(res.message.contains("rewrote"), "{}", res.message);
+        assert_eq!(c.rowcount(&pipe, DataQuery::default()).await, before_rows);
+        let after_chunks = c.conn.get_chunk_count_timescaledb(&sp).await.unwrap_or(0);
+        assert!(
+            after_chunks >= 1 && after_chunks < before_chunks,
+            "expected fewer chunks after rewrite: {before_chunks} -> {after_chunks}"
+        );
+        assert_eq!(
+            c.registered(&pipe)
+                .await
+                .get("verify")
+                .and_then(|v| v.get("chunk_minutes")),
+            Some(&Value::Int(CHUNK_MINUTES * 4))
+        );
+        c.delete(&pipe).await;
+    }
+);
+
+// Non-TimescaleDB PostgreSQL/PostGIS: repartition uses atomic shadow swap and keeps the live
+// table intact when a dependent view blocks dropping the old table.
+flavor_tests!(
+    test_repartition_pg_shadow_swap_preserves_live_on_view_block,
+    |c: Ctx| async move {
+        if !matches!(c.flavor, "postgresql" | "postgis") {
+            return;
+        }
+        let pipe = c.pipe(
+            "test",
+            "partition",
+            Some("pg_shadow_block"),
+            &partitioned_params(),
+        );
+        ok(c.sync(&pipe, partition_data()).await);
+        let before_rows = c.rowcount(&pipe, DataQuery::default()).await;
+        let sp = c.conn.sql_pipe(&pipe).unwrap();
+        let view_name = format!("_v_{}", sp.target);
+        let table_q = c.conn.pipe_table_name(&sp);
+        let view_q = meerschaum_connector_sql::ident::sql_item_name(
+            &view_name,
+            c.conn.flavor(),
+            c.conn.get_pipe_schema(&sp).as_deref(),
+        );
+        c.conn
+            .exec(&format!("CREATE VIEW {view_q} AS SELECT * FROM {table_q}"))
+            .await
+            .expect("create view");
+        let blocked = c.conn.partition_pipe(&pipe, Some(CHUNK_MINUTES * 2)).await;
+        assert!(!blocked.success, "dependent view must block shadow swap");
+        assert_eq!(c.rowcount(&pipe, DataQuery::default()).await, before_rows);
+        c.conn
+            .exec(&format!("DROP VIEW {view_q}"))
+            .await
+            .expect("drop view");
+        c.delete(&pipe).await;
+    }
+);

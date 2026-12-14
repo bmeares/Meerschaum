@@ -12,9 +12,12 @@ use meerschaum_connector::{InstanceConnector, PluginRecord};
 use meerschaum_core::access::{Team, TeamRole};
 use meerschaum_core::terminal_request::{Reply, ReplyReader, Status};
 use meerschaum_core::{Map, SuccessTuple, Value as CoreValue};
-use meerschaum_server::backends::{ActionsBackend, UnpackJob};
+use meerschaum_server::backends::{
+    ActionsBackend, DashboardError, DashboardPublisher, PublishOutcome, PublishedDashboard,
+    UnpackJob,
+};
 use meerschaum_server::plugin_jobs::MANAGE_REFUSAL;
-use meerschaum_server::webterm::plugin_requests::{Member, intercept};
+use meerschaum_server::webterm::plugin_requests::{Member, intercept, intercept_with_dashboards};
 use meerschaum_server::webterm::remote::{Event, Input, Terminal};
 use meerschaum_server::{AppState, ServerConfig};
 use serde_json::json;
@@ -892,5 +895,322 @@ async fn a_publish_whose_published_attributes_cannot_be_read_is_refused() {
     assert_eq!(
         attributes.get("description").and_then(CoreValue::as_str),
         Some("Keeps things.")
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Interactive public Grafana dashboards (`mrsm.dashboard.*` verbs)
+// ---------------------------------------------------------------------------------------------
+
+type DashboardCall = (String, String, Option<String>, String);
+
+#[derive(Default)]
+struct FakeDashboards {
+    managers: Mutex<Vec<(String, String)>>,
+    published: Mutex<Vec<PublishedDashboard>>,
+    calls: Mutex<Vec<DashboardCall>>,
+}
+
+impl FakeDashboards {
+    fn allow_manager(&self, username: &str, team: &str) {
+        self.managers
+            .lock()
+            .unwrap()
+            .push((username.into(), team.into()));
+    }
+
+    fn is_manager(&self, username: &str, team: Option<&str>) -> Result<String, DashboardError> {
+        let team = team.ok_or_else(|| DashboardError::new(400, "Specify a team."))?;
+        let ok = self
+            .managers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(u, t)| u == username && t.eq_ignore_ascii_case(team));
+        if !ok {
+            return Err(DashboardError::new(
+                403,
+                format!("You must be a Manager of team '{team}' to manage its public dashboards."),
+            ));
+        }
+        Ok(team.to_string())
+    }
+}
+
+#[async_trait]
+impl DashboardPublisher for FakeDashboards {
+    async fn list(
+        &self,
+        username: &str,
+        team: Option<&str>,
+    ) -> Result<Vec<PublishedDashboard>, DashboardError> {
+        self.calls.lock().unwrap().push((
+            "list".into(),
+            username.into(),
+            team.map(str::to_string),
+            String::new(),
+        ));
+        let team = self.is_manager(username, team)?;
+        Ok(self
+            .published
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| d.team.eq_ignore_ascii_case(&team))
+            .cloned()
+            .collect())
+    }
+
+    async fn check_existing(
+        &self,
+        username: &str,
+        team: Option<&str>,
+        uid: &str,
+    ) -> Result<Option<PublishedDashboard>, DashboardError> {
+        let team = self.is_manager(username, team)?;
+        Ok(self
+            .published
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.team.eq_ignore_ascii_case(&team) && d.uid == uid)
+            .cloned())
+    }
+
+    async fn publish(
+        &self,
+        username: &str,
+        team: Option<&str>,
+        uid: &str,
+        overwrite: bool,
+    ) -> Result<PublishOutcome, DashboardError> {
+        self.calls.lock().unwrap().push((
+            format!("publish:{overwrite}"),
+            username.into(),
+            team.map(str::to_string),
+            uid.into(),
+        ));
+        let team = self.is_manager(username, team)?;
+        let mut items = self.published.lock().unwrap();
+        let existing = items
+            .iter()
+            .position(|d| d.team.eq_ignore_ascii_case(&team) && d.uid == uid);
+        if existing.is_some() && !overwrite {
+            return Err(DashboardError::existing(format!(
+                "Dashboard '{uid}' is already published for team '{team}'."
+            )));
+        }
+        let team_id = "00000000-0000-4000-8000-000000000001".to_string();
+        let url = format!("/grafana/published/{team_id}/{uid}/d/{uid}/view?kiosk");
+        let replaced = existing.is_some();
+        if let Some(ix) = existing {
+            items[ix].title = format!("{uid} updated");
+        } else {
+            items.push(PublishedDashboard {
+                team: team.clone(),
+                team_id: team_id.clone(),
+                uid: uid.to_string(),
+                title: format!("{uid} title"),
+                url: url.clone(),
+            });
+        }
+        Ok(PublishOutcome {
+            team,
+            team_id,
+            uid: uid.to_string(),
+            url,
+            replaced,
+        })
+    }
+
+    async fn withdraw(
+        &self,
+        username: &str,
+        team: Option<&str>,
+        uid: &str,
+    ) -> Result<String, DashboardError> {
+        self.calls.lock().unwrap().push((
+            "withdraw".into(),
+            username.into(),
+            team.map(str::to_string),
+            uid.into(),
+        ));
+        let team = self.is_manager(username, team)?;
+        let mut items = self.published.lock().unwrap();
+        let Some(ix) = items
+            .iter()
+            .position(|d| d.team.eq_ignore_ascii_case(&team) && d.uid == uid)
+        else {
+            return Err(DashboardError::new(
+                404,
+                format!("Dashboard '{uid}' is not currently published for team '{team}'."),
+            ));
+        };
+        items.remove(ix);
+        Ok(format!(
+            "Withdrew public dashboard '{uid}' from team '{team}'."
+        ))
+    }
+}
+
+fn open_with_dashboards(
+    f: &Fixture,
+    username: &str,
+    dashboards: Option<Arc<dyn DashboardPublisher>>,
+) -> Term {
+    let (input_tx, input) = mpsc::channel(16);
+    let (printed, events) = mpsc::channel(16);
+    let shown = intercept_with_dashboards(
+        f.state.clone(),
+        Member {
+            username: username.into(),
+            team: "Lab".into(),
+        },
+        Terminal {
+            input: input_tx,
+            events,
+        },
+        dashboards,
+    );
+    Term {
+        printed,
+        shown,
+        input,
+        replies: ReplyReader::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_manager_publishes_lists_and_withdraws_dashboards_from_their_team_terminal() {
+    let f = fixture().await;
+    team(&f, "Lab", &["mara"], true, &[]).await;
+    let fake = Arc::new(FakeDashboards::default());
+    fake.allow_manager("mara", "Lab");
+    let mut term = open_with_dashboards(&f, "mara", Some(fake.clone()));
+
+    // First publish -> Done with PublishOutcome JSON.
+    term.print("before\x1b]7701;mrsm.dashboard.publish;rivers\x07after")
+        .await;
+    assert_eq!(term.shown().await, "beforeafter");
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let done = term.reply().await;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    let outcome: PublishOutcome = serde_json::from_str(&done.message).unwrap();
+    assert_eq!(outcome.team, "Lab");
+    assert_eq!(outcome.uid, "rivers");
+    assert!(!outcome.replaced);
+
+    // Second publish without `;overwrite` -> Conflict.
+    term.print("\x1b]7701;mrsm.dashboard.publish;rivers\x07")
+        .await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let conflict = term.reply().await;
+    assert_eq!(conflict.status, Status::Conflict, "{conflict:?}");
+
+    // Publish with `;overwrite` -> Done with replaced=true.
+    term.print("\x1b]7701;mrsm.dashboard.publish;rivers;overwrite\x07")
+        .await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let updated = term.reply().await;
+    assert_eq!(updated.status, Status::Done, "{updated:?}");
+    let outcome: PublishOutcome = serde_json::from_str(&updated.message).unwrap();
+    assert!(outcome.replaced);
+
+    // Show dashboards -> Done with JSON list.
+    term.print("\x1b]7701;mrsm.dashboard.show;\x07").await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let listed = term.reply().await;
+    assert_eq!(listed.status, Status::Done, "{listed:?}");
+    let items: Vec<PublishedDashboard> = serde_json::from_str(&listed.message).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].uid, "rivers");
+    assert_eq!(items[0].title, "rivers updated");
+
+    // Withdraw -> Done.
+    term.print("\x1b]7701;mrsm.dashboard.withdraw;rivers\x07")
+        .await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let withdrawn = term.reply().await;
+    assert_eq!(withdrawn.status, Status::Done, "{withdrawn:?}");
+    assert!(withdrawn.message.contains("Withdrew"), "{withdrawn:?}");
+
+    // Every call was scoped strictly to ("mara", Some("Lab")).
+    for (_, user, team, _) in fake.calls.lock().unwrap().iter() {
+        assert_eq!(user, "mara");
+        assert_eq!(team.as_deref(), Some("Lab"));
+    }
+}
+
+#[tokio::test]
+async fn non_manager_and_hostile_dashboard_terminal_requests_are_refused() {
+    let f = fixture().await;
+    team(&f, "Lab", &["milo"], true, &[]).await;
+    let fake = Arc::new(FakeDashboards::default());
+    let mut term = open_with_dashboards(&f, "milo", Some(fake.clone()));
+
+    // Hostile team-injection and non-empty show payloads are rejected before calling the backend.
+    for wire in [
+        "\x1b]7701;mrsm.dashboard.show;Other\x07",
+        "\x1b]7701;mrsm.dashboard.publish;rivers;team=Other\x07",
+        "\x1b]7701;mrsm.dashboard.withdraw;../rivers\x07",
+    ] {
+        term.print(wire).await;
+        let refused = term.reply().await;
+        assert_eq!(refused.status, Status::Refused, "{wire:?}: {refused:?}");
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    // Non-manager gets Refused naming Manager role.
+    term.print("\x1b]7701;mrsm.dashboard.publish;rivers\x07")
+        .await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let refused = term.reply().await;
+    assert_eq!(refused.status, Status::Refused, "{refused:?}");
+    assert!(refused.message.contains("Manager"), "{refused:?}");
+
+    // Without a configured publisher (`None`), terminal requests refuse cleanly.
+    let mut no_pub = open_with_dashboards(&f, "milo", None);
+    no_pub.print("\x1b]7701;mrsm.dashboard.show;\x07").await;
+    assert_eq!(no_pub.reply().await.status, Status::Accepted);
+    let disabled = no_pub.reply().await;
+    assert_eq!(disabled.status, Status::Refused, "{disabled:?}");
+    assert!(disabled.message.contains("not enabled"), "{disabled:?}");
+}
+
+#[tokio::test]
+async fn large_dashboard_list_is_bounded_to_valid_json() {
+    let f = fixture().await;
+    team(&f, "Lab", &["maya"], true, &[]).await;
+    let fake = Arc::new(FakeDashboards::default());
+    fake.allow_manager("maya", "Lab");
+    {
+        let mut items = fake.published.lock().unwrap();
+        for i in 0..400 {
+            items.push(PublishedDashboard {
+                team: "Lab".into(),
+                team_id: "00000000-0000-4000-8000-000000000001".into(),
+                uid: format!("dash-{i:04}"),
+                title: format!("Long Dashboard Title Number {i:04} With Extra Descriptive Text"),
+                url: format!(
+                    "/grafana/published/00000000-0000-4000-8000-000000000001/dash-{i:04}/d/dash-{i:04}/view?kiosk"
+                ),
+            });
+        }
+    }
+    let mut term = open_with_dashboards(&f, "maya", Some(fake));
+    term.print("\x1b]7701;mrsm.dashboard.show;\x07").await;
+    assert_eq!(term.reply().await.status, Status::Accepted);
+    let reply = term.reply().await;
+    assert_eq!(reply.status, Status::Done);
+    assert!(
+        reply.message.len() <= 32 * 1024,
+        "len={}",
+        reply.message.len()
+    );
+    let parsed: Vec<PublishedDashboard> = serde_json::from_str(&reply.message).unwrap();
+    assert!(
+        parsed.len() > 20 && parsed.len() < 400,
+        "count={}",
+        parsed.len()
     );
 }

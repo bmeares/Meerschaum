@@ -463,7 +463,7 @@ pub fn get_chunk_bounds<'py>(
     oldest: Option<&Bound<'py, PyAny>>,
     newest: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
-    let ctx = PyCtx::new(py)?;
+    let ctx = PyCtx::scalars(py)?;
     let timedelta = py.import("datetime")?.getattr("timedelta")?;
     let interval = if chunk_interval.is_instance(&timedelta)? {
         ChunkInterval::Delta(py_timedelta(chunk_interval)?)

@@ -2,11 +2,16 @@
 //! partitions a frame needs before insert, partition introspection and `partition_pipe`.
 
 use chrono::TimeDelta;
-use meerschaum_connector::DataQuery;
+use futures_util::TryStreamExt;
+use meerschaum_connector::{
+    DataQuery, DateBound, ShadowFlushSupport, ShadowSwapOutcome, SyncOptions,
+};
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 use meerschaum_kernel::Frame;
+use meerschaum_kernel::enforce::{PipeInput, pipe_enforce_dtypes};
 use meerschaum_kernel::value::Value as KValue;
 
+use crate::driver::{SqlValue, batches_to_frame};
 use crate::flavor::Flavor;
 use crate::pipe::{ChunkInterval, ChunkIntervalArg, SqlPipe};
 use crate::queries::partition::{
@@ -19,9 +24,16 @@ use crate::queries::partition::{
     partition_scheme_name, should_partition,
 };
 
+use super::data::{DataQueryOptions, get_chunk_bounds};
 use super::values::py_datetime;
 use super::{SqlConnector, frame_docs, kv_str};
-use crate::driver::SqlValue;
+
+/// Target row budget per chunk read while copying a live table into a repartitioned shadow table.
+const TARGET_ROWS_PER_COPY_CHUNK: i64 = 50_000;
+/// Upper bound on the number of copy windows issued during a shadow-table repartition.
+const MAX_COPY_CHUNKS: i64 = 10_000;
+/// Minimum datetime copy window (1 minute, in microseconds).
+const MIN_DATETIME_COPY_STEP_MICROS: i64 = 60_000_000;
 
 /// `_normalize_boundary(val)`: datetimes and integers as partition values; dates become
 /// midnight datetimes.
@@ -445,7 +457,23 @@ impl SqlConnector {
     /// `partition_pipe(pipe, chunk_minutes)`: rebuild the target table at a new partition width
     /// (TimescaleDB: `set_chunk_time_interval` for future chunks).
     pub async fn partition_pipe(&self, pipe: &Pipe, chunk_minutes: Option<i64>) -> SuccessTuple {
-        self.partition_pipe_with_parameters(pipe, chunk_minutes)
+        self.partition_pipe_with_options(pipe, chunk_minutes, false)
+            .await
+    }
+
+    /// Repartition `pipe` to `chunk_minutes` (defaulting to its configured `verify.chunk_minutes`).
+    ///
+    /// On TimescaleDB, `rewrite = false` calls `set_chunk_time_interval()` for future chunks only;
+    /// `rewrite = true` copies existing rows in bounded chunks into a new shadow hypertable and
+    /// swaps it atomically. Non-TimescaleDB flavors with shadow-swap support always use the atomic
+    /// shadow-table rebuild.
+    pub async fn partition_pipe_with_options(
+        &self,
+        pipe: &Pipe,
+        chunk_minutes: Option<i64>,
+        rewrite: bool,
+    ) -> SuccessTuple {
+        self.partition_pipe_with_parameters_options(pipe, chunk_minutes, rewrite)
             .await
             .0
     }
@@ -456,6 +484,18 @@ impl SqlConnector {
         pipe: &Pipe,
         chunk_minutes: Option<i64>,
     ) -> (SuccessTuple, Map) {
+        self.partition_pipe_with_parameters_options(pipe, chunk_minutes, false)
+            .await
+    }
+
+    /// Like [`Self::partition_pipe_with_parameters`], with `rewrite` controlling whether
+    /// TimescaleDB hypertables rebuild existing chunks via an atomic shadow-table swap.
+    pub async fn partition_pipe_with_parameters_options(
+        &self,
+        pipe: &Pipe,
+        chunk_minutes: Option<i64>,
+        rewrite: bool,
+    ) -> (SuccessTuple, Map) {
         let mut changed = Map::new();
         if let Err(e) = self.ensure_schema().await {
             return (SuccessTuple::fail(e.to_string()), changed);
@@ -463,20 +503,23 @@ impl SqlConnector {
         if let Some(refused) = self.protected_refusal(pipe, "repartition") {
             return (refused, changed);
         }
-        // Repartitioning rebuilds the table (`drop`) and records the new width in the
-        // parameters (`parameters`): both must be unlocked before anything changes.
-        for op in [
+        // Repartitioning changes the table (`drop`) and records the new width in the
+        // parameters (`parameters`); a shadow-table rewrite also swaps the table (`flush`).
+        let mut lock_ops = vec![
             meerschaum_core::access::LockOp::Schema,
             meerschaum_core::access::LockOp::EditParameters,
-        ] {
+        ];
+        if rewrite {
+            lock_ops.push(meerschaum_core::access::LockOp::Flush);
+        }
+        for op in lock_ops {
             if let Some(refused) = self.lock_refusal(pipe, op).await {
                 return (refused, changed);
             }
         }
         let pipe = &self.prepare_pipe(pipe).await;
-        let result = self
-            .partition_pipe_inner(pipe, chunk_minutes, &mut changed)
-            .await;
+        let result =
+            Box::pin(self.partition_pipe_inner(pipe, chunk_minutes, rewrite, &mut changed)).await;
         (result, changed)
     }
 
@@ -484,6 +527,7 @@ impl SqlConnector {
         &self,
         pipe: &Pipe,
         chunk_minutes: Option<i64>,
+        rewrite: bool,
         changed: &mut Map,
     ) -> SuccessTuple {
         let flavor = self.flavor;
@@ -501,6 +545,11 @@ impl SqlConnector {
         if !is_timescaledb && !self.should_partition(&sp) {
             return SuccessTuple::fail(format!(
                 "{pipe} is not partitioned. Set `hypertable` to `True` (and define a `datetime` column) to enable native range partitioning."
+            ));
+        }
+        if is_timescaledb && rewrite && !sp.hypertable() {
+            return SuccessTuple::fail(format!(
+                "{pipe} has `hypertable` set to false; enable `hypertable` to rewrite it as a hypertable."
             ));
         }
         if sp.column("datetime").is_none() {
@@ -535,7 +584,7 @@ impl SqlConnector {
         verify.insert("chunk_minutes".into(), Value::Int(new_minutes));
         patch.insert("verify".into(), Value::Map(verify));
 
-        if is_timescaledb {
+        if is_timescaledb && !rewrite {
             let query = match get_set_chunk_time_interval_query(&self.ctx(), &sp, new_minutes) {
                 Ok(q) => q,
                 Err(e) => return SuccessTuple::fail(e.to_string()),
@@ -560,16 +609,42 @@ impl SqlConnector {
             ));
         }
 
-        // Non-TimescaleDB: rebuild via a drop + re-sync round-trip.
-        let current = sp.chunk_interval();
-        let new = sp.chunk_interval_with(ChunkIntervalArg::Delta(TimeDelta::minutes(new_minutes)));
-        if let (Ok(c), Ok(n)) = (&current, &new)
-            && c == n
-        {
-            return SuccessTuple::ok(format!(
-                "{pipe} is already partitioned at {new_minutes} minutes."
-            ));
+        if !is_timescaledb && !rewrite {
+            let current = sp.chunk_interval();
+            let new =
+                sp.chunk_interval_with(ChunkIntervalArg::Delta(TimeDelta::minutes(new_minutes)));
+            if let (Ok(c), Ok(n)) = (&current, &new)
+                && c == n
+            {
+                return SuccessTuple::ok(format!(
+                    "{pipe} is already partitioned at {new_minutes} minutes."
+                ));
+            }
         }
+
+        let mut updated = pipe.clone();
+        updated.update_parameters(patch.clone());
+
+        if self.shadow_flush_support(&updated) == ShadowFlushSupport::Supported {
+            if let Some(refused) = self
+                .lock_refusal(pipe, meerschaum_core::access::LockOp::Flush)
+                .await
+            {
+                return refused;
+            }
+            return Box::pin(self.repartition_via_shadow(
+                pipe,
+                &updated,
+                new_minutes,
+                is_timescaledb,
+                patch,
+                changed,
+            ))
+            .await;
+        }
+
+        // Fallback only for flavors where atomic shadow swaps are unsupported (e.g. partitioned
+        // MSSQL, whose named partition schemes/functions cannot be swapped atomically).
         let rowcount_before = self
             .get_pipe_rowcount(pipe, &DataQuery::default())
             .await
@@ -583,9 +658,7 @@ impl SqlConnector {
                 ));
             }
         };
-        let mut updated = pipe.clone();
-        *changed = patch.clone();
-        updated.update_parameters(patch);
+        *changed = patch;
         if !updated.temporary {
             let res = self.edit_pipe(&updated, false).await;
             if !res.success {
@@ -602,9 +675,7 @@ impl SqlConnector {
                 res.message
             ));
         }
-        let res = self
-            .sync_pipe(&updated, df, &meerschaum_connector::SyncOptions::default())
-            .await;
+        let res = self.sync_pipe(&updated, df, &SyncOptions::default()).await;
         if !res.success {
             return SuccessTuple::fail(format!(
                 "Repartition of {pipe} failed during re-sync; the table was dropped and must be resynced from its source:\n{}",
@@ -624,6 +695,271 @@ impl SqlConnector {
         SuccessTuple::ok(format!("Repartitioned {pipe} to {new_minutes} minutes."))
     }
 
+    /// Rebuild `pipe`'s target table into a shadow table configured at `new_minutes` by copying
+    /// rows in bounded chunks, verifying the row count, and atomically swapping it into place.
+    ///
+    /// Live data and `mrsm_pipes` registration stay untouched if any step fails or is blocked by
+    /// dependent objects (views, continuous aggregates, foreign keys).
+    async fn repartition_via_shadow(
+        &self,
+        pipe: &Pipe,
+        updated: &Pipe,
+        new_minutes: i64,
+        is_timescaledb: bool,
+        patch: Map,
+        changed: &mut Map,
+    ) -> SuccessTuple {
+        let rowcount_before = match self.get_pipe_rowcount(pipe, &DataQuery::default()).await {
+            Ok(Some(n)) => n,
+            Ok(None) => {
+                return SuccessTuple::fail(format!(
+                    "Could not determine row count for {pipe} before repartitioning."
+                ));
+            }
+            Err(e) => {
+                return SuccessTuple::fail(format!(
+                    "Could not count rows for {pipe} before repartitioning:\n{e}"
+                ));
+            }
+        };
+
+        let token = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let shadow_target = match self.shadow_target_name(updated, token) {
+            Ok(name) => name,
+            Err(e) => {
+                return SuccessTuple::fail(format!(
+                    "Could not create shadow table name for {pipe}: {e}"
+                ));
+            }
+        };
+        let shadow = updated.shadow_clone(&shadow_target);
+
+        let sync_opts = SyncOptions {
+            check_existing: false,
+            chunksize: Some(self.settings.chunksize),
+            ..Default::default()
+        };
+
+        let attempt: Result<ShadowSwapOutcome, String> = async {
+            if rowcount_before == 0 {
+                let empty_df = self
+                    .get_pipe_data(
+                        pipe,
+                        &DataQuery {
+                            limit: Some(0),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(|e| format!("Could not read schema for {pipe}: {e}"))?
+                    .ok_or_else(|| format!("Could not read schema for {pipe}."))?;
+                let res = self.sync_pipe(&shadow, empty_df, &sync_opts).await;
+                if !res.success {
+                    return Err(format!(
+                        "Failed to create empty shadow table for {pipe}:\n{}",
+                        res.message
+                    ));
+                }
+            } else {
+                let updated_sp = self.sql_pipe(updated).map_err(|e| e.to_string())?;
+                let new_interval = updated_sp.chunk_interval().map_err(|e| e.to_string())?;
+                let oldest = self
+                    .get_sync_time(pipe, None, false, false)
+                    .await
+                    .map_err(|e| format!("Could not determine oldest timestamp for {pipe}: {e}"))?;
+                let newest = self
+                    .get_sync_time(pipe, None, true, false)
+                    .await
+                    .map_err(|e| format!("Could not determine newest timestamp for {pipe}: {e}"))?;
+
+                if let (Some(oldest), Some(newest)) = (oldest, newest) {
+                    let copy_interval =
+                        bounded_copy_interval(&oldest, &newest, new_interval, rowcount_before);
+                    let bounds = get_chunk_bounds(
+                        None,
+                        None,
+                        true,
+                        copy_interval,
+                        true,
+                        Some(oldest),
+                        Some(newest),
+                    )
+                    .map_err(|e| format!("Could not compute chunk bounds for {pipe}: {e}"))?;
+                    for (begin, end) in bounds {
+                        let chunk = self
+                            .get_pipe_data(
+                                pipe,
+                                &DataQuery {
+                                    begin,
+                                    end,
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(|e| format!("Could not read chunk for {pipe}: {e}"))?;
+                        if let Some(df) = chunk
+                            && df.height() > 0
+                        {
+                            let res = self.sync_pipe(&shadow, df, &sync_opts).await;
+                            if !res.success {
+                                return Err(format!(
+                                    "Failed to copy rows into shadow table for {pipe}:\n{}",
+                                    res.message
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    self.copy_pipe_streaming_to_shadow(pipe, &shadow, rowcount_before, &sync_opts)
+                        .await?;
+                }
+            }
+
+            let shadow_rowcount = self
+                .get_pipe_rowcount(&shadow, &DataQuery::default())
+                .await
+                .map_err(|e| format!("Could not verify shadow table row count for {pipe}: {e}"))?
+                .ok_or_else(|| format!("Could not determine shadow table row count for {pipe}."))?;
+            if shadow_rowcount != rowcount_before {
+                return Err(format!(
+                    "Shadow table row count mismatch for {pipe} (expected {rowcount_before}, got {shadow_rowcount}); aborting swap and leaving live table intact."
+                ));
+            }
+            let live_rowcount_now = self
+                .get_pipe_rowcount(pipe, &DataQuery::default())
+                .await
+                .map_err(|e| format!("Could not re-check live row count for {pipe}: {e}"))?;
+            if live_rowcount_now != Some(rowcount_before) {
+                return Err(format!(
+                    "Live table row count for {pipe} changed during repartition ({rowcount_before} -> {}); aborting swap and leaving live table intact.",
+                    live_rowcount_now
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "unknown".into())
+                ));
+            }
+
+            self.swap_shadow_pipe(updated, &shadow)
+                .await
+                .map_err(|e| format!("Failed to swap shadow table for {pipe}: {e}"))
+        }
+        .await;
+
+        match attempt {
+            Ok(ShadowSwapOutcome::Swapped) => {
+                *changed = patch;
+                if !updated.temporary {
+                    let res = self.edit_pipe(updated, false).await;
+                    if !res.success {
+                        tracing::warn!(
+                            "Repartitioned {pipe} via shadow swap, but failed to persist `verify.chunk_minutes`: {}",
+                            res.message
+                        );
+                    }
+                }
+                if is_timescaledb {
+                    let desc = match self.sql_pipe(updated).and_then(|sp| sp.chunk_interval()) {
+                        Ok(ChunkInterval::Int(i)) => {
+                            format!("{} epoch units", meerschaum_core::pyfmt::thousands(i))
+                        }
+                        _ => format!("{new_minutes} minutes"),
+                    };
+                    SuccessTuple::ok(format!(
+                        "Repartitioned and rewrote {pipe} to {desc} via atomic shadow-table swap."
+                    ))
+                } else {
+                    SuccessTuple::ok(format!("Repartitioned {pipe} to {new_minutes} minutes."))
+                }
+            }
+            Ok(ShadowSwapOutcome::Blocked { reason }) => {
+                let _ = self.cleanup_shadow_pipe(&shadow).await;
+                SuccessTuple::fail(format!(
+                    "Repartition rewrite of {pipe} was blocked and the live table was left intact: {reason}"
+                ))
+            }
+            Err(err) => {
+                let _ = self.cleanup_shadow_pipe(&shadow).await;
+                SuccessTuple::fail(err)
+            }
+        }
+    }
+
+    /// Fallback bounded streaming copy into `shadow` when a table has rows but no non-null
+    /// datetime bounds to chunk over.
+    async fn copy_pipe_streaming_to_shadow(
+        &self,
+        pipe: &Pipe,
+        shadow: &Pipe,
+        rowcount_before: i64,
+        sync_opts: &SyncOptions,
+    ) -> Result<(), String> {
+        if self.spec().max_connections() <= 1 {
+            if rowcount_before > TARGET_ROWS_PER_COPY_CHUNK {
+                return Err(format!(
+                    "Cannot stream {rowcount_before} rows without datetime bounds for {pipe} on a single-connection pool; increase `pool_size`."
+                ));
+            }
+            let df = self
+                .get_pipe_data(pipe, &DataQuery::default())
+                .await
+                .map_err(|e| format!("Could not read data for {pipe}: {e}"))?
+                .ok_or_else(|| format!("Could not read data for {pipe}."))?;
+            let res = self.sync_pipe(shadow, df, sync_opts).await;
+            if !res.success {
+                return Err(format!(
+                    "Failed to copy rows into shadow table for {pipe}:\n{}",
+                    res.message
+                ));
+            }
+            return Ok(());
+        }
+        let sp = self.bind_pipe(pipe).await.map_err(|e| e.to_string())?;
+        let state = self
+            .pipe_state_checked(&sp)
+            .await
+            .map_err(|e| e.to_string())?;
+        let sql = self
+            .build_data_query(
+                &sp,
+                &state,
+                &DataQuery::default(),
+                &DataQueryOptions {
+                    no_order: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let ctx = self.dtypes_ctx(&sp, &state);
+        let batch_size =
+            usize::try_from(self.settings.chunksize.clamp(1, TARGET_ROWS_PER_COPY_CHUNK))
+                .unwrap_or(10_000);
+        let mut stream = self
+            .driver
+            .read_stream(&sql, batch_size)
+            .await
+            .map_err(|e| format!("Could not stream rows for {pipe}: {e}"))?;
+        while let Some(batch) = stream
+            .try_next()
+            .await
+            .map_err(|e| format!("Error reading stream for {pipe}: {e}"))?
+        {
+            if batch.num_rows() == 0 {
+                continue;
+            }
+            let frame = batches_to_frame(&[batch]).map_err(|e| e.to_string())?;
+            let enforced =
+                pipe_enforce_dtypes(PipeInput::Frame(frame), &ctx).map_err(|e| e.to_string())?;
+            let res = self.sync_pipe(shadow, enforced, sync_opts).await;
+            if !res.success {
+                return Err(format!(
+                    "Failed to copy streamed batch into shadow table for {pipe}:\n{}",
+                    res.message
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The initial MySQL partitions for a new table (`_get_initial_partition_bounds`).
     pub(crate) fn initial_partition_bounds(
         &self,
@@ -637,6 +973,52 @@ impl SqlConnector {
     /// Whether this flavor uses inline partitions at `CREATE TABLE` (MySQL / MariaDB).
     pub(crate) fn inline_partitions(&self) -> bool {
         matches!(self.flavor, Flavor::Mysql | Flavor::Mariadb)
+    }
+}
+
+/// Choose a bounded chunk width for copying `[oldest, newest]` into a shadow table so neither
+/// memory per chunk nor the total number of chunk queries can grow unbounded.
+fn bounded_copy_interval(
+    oldest: &DateBound,
+    newest: &DateBound,
+    preferred: ChunkInterval,
+    rowcount: i64,
+) -> ChunkInterval {
+    let (span, is_int) = match (oldest, newest) {
+        (DateBound::Int(lo), DateBound::Int(hi)) => (hi.saturating_sub(*lo), true),
+        (DateBound::Datetime(lo), DateBound::Datetime(hi)) => (
+            hi.utc
+                .and_utc()
+                .timestamp_micros()
+                .saturating_sub(lo.utc.and_utc().timestamp_micros()),
+            false,
+        ),
+        _ => return preferred,
+    };
+    if span <= 0 {
+        return preferred;
+    }
+    let min_step = if is_int {
+        1
+    } else {
+        MIN_DATETIME_COPY_STEP_MICROS
+    };
+    let mut step = match preferred {
+        ChunkInterval::Int(i) => i.max(1),
+        ChunkInterval::Delta(d) => d.num_microseconds().unwrap_or(i64::MAX).max(min_step),
+    };
+    let desired_chunks = (rowcount.max(1) / TARGET_ROWS_PER_COPY_CHUNK).clamp(1, MAX_COPY_CHUNKS);
+    let est_chunks = (span / step).max(1);
+    if est_chunks < desired_chunks {
+        step = (span / desired_chunks).max(min_step);
+    }
+    if span / step > MAX_COPY_CHUNKS {
+        step = (span / MAX_COPY_CHUNKS).saturating_add(1).max(min_step);
+    }
+    if is_int {
+        ChunkInterval::Int(step)
+    } else {
+        ChunkInterval::Delta(TimeDelta::microseconds(step))
     }
 }
 
@@ -654,6 +1036,18 @@ fn partition_interval_value(interval: ChunkInterval, typed: bool) -> Value {
 #[cfg(test)]
 mod interval_tests {
     use super::*;
+    use chrono::NaiveDate;
+    use meerschaum_kernel::value::DateTimeValue;
+
+    fn dt_bound(year: i32, month: u32, day: u32) -> DateBound {
+        DateBound::Datetime(DateTimeValue {
+            utc: NaiveDate::from_ymd_opt(year, month, day)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+            tz: None,
+        })
+    }
 
     #[test]
     fn datetime_metadata_keeps_kind_without_changing_compatibility_minutes() {
@@ -667,5 +1061,58 @@ mod interval_tests {
             partition_interval_value(ChunkInterval::Int(1440), true),
             Value::Int(1440)
         );
+    }
+
+    #[test]
+    fn bounded_copy_interval_subdivides_dense_tables_and_caps_huge_spans() {
+        // Normal 2-year span with 30-day interval and moderate rows keeps 30-day chunks.
+        let thirty_days = ChunkInterval::Delta(TimeDelta::days(30));
+        let normal = bounded_copy_interval(
+            &dt_bound(2024, 1, 1),
+            &dt_bound(2026, 1, 1),
+            thirty_days,
+            100_000,
+        );
+        assert_eq!(normal, thirty_days);
+
+        // Dense table (5M rows in 10 days) subdivides a 30-day chunk interval into ~100 chunks.
+        let dense = bounded_copy_interval(
+            &dt_bound(2025, 1, 1),
+            &dt_bound(2025, 1, 11),
+            thirty_days,
+            5_000_000,
+        );
+        let ChunkInterval::Delta(dense_delta) = dense else {
+            panic!("expected Delta");
+        };
+        assert!(dense_delta < TimeDelta::hours(6), "{dense_delta:?}");
+        assert!(dense_delta >= TimeDelta::minutes(1), "{dense_delta:?}");
+
+        // Huge span (50 years) with 1-minute interval widens so total chunks <= MAX_COPY_CHUNKS.
+        let tiny = ChunkInterval::Delta(TimeDelta::minutes(1));
+        let capped =
+            bounded_copy_interval(&dt_bound(1975, 1, 1), &dt_bound(2025, 1, 1), tiny, 10_000);
+        let ChunkInterval::Delta(capped_delta) = capped else {
+            panic!("expected Delta");
+        };
+        let span_us = dt_bound(2025, 1, 1);
+        let lo_us = dt_bound(1975, 1, 1);
+        let bounds =
+            get_chunk_bounds(None, None, true, capped, true, Some(lo_us), Some(span_us)).unwrap();
+        assert!(
+            bounds.len() <= (MAX_COPY_CHUNKS as usize) + 2,
+            "{}",
+            bounds.len()
+        );
+        assert!(capped_delta > TimeDelta::days(1), "{capped_delta:?}");
+
+        // Integer axis behaves symmetrically.
+        let int_iv = bounded_copy_interval(
+            &DateBound::Int(0),
+            &DateBound::Int(100_000_000),
+            ChunkInterval::Int(1),
+            100,
+        );
+        assert!(matches!(int_iv, ChunkInterval::Int(s) if s >= 10_000));
     }
 }

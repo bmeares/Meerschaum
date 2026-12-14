@@ -24,6 +24,9 @@ SESSION_KEY_TEMPLATE: str = 'mrsm_session_id:{session_id}'
 SESSION_COOKIE_NAME: str = 'mrsm-session-id'
 EXPIRES_SECONDS: int = get_config('api', 'cache', 'session_expires_minutes') * 60
 _active_sessions: Dict[str, Dict[str, Any]] = {}
+_active_session_expires: Dict[str, float] = {}
+_last_instance_prune: List[float] = [0.0]
+_INSTANCE_PRUNE_INTERVAL_SECONDS: float = 300.0
 
 
 def valid_session_id(session_id: Any) -> Union[str, None]:
@@ -147,11 +150,41 @@ def _instance_get(session_id: str) -> Union[Dict[str, Any], None]:
     except (TypeError, ValueError):
         expires = 0
     if expires <= int(time.time()):
+        try:
+            _instance_delete(session_id)
+        except Exception:
+            pass
         return None
     try:
         return json.loads(doc.get('data', None))
     except Exception:
         return None
+
+
+def _prune_expired_instance_sessions() -> None:
+    """Opportunistically delete expired rows from `mrsm_sessions` at most every 5 minutes."""
+    now_mono = time.monotonic()
+    if now_mono - _last_instance_prune[0] < _INSTANCE_PRUNE_INTERVAL_SECONDS:
+        return
+    _last_instance_prune[0] = now_mono
+    try:
+        pipe = get_instance_sessions_pipe()
+        if not pipe.exists():
+            return
+        now_ts = int(time.time())
+        docs = pipe.get_docs(select_columns=['session_id', 'expires']) or []
+        expired = [
+            str(d.get('session_id'))
+            for d in docs
+            if d.get('session_id') and int(d.get('expires', 0) or 0) <= now_ts
+        ]
+        if expired:
+            with _instance_write_lock:
+                for sid in expired:
+                    if valid_session_id(sid):
+                        pipe.clear(params={'session_id': sid}, debug=debug)
+    except Exception:
+        pass
 
 
 def _instance_set(session_id: str, data_str: str) -> None:
@@ -167,6 +200,7 @@ def _instance_set(session_id: str, data_str: str) -> None:
         success, message = pipe.sync([doc], check_existing=False, debug=debug)
     if not success:
         raise RuntimeError(f"Failed to write session: {message}")
+    _prune_expired_instance_sessions()
 
 
 def _instance_delete(session_id: str) -> None:
@@ -281,7 +315,15 @@ def set_session(session_id: str, session_data: Dict[str, Any]) -> bool:
         _instance_set(session_id, json.dumps(session_data, separators=(',', ':')))
         return True
     if conn is None:
+        now_mono = time.monotonic()
+        if len(_active_session_expires) > 256:
+            for expired_id in [
+                sid for sid, exp in list(_active_session_expires.items()) if exp <= now_mono
+            ]:
+                _active_session_expires.pop(expired_id, None)
+                _active_sessions.pop(expired_id, None)
         _active_sessions[session_id] = session_data
+        _active_session_expires[session_id] = now_mono + EXPIRES_SECONDS
         if debug:
             dprint(f"Setting in-memory data for {session_id}:\n{session_data}")
         return True
@@ -344,6 +386,11 @@ def _get_session_data(session_id: Optional[str]) -> Union[Dict[str, Any], None]:
     if conn is None and _use_instance_store():
         return _instance_get(session_id)
     if conn is None:
+        exp = _active_session_expires.get(session_id, None)
+        if exp is not None and time.monotonic() >= exp:
+            _active_session_expires.pop(session_id, None)
+            _active_sessions.pop(session_id, None)
+            return None
         return _active_sessions.get(session_id, None)
 
     session_key = get_session_key(session_id)
@@ -450,6 +497,7 @@ def delete_session(session_id: str):
         return
     if conn is None:
         _ = _active_sessions.pop(session_id, None)
+        _ = _active_session_expires.pop(session_id, None)
         return
 
     session_key = get_session_key(session_id)
@@ -466,7 +514,14 @@ def user_session_ids(username: str) -> List[str]:
         if _use_instance_store():
             pipe = get_instance_sessions_pipe()
             if pipe.exists():
-                for doc in pipe.get_docs(select_columns=['session_id', 'data']) or []:
+                now_ts = int(time.time())
+                for doc in pipe.get_docs(select_columns=['session_id', 'data', 'expires']) or []:
+                    try:
+                        exp = int(doc.get('expires', 0) or 0)
+                    except (TypeError, ValueError):
+                        exp = 0
+                    if exp and exp <= now_ts:
+                        continue
                     try:
                         data = json.loads(doc.get('data') or '{}')
                     except Exception:
@@ -476,10 +531,15 @@ def user_session_ids(username: str) -> List[str]:
             return session_ids
         cache = get_cache_connector()
         if cache is None:
+            now_mono = time.monotonic()
             return [
                 str(session_id)
                 for session_id, data in list(_active_sessions.items())
-                if isinstance(data, dict) and data.get('username') == username
+                if (
+                    (_active_session_expires.get(session_id, now_mono + 1) > now_mono)
+                    and isinstance(data, dict)
+                    and data.get('username') == username
+                )
             ]
         prefix = SESSION_KEY_TEMPLATE.format(session_id='')
         for key in cache.client.scan_iter(match=prefix + '*'):

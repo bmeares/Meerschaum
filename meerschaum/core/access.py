@@ -107,6 +107,7 @@ __all__ = (
     'can_manage_team',
     'can_administer_teams',
     'can_use_connector',
+    'can_name_connector',
     'can_use_plugin',
     'can_write_plugins',
     'can_see_team',
@@ -590,6 +591,22 @@ def can_use_connector(
     keys (a connector granted to one of the principal's teams is allowed).
     """
     return bool(_core().access_can_use_connector(_principal_arg(principal), teams, keys))
+
+
+def can_name_connector(
+    principal: Union[Principal, Dict[str, Any]],
+    keys: str,
+    teams=None,
+    configured: bool = True,
+) -> bool:
+    """
+    Whether `principal` may name `keys` as a pipe's source connector: a `plugin:<name>` source
+    needs `can_use_plugin`, a configured connector follows `can_use_connector`, and an
+    unconfigured label is open to anyone.
+    """
+    return bool(_core().access_can_name_connector(
+        _principal_arg(principal), str(keys), teams, bool(configured),
+    ))
 
 
 def can_use_plugin(principal: Union[Principal, Dict[str, Any]], name: str) -> bool:

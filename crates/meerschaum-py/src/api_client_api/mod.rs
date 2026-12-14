@@ -919,17 +919,21 @@ impl PyApiConnector {
         success_to_py(py, &res)
     }
 
-    #[pyo3(signature = (pipe, chunk_minutes=None, **_kw))]
+    #[pyo3(signature = (pipe, chunk_minutes=None, rewrite=false, **_kw))]
     fn partition_pipe<'py>(
         &self,
         py: Python<'py>,
         pipe: &Bound<'py, PyAny>,
         chunk_minutes: Option<i64>,
+        rewrite: bool,
         _kw: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
         let p = raw_pipe(pipe)?;
         let c = self.conn();
-        let res = block_on(py, async move { c.partition_pipe(&p, chunk_minutes).await });
+        let res = block_on(py, async move {
+            c.partition_pipe_with_options(&p, chunk_minutes, rewrite)
+                .await
+        });
         success_to_py(py, &res)
     }
 

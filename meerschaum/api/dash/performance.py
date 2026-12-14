@@ -42,7 +42,10 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
     """Build trusted visibility ceilings on the host, before native aggregation."""
     import meerschaum as mrsm
     from meerschaum.api.dash import access, engine
-    from meerschaum.api.dash.connector_listing import connector_team_allows
+    from meerschaum.api.dash.connector_listing import (
+        connector_source_allows,
+        connector_team_allows,
+    )
     who = access.resolve_viewer(session, fresh=True)
     if not who.can_read_pipes:
         raise PermissionError('Performance is not available to your account.')
@@ -54,7 +57,7 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
     allowed_sources = {}
     def source_allowed(keys):
         if keys not in allowed_sources:
-            allowed_sources[keys] = connector_team_allows(keys, who)
+            allowed_sources[keys] = connector_source_allows(keys, who)
         return allowed_sources[keys]
     if with_options or not (who.no_auth or who.is_admin):
         available_refs = {'|'.join((str(instance), ck, mk, str(lk)))

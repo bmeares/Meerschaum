@@ -649,3 +649,7 @@ groups['pipes'].add_argument(
     '--to-location', type=str,
     help="Destination location key when renaming a pipe (`None` or `\"\"` clears the location to `None`).",
 )
+groups['pipes'].add_argument(
+    '--rewrite', action='store_true',
+    help="When running `partition pipes` on TimescaleDB, also rewrite existing chunks at the new width.",
+)

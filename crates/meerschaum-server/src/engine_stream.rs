@@ -112,7 +112,7 @@ pub struct EngineStreams {
 impl Default for EngineStreams {
     fn default() -> Self {
         EngineStreams {
-            tx: broadcast::channel(4096).0,
+            tx: broadcast::channel(512).0,
             browser_auth: OnceLock::new(),
             slots: StreamSlots::new("event streams"),
         }

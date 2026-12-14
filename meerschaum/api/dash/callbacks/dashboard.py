@@ -909,15 +909,19 @@ def download_pipe_csv(n_clicks, session_store_data):
     if pipe is None:
         raise PreventUpdate
     bounds = pipe.get_chunk_bounds(bounded=True, debug=debug)
+    if not bounds:
+        raise PreventUpdate
     begin, end = bounds[-1]
     filename = str(pipe.target) + f" {begin} - {end}.csv"
     try:
-        df = pipe.get_data(begin=begin, end=end, as_pandas=True, debug=debug)
+        docs = pipe.get_data(begin=begin, end=end, as_docs=True, debug=debug)
     except Exception as e:
         warn(f"Failed to fetch data for CSV download of {pipe}:\n{e}", stack=False)
-        df = None
-    if df is not None:
-        return dcc.send_data_frame(df.to_csv, filename, index=False)
+        docs = None
+    if docs is not None:
+        from meerschaum.api.dash._table_format import docs_to_csv
+        fallback = list((pipe.get_columns_types(debug=debug) or {}).keys()) if not docs else None
+        return dcc.send_string(docs_to_csv(docs, fallback_columns=fallback), filename)
     raise PreventUpdate
 
 
@@ -1142,27 +1146,20 @@ def query_data_click(
     except Exception as e:
         return alert_from_success_tuple((False, f"Invalid query:\n{e}"))
 
-    if limit_value is None:
-        limit_value = 100
+    from meerschaum.api.dash._table_format import clamp_query_limit, docs_to_table
+    limit_value = clamp_query_limit(limit_value)
 
     ### Database errors raise: show them instead of failing the callback.
     try:
-        df = pipe.get_data(
-            params=params_query,
-            begin=begin,
-            end=end,
-            limit=limit_value,
-            order='desc',
-            as_pandas=True,
-            debug=debug,
+        docs = pipe.get_data(
+            params=params_query, begin=begin, end=end,
+            limit=limit_value, order='desc', as_docs=True, debug=debug,
         )
     except Exception as e:
         return alert_from_success_tuple((False, f"Failed to read {pipe}:\n{e}"))
-    if df is None:
+    if not docs:
         return [html.P("No data returned.")]
-    df = df.astype(str)
-    table = dbc.Table.from_dataframe(df, bordered=False, hover=True)
-    return table
+    return docs_to_table(docs)
 
 
 dash_app.clientside_callback(

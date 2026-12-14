@@ -1159,6 +1159,154 @@ impl InstanceResolver for NoInstances {
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+// Interactive Public Grafana Dashboards (ADR 0017)
+// ------------------------------------------------------------------------------------------------
+
+/// One published interactive Grafana dashboard copy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PublishedDashboard {
+    /// The Meerschaum team name.
+    pub team: String,
+    /// The team's stable UUID.
+    pub team_id: String,
+    /// The dashboard UID.
+    pub uid: String,
+    /// The dashboard title in Grafana.
+    pub title: String,
+    /// The server-relative public URL (`/grafana/published/<team_id>/<uid>/d/<uid>/view?kiosk`).
+    pub url: String,
+}
+
+/// The outcome of publishing or updating a public Grafana dashboard copy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PublishOutcome {
+    /// The Meerschaum team name.
+    pub team: String,
+    /// The team's stable UUID.
+    pub team_id: String,
+    /// The dashboard UID.
+    pub uid: String,
+    /// The server-relative public URL (`/grafana/published/<team_id>/<uid>/d/<uid>/view?kiosk`).
+    pub url: String,
+    /// Whether an existing published copy was replaced.
+    pub replaced: bool,
+}
+
+/// Why a public Grafana dashboard operation failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashboardError {
+    /// HTTP status code (`400`, `403`, `404`, `409`, `422`, `502`, `503`).
+    pub status: u16,
+    /// User-facing explanation.
+    pub message: String,
+    /// `true` when `status == 409` because this team already owns a published copy of the
+    /// requested UID and `overwrite` was `false` (distinct from an unrelated UID conflict or lock
+    /// contention).
+    pub existing_copy: bool,
+}
+
+impl DashboardError {
+    /// A generic failure with HTTP `status` and `message`.
+    pub fn new(status: u16, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            existing_copy: false,
+        }
+    }
+
+    /// A `409 Conflict` indicating an owned public copy already exists and `overwrite` was false.
+    pub fn existing(message: impl Into<String>) -> Self {
+        Self {
+            status: 409,
+            message: message.into(),
+            existing_copy: true,
+        }
+    }
+}
+
+/// Manages opt-in interactive public Grafana dashboards (`api:grafana:public_dashboards`).
+/// Implemented by `meerschaum-web`; [`NoDashboardPublisher`] refuses every request when Grafana
+/// publishing is disabled.
+#[async_trait]
+pub trait DashboardPublisher: Send + Sync {
+    /// List published copies across the teams `username` manages (or only `team`).
+    async fn list(
+        &self,
+        username: &str,
+        team: Option<&str>,
+    ) -> Result<Vec<PublishedDashboard>, DashboardError>;
+
+    /// Check whether `uid` already has an owned published copy for `team` (or the user's sole
+    /// configured team).
+    async fn check_existing(
+        &self,
+        username: &str,
+        team: Option<&str>,
+        uid: &str,
+    ) -> Result<Option<PublishedDashboard>, DashboardError>;
+
+    /// Publish or update `uid` for `team` (or the user's sole configured team). When `overwrite`
+    /// is `false` and an owned published copy already exists, fails with `409`
+    /// (`existing_copy == true`).
+    async fn publish(
+        &self,
+        username: &str,
+        team: Option<&str>,
+        uid: &str,
+        overwrite: bool,
+    ) -> Result<PublishOutcome, DashboardError>;
+
+    /// Withdraw the published copy of `uid` for `team` (or the user's sole configured team).
+    async fn withdraw(
+        &self,
+        username: &str,
+        team: Option<&str>,
+        uid: &str,
+    ) -> Result<String, DashboardError>;
+}
+
+/// No Grafana dashboard publisher configured.
+#[derive(Debug, Default, Clone)]
+pub struct NoDashboardPublisher;
+
+const NO_DASHBOARD_PUBLISHER: &str = "Grafana dashboard publishing is not enabled on this server.";
+
+#[async_trait]
+impl DashboardPublisher for NoDashboardPublisher {
+    async fn list(
+        &self,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Vec<PublishedDashboard>, DashboardError> {
+        Err(DashboardError::new(404, NO_DASHBOARD_PUBLISHER))
+    }
+
+    async fn check_existing(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<Option<PublishedDashboard>, DashboardError> {
+        Err(DashboardError::new(404, NO_DASHBOARD_PUBLISHER))
+    }
+
+    async fn publish(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &str,
+        _: bool,
+    ) -> Result<PublishOutcome, DashboardError> {
+        Err(DashboardError::new(404, NO_DASHBOARD_PUBLISHER))
+    }
+
+    async fn withdraw(&self, _: &str, _: Option<&str>, _: &str) -> Result<String, DashboardError> {
+        Err(DashboardError::new(404, NO_DASHBOARD_PUBLISHER))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

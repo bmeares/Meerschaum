@@ -2,9 +2,11 @@
 //! FastAPI's `get_swagger_ui_html` / `get_redoc_html`. The docs pages are omitted in production
 //! unless `api:endpoints:docs_in_production`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
 use axum::http::header;
 use axum::response::{Html, IntoResponse};
 use axum::routing::get;
@@ -141,21 +143,24 @@ pub fn routes(app: Router<AppState>, cfg: &ServerConfig) -> Router<AppState> {
     if !cfg.openapi_enabled {
         return app;
     }
-    let doc = Arc::new(
-        crate::openapi::document(cfg)
-            .to_json()
-            .unwrap_or_else(|_| "{}".into()),
+    let doc: Arc<OnceLock<Bytes>> = Arc::new(OnceLock::new());
+    let app = app.route(
+        meerschaum_connector_api::routes::OPENAPI,
+        get(move |State(state): State<AppState>| {
+            let doc = doc.clone();
+            async move {
+                let bytes = doc
+                    .get_or_init(|| {
+                        let json = crate::openapi::document(&state.config)
+                            .to_json()
+                            .unwrap_or_else(|_| "{}".into());
+                        Bytes::from(json)
+                    })
+                    .clone();
+                ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+            }
+        }),
     );
-    let app =
-        app.route(
-            meerschaum_connector_api::routes::OPENAPI,
-            get(move || {
-                let doc = doc.clone();
-                async move {
-                    ([(header::CONTENT_TYPE, "application/json")], (*doc).clone()).into_response()
-                }
-            }),
-        );
     if !cfg.docs_enabled {
         return app;
     }

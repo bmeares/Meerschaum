@@ -486,6 +486,7 @@ pub async fn run_sink(
     let mut retry_at: Option<u64> = None;
     let mut closed = false;
 
+    #[allow(clippy::too_many_arguments)]
     async fn do_flush(
         pipe: &Pipe,
         pipe_ref: &PipeRef,
@@ -497,6 +498,8 @@ pub async fn run_sink(
         flusher: &dyn StreamFlush,
         emitter: Option<&Emitter>,
         stats: &mut SinkStats,
+        max_retained_capacity: usize,
+        consume_docs: bool,
     ) -> bool {
         if buf.docs.is_empty() {
             // Token-only messages (empty batches) with no uncommitted rows before them: nothing
@@ -506,8 +509,14 @@ pub async fn run_sink(
         }
         let (rows, bytes) = batcher.buffered();
         let check_existing = !options.skip_check_existing || buf.redelivered;
+        let doc_count = buf.docs.len() as u64;
+        let docs = if consume_docs {
+            std::mem::take(&mut buf.docs)
+        } else {
+            buf.docs.clone()
+        };
         let result = flusher
-            .flush(pipe, PipeInput::Docs(buf.docs.clone()), check_existing)
+            .flush(pipe, PipeInput::Docs(docs), check_existing)
             .await;
         if !result.success {
             stats.failed_flushes += 1;
@@ -519,9 +528,12 @@ pub async fn run_sink(
         }
         batcher.take();
         stats.flushes += 1;
-        stats.rows += buf.docs.len() as u64;
+        stats.rows += doc_count;
         let tokens = std::mem::take(&mut buf.tokens);
         buf.docs.clear();
+        if buf.docs.capacity() > max_retained_capacity {
+            buf.docs = Vec::new();
+        }
         buf.redelivered = false;
         ack_tokens(pipe, tokens, source, stats).await;
         if let Some(em) = emitter {
@@ -544,24 +556,46 @@ pub async fn run_sink(
         true
     }
 
+    let max_buf_rows = config.max_rows.saturating_mul(4).max(1);
+    let max_buf_bytes = config.max_bytes.saturating_mul(4).max(1);
+    let max_retained_capacity = (config.max_rows as usize).saturating_mul(2).max(64);
+
     loop {
+        let (buffered_rows, buffered_bytes) = batcher.buffered();
+        let can_recv = !closed
+            && retry_at.is_none()
+            && buffered_rows < max_buf_rows
+            && buffered_bytes < max_buf_bytes;
         let deadline = match (batcher.next_deadline_ms(), retry_at) {
             (Some(d), Some(r)) => Some(d.max(r)),
             (d, None) => d,
             (None, Some(r)) => Some(r),
         };
-        let sleep_ms = deadline.map(|d| d.saturating_sub(now_ms()));
+        let sleep_ms = if !can_recv && !closed && retry_at.is_none() && !buf.docs.is_empty() {
+            Some(0)
+        } else {
+            deadline.map(|d| d.saturating_sub(now_ms()))
+        };
         let mut trigger: Option<FlushTrigger> = None;
         tokio::select! {
             biased;
             _ = stop.stopped() => {
-                // Messages already delivered to the channel are part of the final flush.
-                while let Ok(m) = rx.try_recv() {
-                    buf.absorb(m, &mut batcher, now_ms());
+                // Messages already delivered to the channel are part of the final flush,
+                // bounded so shutdown during a flush outage cannot drain unboundedly into RAM.
+                while retry_at.is_none()
+                    && batcher.buffered().0 < max_buf_rows
+                    && batcher.buffered().1 < max_buf_bytes
+                {
+                    match rx.try_recv() {
+                        Ok(m) => {
+                            buf.absorb(m, &mut batcher, now_ms());
+                        }
+                        Err(_) => break,
+                    }
                 }
                 trigger = Some(FlushTrigger::Shutdown);
             }
-            msg = rx.recv(), if !closed => match msg {
+            msg = rx.recv(), if can_recv => match msg {
                 Some(m) => {
                     if let Some(t) = buf.absorb(m, &mut batcher, now_ms())
                         && retry_at.is_none_or(|r| now_ms() >= r) {
@@ -597,6 +631,8 @@ pub async fn run_sink(
                 flusher,
                 emitter,
                 &mut stats,
+                max_retained_capacity,
+                false,
             )
             .await;
             retry_at = (!ok).then(|| now_ms() + options.retry_delay.as_millis() as u64);
@@ -616,6 +652,8 @@ pub async fn run_sink(
                         flusher,
                         emitter,
                         &mut stats,
+                        max_retained_capacity,
+                        true,
                     )
                     .await;
                 }
@@ -1184,5 +1222,60 @@ mod tests {
         // Backoff 100, 200, 400, 400 ... within one second: 0, 100, 300, 700 → 4 attempts.
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert_eq!(restarts, 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sink_applies_backpressure_while_retrying_failed_flush() {
+        let recorder = Recorder {
+            fail: std::sync::Mutex::new(2),
+            ..Default::default()
+        };
+        let source = MemorySource::default();
+        let config = StreamConfig {
+            idle: IdleWindow::Fixed(50),
+            max_rows: 2,
+            ..StreamConfig::default()
+        };
+        let options = SinkOptions {
+            skip_check_existing: false,
+            retry_delay: Duration::from_millis(500),
+        };
+        // Small bounded channel: while the sink is waiting to retry the failed 2-row batch,
+        // `rx.recv()` must stay disabled so the producer cannot drain unboundedly into RAM.
+        let (tx, rx) = mpsc::channel(2);
+        let stop = StopToken::new();
+        let p = pipe();
+        let stop_clone = stop.clone();
+
+        let producer = async move {
+            // Trigger first batch (2 rows -> MaxRows flush -> fails -> retry_at set).
+            tx.send(msg(1, false)).await.unwrap();
+            tx.send(msg(2, false)).await.unwrap();
+            // Give the sink a chance to run and fail the first flush.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            // Fill the bounded channel's 2 slots; a 3rd send must block while retrying.
+            tx.send(msg(3, false)).await.unwrap();
+            tx.send(msg(4, false)).await.unwrap();
+            assert!(
+                tx.try_send(msg(5, false)).is_err(),
+                "sink must stop draining rx during retry backoff"
+            );
+            // Once retries succeed (after 2 failures = ~1000ms), sends resume and commit cleanly.
+            tx.send(msg(5, false)).await.unwrap();
+            tx.send(msg(6, false)).await.unwrap();
+            drop(tx);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            stop_clone.stop();
+        };
+
+        let (stats, ()) = tokio::join!(
+            run_sink(&p, config, options, rx, &source, &recorder, None, &stop),
+            producer
+        );
+        assert_eq!(stats.failed_flushes, 2);
+        assert_eq!(stats.rows, 6);
+        assert_eq!(source.acked(), vec![1, 2, 3, 4, 5, 6]);
+        // First committed batch stayed at 2 rows (did not grow to 6 during retry backoff).
+        assert_eq!(recorder.flushes.lock().unwrap()[0].0, 2);
     }
 }

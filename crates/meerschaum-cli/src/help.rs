@@ -330,6 +330,8 @@ pub const ACTION_GROUPS: &[(&str, &[&str])] = &[
             "tag",
             "lock",
             "unlock",
+            "publish",
+            "withdraw",
             "setup",
             "install",
             "uninstall",
@@ -505,7 +507,8 @@ pub const EXTRA_OPTIONS: &[ExtraOption] = &[
         dest: "team",
         invocation: "--team TEAM",
         help: "With `edit pipes access`, the team the pipes belong to (`--team Everyone` for \
-               everyone's).",
+               everyone's); with `publish` / `withdraw` / `show dashboards`, the team whose \
+               public Grafana dashboards to manage.",
         group: ACCESS_OPTIONS,
     },
     ExtraOption {

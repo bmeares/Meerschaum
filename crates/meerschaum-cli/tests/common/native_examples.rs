@@ -31,6 +31,8 @@ pub fn library(name: &str) -> PathBuf {
             .arg("--target-dir")
             .arg(&target)
             .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z")
+            .env("CARGO_PROFILE_RELEASE_LTO", "thin")
+            .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
             .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
             .env("MRSM_ROOT_DIR", root.path())
             .env("MRSM_PLUGINS_DIR", plugins.path())

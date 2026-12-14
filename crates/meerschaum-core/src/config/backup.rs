@@ -33,6 +33,43 @@ fn suffix(path: &Path) -> String {
     }
 }
 
+/// List existing backup files in `backups_dir`, newest first by file name.
+fn list_backups_in(backups_dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(backups_dir) else {
+        return Vec::new();
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    backups.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+    backups
+}
+
+/// Copy `keyfile` into `backups_dir/<UTC-timestamp><suffix>`, reusing the newest backup when the
+/// bytes are unchanged and pruning older backups beyond `max_backups`.
+pub(crate) fn backup_file_to_dir(
+    keyfile: &Path,
+    backups_dir: &Path,
+    max_backups: usize,
+) -> std::io::Result<(PathBuf, bool)> {
+    let existing = list_backups_in(backups_dir);
+    if let (Some(newest), Ok(current)) = (existing.first(), std::fs::read(keyfile))
+        && std::fs::read(newest).is_ok_and(|b| b == current)
+    {
+        return Ok((newest.clone(), true));
+    }
+    std::fs::create_dir_all(backups_dir)?;
+    let timestamp = chrono::Utc::now().format(TIMESTAMP_FORMAT).to_string();
+    let backup_path = backups_dir.join(format!("{timestamp}{}", suffix(keyfile)));
+    copy2(keyfile, &backup_path)?;
+    for old in list_backups_in(backups_dir).into_iter().skip(max_backups) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok((backup_path, false))
+}
+
 impl ConfigState {
     /// The number of backups to retain per config key.
     pub fn max_backups_per_key() -> usize {
@@ -50,17 +87,7 @@ impl ConfigState {
 
     /// The existing backups of `key`, newest first.
     pub fn list_config_backups(&self, key: &str) -> Vec<PathBuf> {
-        let dir = self.key_backups_dir(key, false);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
-        let mut backups: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .collect();
-        backups.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-        backups
+        list_backups_in(&self.key_backups_dir(key, false))
     }
 
     /// Copy the current on-disk file for `key` into the backups directory.
@@ -73,38 +100,23 @@ impl ConfigState {
             self.debug(format!("No config file to back up for '{key}'."));
             return None;
         };
-        // Skip redundant backups if the newest one is byte-for-byte identical.
-        let existing = self.list_config_backups(key);
-        if let (Some(newest), Ok(current)) = (existing.first(), std::fs::read(&keyfile))
-            && std::fs::read(newest).is_ok_and(|b| b == current)
-        {
-            let newest = newest.clone();
-            self.debug(format!("'{key}' unchanged since last backup; skipping."));
-            return Some(newest);
-        }
-        let timestamp = chrono::Utc::now().format(TIMESTAMP_FORMAT).to_string();
-        let backups_dir = self.key_backups_dir(key, true);
-        let backup_path = backups_dir.join(format!("{timestamp}{}", suffix(&keyfile)));
-        if let Err(e) = copy2(&keyfile, &backup_path) {
-            self.debug(format!("Failed to back up '{key}':\n{e}"));
-            return None;
-        }
-        self.debug(format!(
-            "Backed up '{key}' to '{}'.",
-            backup_path.to_string_lossy()
-        ));
-        self.prune_backups(key);
-        Some(backup_path)
-    }
-
-    /// Delete the oldest backups beyond the retention limit.
-    fn prune_backups(&self, key: &str) {
-        for old in self
-            .list_config_backups(key)
-            .into_iter()
-            .skip(Self::max_backups_per_key())
-        {
-            let _ = std::fs::remove_file(old);
+        let backups_dir = self.key_backups_dir(key, false);
+        match backup_file_to_dir(&keyfile, &backups_dir, Self::max_backups_per_key()) {
+            Ok((backup_path, true)) => {
+                self.debug(format!("'{key}' unchanged since last backup; skipping."));
+                Some(backup_path)
+            }
+            Ok((backup_path, false)) => {
+                self.debug(format!(
+                    "Backed up '{key}' to '{}'.",
+                    backup_path.to_string_lossy()
+                ));
+                Some(backup_path)
+            }
+            Err(e) => {
+                self.debug(format!("Failed to back up '{key}':\n{e}"));
+                None
+            }
         }
     }
 

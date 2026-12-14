@@ -31,9 +31,10 @@
 //! connecting to pathname Unix sockets) that connects to the socket gets `403`, so it cannot
 //! skip the server's route allowlist, rate limits and checks.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -69,6 +70,34 @@ impl HostManifest {
     /// Whether the API host is needed: by an installed plugin or by the Dash console.
     pub fn needs_host(&self) -> bool {
         !self.reasons().is_empty()
+    }
+
+    /// Whether the API host must start eagerly at server startup (plugins providing custom HTTP
+    /// routes or MCP tools). Console-only deployments (`console`, `dash_plugins`, `web_pages`)
+    /// start lazily on the first console/page request and stop when idle.
+    pub fn needs_eager_host(&self) -> bool {
+        !self.api_plugins.is_empty() || !self.mcp_tools.is_empty()
+    }
+
+    /// Whether any plugin registers Python MCP tools or resources.
+    pub fn has_mcp_tools(&self) -> bool {
+        !self.mcp_tools.is_empty()
+    }
+
+    /// Sorted, deduplicated plugin names that contribute to the API host (`api_plugins`,
+    /// `dash_plugins`, `web_pages`, `mcp_tools`). Passed to `meerschaum.api.host` via
+    /// [`HOST_PLUGINS_ENV`] so non-web ETL plugins are not imported by the web host.
+    pub fn web_plugin_names(&self) -> Vec<String> {
+        self.api_plugins
+            .iter()
+            .chain(&self.dash_plugins)
+            .chain(&self.web_pages)
+            .chain(&self.mcp_tools)
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     /// Why the host is needed (`api_plugins`, `dash_plugins`, `web_pages`, `mcp_tools`,
@@ -521,210 +550,13 @@ pub trait HostLauncher: Send + Sync {
     }
 }
 
-/// Launches the API host, `python -m meerschaum.api.host --socket <path>` behind the version guard.
-#[derive(Debug, Clone)]
-pub struct PythonHostLauncher {
-    /// The interpreter (`MRSM_PYTHON` or the environment that installed the binary).
-    pub python: PathBuf,
-    /// Extra environment variables (`MRSM_ROOT_DIR`, `MRSM_PLUGINS_DIR`, ...).
-    pub env: Vec<(String, String)>,
-}
-
-/// The environment variable naming the interpreter that runs the host.
-pub const PYTHON_ENV: &str = "MRSM_PYTHON";
-
-impl PythonHostLauncher {
-    /// The interpreter: `MRSM_PYTHON`, else `python3`.
-    pub fn python_from_env() -> PathBuf {
-        std::env::var_os(PYTHON_ENV)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("python3"))
-    }
-
-    /// A launcher for a server: the host serves the same root and instance with the same
-    /// `--no-auth`, `--production`, `--private`, `--no-dash` and `--debug` flags
-    /// (`MRSM_API_HOST_CONFIG`, read by `meerschaum.api` in host mode). The host never serves the
-    /// web terminal (this crate does, [`crate::webterm`]), so `no_webterm` is always `true`.
-    pub fn for_config(cfg: &crate::config::ServerConfig, python: PathBuf) -> PythonHostLauncher {
-        let host_config = serde_json::json!({
-            "mrsm_instance": cfg.instance_keys,
-            "no_auth": cfg.no_auth,
-            "production": cfg.production,
-            "private": cfg.private,
-            "debug": cfg.debug,
-            // `no_dash`: mount no console and no plugin pages (v4's `--no-dash`).
-            "no_dash": cfg.no_dash,
-            // The Dash console is the host's (D21): mount it unless `--no-dash`.
-            "console": !cfg.no_dash,
-            // The Rust server on loopback, for calls back into it (execute, native pages): its own
-            // port, or under HTTPS its loopback-only plain listener (`tls::internal_url`).
-            "server_url": crate::tls::internal_url(cfg),
-            // The terminal is served by the Rust server, never proxied to the host.
-            "no_webterm": true,
-            // Whether the Rust server serves `/webterm/<session-id>` (the console shows the
-            // terminal page and its iframe only then).
-            "webterm": !cfg.no_dash && !cfg.no_webterm,
-            // The public preset (`api:permissions:preset: public`, `--public`): the host serves
-            // the login page and plugin pages, not the console's own pages.
-            "public": cfg.public,
-            // Whether non-administrators may run actions and edit pipes from the console:
-            // `api:permissions:actions:non_admin`, forced off by `--secure`.
-            "actions_non_admin": cfg.actions_non_admin,
-            // The role of users without permissions of their own, as the server resolved it
-            // (`api:permissions:default_role`, or `operator` from 4.1's `actions:non_admin`).
-            "default_role": cfg.default_role,
-            // Whether visitors may register accounts (off by default and under the preset; the
-            // first account of an empty user store is always allowed).
-            "registration_users": cfg.registration_users,
-        });
-        PythonHostLauncher {
-            python,
-            env: vec![
-                ("MRSM_ROOT_DIR".into(), cfg.root_dir.display().to_string()),
-                ("MRSM_API_HOST".into(), "1".into()),
-                ("MRSM_API_HOST_CONFIG".into(), host_config.to_string()),
-            ],
-        }
-    }
-}
-
-impl PythonHostLauncher {
-    /// The arguments after `meerschaum.api.host` that bind `endpoint`.
-    pub fn endpoint_args(endpoint: &HostEndpoint) -> Vec<std::ffi::OsString> {
-        match endpoint {
-            HostEndpoint::Unix { socket, .. } => {
-                vec!["--socket".into(), socket.as_os_str().to_owned()]
-            }
-            HostEndpoint::Tcp { addr, .. } => vec!["--tcp".into(), addr.to_string().into()],
-        }
-    }
-
-    /// The environment that goes with `endpoint` (its proxy token).
-    pub fn endpoint_env(endpoint: &HostEndpoint) -> Vec<(&'static str, String)> {
-        endpoint
-            .token()
-            .map(|token| vec![(PROXY_TOKEN_ENV, token.to_string())])
-            .unwrap_or_default()
-    }
-}
-
-/// How long a terminating host may take to exit before it is killed.
-pub const TERMINATE_GRACE: Duration = Duration::from_secs(10);
-
-/// End a child process the caller owns and wait for it: SIGTERM first (the host runs its shutdown
-/// events), up to `grace` for it to exit, then SIGKILL. The signal goes to that child alone (never
-/// a process group), and only while it is not yet reaped, so it cannot reach a reused PID. Where
-/// there are no signals the child is killed at once.
-pub async fn terminate_child(
-    child: &mut tokio::process::Child,
-    grace: Duration,
-) -> std::io::Result<()> {
-    #[cfg(unix)]
-    if let Some(pid) = child.id()
-        && let Ok(raw) = i32::try_from(pid)
-        && let Some(pid) = rustix::process::Pid::from_raw(raw)
-    {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-        if tokio::time::timeout(grace, child.wait()).await.is_ok() {
-            return Ok(());
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = grace;
-    child.kill().await
-}
-
-/// Set on the host's environment: its stdin is a pipe whose write end this server holds and never
-/// writes to. When this server dies without stopping the host (SIGKILL, the OOM killer), the
-/// kernel closes it, and the host (`meerschaum.api.host._app.exit_with_parent`) shuts down
-/// instead of running on as an orphan.
-pub const PARENT_PIPE_ENV: &str = "MRSM_API_HOST_PARENT_PIPE";
-
-/// A running host process and the write end of its stdin ([`PARENT_PIPE_ENV`]). Every launcher
-/// of the Python host spawns it with [`HostChild::spawn`].
-pub struct HostChild {
-    child: tokio::process::Child,
-    /// Held, never written, for as long as the process runs. Taken out of `child`, since
-    /// `Child::wait` closes the stdin it still holds.
-    #[cfg_attr(not(test), allow(dead_code))]
-    parent_pipe: Option<tokio::process::ChildStdin>,
-}
-
-impl HostChild {
-    /// Spawn `command` with its stdin a pipe this process holds and [`PARENT_PIPE_ENV`] set.
-    pub fn spawn(command: &mut tokio::process::Command) -> std::io::Result<HostChild> {
-        let mut child = command
-            .stdin(std::process::Stdio::piped())
-            .env(PARENT_PIPE_ENV, "1")
-            .spawn()?;
-        let parent_pipe = child.stdin.take();
-        Ok(HostChild { child, parent_pipe })
-    }
-
-    /// The child process (to take its `stdout`, say).
-    pub fn child_mut(&mut self) -> &mut tokio::process::Child {
-        &mut self.child
-    }
-}
-
-#[async_trait]
-impl HostProcess for HostChild {
-    async fn wait(&mut self) -> std::io::Result<Option<i32>> {
-        Ok(self.child.wait().await?.code())
-    }
-    async fn kill(&mut self) -> std::io::Result<()> {
-        // SIGTERM first so the host runs its shutdown events; SIGKILL only when it does not exit
-        // within the grace period.
-        terminate_child(&mut self.child, TERMINATE_GRACE).await
-    }
-}
-
-#[async_trait]
-impl HostLauncher for PythonHostLauncher {
-    async fn launch(&self, socket: &Path) -> std::io::Result<Box<dyn HostProcess>> {
-        self.launch_endpoint(&HostEndpoint::from(socket)).await
-    }
-
-    async fn launch_endpoint(
-        &self,
-        endpoint: &HostEndpoint,
-    ) -> std::io::Result<Box<dyn HostProcess>> {
-        Ok(Box::new(self.spawn_child(endpoint)?))
-    }
-}
-
-impl PythonHostLauncher {
-    fn spawn_child(&self, endpoint: &HostEndpoint) -> std::io::Result<HostChild> {
-        // `python -c <guard> + runpy` instead of `python -m`: the guard refuses a `meerschaum`
-        // this program cannot work with before anything of it is imported (importing a stale v4
-        // would run its start-up), then the module runs as `-m` would run it.
-        let program = format!(
-            "{}\n_mrsm_guard()\nimport runpy\nrunpy.run_module('meerschaum.api.host', run_name='__main__', alter_sys=True)\n",
-            meerschaum_core::python_guard::SCRIPT
-        );
-        HostChild::spawn(
-            tokio::process::Command::new(&self.python)
-            .args([
-                meerschaum_core::self_exe::PYTHON_SAFE_PATH_FLAG,
-                "-c",
-                program.as_str(),
-            ])
-            .args(PythonHostLauncher::endpoint_args(endpoint))
-            .envs(PythonHostLauncher::endpoint_env(endpoint))
-            .envs(meerschaum_core::python_guard::expect_env())
-            // `start api --allow-protected`: plugin routes may write to protected connectors.
-            .envs(meerschaum_core::protected::child_env())
-            .env(meerschaum_core::python_guard::WARN_ENV, "1")
-            .env(
-                meerschaum_core::python_guard::RETRY_HINT_ENV,
-                "Then restart `mrsm start api` (or it is retried within 5 minutes, and when the plugins change).",
-            )
-            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .kill_on_drop(true),
-        )
-    }
-}
+mod launcher;
+#[cfg(test)]
+use launcher::HOST_MEMORY_ENV_DEFAULTS;
+pub use launcher::{
+    DEFAULT_IDLE_SECONDS, HOST_PLUGINS_ENV, HostChild, PARENT_PIPE_ENV, PYTHON_ENV,
+    PythonHostLauncher, TERMINATE_GRACE, terminate_child,
+};
 
 /// Supervision options.
 #[derive(Debug, Clone, Copy)]
@@ -777,6 +609,8 @@ enum WatchEvent {
     Unready,
     /// The process is alive but failed `health_failures` health checks in a row.
     Hung,
+    /// A console-only host had no forwarded traffic for its idle timeout and is stopped to free RAM.
+    Idle,
 }
 
 /// End a host process and wait for it: its replacement never starts before it is gone.
@@ -842,6 +676,20 @@ pub struct HostSupervisor {
     stop: Notify,
     /// Whether the manifest says a plugin needs the host.
     needed: AtomicBool,
+    /// Whether the manifest requires an eager host (`api_plugins` or `mcp_tools`).
+    eager: AtomicBool,
+    /// Whether the manifest declares Python MCP tools.
+    has_mcp_tools: AtomicBool,
+    /// Whether a supervised host process is currently active (started and not stopped).
+    active_process: AtomicBool,
+    /// Set when the last host process stopped cleanly due to console-only idle timeout.
+    stopped_idle: AtomicBool,
+    /// Monotonic origin for [`Self::last_activity_ms`].
+    created: std::time::Instant,
+    /// Last forwarded activity, in milliseconds since [`Self::created`].
+    last_activity_ms: AtomicU64,
+    /// Idle shutdown timeout in milliseconds for console-only hosts (`0` = disabled).
+    idle_timeout_ms: AtomicU64,
     /// The manifest last applied.
     manifest: std::sync::Mutex<HostManifest>,
     restart: Notify,
@@ -1020,6 +868,13 @@ impl HostSupervisor {
             stopping: AtomicBool::new(false),
             stop: Notify::new(),
             needed: AtomicBool::new(manifest.needs_host()),
+            eager: AtomicBool::new(manifest.needs_eager_host()),
+            has_mcp_tools: AtomicBool::new(manifest.has_mcp_tools()),
+            active_process: AtomicBool::new(false),
+            stopped_idle: AtomicBool::new(false),
+            created: std::time::Instant::now(),
+            last_activity_ms: AtomicU64::new(0),
+            idle_timeout_ms: AtomicU64::new(DEFAULT_IDLE_SECONDS.saturating_mul(1000)),
             manifest: std::sync::Mutex::new(manifest.clone()),
             restart: Notify::new(),
             terminated: tokio::sync::watch::channel(false).0,
@@ -1092,6 +947,57 @@ impl HostSupervisor {
         self.needed.load(Ordering::SeqCst)
     }
 
+    /// Whether the manifest requires an eager host (`api_plugins` or `mcp_tools`).
+    pub fn is_eager(&self) -> bool {
+        self.eager.load(Ordering::SeqCst)
+    }
+
+    /// Whether the manifest declares Python MCP tools or resources.
+    pub fn has_mcp_tools(&self) -> bool {
+        self.has_mcp_tools.load(Ordering::SeqCst)
+    }
+
+    /// Whether the host is intentionally idle waiting for the first (or next) console/page
+    /// request: needed only for the console/web pages, not currently running/failing, and not
+    /// refused. `/healthcheck/ready` reports ready in this state without launching Python.
+    pub fn is_lazy_idle(&self) -> bool {
+        self.is_needed()
+            && !self.is_eager()
+            && !self.is_serving()
+            && !self.stopping()
+            && !self.active_process.load(Ordering::SeqCst)
+            && self.refusal_remaining().is_none()
+    }
+
+    /// Record forwarded activity so a console-only host's idle shutdown clock resets.
+    pub fn touch_activity(&self) {
+        let now_ms = self.created.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.last_activity_ms.store(now_ms, Ordering::Relaxed);
+    }
+
+    /// Configure the idle shutdown timeout for a console-only host (`None` or zero disables it).
+    pub fn set_idle_timeout(&self, timeout: Option<Duration>) {
+        let ms = timeout
+            .filter(|d| !d.is_zero())
+            .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        self.idle_timeout_ms.store(ms, Ordering::Relaxed);
+    }
+
+    fn idle_remaining(&self) -> Option<Duration> {
+        if self.is_eager() {
+            return None;
+        }
+        let timeout_ms = self.idle_timeout_ms.load(Ordering::Relaxed);
+        if timeout_ms == 0 {
+            return None;
+        }
+        let now_ms = self.created.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let last_ms = self.last_activity_ms.load(Ordering::Relaxed);
+        let elapsed_ms = now_ms.saturating_sub(last_ms);
+        Some(Duration::from_millis(timeout_ms.saturating_sub(elapsed_ms)))
+    }
+
     /// Whether the current host process serves requests: it accepted connections (and proved
     /// itself on TCP) and has not failed a health check since. `false` before the first start,
     /// while a host restarts, after it refused to start and once the server stops.
@@ -1146,6 +1052,10 @@ impl HostSupervisor {
             *current = manifest.clone();
         }
         self.needed.store(manifest.needs_host(), Ordering::SeqCst);
+        self.eager
+            .store(manifest.needs_eager_host(), Ordering::SeqCst);
+        self.has_mcp_tools
+            .store(manifest.has_mcp_tools(), Ordering::SeqCst);
         // A changed plugin set may come with a fixed install: ask the host again.
         self.clear_refusal();
         if *self.started.lock().await {
@@ -1260,6 +1170,9 @@ impl HostSupervisor {
         self.set_console_status(ConsoleStatus::Unknown);
         self.set_serving(false);
         let proc = self.launcher.launch_endpoint(&endpoint).await?;
+        self.stopped_idle.store(false, Ordering::SeqCst);
+        self.active_process.store(true, Ordering::SeqCst);
+        self.touch_activity();
         self.terminated.send_replace(false);
         self.starts.fetch_add(1, Ordering::SeqCst);
         Ok(proc)
@@ -1273,38 +1186,58 @@ impl HostSupervisor {
                 "no installed plugin needs the API host",
             ));
         }
-        {
-            let mut started = self.started.lock().await;
-            if !*started {
-                if self.stopping() {
-                    return Err(std::io::Error::other("the server is stopping"));
+        self.touch_activity();
+        for attempt in 0..2 {
+            {
+                let mut started = self.started.lock().await;
+                if !*started {
+                    if self.stopping() {
+                        return Err(std::io::Error::other("the server is stopping"));
+                    }
+                    if let Some(wait) = self.refusal_remaining() {
+                        return Err(std::io::Error::other(format!(
+                            "the API host refused to start (see the earlier message); not asking again for {}s, or until the plugins change",
+                            wait.as_secs().max(1)
+                        )));
+                    }
+                    let proc = self.launch_once().await?;
+                    *started = true;
+                    let me = self.clone();
+                    tokio::spawn(async move { me.supervise(proc).await });
                 }
-                if let Some(wait) = self.refusal_remaining() {
-                    return Err(std::io::Error::other(format!(
-                        "the API host refused to start (see the earlier message); not asking again for {}s, or until the plugins change",
-                        wait.as_secs().max(1)
-                    )));
-                }
-                let proc = self.launch_once().await?;
-                *started = true;
-                let me = self.clone();
-                tokio::spawn(async move { me.supervise(proc).await });
             }
+            // A host that refused to start (or died for good) ends the wait at once.
+            let mut terminated = self.terminated.subscribe();
+            let result = tokio::select! {
+                ready = async {
+                    let ready = endpoint_ready(self, self.opts.ready_timeout).await;
+                    if ready.is_ok() {
+                        self.ever_ready.store(true, Ordering::SeqCst);
+                    }
+                    ready
+                } => ready,
+                _ = terminated.wait_for(|done| *done) => Err(std::io::Error::other(
+                    "the API host was not started (see the message above)",
+                )),
+            };
+            if result.is_ok() {
+                self.touch_activity();
+                return Ok(());
+            }
+            // If the host happened to finish an idle shutdown right as this request arrived,
+            // retry launching it once immediately.
+            if attempt == 0
+                && self.stopped_idle.load(Ordering::SeqCst)
+                && !self.stopping()
+                && self.is_needed()
+            {
+                continue;
+            }
+            return result;
         }
-        // A host that refused to start (or died for good) ends the wait at once.
-        let mut terminated = self.terminated.subscribe();
-        tokio::select! {
-            ready = async {
-                let ready = endpoint_ready(self, self.opts.ready_timeout).await;
-                if ready.is_ok() {
-                    self.ever_ready.store(true, Ordering::SeqCst);
-                }
-                ready
-            } => ready,
-            _ = terminated.wait_for(|done| *done) => Err(std::io::Error::other(
-                "the API host was not started (see the message above)",
-            )),
-        }
+        Err(std::io::Error::other(
+            "the API host was not started (see the message above)",
+        ))
     }
 
     /// Watch one host process until something ends its watch: it exits, the server stops, the
@@ -1325,12 +1258,14 @@ impl HostSupervisor {
         }
         self.ever_ready.store(true, Ordering::SeqCst);
         self.set_serving(true);
+        self.touch_activity();
         let ready_at = tokio::time::Instant::now();
         let interval = self.opts.health_interval.max(Duration::from_millis(1));
         let mut checks = tokio::time::interval_at(ready_at + interval, interval);
         checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut failures = 0u32;
         loop {
+            let idle_sleep = self.idle_remaining();
             // A check in flight never delays an exit, a stop or a manifest change.
             let check = async {
                 checks.tick().await;
@@ -1340,6 +1275,13 @@ impl HostSupervisor {
                 status = proc.wait() => WatchEvent::Exited(status),
                 () = self.stop_requested() => WatchEvent::Stop,
                 () = self.restart.notified() => WatchEvent::Restart,
+                () = tokio::time::sleep(idle_sleep.unwrap_or(Duration::from_secs(3600))), if idle_sleep.is_some() => {
+                    if self.idle_remaining().is_some_and(|rem| rem.is_zero()) {
+                        WatchEvent::Idle
+                    } else {
+                        continue;
+                    }
+                }
                 healthy = check => {
                     // A host that does not answer is not serving, until it answers again.
                     self.set_serving(healthy);
@@ -1374,12 +1316,27 @@ impl HostSupervisor {
             let hung = matches!(event, WatchEvent::Hung);
             if self.stopping() && !matches!(event, WatchEvent::Exited(_)) {
                 terminate(proc.as_mut()).await;
+                self.active_process.store(false, Ordering::SeqCst);
                 self.terminated.send_replace(true);
                 return;
             }
             match event {
                 WatchEvent::Stop => {
                     terminate(proc.as_mut()).await;
+                    self.active_process.store(false, Ordering::SeqCst);
+                    self.terminated.send_replace(true);
+                    return;
+                }
+                WatchEvent::Idle => {
+                    terminate(proc.as_mut()).await;
+                    tracing::info!(
+                        "The console-only API host was idle; stopped it to reclaim memory."
+                    );
+                    self.set_console_status(ConsoleStatus::Unknown);
+                    *self.started.lock().await = false;
+                    self.active_process.store(false, Ordering::SeqCst);
+                    self.stopped_idle.store(true, Ordering::SeqCst);
+                    let _ = std::fs::remove_file(&self.socket);
                     self.terminated.send_replace(true);
                     return;
                 }
@@ -1388,6 +1345,7 @@ impl HostSupervisor {
                     if !self.is_needed() {
                         tracing::info!("No installed plugin needs the API host; stopped it.");
                         *self.started.lock().await = false;
+                        self.active_process.store(false, Ordering::SeqCst);
                         let _ = std::fs::remove_file(&self.socket);
                         self.terminated.send_replace(true);
                         return;
@@ -1407,17 +1365,20 @@ impl HostSupervisor {
                         delay.as_secs()
                     );
                     *self.started.lock().await = false;
+                    self.active_process.store(false, Ordering::SeqCst);
                     let _ = std::fs::remove_file(&self.socket);
                     self.terminated.send_replace(true);
                     return;
                 }
                 WatchEvent::Exited(status) => {
                     if self.stopping() {
+                        self.active_process.store(false, Ordering::SeqCst);
                         self.terminated.send_replace(true);
                         return;
                     }
                     tracing::warn!("The API host exited ({status:?}); restarting in {backoff:?}.");
                     if !self.pause(backoff).await {
+                        self.active_process.store(false, Ordering::SeqCst);
                         self.terminated.send_replace(true);
                         return;
                     }
@@ -1440,6 +1401,7 @@ impl HostSupervisor {
                     );
                     terminate(proc.as_mut()).await;
                     if !self.pause(backoff).await {
+                        self.active_process.store(false, Ordering::SeqCst);
                         self.terminated.send_replace(true);
                         return;
                     }
@@ -1449,6 +1411,7 @@ impl HostSupervisor {
             // The replacement: the old process is gone (it exited, or was terminated and awaited).
             loop {
                 if self.stopping() {
+                    self.active_process.store(false, Ordering::SeqCst);
                     self.terminated.send_replace(true);
                     return;
                 }
@@ -1460,6 +1423,7 @@ impl HostSupervisor {
                     Err(e) => {
                         tracing::warn!("Failed to restart the API host: {e}");
                         if !self.pause(backoff).await {
+                            self.active_process.store(false, Ordering::SeqCst);
                             self.terminated.send_replace(true);
                             return;
                         }
@@ -1515,8 +1479,11 @@ pub fn spawn_manifest_watcher(
                             if let Some(previous) = refreshing.take() {
                                 previous.abort();
                             }
-                            let (supervisor, needs_host) =
-                                (supervisor.clone(), manifest.needs_host());
+                            let (supervisor, needs_host, needs_eager) = (
+                                supervisor.clone(),
+                                manifest.needs_host(),
+                                manifest.needs_eager_host(),
+                            );
                             refreshing = Some(tokio::spawn(async move {
                                 if running && needs_host {
                                     // Wait for the new process so the registry is not read from
@@ -1530,7 +1497,7 @@ pub fn spawn_manifest_watcher(
                                     }
                                 }
                                 federation.invalidate().await;
-                                if needs_host {
+                                if needs_eager {
                                     let _ = tokio::time::timeout(
                                         REGISTRY_REFRESH_TIMEOUT,
                                         federation.refresh(),

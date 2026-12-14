@@ -124,6 +124,109 @@ def probe_plugin_cache() -> Optional[threading.Thread]:
     return thread
 
 
+HOST_PLUGINS_ENV: str = 'MRSM_API_HOST_PLUGINS'
+_HOST_IDLE_TRIM_SECONDS: float = 15.0
+_HOST_THREAD_LIMIT: int = 8
+
+
+def _load_host_plugins(debug: bool = False) -> None:
+    """
+    Import plugins for the API host. When the Rust server supplies `MRSM_API_HOST_PLUGINS`
+    from the fingerprinted manifest (only plugins with `@api_plugin`, `@dash_plugin`,
+    `@web_page`, or Python MCP tools), import just those plugins so sync/ETL-only plugins
+    never bloat the host's memory. When the variable is unset, load all plugins as before.
+    """
+    allow = os.environ.get(HOST_PLUGINS_ENV, None)
+    if allow is None:
+        from meerschaum.plugins import load_plugins as _load_plugins
+        _load_plugins(skip_if_loaded=True, debug=debug)
+        return
+    names = [name.strip() for name in allow.split(',') if name.strip()]
+    if not names:
+        return
+    from meerschaum.plugins import import_plugins, plugin_import_guard
+    from meerschaum.utils.packages import get_modules_from_package
+    from meerschaum.utils.warnings import warn
+    with plugin_import_guard():
+        for name in names:
+            try:
+                module = import_plugins(name)
+                if module is not None and hasattr(module, '__path__'):
+                    get_modules_from_package(module, recursive=True, modules_venvs=True)
+            except Exception as e:
+                traceback.print_exc()
+                warn(f"Failed to load API host plugin '{name}':\n{e}", stack=False)
+
+
+def _trim_host_memory() -> None:
+    """Reclaim Python cycles, unused Arrow pool buffers, and glibc arenas."""
+    try:
+        from meerschaum.worker._server import release_memory
+        release_memory()
+    except Exception:
+        pass
+
+
+class _HostMemoryMiddleware:
+    """
+    Tune the AnyIO worker thread limiter on startup and release unused memory once the host
+    has been idle for `_HOST_IDLE_TRIM_SECONDS` after handling requests.
+    """
+
+    def __init__(self, app):
+        import time
+        self.app = app
+        self._last_activity = time.monotonic()
+        self._dirty = True
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def _start_trimmer(self) -> None:
+        if self._thread is not None:
+            return
+        import time
+
+        def _loop() -> None:
+            while not self._stop.wait(15.0):
+                if self._dirty and (time.monotonic() - self._last_activity) >= _HOST_IDLE_TRIM_SECONDS:
+                    self._dirty = False
+                    _trim_host_memory()
+
+        self._thread = threading.Thread(
+            target=_loop,
+            name='mrsm-host-mem-trim',
+            daemon=True,
+        )
+        self._thread.start()
+
+    async def __call__(self, scope, receive, send):
+        scope_type = scope.get('type')
+        if scope_type == 'lifespan':
+            try:
+                import anyio.to_thread
+                limiter = anyio.to_thread.current_default_thread_limiter()
+                if limiter.total_tokens > _HOST_THREAD_LIMIT:
+                    limiter.total_tokens = _HOST_THREAD_LIMIT
+            except Exception:
+                pass
+            self._start_trimmer()
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self._stop.set()
+            return
+        if scope_type in ('http', 'websocket'):
+            import time
+            self._last_activity = time.monotonic()
+            self._dirty = True
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self._last_activity = time.monotonic()
+            return
+        await self.app(scope, receive, send)
+
+
 def build_app(load_plugins: bool = True, debug: bool = False, *, supervised: bool = True):
     """
     Build the host app once: install the user loader, import the plugins, run the API plugins,
@@ -142,8 +245,7 @@ def build_app(load_plugins: bool = True, debug: bool = False, *, supervised: boo
     install_user_loader()
 
     if load_plugins:
-        from meerschaum.plugins import load_plugins as _load_plugins
-        _load_plugins(skip_if_loaded=True, debug=debug)
+        _load_host_plugins(debug=debug)
 
     ### The internal routes come first so a plugin cannot shadow them.
     _internal.register(app)
@@ -163,6 +265,7 @@ def build_app(load_plugins: bool = True, debug: bool = False, *, supervised: boo
     app.add_middleware(TeamScopeMiddleware)
 
     _built['app'] = app
+    _trim_host_memory()
     return app
 
 
@@ -337,7 +440,7 @@ def run_tcp(host: str, port: int, debug: bool = False) -> None:
                 f"The API host on a TCP port needs `{PROXY_TOKEN_ENV}` (the per-start token "
                 "the Meerschaum server sets); refusing to serve it unauthenticated."
             )
-        served = ProxyTokenMiddleware(app, token)
+        served = _HostMemoryMiddleware(ProxyTokenMiddleware(app, token))
         uvicorn.run(
             served,
             host=host,
@@ -365,7 +468,7 @@ def run(socket_path: str, debug: bool = False) -> None:
     with Venv('mrsm', debug=debug):
         uvicorn = _import_uvicorn()
         app = build_app(debug=debug)
-        served = ProxyTokenMiddleware(app, token) if token else app
+        served = _HostMemoryMiddleware(ProxyTokenMiddleware(app, token) if token else app)
         if os.path.exists(socket_path):
             os.remove(socket_path)
         os.makedirs(os.path.dirname(os.path.abspath(socket_path)), exist_ok=True)

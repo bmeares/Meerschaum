@@ -66,6 +66,69 @@ pub fn docstring(function: &str) -> Option<&'static str> {
         "_abandon_runs" => {
             "Finalize named detached engine run(s) (`mrsm abandon run <run_id> [...]`) with a finish timestamp and reason only after proving the owning process is gone (same host with dead PID, or no live leases and stale activity). Refuses live or unprovable runs. Use `--dry` (or `--dry-run`) to preview changes without writing; `--nopretty` emits JSON."
         }
+        "publish" => {
+            "Publish an interactive public copy of a team's Grafana dashboard.\n\nSubactions:\n    - dashboards (`mrsm publish dashboards <uid> [--team <team>]`)"
+        }
+        "_publish_dashboards" => {
+            r##"
+Publish or update an interactive public copy of a saved Grafana dashboard.
+
+Copies the dashboard with `<uid>` from your team's private Grafana organization into its
+configured public organization (`api:grafana:public_dashboards`), mapping the team's source
+data source to the dedicated public PostgreSQL source. Requires the `Manager` role on the team.
+
+Anyone with the resulting link can view the copy, including its saved values and queries, and
+query all data available to the public database user.
+
+Options:
+    - `-i, --instance`: the Meerschaum API connector (e.g. `api:main`; omitted in a team terminal).
+    - `--team, -t`: team name (inferred automatically when you manage one configured team).
+    - `-y, --yes`, `-f, --force`: skip prompts and overwrite an existing public copy.
+    - `--nopretty`: print the result as JSON.
+
+Examples:
+    - `publish dashboards rivers -i api:main`
+    - `publish dashboards rivers --team Lab -y -i api:main`
+"##
+        }
+        "withdraw" => {
+            "Withdraw a previously published interactive Grafana dashboard copy.\n\nSubactions:\n    - dashboards (`mrsm withdraw dashboards <uid> [--team <team>]`)"
+        }
+        "_withdraw_dashboards" => {
+            r##"
+Withdraw an interactive public copy of a Grafana dashboard.
+
+Deletes the public copy with `<uid>` from your team's public Grafana organization and stops its
+public queries. Requires the `Manager` role on the team.
+
+Options:
+    - `-i, --instance`: the Meerschaum API connector (e.g. `api:main`; omitted in a team terminal).
+    - `--team, -t`: team name (inferred automatically when you manage one configured team).
+    - `-y, --yes`, `-f, --force`, `--noask`: withdraw without prompting for confirmation.
+    - `--nopretty`: print the result as JSON.
+
+Examples:
+    - `withdraw dashboards rivers -i api:main`
+    - `withdraw dashboards rivers --team Lab -y -i api:main`
+"##
+        }
+        "_show_dashboards" => {
+            r##"
+List published interactive Grafana dashboards for teams you manage.
+
+Queries the Meerschaum API (`GET /grafana/dashboards`, or the terminal bridge inside an isolated
+team terminal) and prints each published copy's team, UID, title, and public URL.
+
+Options:
+    - `-i, --instance`: the Meerschaum API connector (e.g. `api:main`; omitted in a team terminal).
+    - `--team, -t`: filter to one managed team.
+    - `--nopretty`: print the list as JSON.
+
+Examples:
+    - `show dashboards -i api:main`
+    - `show dashboards --team Lab -i api:main`
+"##
+        }
         "_sync_pipeline" => "Run a registered Pipeline (alias of sync pipelines).",
         "_analyze_pipes" => {
             r##"
@@ -410,6 +473,10 @@ Parameters
 chunk_minutes: Optional[int], default None
     The new partition width in minutes (`--chunk-minutes`). Defaults to each pipe's
     `verify.chunk_minutes` (30 days). For example, `10080` is 7 days and `1440` is 1 day.
+
+rewrite: bool, default False
+    When running on TimescaleDB (`--rewrite`), also rewrite existing chunks at the new width
+    (instead of changing the chunk interval for future chunks only).
 
 yes, force, noask:
     Confirmation controls. Pass `-y` / `--yes` (or `-f` / `--force`) to skip the prompt — the
