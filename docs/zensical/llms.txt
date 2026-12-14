@@ -95,7 +95,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Fixes missing bytecode-only Python standard library encodings in the full Docker image (full, api, latest) that broke zipfile, pip, and venv (ensurepip) inside containers built from 5.2.8.
+- [v5](https://meerschaum.io/changelog/v5/): Bounds every parent of a multi-parent SQL pipe to the sync window.
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.

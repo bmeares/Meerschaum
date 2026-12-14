@@ -4,6 +4,16 @@
 
 ## Meerschaum 5
 
+### 5.2.10
+
+Bounds every parent of a multi-parent SQL pipe to the sync window.
+
+- **Push sync bounds into each referenced parent.** SQL pipes with several declared parents now filter every referenced time-bearing parent by its own datetime column before joins or aggregation, instead of bounding only the first. Single-parent SQL pipes compile unchanged. [#348](https://github.com/bmeares/Meerschaum/pull/348)
+
+#### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
+
 ### 5.2.9
 
 Fixes missing bytecode-only Python standard library encodings in the `full` Docker image (`full`, `api`, `latest`) that broke `zipfile`, `pip`, and `venv` (`ensurepip`) inside containers built from 5.2.8.
