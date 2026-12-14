@@ -388,7 +388,6 @@ RUN --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,shari
             /rootfs/usr/share/doc/* /rootfs/usr/share/man/* /rootfs/usr/share/info/* \
             /rootfs/usr/share/pki/rpm-gpg /rootfs/etc/pki/rpm-gpg \
   && find /rootfs/usr/lib/python3* /rootfs/usr/lib64/python3* -type d -name __pycache__ -prune -exec rm -rf {} + \
-  && find /rootfs/usr/lib/python3* /rootfs/usr/lib64/python3* -type f -name '*.pyc' -delete \
   && echo "$mrsm_user:x:$mrsm_gid:" >> /rootfs/etc/group \
   && echo "$mrsm_user:x:$mrsm_uid:$mrsm_gid::/home/$mrsm_user:/bin/bash" >> /rootfs/etc/passwd \
   && install -d -o "$mrsm_uid" -g "$mrsm_gid" \

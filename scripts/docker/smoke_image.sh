@@ -285,6 +285,7 @@ for image in "${slim_images[@]}"; do
   check "curl" "$image" curl --version
   check "Vim editor" "$image" vim --version
   check "python" "$image" python --version
+  check "Python stdlib encodings" "$image" python -c "import codecs, zipfile; [codecs.lookup(e) for e in ('cp437', 'cp1252', 'iso8859_1')]; print('ok')"
   check "mrsm" "$image" mrsm --version
 done
 for image in "${full_images[@]}"; do
@@ -300,6 +301,14 @@ for image in "${full_images[@]}"; do
   check "ssh" "$image" ssh -V
   check "mrsm" "$image" mrsm --version
   check "Python full dependencies" "$image" python -c "import meerschaum, dash, dash_bootstrap_components, dash_ace, dash_extensions, fastapi, uvicorn, a2wsgi, pandas, pyarrow, pyodbc, oracledb, duckdb, duckdb_engine, sqlalchemy_cockroachdb; print(meerschaum.__version__)"
+  check "Python stdlib encodings and venv (ensurepip)" "$image" bash -c '
+    set -euo pipefail
+    python -c "import codecs, zipfile; [codecs.lookup(e) for e in (\"cp437\", \"cp1252\", \"iso8859_1\")]"
+    root="$(mktemp -d)"
+    trap "rm -rf \"$root\"" EXIT
+    python -m venv "$root/v"
+    "$root/v/bin/pip" --version
+  '
   check "Scoped Rust route using the attested compiler" "$image" bash -c "$scoped_route_script"
   check "Native DuckDB offline" "$image" bash -c '
     set -euo pipefail
