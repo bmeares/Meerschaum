@@ -48,6 +48,12 @@ def run(command: list[str]) -> int:
                 if cancelled is None:
                     leaked = True
                     print('The test command left running child processes. Cleaning them up.', file=sys.stderr)
+                    for pid_text in children.read_text().split():
+                        try:
+                            cmd = Path(f'/proc/{pid_text}/cmdline').read_bytes().replace(b'\x00', b' ').decode(errors='replace').strip()
+                        except OSError:
+                            cmd = '<exited>'
+                        print(f'  leaked pid {pid_text}: {cmd}', file=sys.stderr)
                 elif child.returncode is None:
                     # Give the command and its foreground children the runner's signal.
                     try:
