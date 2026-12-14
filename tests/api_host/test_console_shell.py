@@ -920,17 +920,18 @@ def nav_items_for(uname):
         and node['props']['id'].startswith('console-nav-grafana')
     }
 
-orig_api = json.loads(json.dumps(get_config('api')))
-set_config({'api': apply_patch_to_config(orig_api, {'grafana': {
+import copy
+orig_cfg = copy.deepcopy(get_config())
+set_config(apply_patch_to_config(orig_cfg, {'api': {'grafana': {
     'enabled': True,
     'public_dashboards': {pub_id: {'org_id': 7, 'source_uid': 'src', 'public_uid': 'pub'}},
-}})})
+}}}))
 enabled = {u: nav_items_for(u) for u in ('mgr_pub', 'mem_pub', 'mgr_unpub', 'admin_only')}
 
-set_config({'api': apply_patch_to_config(orig_api, {'grafana': {
+set_config(apply_patch_to_config(orig_cfg, {'api': {'grafana': {
     'enabled': False,
     'public_dashboards': {pub_id: {'org_id': 7, 'source_uid': 'src', 'public_uid': 'pub'}},
-}})})
+}}}))
 disabled = nav_items_for('mgr_pub')
 
 print('JSON:' + json.dumps({
