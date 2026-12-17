@@ -3,7 +3,10 @@
 ###   rust-full: native binary + Cargo/rustc and native build tools, no Python.
 ###   slim: Python base wheel, no extras or toolchain (minimal compatibility variant).
 ###   full/default: native binary, Python SDK + all extras, Cargo/rustc and build tools.
-### BuildKit is required. `api` remains an alias of full; it is not a separate build.
+###   api: the API server: Python SDK + the `full` extras, without Cargo/rustc, the native plugin
+###        compiler, the extra SQL drivers or the `cli-tools` extras. The published `api` tag
+###        still points at `full` until the release scripts build this target.
+### BuildKit is required.
 
 ARG sdk_source=source
 
@@ -178,7 +181,7 @@ RUN --mount=type=bind,from=wheel-selected,source=/out/wheels,target=/wheels \
 
 
 ### ---------------------------------------------------------------------------------------------
-### py-full-deps: third-party extras selected by `dep_group` (`full`, `api`, `minimal`), without
+### py-full-deps: third-party extras selected by `dep_group` (`full`, `minimal`), without
 ### the Meerschaum wheel. Cached across releases until `requirements/*.txt` changes.
 ### `--ignore-installed` so a package already provided by the builder's own Python is still
 ### installed into the prefix that is copied to the final image.
@@ -204,6 +207,21 @@ RUN --mount=type=bind,source=scripts/docker/trim_install.sh,target=/trim_install
     esac \
   && /trim_install.sh /install \
   && if [ -d /install/bin ]; then ls -l /install/bin; fi
+
+
+### ---------------------------------------------------------------------------------------------
+### py-api-deps: the `[full]` extras alone (`requirements/full.txt`), for `api`: no MSSQL, Oracle,
+### Python DuckDB or CockroachDB drivers and no `cli-tools` extras.
+FROM py-base AS py-api-deps
+
+ARG TARGETARCH
+
+COPY requirements/full.txt /reqs/
+RUN --mount=type=bind,source=scripts/docker/trim_install.sh,target=/trim_install.sh \
+    --mount=type=cache,id=mrsm-pip-${TARGETARCH},target=/root/.cache/pip \
+    python3 -m pip install --no-compile --ignore-installed \
+      --root-user-action=ignore --prefix=/install -r /reqs/full.txt \
+  && /trim_install.sh /install
 
 
 ### ---------------------------------------------------------------------------------------------
@@ -493,6 +511,62 @@ COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm
 COPY --link --from=compiler-policy /compiler-policy/etc/meerschaum/ /etc/meerschaum/
 COPY --link --from=full-attested /attest-root/usr/local/share/meerschaum/native-factory.json /usr/local/share/meerschaum/native-factory.json
 COPY --chown=$mrsm_uid:$mrsm_gid --from=full-warm /rootfs/home/$mrsm_user/.cache/pycache/ /home/$mrsm_user/.cache/pycache/
+
+USER $MRSM_UID:$MRSM_GID
+WORKDIR $MRSM_WORK_DIR
+VOLUME $MRSM_ROOT_DIR
+ENTRYPOINT ["mrsm"]
+
+
+### ---------------------------------------------------------------------------------------------
+### api: `mrsm start api` (web console, host plugins): the `full` root filesystem and extras without
+### Cargo/rustc, the native plugin compiler, the extra SQL drivers or the `cli-tools` extras.
+### pip and the C build tools stay, so plugins still install their requirements.
+FROM full-os-rootfs AS api-warm
+ARG mrsm_user=meerschaum \
+    mrsm_uid=1000 \
+    mrsm_gid=1000
+COPY --from=py-api-deps /install/ /rootfs/usr/local/
+COPY --from=py-slim /install/ /rootfs/usr/local/
+RUN mkdir -p /rootfs/tmp/mrsm-warm/root /rootfs/tmp/mrsm-warm/plugins \
+  && chown -R "$mrsm_uid:$mrsm_gid" /rootfs/tmp/mrsm-warm \
+  && chroot --userspec="$mrsm_uid:$mrsm_gid" /rootfs env HOME="/home/$mrsm_user" \
+       PYTHONPYCACHEPREFIX="/home/$mrsm_user/.cache/pycache" \
+       MRSM_ROOT_DIR=/tmp/mrsm-warm/root MRSM_PLUGINS_DIR=/tmp/mrsm-warm/plugins MRSM_NO_AUTO_INSTALL=1 \
+       PATH=/usr/local/bin:/usr/bin python3 -P -m meerschaum --version >/dev/null; \
+  status=$?; rm -rf /rootfs/tmp/mrsm-warm; exit $status
+
+FROM scratch AS api
+
+ARG duckdb_driver= \
+    mrsm_user=meerschaum \
+    mrsm_root_dir=/meerschaum \
+    mrsm_uid=1000 \
+    mrsm_gid=1000
+
+ENV MRSM_DUCKDB_LIB=${duckdb_driver:+/usr/local/lib/meerschaum/duckdb/libduckdb.so} \
+    MRSM_USER=$mrsm_user \
+    MRSM_DEP_GROUP=api \
+    MRSM_UID=$mrsm_uid \
+    MRSM_GID=$mrsm_gid \
+    MRSM_ROOT_DIR=$mrsm_root_dir \
+    MRSM_WORK_DIR=$mrsm_root_dir \
+    MRSM_RUNTIME=docker \
+    MRSM_HOME=/home/$mrsm_user \
+    HOME=/home/$mrsm_user \
+    PATH=/usr/local/bin:/usr/bin:/home/$mrsm_user/.local/bin \
+    PYTHONPYCACHEPREFIX=/home/$mrsm_user/.cache/pycache \
+    MALLOC_ARENA_MAX=2 \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    LANG=C.UTF-8
+
+COPY --link --from=full-os-rootfs /rootfs/ /
+COPY --link --from=duckdb-driver /out/ /
+COPY --link --from=full-duckdb-driver /out/ /
+COPY --link --from=py-api-deps /install/ /usr/local/
+COPY --link --from=py-slim /install/ /usr/local/
+COPY --chown=$mrsm_uid:$mrsm_gid --from=api-warm /rootfs/home/$mrsm_user/.cache/pycache/ /home/$mrsm_user/.cache/pycache/
 
 USER $MRSM_UID:$MRSM_GID
 WORKDIR $MRSM_WORK_DIR
