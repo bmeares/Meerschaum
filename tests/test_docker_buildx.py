@@ -223,12 +223,18 @@ def test_dockerfile_separates_stable_and_volatile_layers_for_caching():
     assert 'COPY --link --from=py-slim /install/ /usr/local/' in stages['slim'].splitlines()
     assert 'COPY --link --from=py-slim /install/ /usr/local/' in stages['full'].splitlines()
 
+    # `api` serves isolated teams, whose sandbox needs the native `mrsm` host: it must replace the
+    # wheel's console script.
+    api_sources = copy_sources('api')
+    assert 'COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm' in stages['api'].splitlines()
+    assert api_sources.index('py-slim') < api_sources.index('native-selected')
+
 
 def test_final_images_link_every_copy_except_into_the_users_home():
     """A linked layer brings its own root-owned parent directories, which must not replace the
     user-owned home directories; everywhere else `--link` decouples a layer from those below it."""
     stages = _dockerfile_stages()
-    for stage in ('slim', 'full', 'rust', 'rust-full'):
+    for stage in ('slim', 'full', 'api', 'rust', 'rust-full'):
         copies = [line for line in stages[stage].splitlines() if line.startswith('COPY ')]
         assert copies, stage
         for line in copies:

@@ -3,8 +3,8 @@
 ###   rust-full: native binary + Cargo/rustc and native build tools, no Python.
 ###   slim: Python base wheel, no extras or toolchain (minimal compatibility variant).
 ###   full/default: native binary, Python SDK + all extras, Cargo/rustc and build tools.
-###   api: the API server: Python SDK + the `full` extras, without Cargo/rustc, the native plugin
-###        compiler, the extra SQL drivers or the `cli-tools` extras. The published `api` tag
+###   api: the API server: native binary, Python SDK + the `full` extras, without Cargo/rustc, the
+###        native plugin compiler, the extra SQL drivers or the `cli-tools` extras. The published `api` tag
 ###        still points at `full` until the release scripts build this target.
 ### BuildKit is required.
 
@@ -521,7 +521,8 @@ ENTRYPOINT ["mrsm"]
 ### ---------------------------------------------------------------------------------------------
 ### api: `mrsm start api` (web console, host plugins): the `full` root filesystem and extras without
 ### Cargo/rustc, the native plugin compiler, the extra SQL drivers or the `cli-tools` extras.
-### pip and the C build tools stay, so plugins still install their requirements.
+### pip and the C build tools stay, so plugins still install their requirements. The native `mrsm`
+### stays too: isolated team execution needs it as the sandbox host.
 FROM full-os-rootfs AS api-warm
 ARG mrsm_user=meerschaum \
     mrsm_uid=1000 \
@@ -566,6 +567,7 @@ COPY --link --from=duckdb-driver /out/ /
 COPY --link --from=full-duckdb-driver /out/ /
 COPY --link --from=py-api-deps /install/ /usr/local/
 COPY --link --from=py-slim /install/ /usr/local/
+COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm
 COPY --chown=$mrsm_uid:$mrsm_gid --from=api-warm /rootfs/home/$mrsm_user/.cache/pycache/ /home/$mrsm_user/.cache/pycache/
 
 USER $MRSM_UID:$MRSM_GID
