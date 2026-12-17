@@ -99,10 +99,13 @@ fn check(ctx: &JobsContext) -> Option<(meerschaum_core::success::SuccessTuple, O
 /// timestamp tick still differs.
 type PropertiesStamp = Option<(SystemTime, u64, u64)>;
 
+/// Each job directory's name and [`PropertiesStamp`], sorted.
+type Fingerprint = Vec<(std::ffi::OsString, PropertiesStamp)>;
+
 /// Every job directory's name and its `properties.json` stamp: what decides whether a job
 /// restarts. Reading it costs one directory listing and a `stat` per job; `None` when the jobs
 /// directory cannot be listed.
-fn properties_fingerprint(ctx: &JobsContext) -> Option<Vec<(std::ffi::OsString, PropertiesStamp)>> {
+fn properties_fingerprint(ctx: &JobsContext) -> Option<Fingerprint> {
     let entries = match std::fs::read_dir(&ctx.paths.jobs_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
@@ -135,11 +138,7 @@ fn inode(_meta: &std::fs::Metadata) -> u64 {
 pub struct RestartTracker {
     rescan: Duration,
     /// The fingerprint, time and running restart-job PIDs of the last complete full check.
-    last: Option<(
-        Vec<(std::ffi::OsString, PropertiesStamp)>,
-        Instant,
-        Vec<i32>,
-    )>,
+    last: Option<(Fingerprint, Instant, Vec<i32>)>,
 }
 
 impl RestartTracker {
