@@ -817,6 +817,10 @@ impl Job {
         if let Some(ex) = self.executor() {
             return ex.monitor_logs(&self.name, &mut callback, opts);
         }
+        if opts.accept_input {
+            let fifo = self.daemon().paths().stdin.clone();
+            crate::stdin_watch::wake(&fifo);
+        }
         monitor_log_stream(self, callback, opts)
     }
 }

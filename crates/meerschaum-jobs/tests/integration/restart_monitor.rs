@@ -110,6 +110,24 @@ fn the_monitor_keeps_restarting_until_it_is_dropped() {
     assert_eq!(began(&mut restarter), last);
 }
 
+/// The monitor of a root without restart jobs still sees one added later.
+#[test]
+fn a_restart_job_added_to_an_idle_root_is_restarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let running = monitor::spawn(ctx.clone(), Duration::from_millis(100)).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let mut restarter = job(&ctx, "late", true);
+    assert!(restarter.start().success);
+    wait_done(&mut restarter);
+    let first = began(&mut restarter);
+    assert!(
+        common::wait_for(30.0, || began(&mut restarter) != first),
+        "the monitor did not restart the job"
+    );
+    running.stop();
+}
+
 #[test]
 fn a_held_lock_skips_the_check() {
     use nix::fcntl::{Flock, FlockArg};
