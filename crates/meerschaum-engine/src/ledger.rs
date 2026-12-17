@@ -6,7 +6,7 @@
 //!   the parent watermark at that moment. A child advances it only **after** its sync succeeds.
 //! - During planning the unconsumed entries are combined into intervals ([`dirty_intervals`]),
 //!   mapped onto the child's axis and grid ([`map_to_child`]) and drive `backfill`.
-//! - Entries every child has consumed are compacted away ([`compaction_floor`], [`consumed`]),
+//! - Entries every child has consumed are compacted away ([`compaction_scope`], [`consumed`]),
 //!   down to each parent's newest entry.
 
 use chrono::{DateTime, Utc};
@@ -540,11 +540,29 @@ fn map_changes(
 }
 
 /// The highest sequence number of a parent that may be pruned: the minimum cursor over its
-/// consumers that have a cursor. Consumers without a cursor plan from watermarks on their first
-/// run and never read old entries, so they do not hold entries back. `None` when no consumer has
-/// a cursor (or the parent has none): then only entries older than the unread window go.
+/// consumers that have a cursor; `None` when none has one.
 pub fn compaction_floor(cursor_seqs: impl IntoIterator<Item = Option<i64>>) -> Option<i64> {
     cursor_seqs.into_iter().flatten().min()
+}
+
+/// How to compact a parent's ledger on one instance, from the cursor lookups of its consumer
+/// edges there: `Some(Some(floor))` through the lowest cursor, `Some(None)` by the unread window
+/// (only a parent without consumer edges), `None` to keep everything. A failed lookup keeps
+/// everything: a cursor that could not be read may be the lowest, and a consumer without a
+/// cursor reads the ledger from its start on its first run.
+pub fn compaction_scope<E>(
+    cursor_seqs: impl IntoIterator<Item = Result<Option<i64>, E>>,
+) -> Option<Option<i64>> {
+    let mut edges = 0;
+    let mut seqs = Vec::new();
+    for seq in cursor_seqs {
+        edges += 1;
+        seqs.push(seq.ok()?);
+    }
+    if edges == 0 {
+        return Some(None);
+    }
+    compaction_floor(seqs).map(Some)
 }
 
 /// Whether compaction may delete `entry` (unless it is its parent's newest): it is at or below
@@ -878,6 +896,23 @@ mod tests {
     fn compaction() {
         assert_eq!(compaction_floor([Some(5), None, Some(3)]), Some(3));
         assert_eq!(compaction_floor([None, None]), None);
+        let ok = |s: Option<i64>| Ok::<_, ()>(s);
+        assert_eq!(
+            compaction_scope([ok(Some(5)), ok(None), ok(Some(3))]),
+            Some(Some(3))
+        );
+        assert_eq!(
+            compaction_scope(Vec::<Result<Option<i64>, ()>>::new()),
+            Some(None)
+        );
+        // Consumers without a cursor yet read from the start: no unread window for them.
+        assert_eq!(compaction_scope([ok(None), ok(None)]), None);
+        // Any failed cursor lookup aborts the compaction, partial or complete.
+        assert_eq!(compaction_scope([ok(Some(5)), Err(()), ok(Some(9))]), None);
+        assert_eq!(
+            compaction_scope([Err::<Option<i64>, ()>(()), Err(())]),
+            None
+        );
         let now = Utc::now();
         let e = |seq, age_minutes| LedgerEntry {
             pipe_ref: PipeRef::from_string("x"),

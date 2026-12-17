@@ -957,9 +957,8 @@ impl SqlConnector {
             }
         }
 
-        if initializing_internal && !is_new {
-            self.upgrade_engine_ledger(&sp).await;
-        }
+        let ledger_upgraded =
+            !(initializing_internal && !is_new) || self.upgrade_engine_ledger(&sp).await;
         if (is_new || initializing_internal) && !internal.skip_check_indices {
             let cols_types = internal.columns_types.clone();
             if !self.create_indices_sp(&sp, None, None, cols_types).await {
@@ -1074,8 +1073,9 @@ impl SqlConnector {
             );
         }
         // Internal tables (static or not) are ready for this process once a write succeeded:
-        // later writes skip the initialization lock and the catalog.
-        if internal_table || precise_history {
+        // later writes skip the initialization lock and the catalog. A failed ledger upgrade
+        // retries on the next write.
+        if (internal_table || precise_history) && ledger_upgraded {
             if is_new {
                 state = self.pipe_state(&sp).await;
             }

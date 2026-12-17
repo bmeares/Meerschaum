@@ -134,8 +134,8 @@ pub trait StateWriter: Send + Sync {
     ) -> impl Future<Output = Result<Vec<LedgerEntry>, StateError>> + Send;
 
     /// Compact the parent's ledger on `state_instance`: delete every entry but the newest
-    /// through `through_seq` (the lowest consumer cursor), or, with no consumer cursor
-    /// (`None`), the entries created before `unread_since`. Returns the entries deleted.
+    /// through `through_seq` (the lowest consumer cursor), or, for a parent without consumer
+    /// edges (`None`), the entries created before `unread_since`. Returns the entries deleted.
     fn compact_ledger(
         &self,
         state_instance: &str,

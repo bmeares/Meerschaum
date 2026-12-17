@@ -1076,8 +1076,8 @@ pub trait InstanceConnector: Connector {
     }
 
     /// Delete in one statement `parent_ref`'s ledger entries, but the newest, through `through_seq`
-    /// (the lowest consumer cursor) or, without one, created before `unread_since`. Returns the
-    /// rows deleted, or `None` when unsupported (the engine then deletes by sequence number).
+    /// (the lowest consumer cursor) or, with no consumer edge, created before `unread_since`;
+    /// stored cursors cap both. `None` when unsupported (the engine deletes by sequence number).
     async fn compact_engine_ledger(
         &self,
         _instance_keys: &str,

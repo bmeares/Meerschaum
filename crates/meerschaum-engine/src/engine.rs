@@ -14,7 +14,7 @@
 //! 5. persists the run, its nodes and (batched) its events on the home instance, compacts
 //!    consumed ledger entries, and applies retention.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,7 @@ use crate::executor::{
 use crate::graph::{Graph, GraphOptions};
 use crate::instance_state::InstanceState;
 use crate::leases::InstanceLeases;
-use crate::ledger::compaction_floor;
+use crate::ledger::compaction_scope;
 use crate::native::{FaultInjector, NativeConfig, NativeExecutor, NativeFlush, NodeSyncOptions};
 use crate::node::{PipeRecord, PipeRef};
 use crate::plan::{Plan, PlanOptions, plan};
@@ -990,8 +990,11 @@ impl Engine {
                 .filter(|n| n.status == NodeStatus::Succeeded)
                 .map(|n| n.pipe_ref.clone())
                 .collect();
+            let mut seen = HashSet::new();
             for r in ran.iter().chain(sub.edges.iter().map(|e| &e.parent)) {
-                self.compact(&graph, r).await;
+                if seen.insert(r) {
+                    self.compact(&graph, r).await;
+                }
             }
         }
         self.retention().await;
@@ -1030,7 +1033,8 @@ impl Engine {
     }
 
     /// Compact a parent's ledger on every instance that holds one (§5.4): the entries every
-    /// consumer there has read, down to the newest, also when the parent has no consumer.
+    /// consumer there has read, down to the newest; a parent without consumers there keeps the
+    /// entries of the unread window.
     async fn compact(&self, graph: &Graph, parent: &PipeRef) {
         let unread_since =
             chrono::Utc::now() - meerschaum_connector::pipe_ops::ENGINE_LEDGER_UNREAD_WINDOW;
@@ -1044,14 +1048,15 @@ impl Engine {
                     self.state
                         .cursor(&instance, parent, &e.child)
                         .await
-                        .ok()
-                        .flatten()
-                        .map(|c| c.seq),
+                        .map(|c| c.map(|c| c.seq)),
                 );
             }
+            let Some(through_seq) = compaction_scope(seqs) else {
+                continue;
+            };
             if let Err(e) = self
                 .state
-                .compact_ledger(&instance, parent, compaction_floor(seqs), unread_since)
+                .compact_ledger(&instance, parent, through_seq, unread_since)
                 .await
             {
                 tracing::debug!("Cannot compact the ledger of {}: {e}", parent.label());

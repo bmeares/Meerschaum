@@ -1,6 +1,7 @@
 //! The engine ledger on SQL instances: compaction in one statement keeps each parent's newest
-//! entry and what consumer cursors still need, a process's first write compacts every parent,
-//! and a ledger kept in a compressed TimescaleDB hypertable is moved to uncompressed rows.
+//! entry and what consumer cursors still need, a process's first write compacts every parent
+//! through its stored cursors, and a ledger kept in a compressed TimescaleDB hypertable is
+//! moved to uncompressed rows.
 //!
 //! SQLite always runs; PostgreSQL and TimescaleDB run when `MRSM_TEST_PG_URI` and
 //! `MRSM_TEST_TIMESCALE_URI` are set, each in its own schema dropped at the end.
@@ -130,9 +131,16 @@ async fn compaction(flavor: &'static str) {
     assert_eq!(deleted.unwrap(), Some(0));
     assert_eq!(seqs(&c, &a).await, vec![5]);
     assert_eq!(seqs(&c, &b).await, vec![1, 2, 3]);
+    // A stored cursor caps the floor and turns the unread window off.
+    write_engine_rows(&c, "engine_cursors", vec![cursor(&b, "child", 1)]).await;
+    let deleted = c
+        .conn
+        .compact_engine_ledger(&keys, &b, Some(99), since)
+        .await;
+    assert_eq!(deleted.unwrap(), Some(1));
     let deleted = c.conn.compact_engine_ledger(&keys, &b, None, since).await;
-    assert_eq!(deleted.unwrap(), Some(2));
-    assert_eq!(seqs(&c, &b).await, vec![3]);
+    assert_eq!(deleted.unwrap(), Some(0));
+    assert_eq!(seqs(&c, &b).await, vec![2, 3]);
 
     if flavor == "timescaledb" {
         let pipe = c.conn.engine_state_pipe(&keys, "engine_ledger").unwrap();
@@ -171,8 +179,8 @@ async fn first_write_compacts(flavor: &'static str) {
     write_engine_rows(&next, "engine_ledger", vec![entry(&r, 1, Utc::now())]).await;
     assert_eq!(
         seqs(&next, &p).await,
-        vec![3],
-        "no consumer: only the newest"
+        vec![1, 2, 3],
+        "no stored cursor: a consumer's first run may still read them"
     );
     assert_eq!(seqs(&next, &q).await, vec![2, 3], "after the cursor");
     assert_eq!(seqs(&next, &r).await, vec![1]);
@@ -244,7 +252,7 @@ async fn legacy_hypertable_is_uncompressed(c: Ctx, schema: String) {
     ))
     .await;
     assert_eq!(index, 1);
-    assert_eq!(seqs(&next, &p).await, vec![4]);
+    assert_eq!(seqs(&next, &p).await, vec![1, 2, 3, 4]);
     close(&c, &schema).await;
 }
 
