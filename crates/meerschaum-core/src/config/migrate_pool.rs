@@ -2,14 +2,14 @@
 //!
 //! Every root writes the full default `system.connectors.sql.create_engine` mapping to its
 //! `system` file, so a root created before the pool defaults shrank keeps the old ones forever.
-//! [`migrate_sql_pool_defaults`] removes those keys when all three still hold the old defaults,
-//! so the current defaults apply.
+//! [`migrate_sql_pool_defaults`] rewrites them to the current defaults when all three still hold
+//! the old ones. Removing them would not do: Python then falls back to CPU-count-sized pools.
 
 use std::path::{Path, PathBuf};
 
 use super::backup::backup_file_to_dir;
 use super::dataframe::PinLock;
-use super::lossless::ConfigValue;
+use super::lossless::{ConfigValue, json_loads};
 use super::migrate_v4::{backups_dir, keyfile, parse_config, serialize_config};
 use super::paths::posix;
 use super::{ConfigState, write_file_atomically};
@@ -29,10 +29,21 @@ fn create_engine_mut(root: &mut ConfigValue) -> Option<&mut ConfigValue> {
         .try_fold(root, |node, key| node.as_map_mut()?.get_mut(*key))
 }
 
-/// Remove `pool_size: 8`, `max_overflow: 12` and `pool_recycle: 3600` from the
-/// `system.{yaml,yml,json}` file of `config_dir` when all three hold those values (a backup is
-/// written first). Returns the notice to show when the file was changed or could not be.
-/// Idempotent: the defaults written afterwards no longer match.
+/// The current defaults of the [`OLD_POOL_DEFAULTS`] keys, from the embedded default config.
+fn current_pool_defaults() -> Option<Vec<(&'static str, ConfigValue)>> {
+    let mut defaults = json_loads(super::DEFAULT_CONFIG_JSON).ok()?;
+    let system = defaults.as_map_mut()?.get_mut("system")?;
+    let engine = create_engine_mut(system)?.as_map()?;
+    OLD_POOL_DEFAULTS
+        .iter()
+        .map(|(key, _)| Some((*key, engine.get(*key)?.clone())))
+        .collect()
+}
+
+/// Rewrite `pool_size: 8`, `max_overflow: 12` and `pool_recycle: 3600` in the
+/// `system.{yaml,yml,json}` file of `config_dir` to the current defaults when all three hold
+/// those values (a backup is written first). Returns the notice to show when the file was
+/// changed or could not be. Idempotent: the rewritten values no longer match.
 pub fn migrate_sql_pool_defaults(config_dir: &Path, backups_root: Option<&Path>) -> Option<String> {
     let path = keyfile(config_dir, "system")?;
     let json = path.extension().is_some_and(|ext| ext == "json");
@@ -58,17 +69,18 @@ pub fn migrate_sql_pool_defaults(config_dir: &Path, backups_root: Option<&Path>)
     if !is_old(&mut root) {
         return None;
     }
+    let current = current_pool_defaults()?;
     if let Some(engine) = create_engine_mut(&mut root).and_then(ConfigValue::as_map_mut) {
-        for (key, _) in OLD_POOL_DEFAULTS {
-            engine.shift_remove(key);
+        for (key, value) in current {
+            engine.insert(key.to_string(), value);
         }
     }
     let shown = posix(&path);
     let failed = |error: String| {
         Some(format!(
             "{shown} keeps the earlier SQL pool defaults (pool_size 8, max_overflow 12, \
-             pool_recycle 3600) and could not be updated ({error}): remove them from \
-             `connectors:sql:create_engine` so the current defaults apply."
+             pool_recycle 3600) and could not be updated ({error}): set \
+             `connectors:sql:create_engine` to pool_size 2, max_overflow 18, pool_recycle 900."
         ))
     };
     let Some(new_text) = serialize_config(&root, &path, json) else {
@@ -83,8 +95,8 @@ pub fn migrate_sql_pool_defaults(config_dir: &Path, backups_root: Option<&Path>)
         return failed(e.to_string());
     }
     Some(format!(
-        "Removed the earlier SQL pool defaults (pool_size 8, max_overflow 12, pool_recycle 3600) \
-         from {shown} so the current defaults apply (backup: {}).",
+        "Replaced the earlier SQL pool defaults (pool_size 8, max_overflow 12, pool_recycle 3600) \
+         in {shown} with the current ones (backup: {}).",
         posix(&backup)
     ))
 }
@@ -131,7 +143,7 @@ mod tests {
 }"#;
 
     #[test]
-    fn old_pool_defaults_are_backed_up_and_removed_once() {
+    fn old_pool_defaults_are_backed_up_and_replaced_once() {
         let (root, config_dir) = root("json");
         let path = config_dir.join("system.json");
         std::fs::write(&path, OLD_SYSTEM_JSON).unwrap();
@@ -142,7 +154,13 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
             updated["connectors"]["sql"]["create_engine"],
-            serde_json::json!({"method": "multi", "connect_args": {}})
+            serde_json::json!({
+                "method": "multi",
+                "pool_size": 2,
+                "max_overflow": 18,
+                "pool_recycle": 900,
+                "connect_args": {}
+            })
         );
         assert_eq!(updated["api"]["port"], 8000);
 
@@ -196,7 +214,8 @@ mod tests {
         assert!(migrate_sql_pool_defaults(&config_dir, None).is_some());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("method: multi"), "{text}");
-        assert!(!text.contains("pool_size"), "{text}");
+        assert!(text.contains("pool_size: 2"), "{text}");
+        assert!(text.contains("pool_recycle: 900"), "{text}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
