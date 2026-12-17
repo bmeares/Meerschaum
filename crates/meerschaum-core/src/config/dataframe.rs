@@ -150,6 +150,11 @@ fn pinned_text(text: &str, mapping: &ConfigValue, path: &Path, json: bool) -> Op
 pub(super) struct PinLock(Option<std::fs::File>);
 
 impl PinLock {
+    /// Whether the lock was taken (not skipped).
+    pub(super) fn held(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(super) fn acquire(config_dir: &Path) -> PinLock {
         // FNV-1a of the canonical path: the same name in every build (the CLI and the extension).
         let canonical = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.into());

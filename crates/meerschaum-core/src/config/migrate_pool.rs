@@ -43,7 +43,9 @@ fn current_pool_defaults() -> Option<Vec<(&'static str, ConfigValue)>> {
 /// Rewrite `pool_size: 8`, `max_overflow: 12` and `pool_recycle: 3600` in the
 /// `system.{yaml,yml,json}` file of `config_dir` to the current defaults when all three hold
 /// those values (a backup is written first). Returns the notice to show when the file was
-/// changed or could not be. Idempotent: the rewritten values no longer match.
+/// changed or could not be. Idempotent: the rewritten values no longer match. A file this
+/// process cannot write, or a lock held elsewhere, skips the migration quietly (a later run
+/// with access retries it).
 pub fn migrate_sql_pool_defaults(config_dir: &Path, backups_root: Option<&Path>) -> Option<String> {
     let path = keyfile(config_dir, "system")?;
     let json = path.extension().is_some_and(|ext| ext == "json");
@@ -63,7 +65,15 @@ pub fn migrate_sql_pool_defaults(config_dir: &Path, backups_root: Option<&Path>)
     if !is_old(&mut read()?) {
         return None;
     }
-    let _lock = PinLock::acquire(config_dir);
+    if let Err(error) = std::fs::OpenOptions::new().write(true).open(&path) {
+        tracing::debug!("Not migrating the SQL pool defaults of {path:?}: {error}");
+        return None;
+    }
+    let lock = PinLock::acquire(config_dir);
+    if !lock.held() {
+        tracing::debug!("Not migrating the SQL pool defaults of {path:?}: the lock is busy.");
+        return None;
+    }
     // Another process may have migrated the file while this one waited for the lock.
     let mut root = read()?;
     if !is_old(&mut root) {
@@ -198,6 +208,40 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
             std::fs::remove_file(&path).unwrap();
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_file_is_skipped_quietly() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, config_dir) = root("read_only");
+        let path = config_dir.join("system.json");
+        std::fs::write(&path, OLD_SYSTEM_JSON).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&path).is_err() {
+            assert_eq!(migrate_sql_pool_defaults(&config_dir, None), None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), OLD_SYSTEM_JSON);
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_busy_lock_skips_the_migration() {
+        let (root, config_dir) = root("busy");
+        let path = config_dir.join("system.json");
+        std::fs::write(&path, OLD_SYSTEM_JSON).unwrap();
+        let held = PinLock::acquire(&config_dir);
+        assert!(held.held());
+        let other = std::thread::spawn({
+            let config_dir = config_dir.clone();
+            move || migrate_sql_pool_defaults(&config_dir, None)
+        });
+        assert_eq!(other.join().unwrap(), None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), OLD_SYSTEM_JSON);
+        drop(held);
+        assert!(migrate_sql_pool_defaults(&config_dir, None).is_some());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

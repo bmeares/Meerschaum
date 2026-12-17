@@ -148,13 +148,18 @@ pub(crate) fn pin_once(
 /// an already loaded `meerschaum` key of the live dictionary in step with the file, and makes a
 /// root whose pin could not be written use pandas in this process (`MRSM_DATAFRAME`, which the
 /// jobs and workers it starts inherit).
-pub(crate) fn pin_root_for_python(py: Python<'_>, config_dir: &Path, live: &Bound<'_, PyDict>) {
+pub(crate) fn pin_root_for_python(
+    py: Python<'_>,
+    config_dir: &Path,
+    backups_dir: Option<&Path>,
+    live: &Bound<'_, PyDict>,
+) {
     use meerschaum_core::config::dataframe::{DATAFRAME_KEY, PINNED_LIBRARY, PinOutcome};
     let Some(outcome) = pin_once(config_dir) else {
         return;
     };
     if let Some(notice) =
-        meerschaum_core::config::migrate_pool::migrate_sql_pool_defaults(config_dir, None)
+        meerschaum_core::config::migrate_pool::migrate_sql_pool_defaults(config_dir, backups_dir)
     {
         emit_notice(py, &notice);
     }
