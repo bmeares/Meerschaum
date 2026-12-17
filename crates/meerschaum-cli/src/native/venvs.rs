@@ -28,7 +28,7 @@
 //! of an installed package plugin, no installed plugin has its name (`-`, `_` and `.` compare
 //! equal), it is not the shared `mrsm` venv, nothing is recorded in its (readable) ledger, it
 //! has `pyvenv.cfg` and nothing outside the standard venv layout, and its `site-packages` holds
-//! only venv tooling (see [`PROTECTED`]). Anything unreadable keeps it. Any other venv may belong
+//! only venv tooling (see `PROTECTED`). Anything unreadable keeps it. Any other venv may belong
 //! to a plugin in a plugins directory this process does not see, whose import needs it, so it is
 //! kept. `prune venvs` deletes orphans after its prompt and `upgrade meerschaum` without asking.
 
