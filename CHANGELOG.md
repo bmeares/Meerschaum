@@ -4,6 +4,32 @@
 
 ## Meerschaum 5
 
+### 5.2.11
+
+Cuts idle CPU, memory, connection and storage use on long-running instances.
+
+#### Before upgrading
+
+- **Restart the API and jobs after upgrading.** Running processes keep the previous code until restarted (`mrsm stack up -d` restarts a stack's API).
+- **Run `mrsm prune venvs` once.** `upgrade meerschaum` runs the previous version's cleanup, so leftover empty venvs from earlier API hosts are removed on the next prune (later upgrades remove them automatically).
+
+#### Resource usage
+
+- **One venv per plugin in the API host.** The host no longer creates an empty venv for each plugin submodule, and `mrsm prune venvs` removes ones left behind. The host releases memory only after `api:host:idle_trim_seconds` (default 180) without requests, and only once its resident set has grown by 32 MiB.
+- **Idle jobs stop polling.** The API's restart monitor waits for job changes instead of waking every 50 ms, and a job's stdin watch scans every 30 s (was 2 s) until it sees output or an `attach`.
+- **Smaller engine ledger.** `mrsm_engine_ledger` is now a plain indexed table. Compaction drops entries every consumer has read (or, for pipes without consumers, entries older than an hour), always keeps the newest entry, and runs as one `DELETE` on SQL instances. Existing compressed TimescaleDB ledgers are decompressed and their compression policy removed on the first ledger write, which 5.2.10 can still read. See [Pipeline state](https://meerschaum.io/reference/pipelines/state/).
+- **Fewer metadata reads per sync.** SQL syncs skip re-reading a pipe's registered parameters when they are already loaded.
+- **Smaller SQLAlchemy pools.** `system:connectors:sql:create_engine` now keeps at most 2 idle connections (`pool_size: 2`, `max_overflow: 18`) and recycles them after 15 minutes. Roots that still hold the previous defaults (`8`, `12`, `3600`) are backed up and updated on first run.
+- **Slim `api` Docker build target.** `docker build --target api` builds the API server without Cargo/rustc, the native plugin compiler or the extra SQL drivers (about 1 GB instead of 2.3 GB). The published `api` tag still matches `full`.
+
+#### Security
+
+- **API keys fail closed.** A token with missing or malformed stored scopes now grants nothing. Each request reads its token row once (so revocation still applies at once), and a secret verified in the last 5 seconds skips the PBKDF2 rounds.
+
+#### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
+
 ### 5.2.10
 
 Bounds every parent of a multi-parent SQL pipe to the sync window.
