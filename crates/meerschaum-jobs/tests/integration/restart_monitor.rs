@@ -15,11 +15,15 @@ fn context(root: &std::path::Path) -> JobsContext {
 }
 
 fn job(ctx: &JobsContext, name: &str, restart: bool) -> Job {
+    shell_job(ctx, name, restart, "echo lap")
+}
+
+fn shell_job(ctx: &JobsContext, name: &str, restart: bool, command: &str) -> Job {
     let mut props = Map::new();
     props.insert("restart".into(), Value::Bool(restart));
     Job::new(
         name,
-        Some(vec!["-c".into(), "echo lap".into()]),
+        Some(vec!["-c".into(), command.into()]),
         JobOptions {
             properties: Some(props),
             ..Default::default()
@@ -126,6 +130,69 @@ fn a_restart_job_added_to_an_idle_root_is_restarted() {
         "the monitor did not restart the job"
     );
     running.stop();
+}
+
+/// Between full checks the monitor only watches the running restart jobs it tracks: a new job,
+/// a rewritten `properties.json` (even within one timestamp tick), an ended tracked job or the
+/// rescan interval brings the next full check.
+#[test]
+fn the_monitor_reads_the_jobs_again_only_when_a_restart_may_be_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let mut long = shell_job(&ctx, "long", true, "sleep 60");
+    assert!(long.start().success);
+    assert!(common::wait_for(30.0, || long.is_running()));
+    let mut tracker = monitor::RestartTracker::new(Duration::from_secs(3600));
+    assert!(tracker.poll(&ctx), "the first tick is a full check");
+    for _ in 0..3 {
+        assert!(
+            !tracker.poll(&ctx),
+            "a running tracked job needs no full check"
+        );
+    }
+
+    // A stopped restart job added later is discovered and started; once its start has written
+    // its properties, it is tracked like the first.
+    let mut added = shell_job(&ctx, "added", true, "sleep 60");
+    assert!(added.daemon().setup(true).success);
+    assert!(tracker.poll(&ctx), "a new job is discovered");
+    assert!(common::wait_for(10.0, || added.is_running()));
+    assert!(common::wait_for(10.0, || !tracker.poll(&ctx)));
+    assert!(!tracker.poll(&ctx));
+
+    let properties = long.daemon().paths().properties.clone();
+    let copy = properties.with_extension("json.tmp");
+    std::fs::copy(&properties, &copy).unwrap();
+    std::fs::rename(&copy, &properties).unwrap();
+    assert!(tracker.poll(&ctx), "rewritten properties are noticed");
+    assert!(!tracker.poll(&ctx));
+
+    let pid = long.pid().unwrap();
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    assert!(
+        common::wait_for(10.0, || {
+            meerschaum_jobs::process::proc_state(pid) == meerschaum_jobs::process::ProcState::Gone
+        }),
+        "the job's process did not end"
+    );
+    assert!(
+        tracker.poll(&ctx),
+        "an ended tracked job brings a full check"
+    );
+
+    let mut always = monitor::RestartTracker::new(Duration::ZERO);
+    assert!(
+        always.poll(&ctx) && always.poll(&ctx),
+        "the rescan interval"
+    );
+    for job in [&mut long, &mut added] {
+        let _ = job.stop(None);
+        let _ = job.delete();
+    }
 }
 
 #[test]

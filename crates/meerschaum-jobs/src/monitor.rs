@@ -7,13 +7,15 @@
 //! or machine restart kills a job's supervisor without a manual stop, so the API brings the job
 //! back once it starts. Restarts go through the startup gate as bulk starts.
 //!
-//! `systemd` jobs are not checked: systemd restarts its own units. While the root has no
-//! restart job, the jobs are opened again only after a job's `properties.json` appears, changes
-//! or goes away; the monitor sleeps on a condition variable between checks.
+//! `systemd` jobs are not checked: systemd restarts its own units. Between full checks the
+//! monitor only watches the processes of the running restart jobs it found and the jobs'
+//! `properties.json` files: a full check runs when a tracked process ends, a job's properties
+//! appear, change or go away, a restart failed, or [`RESCAN_INTERVAL`] passed. It sleeps on a
+//! condition variable between checks.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::daemon::JobsContext;
 use crate::executor::{check_restart_jobs, get_restart_jobs};
@@ -65,38 +67,108 @@ pub fn check_once(ctx: &JobsContext) -> Option<meerschaum_core::success::Success
     check(ctx).map(|(result, _)| result)
 }
 
-/// [`check_once`], and whether the root has any restart job (running or not).
-fn check(ctx: &JobsContext) -> Option<(meerschaum_core::success::SuccessTuple, bool)> {
+/// The longest time between full checks, whatever the tracked jobs and properties say.
+pub const RESCAN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// A full check: [`check_once`], and the PIDs of the restart jobs left running (`None` when the
+/// restart of a stopped job failed, so the next tick checks again).
+fn check(ctx: &JobsContext) -> Option<(meerschaum_core::success::SuccessTuple, Option<Vec<i32>>)> {
     let _lock = lock(ctx, false).ok()?;
     let mut jobs = get_restart_jobs(ctx, true);
-    let any = !jobs.is_empty();
-    jobs.retain(|_, job| !job.is_running() && job.stop_time().is_none());
+    let mut running = Vec::new();
+    jobs.retain(|_, job| match job.pid().filter(|_| job.is_running()) {
+        Some(pid) => {
+            running.push(pid);
+            false
+        }
+        None => job.stop_time().is_none(),
+    });
     if jobs.is_empty() {
         return Some((
             meerschaum_core::success::SuccessTuple::ok("No jobs to restart."),
-            any,
+            Some(running),
         ));
     }
-    Some((check_restart_jobs(&mut jobs), any))
+    let result = check_restart_jobs(&mut jobs);
+    // The restarted jobs are tracked from their new properties on the next check.
+    let tracked = result.success.then_some(running);
+    Some((result, tracked))
 }
 
-/// Every job directory's name and its `properties.json` modification time: what decides whether
-/// a job restarts. Reading it costs one directory listing and a `stat` per job.
-fn properties_fingerprint(ctx: &JobsContext) -> Vec<(std::ffi::OsString, Option<SystemTime>)> {
-    let Ok(entries) = std::fs::read_dir(&ctx.paths.jobs_dir) else {
-        return Vec::new();
+/// A `properties.json` identity: modification time, length and inode, so a rewrite within one
+/// timestamp tick still differs.
+type PropertiesStamp = Option<(SystemTime, u64, u64)>;
+
+/// Every job directory's name and its `properties.json` stamp: what decides whether a job
+/// restarts. Reading it costs one directory listing and a `stat` per job; `None` when the jobs
+/// directory cannot be listed.
+fn properties_fingerprint(ctx: &JobsContext) -> Option<Vec<(std::ffi::OsString, PropertiesStamp)>> {
+    let entries = match std::fs::read_dir(&ctx.paths.jobs_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
     };
-    let mut fingerprint: Vec<_> = entries
-        .flatten()
-        .map(|e| {
-            let modified = std::fs::metadata(e.path().join("properties.json"))
-                .and_then(|m| m.modified())
-                .ok();
-            (e.file_name(), modified)
-        })
-        .collect();
+    let mut fingerprint = Vec::new();
+    for entry in entries {
+        let entry = entry.ok()?;
+        let stamp = std::fs::metadata(entry.path().join("properties.json"))
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len(), inode(&m))));
+        fingerprint.push((entry.file_name(), stamp));
+    }
     fingerprint.sort();
-    fingerprint
+    Some(fingerprint)
+}
+
+#[cfg(unix)]
+fn inode(meta: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(meta)
+}
+
+#[cfg(not(unix))]
+fn inode(_meta: &std::fs::Metadata) -> u64 {
+    0
+}
+
+/// What the monitor knows between full checks.
+#[derive(Debug)]
+pub struct RestartTracker {
+    rescan: Duration,
+    /// The fingerprint, time and running restart-job PIDs of the last complete full check.
+    last: Option<(
+        Vec<(std::ffi::OsString, PropertiesStamp)>,
+        Instant,
+        Vec<i32>,
+    )>,
+}
+
+impl RestartTracker {
+    /// A tracker running a full check at least every `rescan`.
+    pub fn new(rescan: Duration) -> RestartTracker {
+        RestartTracker { rescan, last: None }
+    }
+
+    /// One tick: a full check when something may have changed, else only the liveness of the
+    /// tracked restart jobs. Returns whether a full check ran.
+    pub fn poll(&mut self, ctx: &JobsContext) -> bool {
+        let fingerprint = properties_fingerprint(ctx);
+        if let (Some((last, at, pids)), Some(fingerprint)) = (&self.last, &fingerprint)
+            && last == fingerprint
+            && at.elapsed() < self.rescan
+            && pids.iter().all(|pid| {
+                use crate::process::{ProcState, proc_state};
+                matches!(proc_state(*pid), ProcState::Alive | ProcState::Stopped)
+            })
+        {
+            return false;
+        }
+        // PARITY: `silent=True`; a failed restart is retried on the next check.
+        self.last = match (check(ctx), fingerprint) {
+            (Some((_, Some(pids))), Some(fingerprint)) => Some((fingerprint, Instant::now(), pids)),
+            _ => None,
+        };
+        true
+    }
 }
 
 /// Start the monitor thread for `ctx`'s root.
@@ -107,17 +179,9 @@ pub fn spawn(ctx: JobsContext, interval: Duration) -> std::io::Result<RestartMon
         .name("mrsm-restart-jobs".into())
         .spawn(move || {
             let (stopped, wake) = &*signal;
-            // The fingerprint of the last check that found no restart job.
-            let mut idle = None;
+            let mut tracker = RestartTracker::new(RESCAN_INTERVAL);
             loop {
-                let fingerprint = properties_fingerprint(&ctx);
-                if idle.as_ref() != Some(&fingerprint) {
-                    // PARITY: `silent=True`; a failed restart is retried on the next check.
-                    idle = match check(&ctx) {
-                        Some((_, false)) => Some(fingerprint),
-                        _ => None,
-                    };
-                }
+                tracker.poll(&ctx);
                 let guard = stopped.lock().unwrap_or_else(|e| e.into_inner());
                 let (guard, _) = wake
                     .wait_timeout_while(guard, interval, |stopped| !*stopped)
