@@ -3,6 +3,7 @@ mod common;
 
 mod access_matrix;
 mod anonymous_sdk;
+mod api_key_cache;
 mod console_plugin_runs;
 mod contract;
 mod data_mutation_authority;
