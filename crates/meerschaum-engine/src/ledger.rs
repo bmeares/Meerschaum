@@ -546,10 +546,11 @@ pub fn compaction_floor(cursor_seqs: impl IntoIterator<Item = Option<i64>>) -> O
 }
 
 /// How to compact a parent's ledger on one instance, from the cursor lookups of its consumer
-/// edges there: `Some(Some(floor))` through the lowest cursor, `Some(None)` by the unread window
-/// (only a parent without consumer edges), `None` to keep everything. A failed lookup keeps
-/// everything: a cursor that could not be read may be the lowest, and a consumer without a
-/// cursor reads the ledger from its start on its first run.
+/// edges there: `Some(Some(floor))` through the lowest recorded cursor, `Some(None)` by the
+/// unread window (only a parent with zero consumer edges), `None` to keep everything (a failed
+/// lookup, or edges where no consumer has recorded a cursor yet). When some siblings have
+/// recorded cursors and another has not run yet, [`compaction_floor`] uses the minimum recorded
+/// cursor so an unrun sibling does not pin an active parent's ledger indefinitely.
 pub fn compaction_scope<E>(
     cursor_seqs: impl IntoIterator<Item = Result<Option<i64>, E>>,
 ) -> Option<Option<i64>> {

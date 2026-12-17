@@ -474,7 +474,46 @@ const VENV_LAYOUT: &[&str] = &[
     "pyvenv.cfg",
     REQUESTS_FILE_NAME,
     ".gitignore",
+    "CACHEDIR.TAG",
 ];
+
+/// Every `site-packages` directory under `venv`; `None` on any read or metadata error.
+fn site_packages_checked(venv: &Path) -> Option<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let windows = venv.join("Lib").join("site-packages");
+    match std::fs::metadata(&windows) {
+        Ok(meta) if meta.is_dir() => found.push(windows),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let lib = venv.join("lib");
+    match std::fs::read_dir(&lib) {
+        Ok(entries) => {
+            let mut dirs = Vec::new();
+            for entry in entries {
+                let path = entry.ok()?.path();
+                if path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("python"))
+                {
+                    let site = path.join("site-packages");
+                    match std::fs::metadata(&site) {
+                        Ok(meta) if meta.is_dir() => dirs.push(site),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return None,
+                    }
+                }
+            }
+            dirs.sort();
+            found.extend(dirs);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(found)
+}
 
 /// Whether every entry of the directory `dir` satisfies `keep`; `false` when it cannot be read.
 fn all_entries(dir: &Path, keep: impl Fn(&str) -> bool) -> bool {
@@ -503,7 +542,9 @@ fn ledger_is_empty(venv: &Path) -> bool {
 /// Whether `venv` is a venv (`pyvenv.cfg`, a `site-packages`) holding nothing but venv tooling
 /// in the standard layout, with no recorded request. Anything unreadable keeps the venv.
 fn holds_only_tooling(venv: &VenvInfo) -> bool {
-    let sites = site_packages(&venv.path);
+    let Some(sites) = site_packages_checked(&venv.path) else {
+        return false;
+    };
     venv.path.join("pyvenv.cfg").is_file()
         && !sites.is_empty()
         && all_entries(&venv.path, |name| VENV_LAYOUT.contains(&name))
@@ -869,6 +910,11 @@ mod tests {
         std::fs::create_dir_all(&site).unwrap();
         std::fs::create_dir_all(venv.join("bin")).unwrap();
         std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(
+            venv.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
         venv
     }
 
