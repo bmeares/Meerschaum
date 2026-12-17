@@ -381,9 +381,11 @@ fn without_v5_defaults(spec: J) -> J {
                 {
                     dash.remove("callbacks_require_session");
                 }
-                // `api.shutdown.grace_seconds` (graceful shutdown) is v5-only.
+                // `api.shutdown.grace_seconds` (graceful shutdown) and
+                // `api.host.idle_trim_seconds` (the API host's memory trim) are v5-only.
                 if let Some(api) = parsed.get_mut("api").and_then(J::as_object_mut) {
                     api.remove("shutdown");
+                    api.remove("host");
                 }
                 // Intentional defaults: Polars output and closed registration after the first
                 // administrator, with role-based actions (PARITY.md RC15-R3-001, RC15-P3-004).

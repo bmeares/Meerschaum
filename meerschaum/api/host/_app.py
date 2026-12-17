@@ -207,29 +207,53 @@ class _HostMemoryMiddleware:
         import time
         self.app = app
         self.idle_seconds = idle_seconds if idle_seconds is not None else _idle_trim_seconds()
+        ### Guards `_in_flight`, `_dirty`, `_last_activity` and `_baseline`: a trim never runs
+        ### while a request or WebSocket is open.
+        self._lock = threading.Lock()
+        self._in_flight = 0
         self._last_activity = time.monotonic()
         self._dirty = False
         self._baseline = _rss_bytes()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
-    def maybe_trim(self) -> bool:
-        """Release memory if the host is idle, was used, and grew enough. Returns whether it did."""
+    def _begin(self) -> None:
         import time
-        if not self._dirty or (time.monotonic() - self._last_activity) < self.idle_seconds:
-            return False
-        rss = _rss_bytes()
-        if (
-            rss is not None
-            and self._baseline is not None
-            and rss - self._baseline < _HOST_TRIM_GROWTH_BYTES
-        ):
+        with self._lock:
+            self._in_flight += 1
+            self._dirty = True
+            self._last_activity = time.monotonic()
+
+    def _end(self) -> None:
+        import time
+        with self._lock:
+            self._in_flight -= 1
+            self._last_activity = time.monotonic()
+
+    def maybe_trim(self) -> bool:
+        """
+        Release memory if the host is idle with nothing in flight, was used, and grew enough.
+        Returns whether it did.
+        """
+        import time
+        with self._lock:
+            if (
+                self._in_flight
+                or not self._dirty
+                or (time.monotonic() - self._last_activity) < self.idle_seconds
+            ):
+                return False
+            rss = _rss_bytes()
             self._dirty = False
-            return False
-        self._dirty = False
-        _trim_host_memory()
-        self._baseline = _rss_bytes()
-        return True
+            if (
+                rss is not None
+                and self._baseline is not None
+                and rss - self._baseline < _HOST_TRIM_GROWTH_BYTES
+            ):
+                return False
+            _trim_host_memory()
+            self._baseline = _rss_bytes()
+            return True
 
     def _start_trimmer(self) -> None:
         if self._thread is not None:
@@ -263,13 +287,11 @@ class _HostMemoryMiddleware:
                 self._stop.set()
             return
         if scope_type in ('http', 'websocket') and scope.get('path') not in _PROBE_PATHS:
-            import time
-            self._last_activity = time.monotonic()
-            self._dirty = True
+            self._begin()
             try:
                 await self.app(scope, receive, send)
             finally:
-                self._last_activity = time.monotonic()
+                self._end()
             return
         await self.app(scope, receive, send)
 

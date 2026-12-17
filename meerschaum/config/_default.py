@@ -274,6 +274,11 @@ default_api_config = {
     'shutdown': {
         'grace_seconds': 8,
     },
+    ### v5: the API host (plugins, web console) releases unused memory after this long
+    ### without requests.
+    'host': {
+        'idle_trim_seconds': 180,
+    },
 }
 
 default_pipes_config = {
