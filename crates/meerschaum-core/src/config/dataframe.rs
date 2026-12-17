@@ -147,10 +147,10 @@ fn pinned_text(text: &str, mapping: &ConfigValue, path: &Path, json: bool) -> Op
 /// A lock that serializes the pin of one config directory across processes (a file in the
 /// temporary directory, so nothing is added to the root). Best effort: a lock that cannot be
 /// taken within a few seconds is skipped (the file is re-read before it is written either way).
-struct PinLock(Option<std::fs::File>);
+pub(super) struct PinLock(Option<std::fs::File>);
 
 impl PinLock {
-    fn acquire(config_dir: &Path) -> PinLock {
+    pub(super) fn acquire(config_dir: &Path) -> PinLock {
         // FNV-1a of the canonical path: the same name in every build (the CLI and the extension).
         let canonical = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.into());
         let hash = canonical
@@ -284,6 +284,12 @@ pub fn process_library() -> Option<String> {
 /// `MRSM_CONFIG_DIR`, ...), without creating any directory: what the CLI runs at startup. `None`
 /// when the paths are invalid (the registry reports that itself).
 pub fn pin_process_root() -> Option<PinOutcome> {
+    let (config_dir, backups) = process_config_dirs()?;
+    Some(pin_old_root_with_backups(&config_dir, Some(&backups)))
+}
+
+/// The config and config-backups directories the process environment names.
+pub(super) fn process_config_dirs() -> Option<(PathBuf, PathBuf)> {
     let opts = super::ConfigOptions::from_process();
     let lookup = |key: &str| opts.lookup(key);
     let paths = super::paths::Paths::from_env_with_writes(
@@ -295,7 +301,7 @@ pub fn pin_process_root() -> Option<PinOutcome> {
     )
     .ok()?;
     let backups = paths.path("CONFIG_BACKUPS_RESOURCES_PATH");
-    Some(pin_old_root_with_backups(&paths.config_dir, Some(&backups)))
+    Some((paths.config_dir, backups))
 }
 
 /// Give a root created before rc15 `dataframe: pandas` (see the module docs) and migrate v4's

@@ -153,6 +153,11 @@ pub(crate) fn pin_root_for_python(py: Python<'_>, config_dir: &Path, live: &Boun
     let Some(outcome) = pin_once(config_dir) else {
         return;
     };
+    if let Some(notice) =
+        meerschaum_core::config::migrate_pool::migrate_sql_pool_defaults(config_dir, None)
+    {
+        emit_notice(py, &notice);
+    }
     let notice = match outcome {
         PinOutcome::Pinned { notice } => notice,
         PinOutcome::Failed { notice } => {

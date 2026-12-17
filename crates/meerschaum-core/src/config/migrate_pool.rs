@@ -1,0 +1,202 @@
+//! Retire persisted SQL connection-pool defaults.
+//!
+//! Every root writes the full default `system.connectors.sql.create_engine` mapping to its
+//! `system` file, so a root created before the pool defaults shrank keeps the old ones forever.
+//! [`migrate_sql_pool_defaults`] removes those keys when all three still hold the old defaults,
+//! so the current defaults apply.
+
+use std::path::{Path, PathBuf};
+
+use super::backup::backup_file_to_dir;
+use super::dataframe::PinLock;
+use super::lossless::ConfigValue;
+use super::migrate_v4::{backups_dir, keyfile, parse_config, serialize_config};
+use super::paths::posix;
+use super::{ConfigState, write_file_atomically};
+
+/// The `create_engine` pool values earlier releases wrote to every root.
+pub const OLD_POOL_DEFAULTS: [(&str, i64); 3] = [
+    ("pool_size", 8),
+    ("max_overflow", 12),
+    ("pool_recycle", 3600),
+];
+
+const CREATE_ENGINE_PATH: [&str; 3] = ["connectors", "sql", "create_engine"];
+
+fn create_engine_mut(root: &mut ConfigValue) -> Option<&mut ConfigValue> {
+    CREATE_ENGINE_PATH
+        .iter()
+        .try_fold(root, |node, key| node.as_map_mut()?.get_mut(*key))
+}
+
+/// Remove `pool_size: 8`, `max_overflow: 12` and `pool_recycle: 3600` from the
+/// `system.{yaml,yml,json}` file of `config_dir` when all three hold those values (a backup is
+/// written first). Returns the notice to show when the file was changed or could not be.
+/// Idempotent: the defaults written afterwards no longer match.
+pub fn migrate_sql_pool_defaults(config_dir: &Path, backups_root: Option<&Path>) -> Option<String> {
+    let path = keyfile(config_dir, "system")?;
+    let json = path.extension().is_some_and(|ext| ext == "json");
+    let is_old = |root: &mut ConfigValue| {
+        create_engine_mut(root)
+            .and_then(|engine| engine.as_map())
+            .is_some_and(|engine| {
+                OLD_POOL_DEFAULTS.iter().all(|(key, value)| {
+                    matches!(engine.get(*key), Some(ConfigValue::Int(found)) if found == value)
+                })
+            })
+    };
+    let read = || {
+        let text = std::fs::read_to_string(&path).ok()?;
+        parse_config(&text, &path, json)
+    };
+    if !is_old(&mut read()?) {
+        return None;
+    }
+    let _lock = PinLock::acquire(config_dir);
+    // Another process may have migrated the file while this one waited for the lock.
+    let mut root = read()?;
+    if !is_old(&mut root) {
+        return None;
+    }
+    if let Some(engine) = create_engine_mut(&mut root).and_then(ConfigValue::as_map_mut) {
+        for (key, _) in OLD_POOL_DEFAULTS {
+            engine.shift_remove(key);
+        }
+    }
+    let shown = posix(&path);
+    let failed = |error: String| {
+        Some(format!(
+            "{shown} keeps the earlier SQL pool defaults (pool_size 8, max_overflow 12, \
+             pool_recycle 3600) and could not be updated ({error}): remove them from \
+             `connectors:sql:create_engine` so the current defaults apply."
+        ))
+    };
+    let Some(new_text) = serialize_config(&root, &path, json) else {
+        return failed("failed to serialize the updated config".into());
+    };
+    let backups = backups_dir(config_dir, backups_root, "system");
+    let backup = match backup_file_to_dir(&path, &backups, ConfigState::max_backups_per_key()) {
+        Ok((backup, _)) => backup,
+        Err(e) => return failed(format!("could not create a backup: {e}")),
+    };
+    if let Err(e) = write_file_atomically(&path, new_text.as_bytes()) {
+        return failed(e.to_string());
+    }
+    Some(format!(
+        "Removed the earlier SQL pool defaults (pool_size 8, max_overflow 12, pool_recycle 3600) \
+         from {shown} so the current defaults apply (backup: {}).",
+        posix(&backup)
+    ))
+}
+
+/// [`migrate_sql_pool_defaults`] for the config directory the process environment names.
+pub fn migrate_process_pool_defaults() -> Option<String> {
+    let (config_dir, backups): (PathBuf, PathBuf) = super::dataframe::process_config_dirs()?;
+    migrate_sql_pool_defaults(&config_dir, Some(&backups))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "mrsm-migrate-pool-test-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config_dir = root.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        (root, config_dir)
+    }
+
+    const OLD_SYSTEM_JSON: &str = r#"{
+  "connectors": {
+    "sql": {
+      "create_engine": {
+        "method": "multi",
+        "pool_size": 8,
+        "max_overflow": 12,
+        "pool_recycle": 3600,
+        "connect_args": {}
+      }
+    }
+  },
+  "api": {
+    "port": 8000
+  }
+}"#;
+
+    #[test]
+    fn old_pool_defaults_are_backed_up_and_removed_once() {
+        let (root, config_dir) = root("json");
+        let path = config_dir.join("system.json");
+        std::fs::write(&path, OLD_SYSTEM_JSON).unwrap();
+
+        let notice = migrate_sql_pool_defaults(&config_dir, None).expect("migrated");
+        assert!(notice.contains("backup:"), "{notice}");
+        let updated: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            updated["connectors"]["sql"]["create_engine"],
+            serde_json::json!({"method": "multi", "connect_args": {}})
+        );
+        assert_eq!(updated["api"]["port"], 8000);
+
+        let backups = root.join(".internal").join("config_backups").join("system");
+        let backup = std::fs::read_dir(&backups)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(backup.path()).unwrap(),
+            OLD_SYSTEM_JSON
+        );
+
+        assert_eq!(migrate_sql_pool_defaults(&config_dir, None), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn chosen_pool_settings_are_kept() {
+        let (root, config_dir) = root("chosen");
+        for text in [
+            OLD_SYSTEM_JSON.replace("\"pool_size\": 8", "\"pool_size\": 16"),
+            OLD_SYSTEM_JSON.replace("\"pool_recycle\": 3600,", ""),
+            "connectors:\n  sql:\n    create_engine:\n      pool_size: 2\n".to_string(),
+        ] {
+            let name = if text.starts_with('{') {
+                "system.json"
+            } else {
+                "system.yaml"
+            };
+            let path = config_dir.join(name);
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(migrate_sql_pool_defaults(&config_dir, None), None, "{text}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn yaml_keeps_its_other_keys() {
+        let (root, config_dir) = root("yaml");
+        let path = config_dir.join("system.yaml");
+        std::fs::write(
+            &path,
+            "connectors:\n  sql:\n    create_engine:\n      method: multi\n      pool_size: 8\n      \
+             max_overflow: 12\n      pool_recycle: 3600\n",
+        )
+        .unwrap();
+        assert!(migrate_sql_pool_defaults(&config_dir, None).is_some());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("method: multi"), "{text}");
+        assert!(!text.contains("pool_size"), "{text}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

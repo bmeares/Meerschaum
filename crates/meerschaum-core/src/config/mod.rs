@@ -33,6 +33,7 @@ pub mod dataframe;
 pub mod environment;
 pub mod grafana_readonly;
 pub mod lossless;
+pub mod migrate_pool;
 pub mod migrate_v4;
 pub mod paths;
 pub mod provenance;

@@ -426,6 +426,10 @@ pub fn main(sysargs: &[String], rt: &mut Runtime<'_>) -> i32 {
         {
             eprintln!("{notice}");
         }
+        if let Some(notice) = meerschaum_core::config::migrate_pool::migrate_process_pool_defaults()
+        {
+            eprintln!("{notice}");
+        }
     }
     if doctor {
         let config_created = rt.config.is_none();
