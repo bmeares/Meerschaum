@@ -485,7 +485,7 @@ def _without_v5_defaults(spec):
     """
     A tagged value in which the JSON text of the stack's `MRSM_CONFIG` default is parsed and
     stripped of the keys v5 adds to the default config (`system:engine`,
-    `api:dash:callbacks_require_session`), which v4.1.4 lacks.
+    `api:dash:callbacks_require_session`, `api:host:idle_trim_seconds`), which v4.1.4 lacks.
     """
     if isinstance(spec, list):
         return [_without_v5_defaults(i) for i in spec]
@@ -501,6 +501,9 @@ def _without_v5_defaults(spec):
         parsed.get('api', {}).get('dash', {}).pop('callbacks_require_session', None)
         ### v5: the API server's graceful shutdown.
         parsed.get('api', {}).pop('shutdown', None)
+        ### v5: the API host's idle memory trim.
+        if parsed.get('api', {}).get('host') == {'idle_trim_seconds': 180}:
+            parsed['api'].pop('host')
         ### PARITY (RC15-R3-001): a new root returns Polars DataFrames by default.
         parsed.get('meerschaum', {}).pop('dataframe', None)
         ### PARITY (RC15-P3-004): registration closes after bootstrap; role permissions
@@ -535,11 +538,16 @@ def _without_dataframe_default(value):
     return value
 
 
+### `system:connectors:sql:create_engine` defaults v5 lowered: `{key: (v5, v4.1.4)}`.
+_V5_POOL_DEFAULTS = {'pool_size': (2, 8), 'max_overflow': (18, 12), 'pool_recycle': (900, 3600)}
+
+
 def _v4_stack(value):
     """
     The stack defaults v5 changed on purpose read as v4.1.4's (PARITY.md W17K1-002..004; the Rust
     side is `crates/meerschaum-core/tests/common::v4_stack_text`): the `db` setup FILE mount, the
-    TCP healthcheck and its `start_period`, and Grafana's `postgresVersion: 1800`.
+    TCP healthcheck and its `start_period`, and Grafana's `postgresVersion: 1800`; and the SQLAlchemy
+    pool defaults (PARITY.md 5211-SQL-POOL-DEFAULTS).
     """
     from meerschaum.config._version import __version__ as mrsm_version
     if isinstance(value, str):
@@ -552,6 +560,9 @@ def _v4_stack(value):
         ).replace(
             'pg_isready -h 127.0.0.1 -p 5432 -d ', 'pg_isready -d ',
         ).replace('postgresVersion: 1800', 'postgresVersion: 1500')
+        for key, (v5, v4) in _V5_POOL_DEFAULTS.items():
+            for sep in (':', ': '):
+                value = value.replace(f'"{key}"{sep}{v5},', f'"{key}"{sep}{v4},')
         return re.sub(r'\n *start_period: 300s(?=\n)', '', value)
     if isinstance(value, list):
         out = []
@@ -566,11 +577,19 @@ def _v4_stack(value):
                     continue
                 if key.get('v') == 'postgresVersion' and val == {'t': 'int', 'v': '1800'}:
                     item = [key, {'t': 'int', 'v': '1500'}]
+                pool = _V5_POOL_DEFAULTS.get(key.get('v'))
+                if pool and val == {'t': 'int', 'v': str(pool[0])}:
+                    item = [key, {'t': 'int', 'v': str(pool[1])}]
             out.append(_v4_stack(item))
         return out
     if isinstance(value, dict):
         return {
-            k: (1500 if k == 'postgresVersion' and v == 1800 else _v4_stack(v))
+            k: (
+                1500 if k == 'postgresVersion' and v == 1800
+                else _V5_POOL_DEFAULTS[k][1]
+                if k in _V5_POOL_DEFAULTS and v == _V5_POOL_DEFAULTS[k][0]
+                else _v4_stack(v)
+            )
             for k, v in value.items()
             if not (k == 'start_period' and v == '300s')
         }

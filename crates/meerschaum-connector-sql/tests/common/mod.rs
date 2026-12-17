@@ -196,6 +196,11 @@ pub fn params(json: &str) -> Map {
 }
 
 impl Ctx {
+    /// The SQLite or other file database this context deletes when dropped.
+    pub fn sqlite_path(&self) -> Option<&std::path::Path> {
+        self.sqlite_path.as_deref()
+    }
+
     /// A context over a connector the test built itself.
     pub fn with_conn(flavor: &'static str, conn: SqlConnector, test: &str) -> Ctx {
         let short = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();

@@ -6,7 +6,8 @@
 //!   the parent watermark at that moment. A child advances it only **after** its sync succeeds.
 //! - During planning the unconsumed entries are combined into intervals ([`dirty_intervals`]),
 //!   mapped onto the child's axis and grid ([`map_to_child`]) and drive `backfill`.
-//! - Entries every child has consumed are pruned ([`compaction_floor`]).
+//! - Entries every child has consumed are compacted away ([`compaction_scope`], [`consumed`]),
+//!   down to each parent's newest entry.
 
 use chrono::{DateTime, Utc};
 use meerschaum_core::dtypes::PrecisionUnit;
@@ -539,23 +540,38 @@ fn map_changes(
 }
 
 /// The highest sequence number of a parent that may be pruned: the minimum cursor over its
-/// children that have a cursor. Children without a cursor plan from watermarks on their first
-/// run and never read old entries, so they do not hold entries back. A parent without any
-/// cursor keeps everything (`None`); a parent with no children at all may prune everything,
-/// which the caller expresses by passing `i64::MAX`.
+/// consumers that have a cursor; `None` when none has one.
 pub fn compaction_floor(cursor_seqs: impl IntoIterator<Item = Option<i64>>) -> Option<i64> {
     cursor_seqs.into_iter().flatten().min()
 }
 
-/// The sequence numbers of `entries` at or below `floor`.
-pub fn prunable(entries: &[LedgerEntry], floor: Option<i64>) -> Vec<i64> {
+/// How to compact a parent's ledger on one instance, from the cursor lookups of its consumer
+/// edges there: `Some(Some(floor))` through the lowest recorded cursor, `Some(None)` by the
+/// unread window (only a parent with zero consumer edges), `None` to keep everything (a failed
+/// lookup, or edges where no consumer has recorded a cursor yet). When some siblings have
+/// recorded cursors and another has not run yet, [`compaction_floor`] uses the minimum recorded
+/// cursor so an unrun sibling does not pin an active parent's ledger indefinitely.
+pub fn compaction_scope<E>(
+    cursor_seqs: impl IntoIterator<Item = Result<Option<i64>, E>>,
+) -> Option<Option<i64>> {
+    let mut edges = 0;
+    let mut seqs = Vec::new();
+    for seq in cursor_seqs {
+        edges += 1;
+        seqs.push(seq.ok()?);
+    }
+    if edges == 0 {
+        return Some(None);
+    }
+    compaction_floor(seqs).map(Some)
+}
+
+/// Whether compaction may delete `entry` (unless it is its parent's newest): it is at or below
+/// the floor, or, with no floor, created before `unread_since`.
+pub fn consumed(entry: &LedgerEntry, floor: Option<i64>, unread_since: DateTime<Utc>) -> bool {
     match floor {
-        None => Vec::new(),
-        Some(f) => entries
-            .iter()
-            .filter(|e| e.seq <= f)
-            .map(|e| e.seq)
-            .collect(),
+        Some(f) => entry.seq <= f,
+        None => entry.created < unread_since,
     }
 }
 
@@ -881,14 +897,35 @@ mod tests {
     fn compaction() {
         assert_eq!(compaction_floor([Some(5), None, Some(3)]), Some(3));
         assert_eq!(compaction_floor([None, None]), None);
-        let e = |seq| LedgerEntry {
+        let ok = |s: Option<i64>| Ok::<_, ()>(s);
+        assert_eq!(
+            compaction_scope([ok(Some(5)), ok(None), ok(Some(3))]),
+            Some(Some(3))
+        );
+        assert_eq!(
+            compaction_scope(Vec::<Result<Option<i64>, ()>>::new()),
+            Some(None)
+        );
+        // Consumers without a cursor yet read from the start: no unread window for them.
+        assert_eq!(compaction_scope([ok(None), ok(None)]), None);
+        // Any failed cursor lookup aborts the compaction, partial or complete.
+        assert_eq!(compaction_scope([ok(Some(5)), Err(()), ok(Some(9))]), None);
+        assert_eq!(
+            compaction_scope([Err::<Option<i64>, ()>(()), Err(())]),
+            None
+        );
+        let now = Utc::now();
+        let e = |seq, age_minutes| LedgerEntry {
             pipe_ref: PipeRef::from_string("x"),
             seq,
             begin: None,
             end: None,
-            created: Utc::now(),
+            created: now - TimeDelta::minutes(age_minutes),
         };
-        assert_eq!(prunable(&[e(1), e(2), e(4)], Some(3)), vec![1, 2]);
-        assert!(prunable(&[e(1)], None).is_empty());
+        let hour_ago = now - TimeDelta::hours(1);
+        assert!(consumed(&e(3, 0), Some(3), hour_ago));
+        assert!(!consumed(&e(4, 600), Some(3), hour_ago));
+        assert!(consumed(&e(4, 61), None, hour_ago));
+        assert!(!consumed(&e(1, 59), None, hour_ago));
     }
 }

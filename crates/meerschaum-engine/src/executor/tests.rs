@@ -1024,7 +1024,13 @@ impl StateWriter for FlakyRunState {
     ) -> Result<Vec<crate::ledger::LedgerEntry>, StateError> {
         Ok(Vec::new())
     }
-    async fn prune_ledger(&self, _: &str, _: &PipeRef, _: i64) -> Result<usize, StateError> {
+    async fn compact_ledger(
+        &self,
+        _: &str,
+        _: &PipeRef,
+        _: Option<i64>,
+        _: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize, StateError> {
         Ok(0)
     }
     async fn record_run(&self, run: &RunRecord) -> Result<(), StateError> {

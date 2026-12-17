@@ -13,10 +13,11 @@
 //!   set through `/proc/<pid>/fdinfo`). The supervisor is the tree's ancestor, so Yama's
 //!   `ptrace_scope=1` allows the reads, and a Landlock domain does not restrict an outside
 //!   observer. inotify on the FIFO reports a consumed answer at once (`IN_ACCESS`), so the
-//!   marker goes away as soon as the job has read its input. Between events the tree is
-//!   scanned after the job's output (a prompt usually prints its question first), backing off
-//!   from [`MIN_INTERVAL`] to [`MAX_INTERVAL`] while nothing happens: a job which never reads
-//!   its input costs one scan of its threads' `stat` files every [`MAX_INTERVAL`].
+//!   marker goes away as soon as the job has read its input, and an opened FIFO (`IN_OPEN`:
+//!   `attach` or `write_stdin` about to answer) wakes a scan at once. Between events the tree
+//!   is scanned after the job's output (a prompt usually prints its question first), backing
+//!   off from [`MIN_INTERVAL`] to [`MAX_INTERVAL`] while nothing happens: an idle job costs one
+//!   scan of its threads' `stat` files every [`MAX_INTERVAL`].
 //!   Descendants which leave the tree (a double fork re-parents them to init) are not watched.
 //!   On architectures other than x86-64 and aarch64 the syscall numbers are not decoded and
 //!   nothing is detected.
@@ -33,7 +34,7 @@ use std::time::Duration;
 pub const MIN_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The longest time between two scans while nothing happens.
-pub const MAX_INTERVAL: Duration = Duration::from_secs(2);
+pub const MAX_INTERVAL: Duration = Duration::from_secs(30);
 
 /// A running watch (see the module documentation). Dropping it stops the watch (and removes
 /// the marker).
@@ -112,6 +113,24 @@ pub fn tree_waits_on(root_pid: i32, fifo: &Path) -> Option<bool> {
     {
         let _ = (root_pid, fifo);
         None
+    }
+}
+
+/// Wake the watch of the job whose input is `fifo` so it scans at once (Linux: opening the FIFO
+/// is an `IN_OPEN`). What `attach` does before it waits for a prompt. Does nothing without a
+/// reader.
+pub fn wake(fifo: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fifo;
     }
 }
 
@@ -208,7 +227,10 @@ mod linux {
                     .ok()?;
             let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC).ok();
             if let Some(i) = &inotify {
-                let _ = i.add_watch(fifo, AddWatchFlags::IN_ACCESS | AddWatchFlags::IN_MODIFY);
+                let _ = i.add_watch(
+                    fifo,
+                    AddWatchFlags::IN_ACCESS | AddWatchFlags::IN_MODIFY | AddWatchFlags::IN_OPEN,
+                );
             }
             let stop = Arc::new(AtomicBool::new(false));
             let nudger = Nudger {

@@ -346,15 +346,20 @@ async fn schema_flavor(var: &str) {
             }
         }
         Flavor::Postgresql | Flavor::Postgis => {
-            for kind in ["engine_runs", "engine_nodes", "engine_ledger"] {
+            // The ledger is a plain table: it stays small and is read by `(pipe_ref, seq)`.
+            for (kind, relkind) in [
+                ("engine_runs", "p"),
+                ("engine_nodes", "p"),
+                ("engine_ledger", "r"),
+            ] {
                 let n = count(
                     &a.conn,
                     &format!(
-                        "SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{INTERNAL}' AND c.relname = 'mrsm_{kind}_{ns_a}' AND c.relkind = 'p'"
+                        "SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{INTERNAL}' AND c.relname = 'mrsm_{kind}_{ns_a}' AND c.relkind = '{relkind}'"
                     ),
                 )
                 .await;
-                assert_eq!(n, 1, "mrsm_{kind}_{ns_a} is partitioned");
+                assert_eq!(n, 1, "mrsm_{kind}_{ns_a} has relkind {relkind}");
             }
         }
         _ => {}

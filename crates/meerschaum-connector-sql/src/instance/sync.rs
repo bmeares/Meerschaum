@@ -311,11 +311,11 @@ impl SqlConnector {
         opts: &SyncOptions,
     ) -> ConnectorResult<SuccessTuple> {
         self.ensure_schema().await?;
-        if let Some(params) = self.get_pipe_parameters(pipe).await? {
-            // `Pipe.parameters` reads the registered parameters unless set in memory.
-            if pipe.parameters().is_empty() {
-                pipe.set_parameters(params);
-            }
+        // `Pipe.parameters` reads the registered parameters unless set in memory.
+        if pipe.parameters().is_empty()
+            && let Some(params) = self.get_pipe_parameters(pipe).await?
+        {
+            pipe.set_parameters(params);
         }
         // Cross-pipe `{{ Pipe() }}` templates resolve against registered state (raw parameters,
         // what `edit_pipe` persists, keep the templates).
@@ -957,6 +957,8 @@ impl SqlConnector {
             }
         }
 
+        let ledger_upgraded =
+            !(initializing_internal && !is_new) || Box::pin(self.upgrade_engine_ledger(&sp)).await;
         if (is_new || initializing_internal) && !internal.skip_check_indices {
             let cols_types = internal.columns_types.clone();
             if !self.create_indices_sp(&sp, None, None, cols_types).await {
@@ -971,6 +973,9 @@ impl SqlConnector {
         }
         if initializing_internal && flavor.is_timescaledb() && dt_col.is_some() {
             self.upgrade_engine_hypertable_policy(&sp).await?;
+        }
+        if initializing_internal && !is_new {
+            Box::pin(self.compact_engine_ledger_once(&sp)).await;
         }
 
         if autoincrement_needs_reset && let Some(pk) = &primary_key {
@@ -1068,8 +1073,9 @@ impl SqlConnector {
             );
         }
         // Internal tables (static or not) are ready for this process once a write succeeded:
-        // later writes skip the initialization lock and the catalog.
-        if internal_table || precise_history {
+        // later writes skip the initialization lock and the catalog. A failed ledger upgrade
+        // retries on the next write.
+        if (internal_table || precise_history) && ledger_upgraded {
             if is_new {
                 state = self.pipe_state(&sp).await;
             }

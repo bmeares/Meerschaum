@@ -5,6 +5,7 @@ mod common;
 mod fork_helpers;
 
 mod catalog_cache;
+mod engine_ledger;
 mod index_database_scope;
 mod instance_cross_impl;
 mod instance_dedup;

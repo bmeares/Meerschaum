@@ -26,7 +26,7 @@ fn app_with(cfg: ServerConfig) -> axum::Router {
     meerschaum_server::app(state_with(cfg).0)
 }
 
-fn default_app() -> (axum::Router, tempfile::TempDir) {
+pub(crate) fn default_app() -> (axum::Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     (app_with(common::config(dir.path())), dir)
 }

@@ -223,12 +223,34 @@ def test_dockerfile_separates_stable_and_volatile_layers_for_caching():
     assert 'COPY --link --from=py-slim /install/ /usr/local/' in stages['slim'].splitlines()
     assert 'COPY --link --from=py-slim /install/ /usr/local/' in stages['full'].splitlines()
 
+    # `api` serves isolated teams, whose sandbox needs the native `mrsm` host: it must replace the
+    # wheel's console script.
+    api_sources = copy_sources('api')
+    assert 'COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm' in stages['api'].splitlines()
+    assert api_sources.index('py-slim') < api_sources.index('native-selected')
+
+
+def test_the_api_image_ships_a_factory_manifest_of_its_own_cli_and_sdk():
+    """`api` attests the native `mrsm` and the SDK it ships, and no compiler (it has none)."""
+    stages = _dockerfile_stages()
+    attested = stages['api-attested']
+    assert attested.startswith('FROM factory-manifest-tools AS api-attested')
+    assert 'COPY --from=py-slim /install/ /attest-root/usr/local/' in attested
+    assert '--mount=type=bind,from=native-selected,source=/out,target=/attest-root/usr/local/bin,readonly' in attested
+    assert '--sdk-root "$sdk_root"' in attested
+    assert 'confined-compiler' not in attested and 'compiler-policy' not in attested
+    manifest = '/usr/local/share/meerschaum/native-factory.json'
+    assert (f'COPY --link --from=api-attested /attest-root{manifest} {manifest}'
+            in stages['api'].splitlines())
+    for stage in ('api', 'api-warm', 'py-api-deps'):
+        assert 'confined-compiler' not in stages[stage] and 'compiler-policy' not in stages[stage], stage
+
 
 def test_final_images_link_every_copy_except_into_the_users_home():
     """A linked layer brings its own root-owned parent directories, which must not replace the
     user-owned home directories; everywhere else `--link` decouples a layer from those below it."""
     stages = _dockerfile_stages()
-    for stage in ('slim', 'full', 'rust', 'rust-full'):
+    for stage in ('slim', 'full', 'api', 'rust', 'rust-full'):
         copies = [line for line in stages[stage].splitlines() if line.startswith('COPY ')]
         assert copies, stage
         for line in copies:

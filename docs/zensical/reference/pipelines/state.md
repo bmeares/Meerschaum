@@ -21,7 +21,7 @@ Graphs are rebuilt per run from pipe metadata and watermarks come from `get_sync
 
 ## 📒 Dirty-Range Ledger and Cursors
 
-**Ledger.** Before committing changed rows, the engine writes a ledger entry with a monotonic sequence number (`seq`) and the changed datetime ranges bucketed onto `verify.chunk_minutes` (default 30 days), keyed by `pipe_ref` (`instance|connector|metric|location`). Unchanged syncs write nothing; `Pipe.verify()` writes entries for repaired chunks; non-datetime pipes record only `seq` (dirtying full range). Pre-commit writes ensure at-least-once delivery; compaction prunes entries consumed by all children while keeping each pipe's latest entry.
+**Ledger.** Before committing changed rows, the engine writes a ledger entry with a monotonic sequence number (`seq`) and the changed datetime ranges bucketed onto `verify.chunk_minutes` (default 30 days), keyed by `pipe_ref` (`instance|connector|metric|location`). Unchanged syncs write nothing; `Pipe.verify()` writes entries for repaired chunks; non-datetime pipes record only `seq` (dirtying full range). Pre-commit writes ensure at-least-once delivery. After each run, compaction deletes the entries every child with a cursor has consumed, in one statement on SQL instances, always keeping each pipe's latest entry. A pipe with no children and no stored cursors keeps only the entries written in the last hour beside its latest one (a pipe whose children have no cursor yet keeps its entries for their first run). The ledger is a plain table indexed by `(pipe_ref, seq)` (never a compressed hypertable); a process's first ledger write also compacts every pipe through its lowest stored cursor and moves a ledger that an earlier release compressed back to plain rows.
 
 **Cursors.** Each `(parent, child)` edge stores the last consumed parent `seq` and `parent_watermark_at_cursor`, advanced only *after* child sync succeeds. Cursors let `skip` work even when a rollup's watermark trails raw timestamps. First runs fall back to watermarks and record the parent's latest `seq`.
 
@@ -38,7 +38,7 @@ Before syncing, the executor takes a 60-second lease (renewed every 20s, release
 
 ## 📜 Run History
 
-Every run records one `mrsm_engine_runs` row, per-node `mrsm_engine_nodes` rows (action, status, reason, bounds, chunks, attempts, counts, timings, Gantt `planned_start_seconds`/`slack_seconds`), and `mrsm_engine_events`. History is pruned after `run_history_days` (default 30; unconsumed ledger entries are never pruned by age). Inspect runs with `mrsm show runs`, `mrsm show run <id>`, the [web console](/reference/pipelines/visualization/), or Python:
+Every run records one `mrsm_engine_runs` row, per-node `mrsm_engine_nodes` rows (action, status, reason, bounds, chunks, attempts, counts, timings, Gantt `planned_start_seconds`/`slack_seconds`), and `mrsm_engine_events`. History is pruned after `run_history_days` (default 30; ledger entries a child has not consumed are never pruned by age). Inspect runs with `mrsm show runs`, `mrsm show run <id>`, the [web console](/reference/pipelines/visualization/), or Python:
 
 ```python
 from datetime import timedelta

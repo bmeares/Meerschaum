@@ -1408,6 +1408,9 @@ impl JobExecutor for SystemdExecutor {
         callback: &mut dyn FnMut(&str) -> MonitorControl,
         opts: MonitorOptions<'_>,
     ) -> SuccessTuple {
+        if opts.accept_input {
+            crate::stdin_watch::wake(&self.get_socket_path(name));
+        }
         let mut source = SystemdSource {
             executor: self,
             name,

@@ -3,6 +3,7 @@ mod common;
 
 mod access_matrix;
 mod anonymous_sdk;
+mod api_key_cache;
 mod console_plugin_runs;
 mod contract;
 mod data_mutation_authority;
@@ -12,6 +13,7 @@ mod graceful_drain;
 mod job_access;
 #[cfg(unix)]
 mod limits;
+mod malformed_token_scopes;
 mod native_extensions;
 mod openapi_parity;
 mod physical_target_aliases;

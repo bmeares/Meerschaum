@@ -73,6 +73,9 @@ struct Identity {
     records: Vec<rules::Team>,
 }
 
+/// The most API key verifications [`AccessCache`] remembers.
+const VERIFIED_SECRETS_CAP: usize = 4096;
+
 /// The caches behind [`resolve`] and [`pipe_index`] (one per server state).
 #[derive(Debug, Default)]
 pub struct AccessCache {
@@ -82,9 +85,40 @@ pub struct AccessCache {
     /// what a request's instance is scoped with before its handler authorizes it
     /// ([`instance_scope`]). Never an authorization by itself.
     scopes: Mutex<HashMap<[u8; 32], (Instant, Access)>>,
+    /// API key secrets verified at most [`IDENTITY_TTL`] ago, by a digest of the token's ID, the
+    /// presented secret and the stored hash ([`crate::auth::token_from_authorization`]): a
+    /// repeated request skips the PBKDF2 verification, never the token's validity checks.
+    verified_secrets: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
 impl AccessCache {
+    /// Whether this secret digest was verified at most [`IDENTITY_TTL`] ago.
+    pub(crate) fn secret_verified(&self, key: &[u8; 32]) -> bool {
+        self.verified_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .is_some_and(|at| at.elapsed() < IDENTITY_TTL)
+    }
+
+    /// Record a verified secret digest; at most [`VERIFIED_SECRETS_CAP`] are kept (expired, then
+    /// the oldest, go first).
+    pub(crate) fn remember_secret(&self, key: [u8; 32]) {
+        let mut verified = self
+            .verified_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if verified.len() >= VERIFIED_SECRETS_CAP && !verified.contains_key(&key) {
+            verified.retain(|_, at| at.elapsed() < IDENTITY_TTL);
+            if verified.len() >= VERIFIED_SECRETS_CAP
+                && let Some(oldest) = verified.iter().min_by_key(|(_, at)| **at).map(|(k, _)| *k)
+            {
+                verified.remove(&oldest);
+            }
+        }
+        verified.insert(key, Instant::now());
+    }
+
     /// Forget every cached identity (a user, role or team changed).
     pub fn forget_identities(&self) {
         self.identities
@@ -1473,6 +1507,25 @@ pub fn stored(parameters: Option<&Map>, key: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remembered_secrets_never_exceed_the_cap() {
+        let cache = AccessCache::default();
+        let key = |n: usize| {
+            let mut key = [0u8; 32];
+            key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+            key
+        };
+        for n in 0..VERIFIED_SECRETS_CAP + 1000 {
+            cache.remember_secret(key(n));
+        }
+        let len = || cache.verified_secrets.lock().unwrap().len();
+        assert_eq!(len(), VERIFIED_SECRETS_CAP);
+        assert!(cache.secret_verified(&key(VERIFIED_SECRETS_CAP + 999)));
+        assert!(!cache.secret_verified(&key(0)), "the oldest goes first");
+        cache.remember_secret(key(VERIFIED_SECRETS_CAP + 999));
+        assert_eq!(len(), VERIFIED_SECRETS_CAP);
+    }
 
     #[test]
     fn credentials_are_capped_by_their_owners_permissions() {

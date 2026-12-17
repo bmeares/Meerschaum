@@ -141,6 +141,8 @@ fn stack_keeps_the_compose_section_of_a_v4_stack_yaml() {
                     "{want}{}dataframe: pandas\n",
                     if want.ends_with('\n') { "" } else { "\n" }
                 )
+            } else if file == "system.json" {
+                with_v5_pool_defaults(&want)
             } else {
                 want
             };
@@ -167,9 +169,24 @@ fn stack_keeps_the_compose_section_of_a_v4_stack_yaml() {
     }
 }
 
+/// An upgraded root's `system.json` after its one-time SQL pool migration (PARITY.md
+/// 5211-SQL-POOL-DEFAULTS): v4's `create_engine` pool values become v5's, every other byte stays.
+fn with_v5_pool_defaults(system_json: &str) -> String {
+    [
+        ("pool_size", 8, 2),
+        ("max_overflow", 12, 18),
+        ("pool_recycle", 3600, 900),
+    ]
+    .iter()
+    .fold(system_json.to_string(), |text, (key, v4, v5)| {
+        text.replace(&format!("\"{key}\": {v4},"), &format!("\"{key}\": {v5},"))
+    })
+}
+
 /// The typical commands v4.1.4 ran on the same upgraded root (`fixtures/v4_root.json`,
 /// `commands`): v5 running them leaves every config file v4 wrote byte-identical to what v4
-/// leaves. (v5 may write files v4 does not, e.g. `pipes.json`.)
+/// leaves, apart from the one-time `dataframe` pin and SQL pool migration. (v5 may write files
+/// v4 does not, e.g. `pipes.json`.)
 #[test]
 fn typical_commands_leave_an_upgraded_v4_root_as_v4_does() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -202,6 +219,8 @@ fn typical_commands_leave_an_upgraded_v4_root_as_v4_does() {
                     "{want}{}dataframe: pandas\n",
                     if want.ends_with('\n') { "" } else { "\n" }
                 )
+            } else if file == "system.json" {
+                with_v5_pool_defaults(&want)
             } else {
                 want
             };

@@ -125,8 +125,13 @@ def probe_plugin_cache() -> Optional[threading.Thread]:
 
 
 HOST_PLUGINS_ENV: str = 'MRSM_API_HOST_PLUGINS'
-_HOST_IDLE_TRIM_SECONDS: float = 15.0
+#: How long the host must be idle before it releases memory (`api:host:idle_trim_seconds`).
+_HOST_IDLE_TRIM_SECONDS: float = 180.0
+#: How much the resident set must have grown since the last release for another one.
+_HOST_TRIM_GROWTH_BYTES: int = 32 * 1024 * 1024
 _HOST_THREAD_LIMIT: int = 8
+#: The server's own checks: they neither count as activity nor make memory worth releasing.
+_PROBE_PATHS: frozenset = frozenset({'/_mrsm/host/health', '/_mrsm/host/proof', '/healthcheck'})
 
 
 def _load_host_plugins(debug: bool = False) -> None:
@@ -144,15 +149,19 @@ def _load_host_plugins(debug: bool = False) -> None:
     names = [name.strip() for name in allow.split(',') if name.strip()]
     if not names:
         return
+    import meerschaum as mrsm
     from meerschaum.plugins import import_plugins, plugin_import_guard
     from meerschaum.utils.packages import get_modules_from_package
+    from meerschaum.utils.venv import Venv
     from meerschaum.utils.warnings import warn
     with plugin_import_guard():
         for name in names:
             try:
                 module = import_plugins(name)
                 if module is not None and hasattr(module, '__path__'):
-                    get_modules_from_package(module, recursive=True, modules_venvs=True)
+                    ### Submodules share the plugin's venv (as `import_plugins` does): never one per file.
+                    with Venv(mrsm.Plugin(name), init_if_not_exists=False):
+                        get_modules_from_package(module, recursive=True)
             except Exception as e:
                 traceback.print_exc()
                 warn(f"Failed to load API host plugin '{name}':\n{e}", stack=False)
@@ -167,30 +176,92 @@ def _trim_host_memory() -> None:
         pass
 
 
+def _rss_bytes() -> Optional[int]:
+    """This process's resident set size (`None` where `/proc` is unavailable)."""
+    try:
+        with open('/proc/self/statm', 'rb') as statm:
+            return int(statm.read().split()[1]) * os.sysconf('SC_PAGE_SIZE')
+    except Exception:
+        return None
+
+
+def _idle_trim_seconds() -> float:
+    """`api:host:idle_trim_seconds`, else `_HOST_IDLE_TRIM_SECONDS`."""
+    try:
+        from meerschaum.config import get_config
+        seconds = float(get_config('api', 'host', 'idle_trim_seconds', warn=False))
+    except Exception:
+        return _HOST_IDLE_TRIM_SECONDS
+    return seconds if seconds > 0 else _HOST_IDLE_TRIM_SECONDS
+
+
 class _HostMemoryMiddleware:
     """
     Tune the AnyIO worker thread limiter on startup and release unused memory once the host
-    has been idle for `_HOST_IDLE_TRIM_SECONDS` after handling requests.
+    has been idle for `api:host:idle_trim_seconds` after handling requests, when its resident set
+    grew by `_HOST_TRIM_GROWTH_BYTES` since the last release. The server's health checks
+    (`_PROBE_PATHS`) are not activity.
     """
 
-    def __init__(self, app):
+    def __init__(self, app, idle_seconds: Optional[float] = None):
         import time
         self.app = app
+        self.idle_seconds = idle_seconds if idle_seconds is not None else _idle_trim_seconds()
+        ### Guards `_in_flight`, `_dirty`, `_last_activity` and `_baseline`: a trim never runs
+        ### while a request or WebSocket is open.
+        self._lock = threading.Lock()
+        self._in_flight = 0
         self._last_activity = time.monotonic()
-        self._dirty = True
+        self._dirty = False
+        self._baseline = _rss_bytes()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+    def _begin(self) -> None:
+        import time
+        with self._lock:
+            self._in_flight += 1
+            self._dirty = True
+            self._last_activity = time.monotonic()
+
+    def _end(self) -> None:
+        import time
+        with self._lock:
+            self._in_flight -= 1
+            self._last_activity = time.monotonic()
+
+    def maybe_trim(self) -> bool:
+        """
+        Release memory if the host is idle with nothing in flight, was used, and grew enough.
+        Returns whether it did.
+        """
+        import time
+        with self._lock:
+            if (
+                self._in_flight
+                or not self._dirty
+                or (time.monotonic() - self._last_activity) < self.idle_seconds
+            ):
+                return False
+            rss = _rss_bytes()
+            self._dirty = False
+            if (
+                rss is not None
+                and self._baseline is not None
+                and rss - self._baseline < _HOST_TRIM_GROWTH_BYTES
+            ):
+                return False
+            _trim_host_memory()
+            self._baseline = _rss_bytes()
+            return True
 
     def _start_trimmer(self) -> None:
         if self._thread is not None:
             return
-        import time
 
         def _loop() -> None:
-            while not self._stop.wait(15.0):
-                if self._dirty and (time.monotonic() - self._last_activity) >= _HOST_IDLE_TRIM_SECONDS:
-                    self._dirty = False
-                    _trim_host_memory()
+            while not self._stop.wait(min(15.0, self.idle_seconds)):
+                self.maybe_trim()
 
         self._thread = threading.Thread(
             target=_loop,
@@ -215,14 +286,12 @@ class _HostMemoryMiddleware:
             finally:
                 self._stop.set()
             return
-        if scope_type in ('http', 'websocket'):
-            import time
-            self._last_activity = time.monotonic()
-            self._dirty = True
+        if scope_type in ('http', 'websocket') and scope.get('path') not in _PROBE_PATHS:
+            self._begin()
             try:
                 await self.app(scope, receive, send)
             finally:
-                self._last_activity = time.monotonic()
+                self._end()
             return
         await self.app(scope, receive, send)
 

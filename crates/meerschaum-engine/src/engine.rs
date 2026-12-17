@@ -14,7 +14,7 @@
 //! 5. persists the run, its nodes and (batched) its events on the home instance, compacts
 //!    consumed ledger entries, and applies retention.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,7 @@ use crate::executor::{
 use crate::graph::{Graph, GraphOptions};
 use crate::instance_state::InstanceState;
 use crate::leases::InstanceLeases;
-use crate::ledger::compaction_floor;
+use crate::ledger::compaction_scope;
 use crate::native::{FaultInjector, NativeConfig, NativeExecutor, NativeFlush, NodeSyncOptions};
 use crate::node::{PipeRecord, PipeRef};
 use crate::plan::{Plan, PlanOptions, plan};
@@ -990,8 +990,11 @@ impl Engine {
                 .filter(|n| n.status == NodeStatus::Succeeded)
                 .map(|n| n.pipe_ref.clone())
                 .collect();
+            let mut seen = HashSet::new();
             for r in ran.iter().chain(sub.edges.iter().map(|e| &e.parent)) {
-                self.compact(&graph, r).await;
+                if seen.insert(r) {
+                    self.compact(&graph, r).await;
+                }
             }
         }
         self.retention().await;
@@ -1029,25 +1032,32 @@ impl Engine {
         }
     }
 
-    /// Prune a parent's ledger entries every child with a cursor has consumed (§5.4).
+    /// Compact a parent's ledger on every instance that holds one (§5.4): the entries every
+    /// consumer there has read, down to the newest; a parent without consumers there keeps the
+    /// entries of the unread window.
     async fn compact(&self, graph: &Graph, parent: &PipeRef) {
-        let mut by_instance: HashMap<String, Vec<Option<i64>>> = HashMap::new();
-        for e in graph.child_edges(parent) {
-            let seq = self
+        let unread_since =
+            chrono::Utc::now() - meerschaum_connector::pipe_ops::ENGINE_LEDGER_UNREAD_WINDOW;
+        for instance in graph.ledger_instances(parent) {
+            let mut seqs = Vec::new();
+            for e in graph
+                .child_edges(parent)
+                .filter(|e| e.state_instance == instance)
+            {
+                seqs.push(
+                    self.state
+                        .cursor(&instance, parent, &e.child)
+                        .await
+                        .map(|c| c.map(|c| c.seq)),
+                );
+            }
+            let Some(through_seq) = compaction_scope(seqs) else {
+                continue;
+            };
+            if let Err(e) = self
                 .state
-                .cursor(&e.state_instance, parent, &e.child)
+                .compact_ledger(&instance, parent, through_seq, unread_since)
                 .await
-                .ok()
-                .flatten()
-                .map(|c| c.seq);
-            by_instance
-                .entry(e.state_instance.clone())
-                .or_default()
-                .push(seq);
-        }
-        for (instance, seqs) in by_instance {
-            if let Some(floor) = compaction_floor(seqs)
-                && let Err(e) = self.state.prune_ledger(&instance, parent, floor).await
             {
                 tracing::debug!("Cannot compact the ledger of {}: {e}", parent.label());
             }
@@ -1581,14 +1591,15 @@ impl StateWriter for NoRunHistory {
     ) -> Result<Vec<crate::ledger::LedgerEntry>, crate::state::StateError> {
         self.0.append_ledger(state_instance, pipe_ref, spans).await
     }
-    async fn prune_ledger(
+    async fn compact_ledger(
         &self,
         state_instance: &str,
         parent: &PipeRef,
-        through_seq: i64,
+        through_seq: Option<i64>,
+        unread_since: chrono::DateTime<chrono::Utc>,
     ) -> Result<usize, crate::state::StateError> {
         self.0
-            .prune_ledger(state_instance, parent, through_seq)
+            .compact_ledger(state_instance, parent, through_seq, unread_since)
             .await
     }
     async fn record_run(&self, _run: &RunRecord) -> Result<(), crate::state::StateError> {

@@ -20,6 +20,17 @@
 //!
 //! The removal goes through `uninstall packages --venv <name>` (the same code path as v4's
 //! action), then the ledger entries of the removed packages are dropped.
+//!
+//! # Orphan venvs
+//!
+//! Releases before 5.2.11 made a venv in the API host for every submodule of a package plugin.
+//! A venv is such an orphan when its name is a top-level submodule (`<name>.py` or `<name>/`)
+//! of an installed package plugin, no installed plugin has its name (`-`, `_` and `.` compare
+//! equal), it is not the shared `mrsm` venv, nothing is recorded in its (readable) ledger, it
+//! has `pyvenv.cfg` and nothing outside the standard venv layout, and its `site-packages` holds
+//! only venv tooling (see `PROTECTED`). Anything unreadable keeps it. Any other venv may belong
+//! to a plugin in a plugins directory this process does not see, whose import needs it, so it is
+//! kept. `prune venvs` deletes orphans after its prompt and `upgrade meerschaum` without asking.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -303,6 +314,33 @@ pub fn scan_venvs(venvs_dir: &Path) -> Vec<VenvInfo> {
 pub struct PluginNeeds {
     /// Every installed plugin (including those that failed to import) and its `required` list.
     pub plugins: BTreeMap<String, Vec<String>>,
+    /// The top-level submodule names of the installed package plugins.
+    pub submodules: BTreeSet<String>,
+}
+
+/// The top-level submodule names of a package plugin whose module file is `path`
+/// (`.../<plugin>/__init__.py`): what the API host imported, one venv each, before 5.2.11.
+pub fn package_submodules(path: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    if path.file_name().is_none_or(|n| n != "__init__.py") {
+        return names;
+    }
+    let Some(entries) = path.parent().and_then(|p| std::fs::read_dir(p).ok()) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() {
+            if name != "__pycache__" {
+                names.insert(name);
+            }
+        } else if let Some(stem) = name.strip_suffix(".py")
+            && stem != "__init__"
+        {
+            names.insert(stem.to_string());
+        }
+    }
+    names
 }
 
 impl PluginNeeds {
@@ -394,6 +432,171 @@ pub fn plan_prune_all(venvs_dir: &Path, needs: &PluginNeeds) -> Vec<PrunePlan> {
         .collect()
 }
 
+/// Venvs that are never orphans.
+const RESERVED_VENVS: &[&str] = &["mrsm"];
+
+/// Whether a `site-packages` entry belongs to venv tooling (`pip` and the other [`PROTECTED`]
+/// packages, `virtualenv`'s hooks, bytecode caches).
+fn is_tooling_entry(name: &str) -> bool {
+    const TOOLING: &[&str] = &[
+        "__pycache__",
+        "_virtualenv.pth",
+        "_virtualenv.py",
+        "distutils-precedence.pth",
+        "_distutils_hack",
+        "pkg_resources",
+        "yaml",
+        "_yaml",
+    ];
+    if TOOLING.contains(&name) {
+        return true;
+    }
+    let base = match name
+        .strip_suffix(".dist-info")
+        .or_else(|| name.strip_suffix(".virtualenv"))
+    {
+        Some(versioned) => versioned.split_once('-').map_or(versioned, |(n, _)| n),
+        None => name.strip_suffix(".py").unwrap_or(name),
+    };
+    PROTECTED.contains(&normalize(base).as_str())
+}
+
+/// The top-level entries of a venv's standard layout.
+const VENV_LAYOUT: &[&str] = &[
+    "bin",
+    "Scripts",
+    "lib",
+    "Lib",
+    "lib64",
+    "include",
+    "Include",
+    "share",
+    "pyvenv.cfg",
+    REQUESTS_FILE_NAME,
+    ".gitignore",
+    "CACHEDIR.TAG",
+];
+
+/// Every `site-packages` directory under `venv`; `None` on any read or metadata error.
+fn site_packages_checked(venv: &Path) -> Option<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let windows = venv.join("Lib").join("site-packages");
+    match std::fs::metadata(&windows) {
+        Ok(meta) if meta.is_dir() => found.push(windows),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let lib = venv.join("lib");
+    match std::fs::read_dir(&lib) {
+        Ok(entries) => {
+            let mut dirs = Vec::new();
+            for entry in entries {
+                let path = entry.ok()?.path();
+                if path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("python"))
+                {
+                    let site = path.join("site-packages");
+                    match std::fs::metadata(&site) {
+                        Ok(meta) if meta.is_dir() => dirs.push(site),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return None,
+                    }
+                }
+            }
+            dirs.sort();
+            found.extend(dirs);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(found)
+}
+
+/// Whether every entry of the directory `dir` satisfies `keep`; `false` when it cannot be read.
+fn all_entries(dir: &Path, keep: impl Fn(&str) -> bool) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.all(|e| e.is_ok_and(|e| keep(&e.file_name().to_string_lossy())))
+    })
+}
+
+/// Whether the venv's request ledger is missing or records no package; `false` when it cannot
+/// be read or parsed.
+fn ledger_is_empty(venv: &Path) -> bool {
+    let text = match std::fs::read_to_string(venv.join(REQUESTS_FILE_NAME)) {
+        Ok(text) => text,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    match serde_json::from_str::<Json>(&text) {
+        Ok(Json::Object(json)) => match json.get("packages") {
+            None => true,
+            Some(Json::Object(packages)) => packages.is_empty(),
+            Some(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `venv` is a venv (`pyvenv.cfg`, a `site-packages`) holding nothing but venv tooling
+/// in the standard layout, with no recorded request. Anything unreadable keeps the venv.
+fn holds_only_tooling(venv: &VenvInfo) -> bool {
+    let Some(sites) = site_packages_checked(&venv.path) else {
+        return false;
+    };
+    venv.path.join("pyvenv.cfg").is_file()
+        && !sites.is_empty()
+        && all_entries(&venv.path, |name| VENV_LAYOUT.contains(&name))
+        && venv
+            .dists
+            .iter()
+            .all(|d| PROTECTED.contains(&d.name.as_str()))
+        && ledger_is_empty(&venv.path)
+        && sites.iter().all(|site| all_entries(site, is_tooling_entry))
+}
+
+/// The orphan venvs under `venvs_dir` (see the module documentation), sorted by name.
+pub fn orphan_venvs(venvs_dir: &Path, needs: &PluginNeeds) -> Vec<VenvInfo> {
+    let owned: BTreeSet<String> = needs.plugins.keys().map(|p| normalize(p)).collect();
+    scan_venvs(venvs_dir)
+        .into_iter()
+        .filter(|v| needs.submodules.contains(&v.name))
+        .filter(|v| !RESERVED_VENVS.contains(&v.name.as_str()))
+        .filter(|v| !owned.contains(&normalize(&v.name)))
+        .filter(holds_only_tooling)
+        .collect()
+}
+
+/// Delete `orphans`; returns the names that could not be deleted with the reason.
+fn remove_orphans(orphans: &[VenvInfo]) -> Vec<String> {
+    orphans
+        .iter()
+        .filter_map(|v| {
+            std::fs::remove_dir_all(&v.path)
+                .err()
+                .map(|e| format!("{}: {e}", v.name))
+        })
+        .collect()
+}
+
+/// The lines listing orphan venvs.
+fn render_orphans(orphans: &[VenvInfo]) -> String {
+    let mut out = format!(
+        "\n{} empty virtual environment{} that no installed plugin owns:\n",
+        orphans.len(),
+        plural(orphans.len())
+    );
+    for venv in orphans {
+        out.push_str(&format!(
+            "  - {} ({})\n",
+            venv.name,
+            format_bytes(Some(venv.size as i64))
+        ));
+    }
+    out
+}
+
 /// The venvs directory (`VIRTENV_RESOURCES_PATH`).
 fn venvs_dir(rt: &mut Runtime<'_>) -> PathBuf {
     let paths = rt.config().paths();
@@ -410,6 +613,12 @@ fn plugin_needs(rt: &mut Runtime<'_>) -> Result<PluginNeeds, ActionError> {
             .plugins
             .iter()
             .map(|(name, plugin)| (name.clone(), plugin.required.clone()))
+            .collect(),
+        submodules: manifest
+            .plugins
+            .values()
+            .filter_map(|plugin| plugin.path.as_deref())
+            .flat_map(|path| package_submodules(Path::new(path)))
             .collect(),
     })
 }
@@ -506,7 +715,8 @@ fn unattributed_note(plans_all: &[(String, usize)]) -> Option<String> {
     })
 }
 
-/// `prune venvs`: remove packages that no installed plugin and no recorded requester needs.
+/// `prune venvs`: remove packages that no installed plugin and no recorded requester needs, and
+/// the orphan venvs (see the module documentation).
 pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let dir = venvs_dir(rt);
     let wanted = words(args, "action");
@@ -534,7 +744,11 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         .into_iter()
         .filter(|p| !p.remove.is_empty())
         .collect();
-    if plans.is_empty() {
+    let orphans: Vec<VenvInfo> = orphan_venvs(&dir, &needs)
+        .into_iter()
+        .filter(|v| wanted.is_empty() || wanted.contains(&v.name))
+        .collect();
+    if plans.is_empty() && orphans.is_empty() {
         let mut message = "No packages to prune.".to_string();
         if let Some(note) = note {
             message.push(' ');
@@ -543,6 +757,9 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         return Ok(SuccessTuple::ok(message));
     }
     rt.print(&render_plans(&plans));
+    if !orphans.is_empty() {
+        rt.print(&render_orphans(&orphans));
+    }
     if let Some(note) = &note {
         info(rt, note);
     }
@@ -553,8 +770,10 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         || words(args, "sub_args").iter().any(|a| a == "--dry")
     {
         return Ok(SuccessTuple::ok(format!(
-            "Would remove {total} package{} (dry run).",
-            plural(total)
+            "Would remove {total} package{} and {} empty virtual environment{} (dry run).",
+            plural(total),
+            orphans.len(),
+            plural(orphans.len())
         )));
     }
 
@@ -566,14 +785,17 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         ));
     }
     let question = format!(
-        "Remove the above {total} package{}?\n    Packages will be reinstalled on demand by `attempt_import`.\n",
-        plural(total)
+        "Remove the above {total} package{} and {} empty virtual environment{}?\n    Packages will be reinstalled on demand by `attempt_import`.\n",
+        plural(total),
+        orphans.len(),
+        plural(orphans.len())
     );
     if !yes_no(rt, &question, "n", yes, noask)? {
         return Ok(SuccessTuple::fail("Nothing was pruned."));
     }
 
-    let mut failures = Vec::new();
+    let mut failures = remove_orphans(&orphans);
+    let removed_venvs = orphans.len() - failures.len();
     let mut removed = 0;
     for plan in &plans {
         let names: Vec<String> = plan.remove.iter().map(|r| r.name.clone()).collect();
@@ -598,22 +820,24 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             Err(e) => failures.push(format!("{}: {}", plan.venv, e.message)),
         }
     }
+    let summary = format!(
+        "Removed {removed} package{} and {removed_venvs} empty virtual environment{}",
+        plural(removed),
+        plural(removed_venvs)
+    );
     if failures.is_empty() {
-        Ok(SuccessTuple::ok(format!(
-            "Removed {removed} package{}.",
-            plural(removed)
-        )))
+        Ok(SuccessTuple::ok(format!("{summary}.")))
     } else {
         Ok(SuccessTuple::fail(format!(
-            "Removed {removed} package{}; failed:\n{}",
-            plural(removed),
+            "{summary}; failed:\n{}",
             failures.join("\n")
         )))
     }
 }
 
 /// `upgrade {meerschaum,packages,plugins}`: run the upgrade, then print what
-/// `prune venvs --dry` would remove (v5 deletes nothing on upgrade, §12.1).
+/// `prune venvs --dry` would remove (v5 deletes no package on upgrade, §12.1). `upgrade
+/// meerschaum` also deletes the orphan venvs, which hold no package.
 pub fn upgrade(function: &str, args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let result = match function {
         "_upgrade_meerschaum" => super::packages::upgrade_meerschaum(args, rt)?,
@@ -624,6 +848,26 @@ pub fn upgrade(function: &str, args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionRe
         && let Ok(needs) = plugin_needs(rt)
     {
         let dir = venvs_dir(rt);
+        if function == "_upgrade_meerschaum" {
+            let orphans = orphan_venvs(&dir, &needs);
+            let failures = remove_orphans(&orphans);
+            let removed = orphans.len() - failures.len();
+            if removed > 0 {
+                info(
+                    rt,
+                    &format!(
+                        "Removed {removed} empty virtual environment{} that no installed plugin owns.",
+                        plural(removed)
+                    ),
+                );
+            }
+            for failure in &failures {
+                warn(
+                    rt,
+                    &format!("Could not remove an empty virtual environment: {failure}"),
+                );
+            }
+        }
         let plans = plan_prune_all(&dir, &needs);
         if !plans.is_empty() {
             let total: usize = plans.iter().map(|p| p.remove.len()).sum();
@@ -664,6 +908,13 @@ mod tests {
         let venv = venvs.join(name);
         let site = venv.join("lib").join("python3.11").join("site-packages");
         std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(
+            venv.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
         venv
     }
 
@@ -703,7 +954,114 @@ mod tests {
                 .iter()
                 .map(|(n, r)| (n.to_string(), r.iter().map(|s| s.to_string()).collect()))
                 .collect(),
+            submodules: BTreeSet::new(),
         }
+    }
+
+    #[test]
+    fn orphans_are_only_empty_venvs_no_plugin_owns() {
+        let root = tempfile::tempdir().unwrap();
+        let tooling = |venv: &Path| {
+            write_dist(&site(venv), "pip", "26.2.2", &[]);
+            std::fs::write(site(venv).join("_virtualenv.pth"), "import _virtualenv\n").unwrap();
+            std::fs::create_dir_all(site(venv).join("__pycache__")).unwrap();
+        };
+        let plugin = root.path().join("plugins").join("pkgplug");
+        std::fs::create_dir_all(plugin.join("widgets")).unwrap();
+        std::fs::create_dir_all(plugin.join("__pycache__")).unwrap();
+        for file in [
+            "__init__.py",
+            "pages.py",
+            "mrsm.py",
+            "noaa.py",
+            "bike_racks.py",
+            "kept.py",
+        ] {
+            std::fs::write(plugin.join(file), "").unwrap();
+        }
+        for file in ["asked.py", "loose.py", "README.md"] {
+            std::fs::write(plugin.join(file), "").unwrap();
+        }
+        let venvs = root.path().join("venvs");
+        for name in [
+            "pages",
+            "widgets",
+            "mrsm",
+            "noaa",
+            "bike_racks",
+            "kept",
+            "asked",
+            "loose",
+            "unrelated",
+        ] {
+            tooling(&make_venv(&venvs, name));
+        }
+        write_dist(&site(&venvs.join("kept")), "requests", "2.32.0", &[]);
+        ledger(&venvs.join("asked"), &[("requests", &["gone"])]);
+        std::fs::write(site(&venvs.join("loose")).join("mine.py"), "x = 1\n").unwrap();
+        let mut needs = needs(&[("noaa", &[]), ("bike-racks", &[]), ("pkgplug", &[])]);
+        needs.submodules = package_submodules(&plugin.join("__init__.py"));
+        assert!(package_submodules(&plugin.join("pages.py")).is_empty());
+        assert!(!needs.submodules.contains("__pycache__") && !needs.submodules.contains("README"));
+
+        let orphans = orphan_venvs(&venvs, &needs);
+        let names: Vec<&str> = orphans.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["pages", "widgets"]);
+        assert!(remove_orphans(&orphans).is_empty());
+        assert!(!venvs.join("pages").exists());
+        assert!(venvs.join("noaa").exists() && venvs.join("unrelated").exists());
+        assert!(render_orphans(&orphans).contains("2 empty virtual environments"));
+    }
+
+    #[test]
+    fn orphans_fail_closed_on_anything_unexpected() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = root.path().join("plugins").join("pkgplug");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let names = [
+            "clean",
+            "bad_ledger",
+            "list_ledger",
+            "no_site",
+            "no_cfg",
+            "custom_file",
+            "custom_dir",
+            "gitignored",
+        ];
+        std::fs::write(plugin.join("__init__.py"), "").unwrap();
+        for name in names {
+            std::fs::write(plugin.join(format!("{name}.py")), "").unwrap();
+        }
+        let venvs = root.path().join("venvs");
+        for name in names {
+            write_dist(&site(&make_venv(&venvs, name)), "pip", "26.2.2", &[]);
+        }
+        std::fs::write(
+            venvs.join("bad_ledger").join(REQUESTS_FILE_NAME),
+            "{not json",
+        )
+        .unwrap();
+        std::fs::write(
+            venvs.join("list_ledger").join(REQUESTS_FILE_NAME),
+            r#"{"packages": ["requests"]}"#,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(venvs.join("no_site").join("lib")).unwrap();
+        std::fs::remove_file(venvs.join("no_cfg").join("pyvenv.cfg")).unwrap();
+        std::fs::write(venvs.join("custom_file").join("notes.txt"), "mine").unwrap();
+        std::fs::create_dir_all(venvs.join("custom_dir").join("data")).unwrap();
+        std::fs::write(venvs.join("gitignored").join(".gitignore"), "*\n").unwrap();
+        std::fs::write(
+            venvs.join("gitignored").join(REQUESTS_FILE_NAME),
+            r#"{"schema_version": 1, "packages": {}}"#,
+        )
+        .unwrap();
+        let mut needs = needs(&[("pkgplug", &[])]);
+        needs.submodules = package_submodules(&plugin.join("__init__.py"));
+
+        let orphans = orphan_venvs(&venvs, &needs);
+        let names: Vec<&str> = orphans.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["clean", "gitignored"]);
     }
 
     #[test]

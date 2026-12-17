@@ -49,6 +49,12 @@ fn v4_view(value: &Value) -> Value {
                     !(k.as_str() == "shutdown"
                         && v.as_map().is_some_and(|m| m.contains_key("grace_seconds")))
                 })
+                // `api.host.idle_trim_seconds` (the API host's memory trim) is v5-only.
+                .filter(|(k, v)| {
+                    !(k.as_str() == "host"
+                        && v.as_map()
+                            .is_some_and(|m| m.contains_key("idle_trim_seconds")))
+                })
                 // `api.dash.callbacks_require_session` (PARITY.md RC15-D-001) is v5-only.
                 .filter(|(k, v)| {
                     !(k.as_str() == "callbacks_require_session" && matches!(v, Value::Bool(_)))

@@ -1075,6 +1075,19 @@ pub trait InstanceConnector: Connector {
         Ok(pipe_ops::engine_state_pipe(instance_keys, metric_key))
     }
 
+    /// Delete in one statement `parent_ref`'s ledger entries, but the newest, through `through_seq`
+    /// (the lowest consumer cursor) or, with no consumer edge, created before `unread_since`;
+    /// stored cursors cap both. `None` when unsupported (the engine deletes by sequence number).
+    async fn compact_engine_ledger(
+        &self,
+        _instance_keys: &str,
+        _parent_ref: &str,
+        _through_seq: Option<i64>,
+        _unread_since: chrono::DateTime<chrono::Utc>,
+    ) -> ConnectorResult<Option<u64>> {
+        Ok(None)
+    }
+
     /// Authoritative remote history-generation checks, without transporting private stamps.
     /// Local instances return `None` so their reader validates persisted node evidence.
     async fn engine_run_generations(
@@ -1672,22 +1685,9 @@ pub trait InstanceConnector: Connector {
 
     /// Return the scopes for a token (`[]` if unset).
     async fn get_token_scopes(&self, token_id: &Uuid) -> ConnectorResult<Vec<String>> {
-        Ok(
-            match pipe_ops::token_field(self, token_id, "scopes").await? {
-                Some(Value::List(items)) => {
-                    items.iter().map(meerschaum_core::pyfmt::py_str).collect()
-                }
-                // FIX (intentional v4 change): an instance that returns the `json` column as
-                // text (SQLite) used to give the raw string, which v4 compared by substring.
-                Some(Value::Str(text)) => match Value::from_json_str(&text) {
-                    Ok(Value::List(items)) => {
-                        items.iter().map(meerschaum_core::pyfmt::py_str).collect()
-                    }
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            },
-        )
+        Ok(pipe_ops::stored_token_scopes(
+            pipe_ops::token_field(self, token_id, "scopes").await?,
+        ))
     }
 
     /// Return `true` if a token exists in the tokens pipe.

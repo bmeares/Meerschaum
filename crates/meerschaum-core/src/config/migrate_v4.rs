@@ -62,23 +62,23 @@ impl PipesMigrationOutcome {
     }
 }
 
-/// Choose the `pipes` keyfile in `config_dir` using the registry's file selection rules.
-fn pipes_keyfile(config_dir: &Path) -> Option<PathBuf> {
+/// Choose the `key` keyfile in `config_dir` using the registry's file selection rules.
+pub(super) fn keyfile(config_dir: &Path, key: &str) -> Option<PathBuf> {
     let mut names: Vec<String> = FILETYPES
         .iter()
-        .map(|ft| format!("pipes.{ft}"))
+        .map(|ft| format!("{key}.{ft}"))
         .filter(|name| config_dir.join(name).is_file())
         .collect();
     if names.is_empty() {
         return None;
     }
     names.sort();
-    let selection = ConfigState::select_filekeys(&names, Some(&["pipes".to_string()]));
+    let selection = ConfigState::select_filekeys(&names, Some(&[key.to_string()]));
     selection.filekeys.first().map(|name| config_dir.join(name))
 }
 
-/// Parse a `pipes` config file losslessly (`None` when it does not parse).
-fn parse_pipes(text: &str, path: &Path, json: bool) -> Option<ConfigValue> {
+/// Parse a config file losslessly (`None` when it does not parse).
+pub(super) fn parse_config(text: &str, path: &Path, json: bool) -> Option<ConfigValue> {
     if json {
         return json_loads(text).ok();
     }
@@ -95,8 +95,8 @@ fn parse_pipes(text: &str, path: &Path, json: bool) -> Option<ConfigValue> {
     .map(|node| ConfigValue::from_node(&node))
 }
 
-/// Serialize the updated `pipes` mapping back to JSON or YAML and verify it round-trips.
-fn serialize_pipes(updated: &ConfigValue, path: &Path, json: bool) -> Option<String> {
+/// Serialize an updated config mapping back to JSON or YAML and verify it round-trips.
+pub(super) fn serialize_config(updated: &ConfigValue, path: &Path, json: bool) -> Option<String> {
     let text = if json {
         json_dumps(updated, JsonStyle::Indent(2), true).ok()?
     } else {
@@ -109,19 +109,19 @@ fn serialize_pipes(updated: &ConfigValue, path: &Path, json: bool) -> Option<Str
         )
         .ok()?
     };
-    (parse_pipes(&text, path, json).as_ref() == Some(updated)).then_some(text)
+    (parse_config(&text, path, json).as_ref() == Some(updated)).then_some(text)
 }
 
-/// Resolve the backup directory for `pipes` (`<CONFIG_BACKUPS_RESOURCES_PATH>/pipes`, keeping
+/// Resolve the backup directory for `key` (`<CONFIG_BACKUPS_RESOURCES_PATH>/<key>`, keeping
 /// subdirectories out of `config_dir` so `read_config()` never trips over them).
-fn pipes_backups_dir(config_dir: &Path, backups_root: Option<&Path>) -> PathBuf {
+pub(super) fn backups_dir(config_dir: &Path, backups_root: Option<&Path>, key: &str) -> PathBuf {
     if let Some(root) = backups_root {
-        return root.join("pipes");
+        return root.join(key);
     }
     if config_dir.file_name() == Some(OsStr::new("config"))
         && let Some(root) = config_dir.parent()
     {
-        return root.join(".internal").join("config_backups").join("pipes");
+        return root.join(".internal").join("config_backups").join(key);
     }
     let opts = ConfigOptions::from_process();
     let lookup = |key: &str| opts.lookup(key);
@@ -133,12 +133,12 @@ fn pipes_backups_dir(config_dir: &Path, backups_root: Option<&Path>) -> PathBuf 
         false,
     ) && resolve_path(&paths.config_dir) == resolve_path(config_dir)
     {
-        return paths.path("CONFIG_BACKUPS_RESOURCES_PATH").join("pipes");
+        return paths.path("CONFIG_BACKUPS_RESOURCES_PATH").join(key);
     }
     config_dir
         .join(".internal")
         .join("config_backups")
-        .join("pipes")
+        .join(key)
 }
 
 /// One-line notice when `parameters.verify.chunk_minutes: 1440` was removed.
@@ -170,7 +170,7 @@ pub fn migrate_pipes_chunk_minutes(
     config_dir: &Path,
     backups_root: Option<&Path>,
 ) -> PipesMigrationOutcome {
-    let Some(path) = pipes_keyfile(config_dir) else {
+    let Some(path) = keyfile(config_dir, "pipes") else {
         return PipesMigrationOutcome::NotPresent;
     };
     let json = path.extension().is_some_and(|ext| ext == "json");
@@ -180,7 +180,7 @@ pub fn migrate_pipes_chunk_minutes(
     let Ok(text) = String::from_utf8(bytes) else {
         return PipesMigrationOutcome::Skipped;
     };
-    let Some(mut root) = parse_pipes(&text, &path, json) else {
+    let Some(mut root) = parse_config(&text, &path, json) else {
         return PipesMigrationOutcome::Skipped;
     };
     let is_v4_default = root
@@ -205,12 +205,12 @@ pub fn migrate_pipes_chunk_minutes(
         verify.shift_remove("chunk_minutes");
     }
 
-    let Some(new_text) = serialize_pipes(&root, &path, json) else {
+    let Some(new_text) = serialize_config(&root, &path, json) else {
         let notice = failed_notice(&path, "failed to serialize updated config");
         return PipesMigrationOutcome::Failed { path, notice };
     };
 
-    let backups_dir = pipes_backups_dir(config_dir, backups_root);
+    let backups_dir = backups_dir(config_dir, backups_root, "pipes");
     let backup = match backup_file_to_dir(&path, &backups_dir, ConfigState::max_backups_per_key()) {
         Ok((backup_path, _)) => backup_path,
         Err(e) => {
@@ -358,7 +358,7 @@ mod tests {
             "{notice}"
         );
         let updated_text = std::fs::read_to_string(config_dir.join("pipes.yaml")).unwrap();
-        let parsed = parse_pipes(&updated_text, &config_dir.join("pipes.yaml"), false).unwrap();
+        let parsed = parse_config(&updated_text, &config_dir.join("pipes.yaml"), false).unwrap();
         let verify = parsed
             .get("parameters")
             .and_then(|p| p.get("verify"))

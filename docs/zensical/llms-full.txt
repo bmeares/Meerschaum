@@ -3381,7 +3381,7 @@ Graphs are rebuilt per run from pipe metadata and watermarks come from `get_sync
 
 ## 📒 Dirty-Range Ledger and Cursors
 
-**Ledger.** Before committing changed rows, the engine writes a ledger entry with a monotonic sequence number (`seq`) and the changed datetime ranges bucketed onto `verify.chunk_minutes` (default 30 days), keyed by `pipe_ref` (`instance|connector|metric|location`). Unchanged syncs write nothing; `Pipe.verify()` writes entries for repaired chunks; non-datetime pipes record only `seq` (dirtying full range). Pre-commit writes ensure at-least-once delivery; compaction prunes entries consumed by all children while keeping each pipe's latest entry.
+**Ledger.** Before committing changed rows, the engine writes a ledger entry with a monotonic sequence number (`seq`) and the changed datetime ranges bucketed onto `verify.chunk_minutes` (default 30 days), keyed by `pipe_ref` (`instance|connector|metric|location`). Unchanged syncs write nothing; `Pipe.verify()` writes entries for repaired chunks; non-datetime pipes record only `seq` (dirtying full range). Pre-commit writes ensure at-least-once delivery. After each run, compaction deletes the entries every child with a cursor has consumed, in one statement on SQL instances, always keeping each pipe's latest entry. A pipe with no children and no stored cursors keeps only the entries written in the last hour beside its latest one (a pipe whose children have no cursor yet keeps its entries for their first run). The ledger is a plain table indexed by `(pipe_ref, seq)` (never a compressed hypertable); a process's first ledger write also compacts every pipe through its lowest stored cursor and moves a ledger that an earlier release compressed back to plain rows.
 
 **Cursors.** Each `(parent, child)` edge stores the last consumed parent `seq` and `parent_watermark_at_cursor`, advanced only *after* child sync succeeds. Cursors let `skip` work even when a rollup's watermark trails raw timestamps. First runs fall back to watermarks and record the parent's latest `seq`.
 
@@ -3398,7 +3398,7 @@ Before syncing, the executor takes a 60-second lease (renewed every 20s, release
 
 ## 📜 Run History
 
-Every run records one `mrsm_engine_runs` row, per-node `mrsm_engine_nodes` rows (action, status, reason, bounds, chunks, attempts, counts, timings, Gantt `planned_start_seconds`/`slack_seconds`), and `mrsm_engine_events`. History is pruned after `run_history_days` (default 30; unconsumed ledger entries are never pruned by age). Inspect runs with `mrsm show runs`, `mrsm show run <id>`, the [web console](/reference/pipelines/visualization/), or Python:
+Every run records one `mrsm_engine_runs` row, per-node `mrsm_engine_nodes` rows (action, status, reason, bounds, chunks, attempts, counts, timings, Gantt `planned_start_seconds`/`slack_seconds`), and `mrsm_engine_events`. History is pruned after `run_history_days` (default 30; ledger entries a child has not consumed are never pruned by age). Inspect runs with `mrsm show runs`, `mrsm show run <id>`, the [web console](/reference/pipelines/visualization/), or Python:
 
 ```python
 from datetime import timedelta
@@ -14245,6 +14245,33 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.2.11
+
+Cuts idle CPU, memory, connection and storage use on long-running instances.
+
+### Before upgrading
+
+- **Restart the API and jobs after upgrading.** Running processes keep the previous code until restarted (`mrsm stack up -d` restarts a stack's API).
+- **Do not mix 5.2.10 and 5.2.11 writers on one TimescaleDB instance.** 5.2.11 removes the engine ledger's compression policy and 5.2.10 adds it back, so upgrade every API, job and worker that writes to the instance together.
+- **Run `mrsm prune venvs` once.** `upgrade meerschaum` runs the previous version's cleanup, so leftover empty venvs from earlier API hosts are removed on the next prune (later upgrades remove them automatically).
+
+### Resource usage
+
+- **One venv per plugin in the API host.** The host no longer creates an empty venv for each plugin submodule, and `mrsm prune venvs` removes ones left behind. The host releases memory only after `api:host:idle_trim_seconds` (default 180) without requests, and only once its resident set has grown by 32 MiB.
+- **Idle jobs stop polling.** The API's restart monitor watches only the processes of running `--restart` jobs between full checks (on a job change or every 30 s) instead of rereading every job each second, and a job's stdin watch scans every 30 s (was 2 s) until it sees output or an `attach`.
+- **Smaller engine ledger.** `mrsm_engine_ledger` is now a plain indexed table. Compaction drops entries every consumer has read (or, for pipes with no consumers and no stored cursors, entries older than an hour), always keeps the newest entry, and runs as one `DELETE` on SQL instances. Existing compressed TimescaleDB ledgers are decompressed and their compression policy removed on the first ledger write. See [Pipeline state](../reference/pipelines/state.md).
+- **Fewer metadata reads per sync.** SQL syncs skip re-reading a pipe's registered parameters when they are already loaded.
+- **Smaller SQLAlchemy pools.** `system:connectors:sql:create_engine` now keeps at most 2 idle connections (`pool_size: 2`, `max_overflow: 18`) and recycles them after 15 minutes. Roots that still hold the previous defaults (`8`, `12`, `3600`) are backed up and switched to the new ones on first run.
+- **Slim `api` Docker build target.** `docker build --target api` builds the API server (with the native `mrsm`, which isolated team execution needs) without Cargo/rustc, the native plugin compiler or the extra SQL drivers (about 1 GB instead of 2.3 GB). The published `api` tag still matches `full`.
+
+### Security
+
+- **API keys fail closed.** A token with missing or malformed stored scopes (including a list with any non-string element) now grants nothing. Each request reads its token row once (so revocation still applies at once), and a secret verified in the last 5 seconds skips the PBKDF2 rounds.
+
+### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
 
 ## 5.2.10
 

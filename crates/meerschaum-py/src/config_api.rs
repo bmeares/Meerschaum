@@ -120,6 +120,8 @@ struct Host {
     /// `DOT_CONFIG_DIR_PATH` (`$XDG_CONFIG_HOME`, else `~/.config`): the systemd user unit
     /// directory derives from it.
     dot_config_dir: PathBuf,
+    /// `CONFIG_BACKUPS_RESOURCES_PATH`, when the façade names it.
+    backups_dir: Option<PathBuf>,
     allow_writes: bool,
 }
 
@@ -165,6 +167,10 @@ fn host(py: Python<'_>) -> PyResult<Host> {
             .and_then(|p| path_text(&p).ok())
             .map(|p| meerschaum_core::config::paths::resolve_path(&p))
             .unwrap_or_else(Paths::process_dot_config_dir),
+        backups_dir: paths
+            .getattr("CONFIG_BACKUPS_RESOURCES_PATH")
+            .ok()
+            .and_then(|p| path_text(&p).ok()),
         allow_writes,
     })
 }
@@ -966,7 +972,12 @@ pub fn get_config<'py>(
     // A root created before 5.0.0rc15 keeps pandas DataFrames: `dataframe: pandas` is added
     // to its `meerschaum.yaml` once per process, before the first key of the directory is read.
     if host.allow_writes {
-        crate::dataframe_api::pin_root_for_python(py, &host.config_dir, &dict);
+        crate::dataframe_api::pin_root_for_python(
+            py,
+            &host.config_dir,
+            host.backups_dir.as_deref(),
+            &dict,
+        );
     }
 
     // When the key path is already loaded, the lookup only reads (and may re-substitute) the

@@ -40,6 +40,7 @@ pub fn repo_root() -> PathBuf {
 /// instead of the directory over it, its healthcheck asks the TCP socket and has a `start_period`,
 /// and Grafana's datasource names PostgreSQL 18; the `api` service runs this release's `full` image
 /// (`bmeares/meerschaum:<version>-full`, PARITY.md W18PK-001) instead of `bmeares/meerschaum:api`.
+/// The SQLAlchemy pool defaults are 2 / 18 / 900 s instead of 8 / 12 / 3600 s.
 /// Works on compact JSON (`Value::to_json_string`,
 /// `serde_json::to_string`, including the tagged `{"t": ..., "v": ...}` form of the YAML tests)
 /// and on YAML text, also when the YAML is itself a JSON string (escaped newlines).
@@ -70,6 +71,24 @@ pub fn v4_stack_text(text: &str) -> String {
             "{\"t\":\"str\",\"v\":\"postgresVersion\"},{\"t\":\"int\",\"v\":\"1500\"}",
         )
         .replace("postgresVersion: 1800", "postgresVersion: 1500");
+    // The SQLAlchemy pool defaults (PARITY.md 5211-SQL-POOL-DEFAULTS), each followed by `,`
+    // (`connect_args` comes last): compact JSON, tagged JSON, and spaced JSON plain or escaped.
+    for (key, v5, v4) in V5_POOL_DEFAULTS {
+        for (from, to) in [
+            (format!("\"{key}\":{v5},"), format!("\"{key}\":{v4},")),
+            (format!("\"{key}\": {v5},"), format!("\"{key}\": {v4},")),
+            (
+                format!("\\\"{key}\\\": {v5},"),
+                format!("\\\"{key}\\\": {v4},"),
+            ),
+            (
+                format!("{{\"t\":\"str\",\"v\":\"{key}\"}},{{\"t\":\"int\",\"v\":\"{v5}\"}}"),
+                format!("{{\"t\":\"str\",\"v\":\"{key}\"}},{{\"t\":\"int\",\"v\":\"{v4}\"}}"),
+            ),
+        ] {
+            text = text.replace(&from, &to);
+        }
+    }
     // A YAML `start_period: 300s` line: drop it with its leading newline (raw or JSON-escaped) and
     // indentation.
     let needle = "start_period: 300s";
@@ -86,6 +105,13 @@ pub fn v4_stack_text(text: &str) -> String {
     }
     text
 }
+
+/// `system:connectors:sql:create_engine` defaults v5 lowered: `(key, v5, v4.1.4)`.
+const V5_POOL_DEFAULTS: [(&str, u32, u32); 3] = [
+    ("pool_size", 2, 8),
+    ("max_overflow", 18, 12),
+    ("pool_recycle", 900, 3600),
+];
 
 /// [`v4_stack_text`] over a [`Value`].
 pub fn v4_stack_value(value: &Value) -> Value {
