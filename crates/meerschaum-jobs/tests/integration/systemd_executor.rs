@@ -720,6 +720,49 @@ fn logs_and_monitoring_read_the_service_log() {
     );
 }
 
+/// Attaching wakes the job's stdin watch at once (an `IN_OPEN` on the FIFO), as for local jobs.
+#[cfg(target_os = "linux")]
+#[test]
+fn attaching_wakes_the_stdin_watch() {
+    use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let f = Fixture::new();
+    let ex = f.executor();
+    setup_lifecycle(&f, "silent", None);
+    std::fs::write(ex.get_result_path("silent"), r#"[true, "done"]"#).unwrap();
+    f.fake
+        .set_service("mrsm-silent.service", service("inactive", 0, false));
+    let fifo = ex.get_socket_path("silent");
+    let _ = std::fs::remove_file(&fifo);
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let _reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+    inotify.add_watch(&fifo, AddWatchFlags::IN_OPEN).unwrap();
+    let outcome = ex.monitor_logs(
+        "silent",
+        &mut |_| meerschaum_jobs::MonitorControl::Continue,
+        meerschaum_jobs::MonitorOptions {
+            stop_on_exit: true,
+            accept_input: true,
+            poll_interval: Some(std::time::Duration::from_millis(20)),
+            ..Default::default()
+        },
+    );
+    assert!(outcome.success, "{}", outcome.message);
+    let events = inotify.read_events().unwrap_or_default();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.mask.contains(AddWatchFlags::IN_OPEN)),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn stdin_blocking_marker_is_the_socket_block_file() {
     let f = Fixture::new();
