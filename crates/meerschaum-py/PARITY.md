@@ -1893,3 +1893,9 @@ waits, the return values and the messages of the loop are v4's; the rows below a
 |---|---|---|---|
 | 524-TOKEN-DEFAULT-SCOPES | `register tokens` (and the API client's `register_token`) sent every built-in scope when none were given. A v5 server refuses scopes the caller doesn't hold, so a non-administrator's default token failed. | A token made without explicit scopes (in the CLI or Python `Token(...).register()` against an `api:` instance) sends no `scopes`, and the server gives it the caller's own (its existing rule for an omitted `scopes`). Explicit scopes are sent as before. | `crates/meerschaum-cli/tests/shell_cli_suite/native_actions/loopback_api.rs::a_regular_user_registers_and_deletes_their_own_tokens_on_an_api_instance`, `tests/api_host/test_token_register_scopes.py` |
 | 524-TEAM-PLUGIN-SCOPES | No teams. | A team's `plugins_write` adds `plugins:write` and `plugins:delete` to its members' permissions before a credential's scopes narrow them, so their API keys can publish plugins. Refusals of `pipes:delete`, `pipes:drop`, `plugins:write` and `plugins:delete` add who can grant them after v4's `Missing required scope: '<scope>'`. | `crates/meerschaum-server/tests/routes_access_suite/access_matrix/plugins.rs`, `.../access_matrix/roles.rs` |
+
+## 5.2.11 resource defaults
+
+| ID | v4 behavior | v5 behavior | Coverage |
+|---|---|---|---|
+| 5211-SQL-POOL-DEFAULTS | `system:connectors:sql:create_engine` defaults to `pool_size: 8`, `max_overflow: 12`, `pool_recycle: 3600`, so SQLAlchemy keeps up to 8 idle connections per engine for an hour. | `pool_size: 2`, `max_overflow: 18`, `pool_recycle: 900` (the same peak of 20; `meerschaum/config/_default.py`, `default_config.json`, `uri.rs`). Roots that still hold the previous three values are backed up and switched on first run. | The v4.1.4 fixtures keep v4's values; the parity tests read v5's as v4's (`tests/common::v4_stack_text`, `test_yaml.py::_v4_stack`). |
