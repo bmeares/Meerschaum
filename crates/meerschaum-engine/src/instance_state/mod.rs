@@ -1221,7 +1221,7 @@ impl InstanceState {
 
     /// Retention (§5.8): delete runs, nodes and events older than `before` on the home
     /// instance. Ledger entries are not aged out: consumed entries are pruned by compaction
-    /// ([`StateWriter::prune_ledger`]), and an unconsumed entry must survive until its children
+    /// ([`StateWriter::compact_ledger`]), and an unconsumed entry must survive until its children
     /// read it.
     pub async fn prune_history(&self, before: DateTime<Utc>) -> Vec<StateError> {
         let conn = match self.conn(&self.home) {
@@ -1560,19 +1560,51 @@ impl StateWriter for InstanceState {
         Ok(entries)
     }
 
-    async fn prune_ledger(
+    async fn compact_ledger(
         &self,
         state_instance: &str,
         parent: &PipeRef,
-        through_seq: i64,
+        through_seq: Option<i64>,
+        unread_since: DateTime<Utc>,
     ) -> Result<usize, StateError> {
-        let all = self.seqs(state_instance, parent).await?;
-        // The newest entry is never pruned: it carries the pipe's sequence high-water mark, so
+        let conn = self.conn(state_instance)?;
+        match conn
+            .compact_engine_ledger(state_instance, parent.as_str(), through_seq, unread_since)
+            .await
+        {
+            Ok(Some(deleted)) => return Ok(deleted as usize),
+            Ok(None) => {}
+            Err(e) => return Err(unreachable(state_instance, e)),
+        }
+        let docs = self
+            .read_rows(
+                state_instance,
+                EnginePipe::Ledger,
+                str_map(&[("pipe_ref", Value::Str(parent.to_string()))]),
+                Some(&["seq", "created"]),
+            )
+            .await?;
+        let entries: Vec<LedgerEntry> = docs
+            .iter()
+            .filter_map(|d| {
+                Some(LedgerEntry {
+                    pipe_ref: parent.clone(),
+                    seq: doc_int(d, "seq")?,
+                    begin: None,
+                    end: None,
+                    created: doc_dt(d, "created").unwrap_or_else(crate::state::epoch),
+                })
+            })
+            .collect();
+        // The newest entry is never deleted: it carries the pipe's sequence high-water mark, so
         // the next entry continues the sequence instead of restarting below the cursors.
-        let newest = all.iter().copied().max();
-        let seqs: Vec<i64> = all
-            .into_iter()
-            .filter(|s| *s <= through_seq && Some(*s) != newest)
+        let newest = entries.iter().map(|e| e.seq).max();
+        let seqs: Vec<i64> = entries
+            .iter()
+            .filter(|e| {
+                Some(e.seq) != newest && crate::ledger::consumed(e, through_seq, unread_since)
+            })
+            .map(|e| e.seq)
             .collect();
         for chunk in seqs.chunks(500) {
             self.clear_rows(

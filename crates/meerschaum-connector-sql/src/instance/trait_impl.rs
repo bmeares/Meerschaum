@@ -728,6 +728,18 @@ impl InstanceConnector for SqlConnector {
         ))
     }
 
+    async fn compact_engine_ledger(
+        &self,
+        instance_keys: &str,
+        parent_ref: &str,
+        through_seq: Option<i64>,
+        unread_since: chrono::DateTime<chrono::Utc>,
+    ) -> ConnectorResult<Option<u64>> {
+        self.ensure_schema().await?;
+        self.compact_engine_ledger_rows(instance_keys, parent_ref, through_seq, unread_since)
+            .await
+    }
+
     async fn aggregate_sync_metrics(
         &self,
         query: &DataQuery,

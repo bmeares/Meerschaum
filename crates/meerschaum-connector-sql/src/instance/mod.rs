@@ -13,6 +13,7 @@
 
 mod catalog;
 pub mod data;
+pub mod engine_ledger;
 pub mod env_provider;
 pub mod fetch;
 pub mod geopackage;

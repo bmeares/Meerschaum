@@ -1075,6 +1075,22 @@ pub trait InstanceConnector: Connector {
         Ok(pipe_ops::engine_state_pipe(instance_keys, metric_key))
     }
 
+    /// Delete the Syncing Engine's ledger entries of `parent_ref` that no consumer needs, in one
+    /// statement: every entry but the newest through `through_seq` (the lowest consumer
+    /// cursor), or, with no consumer cursor (`None`), the entries created before `unread_since`.
+    /// Returns the rows deleted, or `None` when this instance has no such statement (the
+    /// engine then deletes by sequence number).
+    async fn compact_engine_ledger(
+        &self,
+        instance_keys: &str,
+        parent_ref: &str,
+        through_seq: Option<i64>,
+        unread_since: chrono::DateTime<chrono::Utc>,
+    ) -> ConnectorResult<Option<u64>> {
+        let _ = (instance_keys, parent_ref, through_seq, unread_since);
+        Ok(None)
+    }
+
     /// Authoritative remote history-generation checks, without transporting private stamps.
     /// Local instances return `None` so their reader validates persisted node evidence.
     async fn engine_run_generations(

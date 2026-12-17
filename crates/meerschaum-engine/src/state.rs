@@ -133,12 +133,15 @@ pub trait StateWriter: Send + Sync {
         spans: Vec<(Option<Bound>, Option<Bound>)>,
     ) -> impl Future<Output = Result<Vec<LedgerEntry>, StateError>> + Send;
 
-    /// Delete the parent's entries with `seq <= through_seq` on `state_instance` (compaction).
-    fn prune_ledger(
+    /// Compact the parent's ledger on `state_instance`: delete every entry but the newest
+    /// through `through_seq` (the lowest consumer cursor), or, with no consumer cursor
+    /// (`None`), the entries created before `unread_since`. Returns the entries deleted.
+    fn compact_ledger(
         &self,
         state_instance: &str,
         parent: &PipeRef,
-        through_seq: i64,
+        through_seq: Option<i64>,
+        unread_since: DateTime<Utc>,
     ) -> impl Future<Output = Result<usize, StateError>> + Send;
 
     /// Upsert a run and the supplied node rows; omitted nodes remain unchanged.
@@ -342,11 +345,12 @@ impl StateWriter for MemoryState {
         Ok(out)
     }
 
-    async fn prune_ledger(
+    async fn compact_ledger(
         &self,
         state_instance: &str,
         parent: &PipeRef,
-        through_seq: i64,
+        through_seq: Option<i64>,
+        unread_since: DateTime<Utc>,
     ) -> Result<usize, StateError> {
         let mut data = self.check(state_instance)?;
         let entries = data.ledger.entry(state_instance.to_string()).or_default();
@@ -357,8 +361,11 @@ impl StateWriter for MemoryState {
             .filter(|e| e.pipe_ref == *parent)
             .map(|e| e.seq)
             .max();
-        entries
-            .retain(|e| !(e.pipe_ref == *parent && e.seq <= through_seq && Some(e.seq) != newest));
+        entries.retain(|e| {
+            e.pipe_ref != *parent
+                || Some(e.seq) == newest
+                || !crate::ledger::consumed(e, through_seq, unread_since)
+        });
         Ok(before - entries.len())
     }
 
@@ -537,7 +544,27 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(s.cursor("sql:b", &p, &c).await.unwrap().unwrap().seq, 2);
-        assert_eq!(s.prune_ledger("sql:b", &p, 1).await.unwrap(), 1);
+        let hour_ago = Utc::now() - chrono::TimeDelta::hours(1);
+        assert_eq!(
+            s.compact_ledger("sql:b", &p, Some(1), hour_ago)
+                .await
+                .unwrap(),
+            1
+        );
+        // No consumer cursor: recent entries and the newest stay.
+        assert_eq!(
+            s.compact_ledger("sql:b", &p, None, hour_ago).await.unwrap(),
+            0
+        );
+        let future = Utc::now() + chrono::TimeDelta::hours(1);
+        s.append_ledger("sql:b", &p, vec![(None, None)])
+            .await
+            .unwrap();
+        assert_eq!(
+            s.compact_ledger("sql:b", &p, None, future).await.unwrap(),
+            1
+        );
+        assert_eq!(s.latest_seq("sql:b", &p).await.unwrap(), Some(3));
         s.set_unreachable("sql:a", true);
         assert!(matches!(
             s.watermark(&p).await,

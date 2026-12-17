@@ -957,6 +957,9 @@ impl SqlConnector {
             }
         }
 
+        if initializing_internal && !is_new {
+            self.upgrade_engine_ledger(&sp).await;
+        }
         if (is_new || initializing_internal) && !internal.skip_check_indices {
             let cols_types = internal.columns_types.clone();
             if !self.create_indices_sp(&sp, None, None, cols_types).await {
@@ -971,6 +974,9 @@ impl SqlConnector {
         }
         if initializing_internal && flavor.is_timescaledb() && dt_col.is_some() {
             self.upgrade_engine_hypertable_policy(&sp).await?;
+        }
+        if initializing_internal && !is_new {
+            self.compact_engine_ledger_once(&sp).await;
         }
 
         if autoincrement_needs_reset && let Some(pk) = &primary_key {

@@ -497,6 +497,10 @@ fn build_internal_pipe(instance_keys: &str, metric: &str, kwargs: Map) -> Pipe {
     })
 }
 
+/// How long a parent without any edge cursor keeps its engine-ledger entries: a child's first
+/// run plans from watermarks and records its cursor only when it ends.
+pub const ENGINE_LEDGER_UNREAD_WINDOW: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+
 /// The parameters of the Syncing Engine's internal state pipe `mrsm:<metric_key>` (§5.8):
 /// `engine_state`, `engine_ledger`, `engine_cursors`, `engine_runs`, `engine_nodes`,
 /// `engine_events`, `engine_sync_status` and `engine_metrics` (`None` for any other metric).
@@ -509,9 +513,11 @@ pub fn engine_state_parameters(metric_key: &str) -> Option<Map> {
                     "dtypes": {"pipe_ref": "string", "definition_hash": "string", "updated": "datetime"},
                     "upsert": true}"#
         }
+        // A plain table: reads by `(pipe_ref, seq)` and compaction never decompress old chunks.
         "engine_ledger" => {
             r#"{"columns": {"datetime": "created", "pipe_ref": "pipe_ref", "seq": "seq"},
-                    "verify": {"chunk_days": 7}, "compress": {"after": "7 days"},
+                    "hypertable": false, "verify": {"chunk_days": 7},
+                    "indices": {"pipe_ref_seq": ["pipe_ref", "seq"]},
                     "dtypes": {"created": "datetime", "pipe_ref": "string", "seq": "int",
                                "begin": "json", "end": "json"}}"#
         }

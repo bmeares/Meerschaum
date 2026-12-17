@@ -57,7 +57,7 @@ fn static_engine_ctx(pipe: &Pipe) -> PipeDtypesContext {
     }
 }
 
-async fn write_engine_rows(c: &Ctx, metric: &str, docs: Vec<Doc>) {
+pub(crate) async fn write_engine_rows(c: &Ctx, metric: &str, docs: Vec<Doc>) {
     let state_pipe = c
         .conn
         .engine_state_pipe(&c.conn.keys(), metric)
@@ -82,7 +82,7 @@ async fn write_engine_rows(c: &Ctx, metric: &str, docs: Vec<Doc>) {
     assert!(res.success, "write_engine_rows({metric}): {}", res.message);
 }
 
-async fn read_engine_rows(c: &Ctx, metric: &str) -> Vec<Doc> {
+pub(crate) async fn read_engine_rows(c: &Ctx, metric: &str) -> Vec<Doc> {
     let state_pipe = c
         .conn
         .engine_state_pipe(&c.conn.keys(), metric)
@@ -1297,16 +1297,15 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
     .await;
     assert_eq!(policy_before, 1);
 
-    // Also populate operational ledger rows (including a 30-day-old row) and explicitly compress
-    // `mrsm_engine_ledger` chunks before renaming to verify TimescaleDB compressed ledger updates!
+    // Also populate operational ledger rows, so the rename moves them with the hypertable.
     let now = DateTimeValue::utc(Utc::now().naive_utc());
-    let old_ts = DateTimeValue::utc((Utc::now() - chrono::Duration::days(30)).naive_utc());
+    let earlier = DateTimeValue::utc((Utc::now() - chrono::Duration::minutes(5)).naive_utc());
     write_engine_rows(
         &c,
         "engine_ledger",
         vec![
             [
-                ("created".into(), KValue::Datetime(old_ts)),
+                ("created".into(), KValue::Datetime(earlier)),
                 ("pipe_ref".into(), KValue::Str(pipe.pipe_ref())),
                 ("seq".into(), KValue::Int(1)),
                 ("begin".into(), KValue::Null),
@@ -1327,40 +1326,6 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
     )
     .await;
 
-    let ledger_pipe = c
-        .conn
-        .engine_state_pipe(&c.conn.keys(), "engine_ledger")
-        .expect("engine_ledger pipe");
-    let ledger_sp = c.conn.sql_pipe(&ledger_pipe).unwrap();
-    let ledger_schema = c
-        .conn
-        .get_pipe_schema(&ledger_sp)
-        .unwrap_or_else(|| schema.to_string());
-    let ledger_table = ledger_sp.target.clone();
-    // Explicitly compress `mrsm_engine_ledger` chunks so at least one chunk is compressed before rename.
-    let compress_ledger_sql = format!(
-        "SELECT compress_chunk(format('%I.%I', chunk_schema, chunk_name)::regclass) \
-         FROM timescaledb_information.chunks \
-         WHERE hypertable_schema = '{ledger_schema}' AND hypertable_name = '{ledger_table}' \
-           AND NOT is_compressed"
-    );
-    let _ = c
-        .conn
-        .driver()
-        .read_frame(&compress_ledger_sql)
-        .await
-        .unwrap();
-    let ledger_compressed_before = query_i64(format!(
-        "SELECT COUNT(*) FROM timescaledb_information.chunks \
-         WHERE hypertable_schema = '{ledger_schema}' AND hypertable_name = '{ledger_table}' \
-           AND is_compressed"
-    ))
-    .await;
-    assert!(
-        ledger_compressed_before >= 1,
-        "expected at least one compressed mrsm_engine_ledger chunk before rename, got {ledger_compressed_before}"
-    );
-
     let old_pipe_ref = pipe.pipe_ref();
     let report = c
         .conn
@@ -1373,11 +1338,11 @@ async fn timescaledb_compressed_hypertable_rename_preserves_oid_chunks_policy_an
             },
         )
         .await
-        .expect("TimescaleDB compressed hypertable + compressed ledger rename must succeed");
+        .expect("TimescaleDB compressed hypertable rename must succeed");
     assert!(report.success, "{}", report.message);
     assert_eq!(report.ddl.len(), 1);
 
-    // Confirm BOTH compressed and uncompressed `mrsm_engine_ledger` rows moved cleanly to new_ref.
+    // Confirm the `mrsm_engine_ledger` rows moved cleanly to new_ref.
     let ledger_after = read_engine_rows(&c, "engine_ledger").await;
     let moved_ledger: Vec<_> = ledger_after
         .iter()

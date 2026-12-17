@@ -37,12 +37,11 @@ fn metrics_partition_interval_is_seven_days_in_microseconds() {
 
 #[test]
 fn engine_datetime_pipes_use_seven_day_chunks_and_compression() {
-    for metric in [
-        "engine_ledger",
-        "engine_runs",
-        "engine_nodes",
-        "engine_events",
-    ] {
+    // The ledger is compacted to a few rows per pipe: a plain table, never compressed.
+    let ledger = engine_state_parameters("engine_ledger").unwrap();
+    assert_eq!(ledger.get("hypertable"), Some(&Value::Bool(false)));
+    assert!(ledger.get("compress").is_none());
+    for metric in ["engine_runs", "engine_nodes", "engine_events"] {
         let parameters = engine_state_parameters(metric).unwrap();
         let pipe = Pipe::builder("mrsm", metric)
             .parameters(parameters)
