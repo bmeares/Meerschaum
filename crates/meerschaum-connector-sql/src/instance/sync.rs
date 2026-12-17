@@ -311,11 +311,11 @@ impl SqlConnector {
         opts: &SyncOptions,
     ) -> ConnectorResult<SuccessTuple> {
         self.ensure_schema().await?;
-        if let Some(params) = self.get_pipe_parameters(pipe).await? {
-            // `Pipe.parameters` reads the registered parameters unless set in memory.
-            if pipe.parameters().is_empty() {
-                pipe.set_parameters(params);
-            }
+        // `Pipe.parameters` reads the registered parameters unless set in memory.
+        if pipe.parameters().is_empty()
+            && let Some(params) = self.get_pipe_parameters(pipe).await?
+        {
+            pipe.set_parameters(params);
         }
         // Cross-pipe `{{ Pipe() }}` templates resolve against registered state (raw parameters,
         // what `edit_pipe` persists, keep the templates).
