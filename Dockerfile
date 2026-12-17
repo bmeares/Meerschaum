@@ -537,6 +537,25 @@ RUN mkdir -p /rootfs/tmp/mrsm-warm/root /rootfs/tmp/mrsm-warm/plugins \
        PATH=/usr/local/bin:/usr/bin python3 -P -m meerschaum --version >/dev/null; \
   status=$?; rm -rf /rootfs/tmp/mrsm-warm; exit $status
 
+FROM factory-manifest-tools AS api-attested
+ARG TARGETARCH
+ARG mrsm_uid=1000
+COPY --from=py-slim /install/ /attest-root/usr/local/
+RUN mkdir -p /attest-root/usr/local/bin
+RUN --mount=type=bind,from=native-selected,source=/out,target=/attest-root/usr/local/bin,readonly \
+    set -eu; \
+    case "$TARGETARCH" in amd64) architecture=x86_64 ;; arm64) architecture=aarch64 ;; *) exit 1 ;; esac; \
+    sdk_root=; \
+    for candidate in /attest-root/usr/local/lib/python*/site-packages /attest-root/usr/local/lib64/python*/site-packages; do \
+      if [ -f "$candidate/meerschaum/__init__.py" ]; then \
+        test -z "$sdk_root"; sdk_root="${candidate#/attest-root}"; \
+      fi; \
+    done; \
+    test -n "$sdk_root"; \
+    release="$(python3 -c 'import tomllib; print(tomllib.load(open("/factory-workspace.toml", "rb"))["workspace"]["package"]["version"])')"; \
+    python3 /factory-tools/write_native_factory_manifest.py --rootfs /attest-root \
+      --release "$release" --architecture "$architecture" --sdk-root "$sdk_root" --runtime-uid "$mrsm_uid"
+
 FROM scratch AS api
 
 ARG duckdb_driver= \
@@ -568,6 +587,7 @@ COPY --link --from=full-duckdb-driver /out/ /
 COPY --link --from=py-api-deps /install/ /usr/local/
 COPY --link --from=py-slim /install/ /usr/local/
 COPY --link --from=native-selected /out/mrsm /usr/local/bin/mrsm
+COPY --link --from=api-attested /attest-root/usr/local/share/meerschaum/native-factory.json /usr/local/share/meerschaum/native-factory.json
 COPY --chown=$mrsm_uid:$mrsm_gid --from=api-warm /rootfs/home/$mrsm_user/.cache/pycache/ /home/$mrsm_user/.cache/pycache/
 
 USER $MRSM_UID:$MRSM_GID
