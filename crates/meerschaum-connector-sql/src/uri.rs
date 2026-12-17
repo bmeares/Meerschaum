@@ -22,10 +22,10 @@ use meerschaum_core::pyfmt::quote_plus;
 
 /// SQLAlchemy `QueuePool` size from `system.connectors.sql.create_engine.pool_size`
 /// (`meerschaum/config/_default.py`), which overrides the static `os.cpu_count()` default.
-pub const DEFAULT_POOL_SIZE: u32 = 8;
+pub const DEFAULT_POOL_SIZE: u32 = 2;
 
 /// SQLAlchemy `max_overflow` from `system.connectors.sql.create_engine.max_overflow`.
-pub const DEFAULT_MAX_OVERFLOW: u32 = 12;
+pub const DEFAULT_MAX_OVERFLOW: u32 = 18;
 
 /// The `options` attribute of a SQL connector: a query string or a mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]

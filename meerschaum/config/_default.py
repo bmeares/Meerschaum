@@ -115,11 +115,12 @@ default_system_config = {
             },
             'chunksize': 100_000,
             'poolclass': 'sqlalchemy.pool.QueuePool',
+            ### SQLAlchemy keeps up to `pool_size` connections open while idle (no idle timeout).
             'create_engine': {
                 'method': 'multi',
-                'pool_size': 8,
-                'max_overflow': 12,
-                'pool_recycle': 3600,
+                'pool_size': 2,
+                'max_overflow': 18,
+                'pool_recycle': 900,
                 'connect_args': {},
             },
         },
