@@ -26,8 +26,9 @@
 //! Releases before 5.2.11 made a venv in the API host for every submodule of a package plugin.
 //! A venv is such an orphan when its name is a top-level submodule (`<name>.py` or `<name>/`)
 //! of an installed package plugin, no installed plugin has its name (`-`, `_` and `.` compare
-//! equal), it is not the shared `mrsm` venv, nothing is recorded in its ledger, and its
-//! `site-packages` holds only venv tooling (see [`PROTECTED`]). Any other empty venv may belong
+//! equal), it is not the shared `mrsm` venv, nothing is recorded in its (readable) ledger, it
+//! has `pyvenv.cfg` and nothing outside the standard venv layout, and its `site-packages` holds
+//! only venv tooling (see [`PROTECTED`]). Anything unreadable keeps it. Any other venv may belong
 //! to a plugin in a plugins directory this process does not see, whose import needs it, so it is
 //! kept. `prune venvs` deletes orphans after its prompt and `upgrade meerschaum` without asking.
 
@@ -460,19 +461,58 @@ fn is_tooling_entry(name: &str) -> bool {
     PROTECTED.contains(&normalize(base).as_str())
 }
 
-/// Whether `venv` holds nothing but venv tooling and records no request.
+/// The top-level entries of a venv's standard layout.
+const VENV_LAYOUT: &[&str] = &[
+    "bin",
+    "Scripts",
+    "lib",
+    "Lib",
+    "lib64",
+    "include",
+    "Include",
+    "share",
+    "pyvenv.cfg",
+    REQUESTS_FILE_NAME,
+    ".gitignore",
+];
+
+/// Whether every entry of the directory `dir` satisfies `keep`; `false` when it cannot be read.
+fn all_entries(dir: &Path, keep: impl Fn(&str) -> bool) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.all(|e| e.is_ok_and(|e| keep(&e.file_name().to_string_lossy())))
+    })
+}
+
+/// Whether the venv's request ledger is missing or records no package; `false` when it cannot
+/// be read or parsed.
+fn ledger_is_empty(venv: &Path) -> bool {
+    let text = match std::fs::read_to_string(venv.join(REQUESTS_FILE_NAME)) {
+        Ok(text) => text,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    match serde_json::from_str::<Json>(&text) {
+        Ok(Json::Object(json)) => match json.get("packages") {
+            None => true,
+            Some(Json::Object(packages)) => packages.is_empty(),
+            Some(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `venv` is a venv (`pyvenv.cfg`, a `site-packages`) holding nothing but venv tooling
+/// in the standard layout, with no recorded request. Anything unreadable keeps the venv.
 fn holds_only_tooling(venv: &VenvInfo) -> bool {
-    venv.dists
-        .iter()
-        .all(|d| PROTECTED.contains(&d.name.as_str()))
-        && read_ledger(&venv.path).is_empty()
-        && site_packages(&venv.path).iter().all(|site| {
-            std::fs::read_dir(site).is_ok_and(|entries| {
-                entries
-                    .flatten()
-                    .all(|e| is_tooling_entry(&e.file_name().to_string_lossy()))
-            })
-        })
+    let sites = site_packages(&venv.path);
+    venv.path.join("pyvenv.cfg").is_file()
+        && !sites.is_empty()
+        && all_entries(&venv.path, |name| VENV_LAYOUT.contains(&name))
+        && venv
+            .dists
+            .iter()
+            .all(|d| PROTECTED.contains(&d.name.as_str()))
+        && ledger_is_empty(&venv.path)
+        && sites.iter().all(|site| all_entries(site, is_tooling_entry))
 }
 
 /// The orphan venvs under `venvs_dir` (see the module documentation), sorted by name.
@@ -827,6 +867,8 @@ mod tests {
         let venv = venvs.join(name);
         let site = venv.join("lib").join("python3.11").join("site-packages");
         std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         venv
     }
 
@@ -923,6 +965,57 @@ mod tests {
         assert!(!venvs.join("pages").exists());
         assert!(venvs.join("noaa").exists() && venvs.join("unrelated").exists());
         assert!(render_orphans(&orphans).contains("2 empty virtual environments"));
+    }
+
+    #[test]
+    fn orphans_fail_closed_on_anything_unexpected() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = root.path().join("plugins").join("pkgplug");
+        std::fs::create_dir_all(&plugin).unwrap();
+        let names = [
+            "clean",
+            "bad_ledger",
+            "list_ledger",
+            "no_site",
+            "no_cfg",
+            "custom_file",
+            "custom_dir",
+            "gitignored",
+        ];
+        std::fs::write(plugin.join("__init__.py"), "").unwrap();
+        for name in names {
+            std::fs::write(plugin.join(format!("{name}.py")), "").unwrap();
+        }
+        let venvs = root.path().join("venvs");
+        for name in names {
+            write_dist(&site(&make_venv(&venvs, name)), "pip", "26.2.2", &[]);
+        }
+        std::fs::write(
+            venvs.join("bad_ledger").join(REQUESTS_FILE_NAME),
+            "{not json",
+        )
+        .unwrap();
+        std::fs::write(
+            venvs.join("list_ledger").join(REQUESTS_FILE_NAME),
+            r#"{"packages": ["requests"]}"#,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(venvs.join("no_site").join("lib")).unwrap();
+        std::fs::remove_file(venvs.join("no_cfg").join("pyvenv.cfg")).unwrap();
+        std::fs::write(venvs.join("custom_file").join("notes.txt"), "mine").unwrap();
+        std::fs::create_dir_all(venvs.join("custom_dir").join("data")).unwrap();
+        std::fs::write(venvs.join("gitignored").join(".gitignore"), "*\n").unwrap();
+        std::fs::write(
+            venvs.join("gitignored").join(REQUESTS_FILE_NAME),
+            r#"{"schema_version": 1, "packages": {}}"#,
+        )
+        .unwrap();
+        let mut needs = needs(&[("pkgplug", &[])]);
+        needs.submodules = package_submodules(&plugin.join("__init__.py"));
+
+        let orphans = orphan_venvs(&venvs, &needs);
+        let names: Vec<&str> = orphans.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["clean", "gitignored"]);
     }
 
     #[test]
