@@ -457,10 +457,31 @@ pub fn partition(s: &str, sep: char) -> (&str, &str, &str) {
 }
 
 /// `get_token_from_authorization(authorization)`: decode and verify an API key
-/// (`[mrsm-key:]base64(id:secret)`).
+/// (`[mrsm-key:]base64(id:secret)`). The token is read from the instance on every call (validity,
+/// expiry, scopes); a secret verified against the same stored hash within
+/// [`crate::access::IDENTITY_TTL`] is not hashed again.
 pub async fn token_from_authorization(
     state: &AppState,
     authorization: &str,
+) -> Result<TokenModel, ApiError> {
+    token_from_authorization_with(state, authorization, false).await
+}
+
+/// The digest an API key's verification is remembered by.
+fn verified_secret_key(id: &Uuid, secret: &str, hash: &str) -> [u8; 32] {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(id.as_bytes());
+    digest.update(sha2::Sha256::digest(secret.as_bytes()));
+    digest.update(hash.as_bytes());
+    digest.finalize().into()
+}
+
+/// [`token_from_authorization`]; `fresh` always runs the secret's PBKDF2 verification.
+async fn token_from_authorization_with(
+    state: &AppState,
+    authorization: &str,
+    fresh: bool,
 ) -> Result<TokenModel, ApiError> {
     let raw = authorization
         .strip_prefix("mrsm-key:")
@@ -493,11 +514,18 @@ pub async fn token_from_authorization(
         return Err(ApiError::unauthorized("Token has expired.", Some("Bearer")));
     }
     let hash = token.secret_hash.clone().unwrap_or_default();
+    let key = verified_secret_key(&id, secret, &hash);
+    if !hash.is_empty() && !fresh && state.access_cache().secret_verified(&key) {
+        return Ok(token);
+    }
     if !meerschaum_connector::passwords::verify(secret, &hash)
         .await
         .unwrap_or(false)
     {
         return Err(ApiError::unauthorized("Invalid secret.", Some("Bearer")));
+    }
+    if !hash.is_empty() {
+        state.access_cache().remember_secret(key);
     }
     Ok(token)
 }
@@ -553,7 +581,7 @@ async fn load_user_or_token_with(
             manager(state, headers).await
         };
     }
-    token_from_authorization(state, &stripped)
+    token_from_authorization_with(state, &stripped, fresh)
         .await
         .map(Principal::Token)
 }
@@ -602,9 +630,19 @@ pub async fn principal_scopes(
     Ok(access.scopes().to_list())
 }
 
+/// The scopes of a credential loaded for this request: a token's as read with it (one instance
+/// read per request), else [`stored_scopes`].
+async fn request_scopes(state: &AppState, principal: &Principal) -> Result<Vec<String>, ApiError> {
+    match principal {
+        Principal::Token(t) => Ok(t.scopes.clone()),
+        _ => stored_scopes(state, principal).await,
+    }
+}
+
 /// `get_granted_scopes(request, user_or_token)`: what the credential itself grants. API keys
 /// are resolved against the instance on every request; JWTs carry their own scopes. The access
-/// model caps them with the owner's permissions ([`crate::access::resolve`]).
+/// model caps them with the owner's permissions ([`crate::access::resolve`]). `principal` is
+/// the one this request loaded from the instance.
 pub async fn granted_scopes(
     state: &AppState,
     headers: &HeaderMap,
@@ -615,13 +653,13 @@ pub async fn granted_scopes(
     }
     let auth = authorization(headers).unwrap_or_default();
     if auth.contains("mrsm-key:") {
-        return Ok(Scopes::List(stored_scopes(state, principal).await?));
+        return Ok(Scopes::List(request_scopes(state, principal).await?));
     }
     let claimed = bearer_scopes(state, headers)?;
     // A JWT minted from an API token keeps no more than the token holds now: narrowing the
     // token's scopes reaches the JWTs already issued for it (as invalidation and expiry do).
     if let Principal::Token(_) = principal {
-        let stored = stored_scopes(state, principal).await?;
+        let stored = request_scopes(state, principal).await?;
         let claimed = crate::access::granted_list(&claimed);
         return Ok(Scopes::List(crate::access::rules::narrow_to_token_scopes(
             &claimed, &stored,

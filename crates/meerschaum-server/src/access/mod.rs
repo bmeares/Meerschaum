@@ -82,9 +82,34 @@ pub struct AccessCache {
     /// what a request's instance is scoped with before its handler authorizes it
     /// ([`instance_scope`]). Never an authorization by itself.
     scopes: Mutex<HashMap<[u8; 32], (Instant, Access)>>,
+    /// API key secrets verified at most [`IDENTITY_TTL`] ago, by a digest of the token's ID, the
+    /// presented secret and the stored hash ([`crate::auth::token_from_authorization`]): a
+    /// repeated request skips the PBKDF2 verification, never the token's validity checks.
+    verified_secrets: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
 impl AccessCache {
+    /// Whether this secret digest was verified at most [`IDENTITY_TTL`] ago.
+    pub(crate) fn secret_verified(&self, key: &[u8; 32]) -> bool {
+        self.verified_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .is_some_and(|at| at.elapsed() < IDENTITY_TTL)
+    }
+
+    /// Record a verified secret digest.
+    pub(crate) fn remember_secret(&self, key: [u8; 32]) {
+        let mut verified = self
+            .verified_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if verified.len() > 4096 {
+            verified.retain(|_, at| at.elapsed() < IDENTITY_TTL);
+        }
+        verified.insert(key, Instant::now());
+    }
+
     /// Forget every cached identity (a user, role or team changed).
     pub fn forget_identities(&self) {
         self.identities

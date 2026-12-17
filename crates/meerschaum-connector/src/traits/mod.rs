@@ -1672,22 +1672,9 @@ pub trait InstanceConnector: Connector {
 
     /// Return the scopes for a token (`[]` if unset).
     async fn get_token_scopes(&self, token_id: &Uuid) -> ConnectorResult<Vec<String>> {
-        Ok(
-            match pipe_ops::token_field(self, token_id, "scopes").await? {
-                Some(Value::List(items)) => {
-                    items.iter().map(meerschaum_core::pyfmt::py_str).collect()
-                }
-                // FIX (intentional v4 change): an instance that returns the `json` column as
-                // text (SQLite) used to give the raw string, which v4 compared by substring.
-                Some(Value::Str(text)) => match Value::from_json_str(&text) {
-                    Ok(Value::List(items)) => {
-                        items.iter().map(meerschaum_core::pyfmt::py_str).collect()
-                    }
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            },
-        )
+        Ok(pipe_ops::stored_token_scopes(
+            pipe_ops::token_field(self, token_id, "scopes").await?,
+        ))
     }
 
     /// Return `true` if a token exists in the tokens pipe.

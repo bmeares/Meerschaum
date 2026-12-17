@@ -1515,6 +1515,21 @@ pub async fn default_delete_token<C: InstanceConnector + ?Sized>(
     SuccessTuple::success()
 }
 
+/// A token's stored `scopes` value as a list. Missing, null or malformed scopes grant nothing
+/// (fail closed); every reader of stored scopes goes through here.
+pub fn stored_token_scopes(value: Option<Value>) -> Vec<String> {
+    match value {
+        Some(Value::List(items)) => items.iter().map(meerschaum_core::pyfmt::py_str).collect(),
+        // FIX (intentional v4 change): an instance that returns the `json` column as text
+        // (SQLite) used to give the raw string, which v4 compared by substring.
+        Some(Value::Str(text)) => match Value::from_json_str(&text) {
+            Ok(Value::List(items)) => items.iter().map(meerschaum_core::pyfmt::py_str).collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 /// A token document as a [`TokenModel`].
 pub fn token_model_from_doc(doc: &Doc) -> TokenModel {
     let get = |k: &str| doc.get(k).filter(|v| !v.is_na());
@@ -1535,16 +1550,7 @@ pub fn token_model_from_doc(doc: &Doc) -> TokenModel {
         label: get("label").map(|v| v.py_str()),
         user_id: get("user_id").map(kernel_to_core),
         secret_hash: get("secret_hash").map(|v| v.py_str()),
-        scopes: match get("scopes").map(kernel_to_core) {
-            Some(Value::List(items)) => items.iter().map(meerschaum_core::pyfmt::py_str).collect(),
-            Some(Value::Str(s)) => match Value::from_json_str(&s) {
-                Ok(Value::List(items)) => {
-                    items.iter().map(meerschaum_core::pyfmt::py_str).collect()
-                }
-                _ => Vec::new(),
-            },
-            _ => crate::models::all_scopes(),
-        },
+        scopes: stored_token_scopes(get("scopes").map(kernel_to_core)),
         is_valid: match get("is_valid") {
             Some(KValue::Bool(b)) => *b,
             Some(v) => v.py_str() == "True",
@@ -1612,4 +1618,27 @@ pub async fn default_get_token_model<C: InstanceConnector + ?Sized>(
     Ok(get_doc(conn, &pipe, &params)
         .await?
         .map(|d| token_model_from_doc(&d)))
+}
+
+#[cfg(test)]
+mod token_scope_tests {
+    use super::*;
+
+    #[test]
+    fn stored_token_scopes_fail_closed() {
+        let mut doc = Doc::new();
+        doc.insert("id".into(), KValue::Str(Uuid::nil().to_string()));
+        assert!(token_model_from_doc(&doc).scopes.is_empty());
+        doc.insert("scopes".into(), KValue::Null);
+        assert!(token_model_from_doc(&doc).scopes.is_empty());
+        doc.insert("scopes".into(), KValue::Str("not json".into()));
+        assert!(token_model_from_doc(&doc).scopes.is_empty());
+        doc.insert("scopes".into(), KValue::Str(r#"["pipes:read"]"#.into()));
+        assert_eq!(token_model_from_doc(&doc).scopes, vec!["pipes:read"]);
+        assert!(stored_token_scopes(None).is_empty());
+        assert_eq!(
+            stored_token_scopes(Some(Value::List(vec![Value::Str("jobs:read".into())]))),
+            vec!["jobs:read"]
+        );
+    }
 }
