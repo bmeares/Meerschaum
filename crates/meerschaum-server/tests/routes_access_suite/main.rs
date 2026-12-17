@@ -13,6 +13,7 @@ mod graceful_drain;
 mod job_access;
 #[cfg(unix)]
 mod limits;
+mod malformed_token_scopes;
 mod native_extensions;
 mod openapi_parity;
 mod physical_target_aliases;

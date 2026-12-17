@@ -1521,19 +1521,28 @@ pub async fn default_delete_token<C: InstanceConnector + ?Sized>(
     SuccessTuple::success()
 }
 
-/// A token's stored `scopes` value as a list. Missing, null or malformed scopes grant nothing
-/// (fail closed); every reader of stored scopes goes through here.
+/// A token's stored `scopes` value as a list. Missing, null or malformed scopes, including a
+/// list with any non-string element, grant nothing (fail closed); every reader of stored scopes
+/// goes through here.
 pub fn stored_token_scopes(value: Option<Value>) -> Vec<String> {
-    match value {
-        Some(Value::List(items)) => items.iter().map(meerschaum_core::pyfmt::py_str).collect(),
+    let items = match value {
+        Some(Value::List(items)) => items,
         // FIX (intentional v4 change): an instance that returns the `json` column as text
         // (SQLite) used to give the raw string, which v4 compared by substring.
         Some(Value::Str(text)) => match Value::from_json_str(&text) {
-            Ok(Value::List(items)) => items.iter().map(meerschaum_core::pyfmt::py_str).collect(),
-            _ => Vec::new(),
+            Ok(Value::List(items)) => items,
+            _ => return Vec::new(),
         },
-        _ => Vec::new(),
-    }
+        _ => return Vec::new(),
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Value::Str(scope) => Some(scope),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 /// A token document as a [`TokenModel`].
@@ -1641,6 +1650,15 @@ mod token_scope_tests {
         assert!(token_model_from_doc(&doc).scopes.is_empty());
         doc.insert("scopes".into(), KValue::Str(r#"["pipes:read"]"#.into()));
         assert_eq!(token_model_from_doc(&doc).scopes, vec!["pipes:read"]);
+        // One non-string element rejects the whole list, native or JSON-encoded.
+        doc.insert("scopes".into(), KValue::Str(r#"["*", null]"#.into()));
+        assert!(token_model_from_doc(&doc).scopes.is_empty());
+        doc.insert("scopes".into(), KValue::Str(r#"["pipes:read", 1]"#.into()));
+        assert!(token_model_from_doc(&doc).scopes.is_empty());
+        assert!(
+            stored_token_scopes(Some(Value::List(vec![Value::Str("*".into()), Value::Null])))
+                .is_empty()
+        );
         assert!(stored_token_scopes(None).is_empty());
         assert_eq!(
             stored_token_scopes(Some(Value::List(vec![Value::Str("jobs:read".into())]))),
