@@ -417,10 +417,11 @@ impl StateWriter for MemoryState {
 
 /// A [`StateSource`] that caches watermarks for the duration of a run (§5.3: watermarks are
 /// derived on demand and cached in memory). Call [`CachedState::invalidate`] after a node syncs.
+/// A failed read is not cached: the next reader asks again.
 #[derive(Debug)]
 pub struct CachedState<'a, S> {
     inner: &'a S,
-    watermarks: Mutex<HashMap<PipeRef, Result<Option<Bound>, StateError>>>,
+    watermarks: Mutex<HashMap<PipeRef, Option<Bound>>>,
 }
 
 impl<'a, S: StateSource> CachedState<'a, S> {
@@ -459,14 +460,14 @@ impl<S: StateSource> StateSource for CachedState<'_, S> {
             .get(node)
             .cloned();
         if let Some(v) = cached {
-            return v;
+            return Ok(v);
         }
-        let v = self.inner.watermark(node).await;
+        let v = self.inner.watermark(node).await?;
         self.watermarks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(node.clone(), v.clone());
-        v
+            .insert(node.clone(), v);
+        Ok(v)
     }
 
     async fn definition_hash(&self, node: &PipeRef) -> Result<Option<String>, StateError> {
@@ -571,6 +572,7 @@ mod tests {
             Err(StateError::Unreachable { .. })
         ));
         let cached = CachedState::new(&s);
+        assert!(cached.watermark(&p).await.is_err());
         s.set_unreachable("sql:a", false);
         s.set_watermark(&p, Some(Bound::Int(5)));
         assert_eq!(cached.watermark(&p).await.unwrap(), Some(Bound::Int(5)));

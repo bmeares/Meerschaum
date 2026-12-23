@@ -10,6 +10,7 @@
 //! Partial rows: `delta`/`update` keep only the columns the incoming frame had, so a partial-row
 //! sync updates those columns without nulling the others (design §4.4).
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{Datelike, Duration};
@@ -872,32 +873,32 @@ pub fn literal_null_markers(
     )
 }
 
-/// Min / max of a column's non-null values (datetimes and ints compare natively).
-fn column_bound(data: &ColumnData, minimum: bool) -> Value {
-    let mut best: Option<Value> = None;
-    for v in data.values() {
-        if v.is_na() {
-            continue;
+/// Min and max of a column's non-null values in one pass (datetimes and ints compare natively).
+/// Values that do not compare tie, and the first of tied values is kept.
+fn column_bounds(data: &ColumnData) -> (Value, Value) {
+    let compare = |a: &Value, b: &Value| match (a, b) {
+        (Value::Datetime(x), Value::Datetime(y)) => x.utc.cmp(&y.utc),
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (Value::Date(x), Value::Date(y)) => x.cmp(y),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        _ => Ordering::Equal,
+    };
+    let values = data.values_ref();
+    let mut present = values.iter().filter(|v| !v.is_na());
+    let Some(first) = present.next() else {
+        return (Value::Null, Value::Null);
+    };
+    let (mut min, mut max) = (first, first);
+    for v in present {
+        if compare(v, min).is_lt() {
+            min = v;
         }
-        best = Some(match best {
-            None => v,
-            Some(b) => {
-                let ord = match (&b, &v) {
-                    (Value::Datetime(x), Value::Datetime(y)) => x.utc.cmp(&y.utc),
-                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
-                    (Value::Float(x), Value::Float(y)) => {
-                        x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                    (Value::Date(x), Value::Date(y)) => x.cmp(y),
-                    (Value::Str(x), Value::Str(y)) => x.cmp(y),
-                    _ => std::cmp::Ordering::Equal,
-                };
-                let take_new = if minimum { ord.is_gt() } else { ord.is_lt() };
-                if take_new { v } else { b }
-            }
-        });
+        if compare(v, max).is_gt() {
+            max = v;
+        }
     }
-    best.unwrap_or(Value::Null)
+    (min.clone(), max.clone())
 }
 
 /// `_get_delta_bounds(min_dt_val, max_dt_val, dt_type, dt_col)`.
@@ -982,15 +983,19 @@ pub fn get_delta_bounds(
     (begin, end)
 }
 
-fn unique_in_order(values: Vec<Value>) -> Vec<Value> {
-    let mut seen: HashSet<Value> = HashSet::new();
+/// The distinct values in first-seen order, or `None` once there are more than `limit`.
+fn unique_in_order(values: &[Value], limit: usize) -> Option<Vec<Value>> {
+    let mut seen: HashSet<&Value> = HashSet::new();
     let mut out = Vec::new();
     for v in values {
-        if seen.insert(v.clone()) {
-            out.push(v);
+        if seen.insert(v) {
+            if out.len() == limit {
+                return None;
+            }
+            out.push(v.clone());
         }
     }
-    out
+    Some(out)
 }
 
 /// `get_empty_df()`: an empty frame with the incoming columns plus the pipe's dtypes.
@@ -1152,10 +1157,7 @@ pub fn filter_existing(
     }
 
     let (min_val, max_val) = match &dt_col {
-        Some(c) if df.contains(c) => {
-            let data = df.data(c)?;
-            (column_bound(data, true), column_bound(data, false))
-        }
+        Some(c) if df.contains(c) => column_bounds(df.data(c)?),
         _ => (Value::Null, Value::Null),
     };
     let (begin, end) = get_delta_bounds(&min_val, &max_val, dt_type.as_deref(), dt_col.as_deref());
@@ -1171,8 +1173,8 @@ pub fn filter_existing(
             {
                 continue;
             }
-            let uniques = unique_in_order(df.data(&col)?.values());
-            if uniques.len() <= params.filter_params_index_limit {
+            let values = df.data(&col)?.values_ref();
+            if let Some(uniques) = unique_in_order(&values, params.filter_params_index_limit) {
                 let values = if params.literal_null_markers.contains(&col) {
                     uniques
                         .iter()
@@ -1364,7 +1366,7 @@ pub fn filter_existing(
 
 #[cfg(test)]
 mod tests {
-    use super::get_delta_bounds;
+    use super::{column_bounds, get_delta_bounds, unique_in_order};
     use crate::value::{DateTimeValue, Value};
     use chrono::{Duration, NaiveDate};
 
@@ -1396,5 +1398,49 @@ mod tests {
             assert_eq!(begin.utc, expected_begin);
             assert_eq!(end.utc, minimum + Duration::minutes(1));
         }
+    }
+    #[test]
+    fn distinct_values_stop_past_the_limit() {
+        let ints = |values: &[i64]| values.iter().map(|i| Value::Int(*i)).collect::<Vec<_>>();
+        let values = ints(&[2, 1, 2, 3, 1, 3]);
+        assert_eq!(unique_in_order(&values, 3), Some(ints(&[2, 1, 3])));
+        assert_eq!(unique_in_order(&values, 2), None);
+        assert_eq!(unique_in_order(&values, 0), None);
+        assert_eq!(unique_in_order(&[], 0), Some(vec![]));
+        // Every null is one value, whatever its kind; the first of equal values is kept.
+        let mixed = [
+            Value::NA,
+            Value::Null,
+            Value::Str("None".into()),
+            Value::Float(f64::NAN),
+            Value::Float(1.0),
+            Value::Int(1),
+        ];
+        assert!(matches!(
+            &unique_in_order(&mixed, 3).unwrap()[..],
+            [Value::NA, Value::Str(_), Value::Float(_)]
+        ));
+    }
+
+    #[test]
+    fn bounds_keep_the_first_of_tied_values() {
+        let bounds = |values: Vec<Value>| {
+            let (min, max) = column_bounds(&crate::frame::Column::object("c", values).data);
+            (min.py_str(), max.py_str())
+        };
+        let null = Value::Null.py_str();
+        assert_eq!(bounds(vec![Value::NA, Value::NaT]), (null.clone(), null));
+        assert_eq!(
+            bounds([3, 1, 5, 2].map(Value::Int).to_vec()),
+            ("1".into(), "5".into())
+        );
+        // Types that do not compare tie with whatever came first.
+        let mixed = vec![
+            Value::NA,
+            Value::Str("b".into()),
+            Value::Int(9),
+            Value::Str("a".into()),
+        ];
+        assert_eq!(bounds(mixed), ("a".into(), "b".into()));
     }
 }

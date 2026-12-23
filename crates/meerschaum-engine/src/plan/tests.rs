@@ -600,3 +600,107 @@ async fn upstream_failed_node_is_unplannable_and_state_errors_serde_is_backwards
         "non-empty state_errors should serialize: {err_json}"
     );
 }
+
+/// Counts watermark reads and fails the first read of `flaky`.
+struct CountingState {
+    inner: MemoryState,
+    flaky: PipeRef,
+    reads: std::sync::Mutex<Vec<PipeRef>>,
+}
+
+impl crate::state::StateSource for CountingState {
+    async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, crate::state::StateError> {
+        let first = {
+            let mut reads = self.reads.lock().unwrap();
+            reads.push(node.clone());
+            reads.iter().filter(|read| *read == node).count() == 1
+        };
+        if first && *node == self.flaky {
+            return Err(crate::state::StateError::Other("connection reset".into()));
+        }
+        self.inner.watermark(node).await
+    }
+
+    async fn definition_hash(
+        &self,
+        node: &PipeRef,
+    ) -> Result<Option<String>, crate::state::StateError> {
+        self.inner.definition_hash(node).await
+    }
+
+    async fn cursor(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+        child: &PipeRef,
+    ) -> Result<Option<crate::ledger::EdgeCursor>, crate::state::StateError> {
+        self.inner.cursor(state_instance, parent, child).await
+    }
+
+    async fn ledger_after(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+        after_seq: i64,
+    ) -> Result<Vec<crate::ledger::LedgerEntry>, crate::state::StateError> {
+        self.inner
+            .ledger_after(state_instance, parent, after_seq)
+            .await
+    }
+
+    async fn latest_seq(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+    ) -> Result<Option<i64>, crate::state::StateError> {
+        self.inner.latest_seq(state_instance, parent).await
+    }
+}
+
+/// A cached plan reads a shared parent once, and one failed read does not reach the children.
+#[tokio::test]
+async fn a_cached_plan_reads_each_watermark_once_and_retries_a_failure() {
+    let child = |metric: &str| {
+        rec(
+            metric,
+            r#"{"columns": {"datetime": "ts"}, "sql": "SELECT * FROM {{ Pipe('sql:main', 'p') }}"}"#,
+        )
+    };
+    let graph = Graph::build(
+        vec![
+            rec("p", r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 1"}"#),
+            child("c1"),
+            child("c2"),
+            child("c3"),
+        ],
+        &GraphOptions::default(),
+    );
+    let sub = Pipeline::new(Selection::refs([r("p")]).with_children(Some(Depth::All)))
+        .resolve(&graph)
+        .unwrap();
+    let state = |flaky: &str| CountingState {
+        inner: MemoryState::default(),
+        flaky: r(flaky),
+        reads: Default::default(),
+    };
+    let reads = |state: &CountingState, metric: &str| {
+        let reads = state.reads.lock().unwrap();
+        reads.iter().filter(|read| **read == r(metric)).count()
+    };
+
+    let steady = state("absent");
+    let cached = crate::state::CachedState::new(&steady);
+    plan(&graph, &sub, &cached, &PlanOptions::default()).await;
+    for metric in ["p", "c1", "c2", "c3"] {
+        assert_eq!(reads(&steady, metric), 1, "{metric}");
+    }
+
+    let flaky = state("p");
+    let cached = crate::state::CachedState::new(&flaky);
+    let planned = plan(&graph, &sub, &cached, &PlanOptions::default()).await;
+    assert_eq!(reads(&flaky, "p"), 2);
+    for metric in ["c1", "c2", "c3"] {
+        let node = planned.node(&r(metric)).unwrap();
+        assert_ne!(node.action, Action::UpstreamFailed, "{}", node.reason);
+    }
+}
