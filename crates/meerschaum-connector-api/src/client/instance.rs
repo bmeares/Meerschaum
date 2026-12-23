@@ -326,6 +326,14 @@ impl InstanceConnector for APIConnector {
         ))
     }
 
+    async fn get_pipe_rowcount_checked(
+        &self,
+        pipe: &Pipe,
+        query: &DataQuery,
+    ) -> ConnectorResult<i64> {
+        APIConnector::get_pipe_rowcount_checked(self, pipe, query).await
+    }
+
     async fn pipe_has_rows_checked(
         &self,
         pipe: &Pipe,

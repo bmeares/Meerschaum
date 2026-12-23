@@ -28,6 +28,12 @@ impl Host for SharedHost {
 #[derive(Clone, Default)]
 struct SharedBuf(Rc<RefCell<Vec<u8>>>);
 
+impl SharedBuf {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.borrow()).into_owned()
+    }
+}
+
 impl Write for SharedBuf {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.borrow_mut().extend_from_slice(buf);
@@ -115,6 +121,11 @@ fn shell_commands_change_the_session() {
     // An unconfigured connector falls back to the configured default instance.
     shell::precmd("instance nope", &mut state, &mut rt);
     assert_eq!(state.instance_keys, "sql:main");
+    let warning = "Connector 'nope:main' is not configured, falling back to 'sql:main'...";
+    assert_eq!(h.err.text().matches(warning).count(), 1, "{}", h.err.text());
+    // Resetting to the default is not a fallback.
+    shell::precmd("instance", &mut state, &mut rt);
+    assert_eq!(h.err.text().matches("falling back").count(), 1);
     shell::precmd("instance api", &mut state, &mut rt);
     assert_eq!(state.instance_keys, "api:main");
 

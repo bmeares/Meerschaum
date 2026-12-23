@@ -160,11 +160,25 @@ pub(super) fn destructive(
         params: super::params(args),
         ..Default::default()
     };
+    let scope = if action == "drop" {
+        let filtered = query.begin.is_some() || query.end.is_some() || query.params.is_some();
+        format!(
+            "Each member's whole table is dropped.{}",
+            if filtered {
+                " --begin, --end and --params are ignored."
+            } else {
+                ""
+            }
+        )
+    } else {
+        format!(
+            "Rows are deleted in the following range:\n{}",
+            crate::native::deletion::range_text(args)
+        )
+    };
     rt.print(&format!(
-        "{action}: {} explicit members; traversal excluded. Bounds: {:?} to {:?}.\n",
+        "{action}: {} explicit members; traversal excluded. {scope}\n",
         frozen.len(),
-        query.begin,
-        query.end
     ));
     if !confirm(
         rt,

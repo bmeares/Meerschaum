@@ -9,8 +9,9 @@
 //! - Unbounded `flush pipes` checks `LockOp::Flush` upfront (refusing `sync`-locked pipes without
 //!   dropping them) and swaps atomically via a shadow table (preserving live rows on sync failure).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use meerschaum_connector_sql::{
     SqlConnector,
@@ -1274,3 +1275,60 @@ fn console_flush_and_accept_sysargs_execute_graph_planner_end_to_end() {
 }
 
 mod fail_closed;
+
+/// The deletion prompt counts with the query it deletes with, and never calls a failed count 0.
+#[test]
+fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
+    let sb = Sandbox::new();
+    sb.exec_sql(&[
+        "CREATE TABLE kept (id INTEGER, v INTEGER)",
+        "INSERT INTO kept VALUES (1, 1), (2, 1), (3, 2)",
+        "CREATE TABLE gone (id INTEGER)",
+        "CREATE VIEW broken AS SELECT id FROM gone",
+        "DROP TABLE gone",
+    ]);
+    for (metric, target) in [("kept", "kept"), ("broken", "broken"), ("absent", "absent")] {
+        sb.register_sql_pipe(
+            metric,
+            serde_json::json!({"columns": {"id": "id"}, "target": target, "sql": "SELECT 1 AS id"}),
+        );
+    }
+    let prompt = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &sb.root)
+            .env("MRSM_ROOT_DIR", &sb.root)
+            .env("MRSM_PLUGINS_DIR", &sb.plugins)
+            .env("MRSM_CONFIG", Sandbox::default_config())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+        let out = combined(&child.wait_with_output().unwrap());
+        assert!(out.contains("No rows were deleted."), "{args:?}\n{out}");
+        out
+    };
+    for action in ["clear", "flush"] {
+        let out = prompt(&[action, "pipes", "-m", "kept", "--params", r#"{"v":1}"#]);
+        assert!(out.contains("delete 2 rows across 1 pipe "), "{out}");
+        assert!(out.contains(r#"Matching params: {"v": 1}"#), "{out}");
+        assert!(!out.contains("Unbounded"), "{out}");
+    }
+    let out = prompt(&["clear", "pipes", "-m", "kept", "absent"]);
+    assert!(out.contains("delete 3 rows across 2 pipes "), "{out}");
+    assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
+    assert!(!out.contains("unknown"), "{out}");
+    let out = prompt(&["clear", "pipes", "-m", "kept", "broken"]);
+    assert!(
+        out.contains("delete at least 3 rows (1 pipe not counted) across 2 pipes "),
+        "{out}"
+    );
+    assert!(out.contains("Could not count the rows of"), "{out}");
+    let out = prompt(&["clear", "pipes", "-m", "broken"]);
+    assert!(out.contains("delete an unknown number of rows"), "{out}");
+    assert_eq!(sb.query_ids("kept"), vec![1, 2, 3]);
+}

@@ -20,6 +20,7 @@ use super::{
     EXISTS_CACHE_SECONDS, PipeCacheEntry, RequestOptions, STATIC_SCHEMA_CACHE_SECONDS,
 };
 
+mod rowcount;
 mod sync;
 
 /// `json.dumps(value)` (default separators, `ensure_ascii=True`), as `requests` sends `json=`
@@ -1149,135 +1150,6 @@ impl APIConnector {
             super::warnings::warn_fmt!("Failed to create metadata on {self}:\n{e}");
         }
         false
-    }
-
-    /// `get_pipe_rowcount(pipe, begin, end, params, remote)`: `GET /pipes/{keys}/rowcount` with
-    /// the params as a JSON body (0 on failure).
-    pub async fn get_pipe_rowcount(&self, pipe: &Pipe, query: &DataQuery) -> ConnectorResult<i64> {
-        let r_url = Self::pipe_r_url(pipe) + "/rowcount";
-        let opts = RequestOptions {
-            query: vec![
-                ("begin".into(), bound_query(&query.begin)),
-                ("end".into(), bound_query(&query.end)),
-                ("remote".into(), QueryValue::bool(query.remote)),
-                self.instance_query(pipe, "instance"),
-            ],
-            body: match &query.params {
-                Some(p) => Body::Json(py_json(&Value::Map(p.clone()))),
-                None => Body::None,
-            },
-            ..Default::default()
-        };
-        let response = self.get(&r_url, opts).await?;
-        if !response.ok() {
-            if let Some(e) = server_failed(pipe, "the rowcount", &response) {
-                return Err(e);
-            }
-            super::warnings::warn_pipe_fmt!(
-                pipe,
-                "Failed to get the rowcount for {pipe}:\n{}",
-                response.text()
-            );
-            return Ok(0);
-        }
-        Ok(match response.json() {
-            Ok(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0),
-            Ok(serde_json::Value::String(s)) => s.trim().parse().unwrap_or(0),
-            _ => 0,
-        })
-    }
-
-    /// `InstanceConnector::pipe_has_rows_checked` over `GET /pipes/{keys}/rowcount`: only a
-    /// successful, non-negative integer answer counts as a measurement. Unlike [`Self::get_pipe_rowcount`]
-    /// (0 on a refused or malformed answer, as in v4), any other answer is an error.
-    pub async fn pipe_has_rows_checked(
-        &self,
-        pipe: &Pipe,
-        params: Option<&Map>,
-    ) -> ConnectorResult<bool> {
-        let r_url = Self::pipe_r_url(pipe) + "/rowcount";
-        let opts = RequestOptions {
-            query: vec![
-                ("remote".into(), QueryValue::bool(false)),
-                self.instance_query(pipe, "instance"),
-            ],
-            body: match params {
-                Some(p) => Body::Json(py_json(&Value::Map(p.clone()))),
-                None => Body::None,
-            },
-            ..Default::default()
-        };
-        let response = self.get(&r_url, opts).await?;
-        if !response.ok() {
-            return Err(server_failed(pipe, "the rowcount", &response).unwrap_or(
-                ConnectorError::Http {
-                    status: response.status,
-                    body: response.text(),
-                },
-            ));
-        }
-        // A non-negative integer only (`2.5`, `-1`, `"many"`, `null` and `detail` bodies are not
-        // counts).
-        let rows = match response.json() {
-            Ok(serde_json::Value::Number(n)) => n.as_i64(),
-            Ok(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
-            _ => None,
-        }
-        .filter(|rows| *rows >= 0);
-        rows.map(|rows| rows > 0).ok_or_else(|| {
-            ConnectorError::Invalid(format!(
-                "The API server did not count the rows of {pipe}: {}",
-                response.text()
-            ))
-        })
-    }
-
-    /// `get_pipe_rowcount(pipe, estimate=True)`: `GET /pipes/{keys}/rowcount?estimate=true`
-    /// (the server's catalog estimate). Bounds, `params` and `remote` make the
-    /// count exact; a server that refuses the parameter (a `4xx`) is asked for the exact count.
-    pub async fn get_pipe_rowcount_estimate(
-        &self,
-        pipe: &Pipe,
-        query: &DataQuery,
-    ) -> ConnectorResult<i64> {
-        let filtered = query.remote
-            || query.begin.is_some()
-            || query.end.is_some()
-            || query.params.as_ref().is_some_and(|p| !p.is_empty());
-        if filtered {
-            return self.get_pipe_rowcount(pipe, query).await;
-        }
-        let r_url = Self::pipe_r_url(pipe) + "/rowcount";
-        let opts = RequestOptions {
-            query: vec![
-                ("begin".into(), bound_query(&None)),
-                ("end".into(), bound_query(&None)),
-                ("remote".into(), QueryValue::bool(false)),
-                ("estimate".into(), QueryValue::bool(true)),
-                self.instance_query(pipe, "instance"),
-            ],
-            ..Default::default()
-        };
-        let response = self.get(&r_url, opts).await?;
-        if (400..500).contains(&response.status) {
-            return self.get_pipe_rowcount(pipe, query).await;
-        }
-        if !response.ok() {
-            if let Some(e) = server_failed(pipe, "the rowcount", &response) {
-                return Err(e);
-            }
-            super::warnings::warn_pipe_fmt!(
-                pipe,
-                "Failed to get the rowcount for {pipe}:\n{}",
-                response.text()
-            );
-            return Ok(0);
-        }
-        Ok(match response.json() {
-            Ok(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0),
-            Ok(serde_json::Value::String(s)) => s.trim().parse().unwrap_or(0),
-            _ => 0,
-        })
     }
 
     /// `drop_pipe(pipe)`: `DELETE /pipes/{keys}/drop`.

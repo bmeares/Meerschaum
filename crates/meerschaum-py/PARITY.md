@@ -1905,3 +1905,12 @@ waits, the return values and the messages of the loop are v4's; the rows below a
 | ID | v4 behavior | v5 behavior | Coverage |
 |---|---|---|---|
 | 5212-IDENT-ESCAPE | `sql_item_name` wraps a name in its flavor's delimiters and leaves a closing delimiter inside the name as it is (`with"quote` becomes `"with"quote"`), so the rest of the name runs as SQL. Names inside string literals (`sp_rename`, `create_hypertable`, the size queries) keep their single quotes. | A closing delimiter inside a name is doubled (`"with""quote"`), and single quotes are doubled inside literals. On Oracle, a schema that needs quotes gets them, and a name that is not one complete quoted identifier loses its inner quotes. Names without delimiters are unchanged. | `crates/meerschaum-connector-sql/src/ident.rs`; `crates/meerschaum-connector-sql/tests/instance_pipe_data.rs` (`test_names_with_delimiters_stay_names`); `crates/meerschaum-connector-sql/tests/queries_drivers_suite/golden.rs` |
+
+## 5.2.12 command output
+
+| ID | v4 behavior | v5 behavior | Coverage |
+|---|---|---|---|
+| 5212-TOKEN-NOPRETTY | `register token --nopretty` registers the token, then raises `TypeError: Object of type UUID is not JSON serializable`, so the secret is lost. | It prints one JSON object (`id`, `label`, `secret`, `api_key`, `expiration`). Without `--nopretty`, a token that cannot be read back is shown as registered, with a warning, instead of failing. | `crates/meerschaum-cli/tests/shell_cli_suite/native_actions/tokens.rs` |
+| 5212-REGISTER-CONNECTOR-TYPE | `register connector` raises a `KeyError` for the first connector of a type. | The first connector of a known type is registered. An unknown type fails with the list of known types, and an empty type or label is refused. | `crates/meerschaum-cli/tests/shell_cli_suite/native_actions/mod.rs` |
+| 5212-DELETION-COUNT | The `clear pipes` prompt counts rows without `--params` and shows 0 for a count that failed. | The prompt counts with the filters of the deletion, lists `--params`, and shows `unknown` for a count that failed. A bounded `flush pipes` asks the same way. | `crates/meerschaum-cli/tests/sources_compose_jobs_suite/flush_preflight_and_consent.rs`; `crates/meerschaum-connector-api/tests/integration/strict_rowcount.rs` |
+| 5212-SHELL-INSTANCE-FALLBACK | The shell's `instance KEYS` switches to the default instance without a word when `KEYS` is not configured. | It warns on stderr first. | `crates/meerschaum-cli/tests/shell_cli_suite/shell.rs` |

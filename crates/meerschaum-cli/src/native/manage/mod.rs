@@ -20,7 +20,6 @@ use super::pipes::{SelectedPipe, Selection, explicit_pipes, hydrate, selected_pi
 use super::show::{bound, bound_str};
 use super::{Instance, flag, info, plural, pprint, print_tuple, session, warn, words, yes_no};
 use super::{access, params, pipes, sync};
-use meerschaum_core::pyfmt::thousands;
 use meerschaum_core::static_config::separate_negation_values;
 
 mod copy;
@@ -616,10 +615,8 @@ fn ask_with_rowcounts(
     inst: &Instance,
     pipes: &mut [SelectedPipe],
     args: &ArgsMap,
+    query: &DataQuery,
 ) -> Result<bool, crate::builtin::ActionError> {
-    let begin = bound(args, "begin");
-    let end = bound(args, "end");
-    let session = session(rt);
     let progress = Progress::start(rt, args, "Reading pipe registrations");
     progress.set_total(pipes.len());
     for sp in pipes.iter_mut() {
@@ -627,7 +624,7 @@ fn ask_with_rowcounts(
         progress.inc();
         let cols = sp.pipe.columns();
         let has_dt = cols.get("datetime").is_some_and(|v| !v.is_null());
-        if (begin.is_some() || end.is_some()) && !has_dt {
+        if (query.begin.is_some() || query.end.is_some()) && !has_dt {
             match sp.pipe.guess_datetime() {
                 None => warn(
                     rt,
@@ -646,74 +643,23 @@ fn ask_with_rowcounts(
             }
         }
     }
-    let query = DataQuery {
-        begin: begin.clone(),
-        end: end.clone(),
-        ..Default::default()
-    };
-    let mut total: i64 = 0;
-    let mut options = Vec::new();
-    progress.set_message("Counting the rows to delete");
-    progress.set_total(pipes.len());
-    progress.set_done(0);
-    for sp in pipes.iter() {
-        let rc = session
-            .block_on(inst.conn().get_pipe_rowcount(&sp.pipe, &query))
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        progress.inc();
-        total += rc;
-        options.push(format!("{}\n{}\n", sp.pipe, thousands(rc)));
-    }
     drop(progress);
-    let opts = OptionsArgs {
-        header: Some("Number of Rows to be Deleted".into()),
-        ..OptionsArgs::default()
-    };
-    let text = rt.with_formatter(|f| f.print_options(&options, &opts));
-    rt.print(&text);
-    let mut question = format!(
-        "Are you sure you want to delete {} rows across {} pipe{} in the following range?\n",
-        thousands(total),
-        pipes.len(),
-        plural(pipes.len())
-    );
-    let begin_s = bound_str(args, "begin");
-    let end_s = bound_str(args, "end");
-    let range_text = if begin_s.is_some() || end_s.is_some() {
-        let mut r = String::new();
-        if let Some(b) = &begin_s {
-            r.push_str(&format!("\n    Newer than (>=) {b}"));
-        }
-        if let Some(e) = &end_s {
-            r.push_str(&format!(
-                "\n    Older than (<){} {e}",
-                if begin_s.is_some() { " " } else { "" }
-            ));
-        }
-        r
-    } else {
-        "\n    Unbounded (delete all rows)!".to_string()
-    };
-    question.push_str(&range_text);
-    question.push_str("\n\n");
-    yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))
+    super::deletion::confirm_deletion(rt, inst, pipes, args, query)
 }
 
 /// `clear pipes`.
 pub fn clear_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let (inst, mut pipes) = selected_pipes(rt, args)?;
-    if !flag(args, "force") && !ask_with_rowcounts(rt, &inst, &mut pipes, args)? {
-        return Ok(SuccessTuple::fail("No rows were deleted."));
-    }
-    let session = session(rt);
     let query = DataQuery {
         begin: bound(args, "begin"),
         end: bound(args, "end"),
         params: super::params(args),
         ..Default::default()
     };
+    if !flag(args, "force") && !ask_with_rowcounts(rt, &inst, &mut pipes, args, &query)? {
+        return Ok(SuccessTuple::fail("No rows were deleted."));
+    }
+    let session = session(rt);
     let (mut successes, mut fails) = (0usize, 0usize);
     let progress = Progress::start(rt, args, "Clearing pipes");
     progress.set_total(pipes.len());

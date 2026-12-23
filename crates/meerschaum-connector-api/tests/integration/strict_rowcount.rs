@@ -1,10 +1,11 @@
-//! `pipe_has_rows_checked` on the API client (a scripted server): only a successful integer
-//! count proves an `api:` pipe empty, so an incremental `copy pipes` never fills a destination
-//! whose rows it could not count. The v4-compatible `get_pipe_rowcount` keeps reading a refused
+//! `pipe_has_rows_checked` and `get_pipe_rowcount_checked` on the API client (a scripted server):
+//! only a successful integer count proves an `api:` pipe empty, so an incremental `copy pipes`
+//! never fills a destination whose rows it could not count, and a deletion prompt never calls
+//! them 0. The v4-compatible `get_pipe_rowcount` keeps reading a refused
 //! or malformed answer as 0.
 
 use crate::common::{Canned, MockServer};
-use meerschaum_connector::traits::{DataQuery, InstanceConnector};
+use meerschaum_connector::traits::{DataQuery, DateBound, InstanceConnector};
 use meerschaum_connector_api::APIConnector;
 use meerschaum_core::{Map, Pipe, Value};
 
@@ -50,9 +51,13 @@ async fn only_a_counted_answer_proves_an_api_pipe_empty() {
             .await
             .unwrap();
         assert_eq!(legacy, Some(0), "legacy count for {shown}");
-        server.push_response(canned);
+        server.push_response(canned.clone());
         let checked = InstanceConnector::pipe_has_rows_checked(&conn, &pipe, None).await;
         assert!(checked.is_err(), "{shown} must not prove the pipe empty");
+        server.push_response(canned);
+        let count =
+            InstanceConnector::get_pipe_rowcount_checked(&conn, &pipe, &DataQuery::default()).await;
+        assert!(count.is_err(), "{shown} is not a count");
     }
 
     // Not a count either, whatever the legacy reading.
@@ -86,5 +91,19 @@ async fn only_a_counted_answer_proves_an_api_pipe_empty() {
         "{}",
         last.target
     );
+    assert_eq!(String::from_utf8_lossy(&last.body), r#"{"station": "x"}"#);
+
+    // The checked count is the count of the rows in range.
+    server.push_response(json(200, "7"));
+    let query = DataQuery {
+        begin: Some(DateBound::Int(5)),
+        params: Some(params),
+        ..Default::default()
+    };
+    let count = InstanceConnector::get_pipe_rowcount_checked(&conn, &pipe, &query).await;
+    assert_eq!(count.unwrap(), 7);
+    let (requests, _, _) = server.take();
+    let last = requests.last().unwrap();
+    assert!(last.target.contains("begin=5"), "{}", last.target);
     assert_eq!(String::from_utf8_lossy(&last.body), r#"{"station": "x"}"#);
 }

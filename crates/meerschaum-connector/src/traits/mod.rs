@@ -34,6 +34,7 @@ use crate::schema::SchemaPlan;
 mod arguments;
 mod catalog;
 mod rename;
+mod rowcount;
 
 pub use arguments::{
     CPI_FIRST_POINT, CPI_PRIME, CpiPolynomials, CpiSamples, CpiSeries, DataQuery, DateBound,
@@ -828,11 +829,19 @@ pub trait InstanceConnector: Connector {
         self.get_pipe_rowcount(pipe, query).await
     }
 
+    /// The exact count for a deletion prompt: 0 only for a missing or empty target, and an error
+    /// where [`Self::get_pipe_rowcount`] may answer `None` or 0 for a count that failed.
+    async fn get_pipe_rowcount_checked(
+        &self,
+        pipe: &Pipe,
+        query: &DataQuery,
+    ) -> ConnectorResult<i64> {
+        rowcount::checked(self, pipe, query).await
+    }
+
     /// Whether the pipe's target has any rows matching `params`, for decisions that would
-    /// otherwise widen a read (an incremental copy into a destination without a sync time).
-    /// `Ok(false)` only for a target proven missing or proven empty: a count the connector
-    /// cannot establish is an error, never "empty". The default trusts only an exact,
-    /// non-negative [`Self::get_pipe_rowcount`] (`None`, "cannot be determined", is an error).
+    /// otherwise widen a read (an incremental copy into a destination without a sync time):
+    /// `Ok(false)` only for a target proven missing or empty, else an error.
     async fn pipe_has_rows_checked(
         &self,
         pipe: &Pipe,
@@ -842,15 +851,7 @@ pub trait InstanceConnector: Connector {
             params: params.cloned(),
             ..Default::default()
         };
-        match self.get_pipe_rowcount(pipe, &query).await? {
-            Some(rows) if rows >= 0 => Ok(rows > 0),
-            Some(rows) => Err(ConnectorError::Invalid(format!(
-                "Invalid row count for {pipe}: {rows}."
-            ))),
-            None => Err(ConnectorError::Invalid(format!(
-                "The number of rows of {pipe} cannot be determined."
-            ))),
-        }
+        Ok(self.get_pipe_rowcount_checked(pipe, &query).await? > 0)
     }
 
     /// Return the data types for the columns in the target table for data type enforcement.

@@ -5,7 +5,7 @@
 use chrono::{DateTime, Duration, Utc};
 use meerschaum_connector::TokenModel;
 use meerschaum_core::users::{Expiration, Token, User};
-use meerschaum_core::value::Value;
+use meerschaum_core::value::{Map, Value};
 use meerschaum_core::{SuccessTuple, pyfmt};
 use uuid::Uuid;
 
@@ -376,68 +376,74 @@ pub fn register_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             res.message
         )));
     }
-    let token_id = token.id;
-    let secret = token.secret.clone().unwrap_or_default();
-    // `token.to_model(refresh=True)`.
-    let model = match token_id {
-        Some(id) => sess
-            .block_on(inst.conn().get_token_model(&id))
-            .map_err(|e| ActionError::new("Exception", e.to_string()))?
-            .ok_or_else(|| {
-                ActionError::new(
-                    "ValueError",
-                    format!(
-                        "{} does not exist on instance '{}'.",
-                        token.label.clone().unwrap_or_default(),
-                        inst.keys()
-                    ),
-                )
-            })?,
-        None => {
-            return Err(ActionError::new(
-                "ValueError",
-                format!(
-                    "ID is not set for {}.",
-                    token.label.clone().unwrap_or_default()
-                ),
-            ));
+    let (Some(id), Some(secret)) = (token.id, token.secret.clone()) else {
+        return Err(ActionError::new(
+            "ValueError",
+            format!(
+                "ID or secret is not set for {}.",
+                token.label.clone().unwrap_or_default()
+            ),
+        ));
+    };
+    if nopretty {
+        // PARITY: v4 fails here after registering, because `json.dumps` cannot serialize the
+        // model's `UUID` (`actions/register.py`), and the secret is lost.
+        let text = |v: String| Value::Str(v);
+        let shown: Map = [
+            ("id", text(id.to_string())),
+            ("label", token.label.clone().map_or(Value::Null, text)),
+            ("secret", text(secret)),
+            ("api_key", text(token.get_api_key())),
+            (
+                "expiration",
+                token
+                    .expiration
+                    .as_ref()
+                    .map_or(Value::Null, |e| text(datetime_isoformat(e))),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        // The user menu leaves its question open when the answer is piped in.
+        let start = if inst.type_name() == "api" { "" } else { "\n" };
+        rt.print(&format!("{start}{}\n", Value::Map(shown).json_dumps()));
+        return Ok(SuccessTuple::ok(format!(
+            "Successfully registered token '{}'.",
+            token.label.unwrap_or_default()
+        )));
+    }
+    // `token.to_model(refresh=True)`. The token exists and its secret is shown only now, so a
+    // failed read falls back to what was registered.
+    let (label, expiration) = match sess.block_on(inst.conn().get_token_model(&id)) {
+        Ok(Some(model)) => (model.label, model.expiration),
+        failed => {
+            let reason = match failed {
+                Err(e) => e.to_string(),
+                Ok(_) => format!("it does not exist on instance '{}'.", inst.keys()),
+            };
+            warn(rt, &format!("Could not read the new token back: {reason}"));
+            (token.label.clone(), token.expiration)
         }
     };
-    let shown_label = model.label.clone().unwrap_or_default();
-    if !nopretty {
-        print_tuple(
-            rt,
-            &SuccessTuple::ok(format!(
-                "Registered token '{shown_label}'.\n    Write down the client secret, because it won't be shown again."
-            )),
-            TupleArgs {
-                calm: true,
-                ..TupleArgs::default()
-            },
-        );
-    }
-    let token_expiration = model.expiration.as_ref().map(datetime_isoformat);
-    if nopretty {
-        // PARITY: `json.dumps({'secret': ..., **dict(token_model)})` cannot serialize the
-        // model's `UUID` (`actions/register.py`), so `--nopretty` fails after registering.
-        return Err(ActionError::new(
-            "TypeError",
-            "Object of type UUID is not JSON serializable",
-        ));
-    }
+    let shown_label = label.unwrap_or_default();
+    print_tuple(
+        rt,
+        &SuccessTuple::ok(format!(
+            "Registered token '{shown_label}'.\n    Write down the client secret, because it won't be shown again."
+        )),
+        TupleArgs {
+            calm: true,
+            ..TupleArgs::default()
+        },
+    );
+    let token_expiration = expiration.as_ref().map(datetime_isoformat);
     let header =
         rt.with_formatter(|f| f.make_header(&format!("Attributes for token '{shown_label}':")));
-    let mut api_token = token.clone();
-    api_token.id = model.id;
-    api_token.secret = Some(secret.clone());
     let text = format!(
-        "{header}\n    - Client ID: {}\n    - Client Secret: {secret}\n    - Expiration: {}\n    - API Key: {}\n\n",
-        model
-            .id
-            .map(|i| i.to_string())
-            .unwrap_or_else(|| "None".into()),
+        "{header}\n    - Client ID: {id}\n    - Client Secret: {secret}\n    - Expiration: {}\n    - API Key: {}\n\n",
         token_expiration.unwrap_or_else(|| "Does not expire.".into()),
-        api_token.get_api_key(),
+        token.get_api_key(),
     );
     rt.print(&text);
     Ok(SuccessTuple::ok(format!(

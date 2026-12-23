@@ -784,58 +784,6 @@ fn flush_target(inst: &super::Instance, pipe: &meerschaum_core::Pipe) -> String 
     }
 }
 
-/// Confirm row deletions for a bounded `flush pipes` (matching `clear pipes`).
-fn confirm_bounded_flush(
-    rt: &mut Runtime<'_>,
-    sess: &super::Session,
-    inst: &super::Instance,
-    pipes: &mut [super::pipes::SelectedPipe],
-    args: &ArgsMap,
-    query: &meerschaum_connector::DataQuery,
-) -> Result<bool, ActionError> {
-    let mut total: i64 = 0;
-    let mut options = Vec::new();
-    for sp in pipes.iter_mut() {
-        hydrate(rt, inst, sp);
-        let rc = sess
-            .block_on(inst.conn().get_pipe_rowcount(&sp.pipe, query))
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        total += rc;
-        options.push(format!(
-            "{}\n{}\n",
-            sp.pipe,
-            meerschaum_core::pyfmt::thousands(rc)
-        ));
-    }
-    let opts = OptionsArgs {
-        header: Some("Number of Rows to be Deleted".into()),
-        ..OptionsArgs::default()
-    };
-    let text = rt.with_formatter(|f| f.print_options(&options, &opts));
-    rt.print(&text);
-    let mut question = format!(
-        "Are you sure you want to delete {} rows across {} pipe{} in the following range?\n",
-        meerschaum_core::pyfmt::thousands(total),
-        pipes.len(),
-        plural(pipes.len())
-    );
-    let begin_s = super::show::bound_str(args, "begin");
-    let end_s = super::show::bound_str(args, "end");
-    if let Some(b) = &begin_s {
-        question.push_str(&format!("\n    Newer than (>=) {b}"));
-    }
-    if let Some(e) = &end_s {
-        question.push_str(&format!(
-            "\n    Older than (<){} {e}",
-            if begin_s.is_some() { " " } else { "" }
-        ));
-    }
-    question.push_str("\n\n");
-    yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))
-}
-
 /// Clear `sp` over `query` and re-sync the bounded range under a single per-pipe lease.
 fn flush_pipe_bounded(
     sess: &super::Session,
@@ -1058,13 +1006,11 @@ pub fn flush_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             params: super::params(args),
             ..Default::default()
         };
-        if !force && !confirm_bounded_flush(rt, &sess, &inst, &mut pipes, args, &query)? {
-            return Ok(SuccessTuple::fail("No rows were deleted."));
+        for sp in pipes.iter_mut() {
+            hydrate(rt, &inst, sp);
         }
-        if force {
-            for sp in pipes.iter_mut() {
-                hydrate(rt, &inst, sp);
-            }
+        if !force && !super::deletion::confirm_deletion(rt, &inst, &pipes, args, &query)? {
+            return Ok(SuccessTuple::fail("No rows were deleted."));
         }
         let bounded_args = meerschaum_engine::SyncArgs {
             begin: sync_args

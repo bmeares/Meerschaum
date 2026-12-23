@@ -518,3 +518,35 @@ fn delete_pipeline_selection_skips_missing_names_and_bare_delete_selects_all() {
     assert!(env.pipe_parameters("kept", "sql:local").is_object());
     assert!(!env.run(&["delete", "pipelines", "--yes"]).status.success());
 }
+
+/// `clear` shows the range it deletes; `drop` takes whole tables whatever the flags say.
+#[test]
+fn destructive_previews_say_what_is_deleted() {
+    let env = Env::new();
+    env.register_pipe(
+        "a",
+        "sql:local",
+        json!({"columns":{"id":"id"},"sql":"SELECT 1 AS id"}),
+    );
+    env.register_pipeline("daily", json!({"targets":["sql:local|sql:local|a|None"]}));
+    let filters = ["--begin", "2024-01-01", "--params", r#"{"id":1}"#];
+    let preview = |action: &str, filters: &[&str]| {
+        let args = [&[action, "pipelines", "daily"], filters].concat();
+        String::from_utf8_lossy(&env.run(&args).stdout).to_string()
+    };
+    let clear = preview("clear", &filters);
+    assert!(
+        clear.contains("Newer than (>=) 2024-01-01 00:00:00"),
+        "{clear}"
+    );
+    assert!(clear.contains(r#"Matching params: {"id": 1}"#), "{clear}");
+    let clear = preview("clear", &[]);
+    assert!(clear.contains("Unbounded (delete all rows)!"), "{clear}");
+    let drop = preview("drop", &filters);
+    assert!(
+        drop.contains("whole table is dropped. --begin, --end and --params are ignored."),
+        "{drop}"
+    );
+    assert!(!drop.contains("2024-01-01"), "{drop}");
+    assert!(!preview("drop", &[]).contains("ignored"));
+}
