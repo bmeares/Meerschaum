@@ -330,12 +330,12 @@ impl CatalogCache {
     /// of a table not cached yet may be in flight.
     pub(crate) fn forget_named_in(&mut self, text: &str, flavor: Flavor) {
         self.generation = self.generation.wrapping_add(1);
-        let upper = text.to_uppercase();
+        let upper = undoubled(&text.to_uppercase());
         let named = |(_, table): &TableKey| {
-            names_table(&upper, &table.to_uppercase())
+            names_table(&upper, &undoubled(&table.to_uppercase()))
                 || names_table(
                     &upper,
-                    &crate::ident::truncate_item_name(table, flavor).to_uppercase(),
+                    &undoubled(&crate::ident::truncate_item_name(table, flavor).to_uppercase()),
                 )
         };
         self.exists.retain(|k, _| !named(k));
@@ -377,6 +377,21 @@ pub(crate) enum DdlScope<'a> {
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '@')
+}
+
+/// `text` with each run of one delimiter read as a single one: a quoted name doubles the
+/// delimiters inside it. Applied to the statement and to the name, so it can only forget more
+/// tables, never fewer.
+fn undoubled(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = None;
+    for c in text.chars() {
+        if last != Some(c) || !matches!(c, '"' | '`' | ']' | '\'') {
+            out.push(c);
+        }
+        last = Some(c);
+    }
+    out
 }
 
 /// Whether `text` names `table` as a whole identifier (both upper-cased).
@@ -704,6 +719,27 @@ mod tests {
             "ALTER TABLE [DBO].[COMMANDS] ADD X INT",
             "COMMANDS"
         ));
+    }
+
+    #[test]
+    fn ddl_forgets_tables_with_delimiters_in_their_names() {
+        let ttl = Duration::from_secs(60);
+        for (table, flavor) in [
+            ("a\"b", Flavor::Postgresql),
+            ("a`b", Flavor::Mysql),
+            ("a]b", Flavor::Mssql),
+            ("a\"", Flavor::Sqlite),
+            ("a\"\"b", Flavor::Sqlite),
+        ] {
+            let mut cache = CatalogCache::default();
+            let cols: IndexMap<String, String> = [("a".to_string(), "INT".to_string())].into();
+            let g = cache.generation();
+            cache.put_cols_types(table, None, false, &cols, g);
+            assert!(cache.exists(table, None, ttl));
+            let name = crate::ident::sql_item_name(table, flavor, None);
+            cache.note_statement(&format!("ALTER TABLE {name} ADD x INT"), flavor);
+            assert!(!cache.exists(table, None, ttl), "{name}");
+        }
     }
 
     #[test]

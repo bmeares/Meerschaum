@@ -1899,3 +1899,9 @@ waits, the return values and the messages of the loop are v4's; the rows below a
 | ID | v4 behavior | v5 behavior | Coverage |
 |---|---|---|---|
 | 5211-SQL-POOL-DEFAULTS | `system:connectors:sql:create_engine` defaults to `pool_size: 8`, `max_overflow: 12`, `pool_recycle: 3600`, so SQLAlchemy keeps up to 8 idle connections per engine for an hour. | `pool_size: 2`, `max_overflow: 18`, `pool_recycle: 900` (the same peak of 20; `meerschaum/config/_default.py`, `default_config.json`, `uri.rs`). Roots that still hold the previous three values are backed up and switched on first run. | The v4.1.4 fixtures keep v4's values; the parity tests read v5's as v4's (`tests/common::v4_stack_text`, `test_yaml.py::_v4_stack`); the upgraded-v4-root tests expect the migrated values (`stack_setup.rs::with_v5_pool_defaults`). |
+
+## 5.2.12 identifier escaping
+
+| ID | v4 behavior | v5 behavior | Coverage |
+|---|---|---|---|
+| 5212-IDENT-ESCAPE | `sql_item_name` wraps a name in its flavor's delimiters and leaves a closing delimiter inside the name as it is (`with"quote` becomes `"with"quote"`), so the rest of the name runs as SQL. Names inside string literals (`sp_rename`, `create_hypertable`, the size queries) keep their single quotes. | A closing delimiter inside a name is doubled (`"with""quote"`), and single quotes are doubled inside literals. On Oracle, a schema that needs quotes gets them, and a name that is not one complete quoted identifier loses its inner quotes. Names without delimiters are unchanged. | `crates/meerschaum-connector-sql/src/ident.rs`, `tests/instance_pipe_data.rs` (`test_names_with_delimiters_stay_names`), `tests/queries_drivers_suite/golden.rs` |

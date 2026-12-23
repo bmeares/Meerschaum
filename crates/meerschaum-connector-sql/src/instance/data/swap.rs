@@ -152,7 +152,7 @@ fn next_sql_ident(sql: &str, start: usize) -> Option<(String, usize)> {
         let mut ident = String::new();
         while i < bytes.len() {
             if bytes[i] == close {
-                if close != b']' && bytes.get(i + 1) == Some(&close) {
+                if bytes.get(i + 1) == Some(&close) {
                     ident.push(close as char);
                     i += 2;
                 } else {
@@ -356,7 +356,7 @@ fn sql_tokens(sql: &str) -> Vec<String> {
             let mut ident = String::new();
             while i < bytes.len() {
                 if bytes[i] == close {
-                    if close != b']' && bytes.get(i + 1) == Some(&close) {
+                    if bytes.get(i + 1) == Some(&close) {
                         ident.push(close as char);
                         i += 2;
                     } else {

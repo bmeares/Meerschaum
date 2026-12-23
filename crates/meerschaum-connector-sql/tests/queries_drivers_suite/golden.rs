@@ -1273,6 +1273,13 @@ fn golden_queries_match_python() {
                 "1 = 0"
             }));
         }
+        // Intentional safety correction: v4 leaves a closing delimiter inside a name unescaped.
+        if func == "sql_item_name"
+            && matches!(get(&args, "item"), Value::Str(s) if s == "with\"quote")
+            && let Some(Value::Str(sql)) = &mut expected
+        {
+            *sql = sql.replace("\"with\"quote\"", "\"with\"\"quote\"");
+        }
         // v4 selects the bare geometry subtype, which loses Z and ZM. Preserve its schema
         // and table lookup, and require the dimension-aware projection in that exact spot.
         if func == "get_postgis_geo_columns_types_query"

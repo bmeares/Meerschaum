@@ -320,7 +320,7 @@ pub(super) fn sql_text_mentions_identifier(sql: &str, target: &str) -> bool {
             let mut ident = String::new();
             while i < bytes.len() {
                 if bytes[i] == close {
-                    if close != b']' && bytes.get(i + 1) == Some(&close) {
+                    if bytes.get(i + 1) == Some(&close) {
                         ident.push(close as char);
                         i += 2;
                     } else {

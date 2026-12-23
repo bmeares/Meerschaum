@@ -1,6 +1,7 @@
 //! Bulk frame insertion (`to_sql`, `COPY`, multi-row `INSERT`) for [`SqlConnector`].
 
 use super::*;
+use crate::ident::quote_item;
 
 impl SqlConnector {
     /// `to_sql(df, name, if_exists='append', schema, chunksize, dtype)`: insert a frame's rows
@@ -89,7 +90,10 @@ impl SqlConnector {
         let table_name = sql_item_name(&truncated, flavor, schema);
 
         if flavor.driver_family() == DriverFamily::Postgres && self.settings.bulk_insert {
-            let col_list: Vec<String> = cols.iter().map(|c| format!("\"{c}\"")).collect();
+            let col_list: Vec<String> = cols
+                .iter()
+                .map(|c| quote_item(c, Flavor::Postgresql))
+                .collect();
             let copy_sql = format!(
                 "COPY {} ({}) FROM STDIN WITH CSV NULL '\\N'",
                 sql_item_name(&truncated, Flavor::Postgresql, schema),
@@ -286,12 +290,18 @@ fn mssql_insert_json_statements(
     }
     let col_list = cols
         .iter()
-        .map(|c| format!("[{c}]"))
+        .map(|c| quote_item(c, flavor))
         .collect::<Vec<_>>()
         .join(",\n    ");
     let with_clause = cols_types
         .iter()
-        .map(|(c, t)| format!("[{c}] {t} '$.\"{c}\"'"))
+        .map(|(c, t)| {
+            let key = c
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\'', "''");
+            format!("{} {t} '$.\"{key}\"'", quote_item(c, flavor))
+        })
         .collect::<Vec<_>>()
         .join(",\n    ");
     let sql = format!(

@@ -4,6 +4,7 @@ mod common;
 use common::*;
 
 use meerschaum_connector::{DataQuery, DateBound, InstanceConnector, SyncOptions};
+use meerschaum_core::Value;
 use meerschaum_kernel::Frame;
 use meerschaum_kernel::value::Value as KValue;
 
@@ -361,5 +362,63 @@ flavor_tests!(test_docs_datetime_text_matches_v4, |c: Ctx| async move {
         )
         .collect();
     assert_eq!(text, expected);
+    c.delete(&pipe).await;
+});
+
+// A name is data: a delimiter inside a column or table name never ends the quoted name.
+flavor_tests!(test_names_with_delimiters_stay_names, |c: Ctx| async move {
+    // Oracle identifiers cannot contain a double quote.
+    if c.is_oracle() {
+        return;
+    }
+    let id = "i\"d`]'";
+    let first = "a\" INT); DROP TABLE mrsm_pipes; --";
+    let second = "b` INT]); DROP TABLE mrsm_pipes; --";
+    let mut pipe = c.pipe("test", "delimiters", None, "{}");
+    let mut parameters = params("{}");
+    parameters.insert(
+        "columns".into(),
+        Value::Map(
+            [("id".to_string(), Value::Str(id.into()))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    parameters.insert("target".into(), Value::Str(format!("{}_t'x\"`]", c.prefix)));
+    pipe.set_parameters(parameters);
+
+    ok(c.sync(
+        &pipe,
+        vec![
+            doc(vec![(id, i(1)), (first, i(10))]),
+            doc(vec![(id, i(2)), (first, i(20))]),
+        ],
+    )
+    .await);
+    // An existing row changes, a row is added, and so is a column.
+    ok(c.sync(
+        &pipe,
+        vec![
+            doc(vec![(id, i(2)), (first, i(21)), (second, i(5))]),
+            doc(vec![(id, i(3)), (first, i(30)), (second, i(6))]),
+        ],
+    )
+    .await);
+
+    let by_id = |key: i64| DataQuery {
+        params: Some([(id.to_string(), Value::Int(key))].into_iter().collect()),
+        ..Default::default()
+    };
+    assert_eq!(c.rowcount(&pipe, DataQuery::default()).await, Some(3));
+    assert_eq!(c.rowcount(&pipe, by_id(2)).await, Some(1));
+    let row = c.get_data(&pipe, by_id(2)).await.expect("rows");
+    assert_eq!(row.height(), 1);
+    assert_eq!(as_int(&col(&row, first)[0]), Some(21));
+    assert_eq!(as_int(&col(&row, second)[0]), Some(5));
+    assert!(
+        !c.registered(&pipe).await.is_empty(),
+        "the pipes table is intact"
+    );
+    ok(c.conn.drop_pipe(&pipe).await);
     c.delete(&pipe).await;
 });
