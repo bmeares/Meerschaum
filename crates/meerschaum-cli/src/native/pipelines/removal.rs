@@ -173,6 +173,16 @@ pub(super) fn destructive(
             .iter()
             .map(|(inst, pipe)| deletion::applied(rt, inst, pipe, &query))
             .collect();
+        // There is no row count here, and an API does not say what its instance is.
+        if frozen.iter().any(|(inst, _)| inst.type_name() == "api")
+            && (query.params.is_some() || (query.begin.is_none() && query.end.is_some()))
+        {
+            warn(
+                rt,
+                "If an API's instance is Valkey, it ignores --params on a column that no row in the \
+                 range has, and --end without --begin includes its whole second.",
+            );
+        }
         format!(
             "Rows are deleted in the following range:\n{}",
             deletion::range_text(args, &applied)

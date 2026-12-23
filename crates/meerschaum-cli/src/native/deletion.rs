@@ -75,9 +75,12 @@ pub fn applied(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe, query: &DataQ
         None if valkey => pipe.clone(),
         None => {
             let defaults = super::pipes::defaults(rt);
-            session
-                .block_on(resolve_pipe(pipe, conn.as_ref(), None, &defaults))
-                .0
+            let (resolved, unresolved) =
+                session.block_on(resolve_pipe(pipe, conn.as_ref(), None, &defaults));
+            for warning in unresolved {
+                warn(rt, &warning);
+            }
+            resolved
         }
     };
     if matches!(
