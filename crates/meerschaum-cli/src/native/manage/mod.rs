@@ -4,7 +4,6 @@
 //! (`actions/tag.py`), `index pipes` (`actions/index.py`) and `copy pipes` (`actions/copy.py`,
 //! the `copy pipes <instance>` path).
 
-use meerschaum_connector::DataQuery;
 use meerschaum_core::value::{Map, Value, apply_patch_maps};
 use meerschaum_core::{Pipe, SuccessTuple};
 use meerschaum_plugin::NativePlugins;
@@ -609,29 +608,19 @@ pub fn delete_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     })
 }
 
-/// `_ask_with_rowcounts(pipes, begin, end, yes, nopretty, noask)`.
-fn ask_with_rowcounts(
-    rt: &mut Runtime<'_>,
-    inst: &Instance,
-    pipes: &mut [SelectedPipe],
-    args: &ArgsMap,
-    query: &DataQuery,
-) -> Result<bool, crate::builtin::ActionError> {
-    let progress = Progress::start(rt, args, "Reading pipe registrations");
-    progress.set_total(pipes.len());
-    for sp in pipes.iter_mut() {
-        hydrate(rt, inst, sp);
-        progress.inc();
-    }
-    drop(progress);
-    super::deletion::confirm_deletion(rt, inst, pipes, args, query)
-}
-
 /// `clear pipes`.
 pub fn clear_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let (inst, mut pipes) = selected_pipes(rt, args)?;
     let query = super::deletion::deletion_query(args)?;
-    if !flag(args, "force") && !ask_with_rowcounts(rt, &inst, &mut pipes, args, &query)? {
+    let progress = Progress::start(rt, args, "Reading pipe registrations");
+    progress.set_total(pipes.len());
+    for sp in pipes.iter_mut() {
+        hydrate(rt, &inst, sp);
+        progress.inc();
+    }
+    drop(progress);
+    if !flag(args, "force") && !super::deletion::confirm_deletion(rt, &inst, &pipes, args, &query)?
+    {
         return Ok(SuccessTuple::fail("No rows were deleted."));
     }
     let session = session(rt);

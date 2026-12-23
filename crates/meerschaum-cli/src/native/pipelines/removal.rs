@@ -169,13 +169,13 @@ pub(super) fn destructive(
             }
         )
     } else {
-        let filters = frozen
+        let applied = frozen
             .iter()
-            .flat_map(|(inst, pipe)| deletion::warn_ignored(rt, inst, pipe, &query))
+            .map(|(inst, pipe)| deletion::applied(rt, inst, pipe, &query))
             .collect();
         format!(
             "Rows are deleted in the following range:\n{}",
-            deletion::range_text(args, &filters)
+            deletion::range_text(args, &applied)
         )
     };
     rt.print(&format!(

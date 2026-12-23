@@ -136,7 +136,8 @@ pub fn get_pipes(
             Some(Value::List(l)) => Some(Value::List(l.clone())),
             _ => None,
         };
-        let hydrated = parameters.is_some();
+        // Valkey lists every pipe with `{}`, whatever its parameters are.
+        let hydrated = parameters.as_ref().is_some_and(|p| !p.is_empty());
         let mut params = parameters.unwrap_or_default();
         if let Some(t) = tags
             && !params.contains_key("tags")

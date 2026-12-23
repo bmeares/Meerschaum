@@ -3,8 +3,10 @@
 //! same range.
 
 use meerschaum_connector::DataQuery;
+use meerschaum_connector::pipe_ops::get_dtypes;
+use meerschaum_core::dtypes::are_dtypes_equal;
 use meerschaum_core::pyfmt::thousands;
-use meerschaum_core::{Map, Pipe};
+use meerschaum_core::{Map, Pipe, Value};
 
 use crate::builtin::ActionError;
 use crate::dispatch::Runtime;
@@ -35,70 +37,113 @@ pub fn deletion_query(args: &ArgsMap) -> Result<DataQuery, ActionError> {
     })
 }
 
-/// Warn about the parts of `query` that deleting from `pipe` ignores (filters on columns it does
-/// not have, bounds without a datetime axis), and return the filters which remain.
-pub fn warn_ignored(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe, query: &DataQuery) -> Map {
-    let mut filters = query.params.clone().unwrap_or_default();
-    let mut ignored = Vec::new();
-    if !filters.is_empty()
-        && let Ok(types) = session(rt).block_on(inst.conn().get_pipe_columns_types(pipe))
-        && !types.is_empty()
-    {
-        filters.retain(|column, _| {
-            let known = types.contains_key(column);
-            if !known {
-                ignored.push(format!("'{column}'"));
-            }
-            known
-        });
-    }
-    let bounded = query.begin.is_some() || query.end.is_some();
-    let configured = pipe
-        .columns()
-        .get("datetime")
-        .is_some_and(|column| !column.is_null());
-    let guess = (bounded && !configured)
-        .then(|| pipe.guess_datetime())
-        .flatten();
-    let bounds_apply = bounded && (configured || guess.is_some());
-    let entire = if filters.is_empty() && !bounds_apply {
-        "\n    THIS WILL DELETE THE ENTIRE TABLE!"
-    } else {
-        ""
-    };
-    if !ignored.is_empty() {
-        warn(
-            rt,
-            &format!(
-                "Ignoring --params on columns that {pipe} does not have: {}.{entire}",
-                ignored.join(", ")
-            ),
-        );
-    }
-    if let Some(column) = guess {
-        warn(
-            rt,
-            &format!(
-                "A datetime wasn't specified for {pipe}.\n    Using column \"{column}\" for datetime bounds..."
-            ),
-        );
-    } else if bounded && !bounds_apply {
-        let effect = if entire.is_empty() {
-            "\n    Ignoring datetime bounds..."
-        } else {
-            entire
-        };
-        warn(
-            rt,
-            &format!("No datetime could be determined for {pipe}!{effect}"),
-        );
-    }
-    filters
+/// The parts of a deletion's query which apply to at least one of its pipes.
+#[derive(Default)]
+pub struct Applied {
+    filters: Map,
+    bounds: bool,
 }
 
-/// The range and filters of a deletion, one indented line each.
-pub fn range_text(args: &ArgsMap, filters: &Map) -> String {
-    let (begin, end) = (bound_str(args, "begin"), bound_str(args, "end"));
+impl FromIterator<Applied> for Applied {
+    fn from_iter<I: IntoIterator<Item = Applied>>(pipes: I) -> Applied {
+        let mut all = Applied::default();
+        for pipe in pipes {
+            all.filters.extend(pipe.filters);
+            all.bounds |= pipe.bounds;
+        }
+        all
+    }
+}
+
+/// The column that deleting from `pipe` compares the bounds with, and whether it is a guess: the
+/// `datetime` column, else the table's first datetime column (Valkey never guesses).
+fn bounds_column(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe) -> Option<(String, bool)> {
+    if let Some(column) = pipe.column("datetime") {
+        return Some((column, false));
+    }
+    if inst.type_name() == "valkey" || matches!(pipe.dtypes().get("datetime"), Some(Value::Null)) {
+        return None;
+    }
+    let dtypes = session(rt).block_on(get_dtypes(&*inst.conn(), pipe, pipe.parameters(), true));
+    let guess = match dtypes {
+        Ok(dtypes) => dtypes
+            .into_iter()
+            .find(|(_, dtype)| are_dtypes_equal(dtype, "datetime"))
+            .map(|(column, _)| column),
+        Err(_) => pipe.guess_datetime(),
+    };
+    guess.map(|column| (column, true))
+}
+
+/// What of `query` applies to deleting from `pipe`, with a warning for each part which does not:
+/// filters on columns the pipe does not have, and bounds without a datetime column.
+pub fn applied(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe, query: &DataQuery) -> Applied {
+    let mut filters = query.params.clone().unwrap_or_default();
+    let mut warnings = Vec::new();
+    if !filters.is_empty() {
+        let session = session(rt);
+        let conn = inst.conn();
+        let types = session.block_on(conn.get_pipe_columns_types(pipe));
+        match types {
+            Ok(types) if !types.is_empty() => {
+                let mut ignored = Vec::new();
+                filters.retain(|column, _| {
+                    let known = types.contains_key(column);
+                    if !known {
+                        ignored.push(format!("'{column}'"));
+                    }
+                    known
+                });
+                if !ignored.is_empty() {
+                    warnings.push(format!(
+                        "Ignoring --params on columns that {pipe} does not have: {}.",
+                        ignored.join(", ")
+                    ));
+                }
+            }
+            _ if matches!(session.block_on(conn.pipe_exists(pipe)), Ok(false)) => filters.clear(),
+            _ => warnings.push(format!(
+                "Could not read the columns of {pipe}: --params on missing columns may be ignored."
+            )),
+        }
+    }
+    let mut bounds = query.begin.is_some() || query.end.is_some();
+    if bounds {
+        match bounds_column(rt, inst, pipe) {
+            Some((column, true)) => warnings.push(format!(
+                "A datetime wasn't specified for {pipe}.\n    Using column \"{column}\" for datetime bounds..."
+            )),
+            Some(_) => {}
+            None => {
+                bounds = false;
+                warnings.push(format!(
+                    "No datetime could be determined for {pipe}!\n    Ignoring datetime bounds..."
+                ));
+            }
+        }
+    }
+    // PARITY: v4 drops an `end` without a `begin` after Valkey's inclusive range read.
+    if bounds && query.begin.is_none() && inst.type_name() == "valkey" {
+        warnings.push(format!(
+            "Rows of {pipe} at exactly --end are deleted too, because --begin is not given."
+        ));
+    }
+    if filters.is_empty()
+        && !bounds
+        && let Some(last) = warnings.last_mut()
+    {
+        last.push_str("\n    THIS WILL DELETE THE ENTIRE TABLE!");
+    }
+    for warning in warnings {
+        warn(rt, &warning);
+    }
+    Applied { filters, bounds }
+}
+
+/// The range and filters of a deletion, one indented line each, without what every pipe ignores.
+pub fn range_text(args: &ArgsMap, applied: &Applied) -> String {
+    let bound = |key: &str| bound_str(args, key).filter(|_| applied.bounds);
+    let (begin, end) = (bound("begin"), bound("end"));
     let mut text = String::new();
     if let Some(begin) = &begin {
         text.push_str(&format!("\n    Newer than (>=) {begin}"));
@@ -109,10 +154,10 @@ pub fn range_text(args: &ArgsMap, filters: &Map) -> String {
             if begin.is_some() { " " } else { "" }
         ));
     }
-    if !filters.is_empty() {
+    if !applied.filters.is_empty() {
         text.push_str(&format!(
             "\n    Matching params: {}",
-            meerschaum_core::Value::Map(filters.clone()).json_dumps()
+            Value::Map(applied.filters.clone()).json_dumps()
         ));
     }
     if text.is_empty() {
@@ -135,7 +180,7 @@ fn total_text(total: i64, uncounted: usize, pipes: usize) -> String {
 }
 
 /// Count the rows `query` deletes from each pipe, then ask. A count that fails is shown as
-/// `unknown`, never as 0, and filters which no pipe has are not listed.
+/// `unknown`, never as 0, and the range lists only what applies to a pipe.
 pub fn confirm_deletion(
     rt: &mut Runtime<'_>,
     inst: &Instance,
@@ -144,17 +189,17 @@ pub fn confirm_deletion(
     query: &DataQuery,
 ) -> Result<bool, ActionError> {
     let session = session(rt);
-    let filters: Vec<Map> = pipes
+    let applied: Vec<Applied> = pipes
         .iter()
-        .map(|sp| warn_ignored(rt, inst, &sp.pipe, query))
+        .map(|sp| applied(rt, inst, &sp.pipe, query))
         .collect();
     let progress = Progress::start(rt, args, "Counting the rows to delete");
     progress.set_total(pipes.len());
     let (mut total, mut uncounted) = (0i64, 0usize);
     let mut options = Vec::new();
-    for (sp, filters) in pipes.iter().zip(&filters) {
+    for (sp, applied) in pipes.iter().zip(&applied) {
         let query = DataQuery {
-            params: Some(filters.clone()),
+            params: (!applied.filters.is_empty()).then(|| applied.filters.clone()),
             ..query.clone()
         };
         let count = session.block_on(inst.conn().get_pipe_rowcount_checked(&sp.pipe, &query));
@@ -187,7 +232,7 @@ pub fn confirm_deletion(
         total_text(total, uncounted, pipes.len()),
         pipes.len(),
         plural(pipes.len()),
-        range_text(args, &filters.into_iter().flatten().collect()),
+        range_text(args, &applied.into_iter().collect()),
     );
     yes_no(rt, &question, "n", flag(args, "yes"), flag(args, "noask"))
 }

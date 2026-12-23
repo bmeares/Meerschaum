@@ -1271,25 +1271,17 @@ impl ValkeyConnector {
         ))
     }
 
-    /// `InstanceConnector::get_pipe_rowcount_checked`: [`Self::get_pipe_rowcount`], where a read
-    /// that fails is an error.
+    /// `InstanceConnector::get_pipe_rowcount_checked`: the documents `clear_pipe` reads, where one
+    /// that cannot be read is an error. [`Self::get_pipe_rowcount`] also counts stale index entries.
     pub async fn get_pipe_rowcount_checked(
         &self,
         pipe: &Pipe,
         query: &DataQuery,
     ) -> ConnectorResult<i64> {
-        let filtered = query.begin.is_some()
-            || query.end.is_some()
-            || query.params.as_ref().is_some_and(|p| !p.is_empty());
-        if filtered {
-            let (rows, _) = self
-                .get_pipe_data_with_budget(pipe, query, None, true)
-                .await?;
-            return Ok(rows.map_or(0, |df| df.height() as i64));
-        }
-        self.get_pipe_rowcount(pipe, query)
-            .await?
-            .ok_or_else(|| ConnectorError::Backend(format!("Could not count the rows of {pipe}.")))
+        let (rows, _) = self
+            .get_pipe_data_with_budget(pipe, query, None, true)
+            .await?;
+        Ok(rows.map_or(0, |df| df.height() as i64))
     }
 
     /// Return the keys for the registered pipes (list form with an empty parameters dict).

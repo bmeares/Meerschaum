@@ -1285,6 +1285,9 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
         "INSERT INTO kept VALUES (1, 1), (2, 1), (3, 2)",
         "CREATE TABLE other (id INTEGER)",
         "INSERT INTO other VALUES (1)",
+        "CREATE TABLE timed (id INTEGER, created TIMESTAMP, updated TIMESTAMP)",
+        "INSERT INTO timed VALUES (1, '2024-01-01 00:00:00', '2024-01-03 00:00:00'), \
+         (2, '2024-01-03 00:00:00', '2024-01-03 00:00:00')",
         "CREATE TABLE gone (id INTEGER)",
         "CREATE VIEW broken AS SELECT id FROM gone",
         "DROP TABLE gone",
@@ -1295,6 +1298,15 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
             serde_json::json!({"columns": {"id": "id"}, "target": metric, "sql": "SELECT 1 AS id"}),
         );
     }
+    sb.register_sql_pipe(
+        "timed",
+        serde_json::json!({
+            "columns": {"id": "id"},
+            "dtypes": {"updated": "datetime"},
+            "target": "timed",
+            "sql": "SELECT 1 AS id",
+        }),
+    );
     let prompt = |args: &[&str]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"))
             .env_clear()
@@ -1341,8 +1353,30 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
         "2024-01-01",
     ]);
     assert!(out.contains("delete 3 rows across 2 pipes "), "{out}");
-    assert_eq!(out.matches(entire).count(), 2, "{out}");
-    assert!(out.contains("Ignoring datetime bounds..."), "{out}");
+    assert_eq!(out.matches(entire).count(), 1, "{out}");
+    assert_eq!(
+        out.matches("Ignoring datetime bounds...").count(),
+        2,
+        "{out}"
+    );
+    assert!(!out.contains("Newer than"), "{out}");
+    // A pipe without a table has no rows to filter.
+    let out = prompt(&[
+        "clear",
+        "pipes",
+        "-m",
+        "kept",
+        "absent",
+        "--params",
+        r#"{"vv":1}"#,
+    ]);
+    assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
+    // The bounds use the table's first datetime column, not the configured one.
+    let out = prompt(&["clear", "pipes", "-m", "timed", "--end", "2024-01-02"]);
+    assert!(out.contains("Using column \"created\""), "{out}");
+    assert!(out.contains("delete 1 rows across 1 pipe "), "{out}");
+    assert!(out.contains("Older than (<)"), "{out}");
+    assert!(!out.contains(entire), "{out}");
     let huge = ["--begin", "9223372036854775808"];
     for action in ["clear", "flush"] {
         let out = sb.run(&[&[action, "pipes", "-m", "kept", "--yes"], &huge[..]].concat());
