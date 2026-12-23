@@ -2,8 +2,8 @@
 //! `flush pipes` count the rows with the query they delete with, and `clear pipelines` names the
 //! same range.
 
-use meerschaum_connector::DataQuery;
-use meerschaum_connector::pipe_ops::get_dtypes;
+use meerschaum_connector::{DataQuery, resolve_pipe};
+use meerschaum_connector_sql::instance::data::{guess_datetime, pipe_dtypes};
 use meerschaum_core::dtypes::are_dtypes_equal;
 use meerschaum_core::pyfmt::thousands;
 use meerschaum_core::{Map, Pipe, Value};
@@ -42,6 +42,8 @@ pub fn deletion_query(args: &ArgsMap) -> Result<DataQuery, ActionError> {
 pub struct Applied {
     filters: Map,
     bounds: bool,
+    /// The rows in the same second as `--end` are deleted too.
+    through_end: bool,
 }
 
 impl FromIterator<Applied> for Applied {
@@ -50,84 +52,99 @@ impl FromIterator<Applied> for Applied {
         for pipe in pipes {
             all.filters.extend(pipe.filters);
             all.bounds |= pipe.bounds;
+            all.through_end |= pipe.through_end;
         }
         all
     }
 }
 
-/// The column that deleting from `pipe` compares the bounds with, and whether it is a guess: the
-/// `datetime` column, else the table's first datetime column (Valkey never guesses).
-fn bounds_column(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe) -> Option<(String, bool)> {
-    if let Some(column) = pipe.column("datetime") {
-        return Some((column, false));
-    }
-    if inst.type_name() == "valkey" || matches!(pipe.dtypes().get("datetime"), Some(Value::Null)) {
-        return None;
-    }
-    let dtypes = session(rt).block_on(get_dtypes(&*inst.conn(), pipe, pipe.parameters(), true));
-    let guess = match dtypes {
-        Ok(dtypes) => dtypes
-            .into_iter()
-            .find(|(_, dtype)| are_dtypes_equal(dtype, "datetime"))
-            .map(|(column, _)| column),
-        Err(_) => pipe.guess_datetime(),
-    };
-    guess.map(|column| (column, true))
-}
-
 /// What of `query` applies to deleting from `pipe`, with a warning for each part which does not:
-/// filters on columns the pipe does not have, and bounds without a datetime column.
+/// filters on columns the pipe does not have, and bounds without a datetime column. The pipe and
+/// its datetime column are resolved with the functions the SQL deletion uses.
 pub fn applied(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe, query: &DataQuery) -> Applied {
     let mut filters = query.params.clone().unwrap_or_default();
+    let bounded = query.begin.is_some() || query.end.is_some();
+    if filters.is_empty() && !bounded {
+        return Applied::default();
+    }
+    let (session, conn) = (session(rt), inst.conn());
+    let valkey = inst.type_name() == "valkey";
+    let resolved = match inst.sql() {
+        Some(sql) => session.block_on(sql.prepare_pipe(pipe)),
+        // Deleting from Valkey does not resolve references.
+        None if valkey => pipe.clone(),
+        None => {
+            let defaults = super::pipes::defaults(rt);
+            session
+                .block_on(resolve_pipe(pipe, conn.as_ref(), None, &defaults))
+                .0
+        }
+    };
+    if matches!(
+        session.block_on(conn.pipe_exists_checked(&resolved)),
+        Ok(false)
+    ) {
+        return Applied::default();
+    }
+    let types = session
+        .block_on(conn.get_pipe_columns_types(&resolved))
+        .unwrap_or_default();
+    let dtypes = pipe_dtypes(&resolved, &types, true);
+
     let mut warnings = Vec::new();
-    if !filters.is_empty() {
-        let session = session(rt);
-        let conn = inst.conn();
-        let types = session.block_on(conn.get_pipe_columns_types(pipe));
-        match types {
-            Ok(types) if !types.is_empty() => {
-                let mut ignored = Vec::new();
-                filters.retain(|column, _| {
-                    let known = types.contains_key(column);
-                    if !known {
-                        ignored.push(format!("'{column}'"));
-                    }
-                    known
-                });
-                if !ignored.is_empty() {
-                    warnings.push(format!(
-                        "Ignoring --params on columns that {pipe} does not have: {}.",
-                        ignored.join(", ")
-                    ));
-                }
-            }
-            _ if matches!(session.block_on(conn.pipe_exists(pipe)), Ok(false)) => filters.clear(),
-            _ => warnings.push(format!(
-                "Could not read the columns of {pipe}: --params on missing columns may be ignored."
-            )),
-        }
-    }
-    let mut bounds = query.begin.is_some() || query.end.is_some();
-    if bounds {
-        match bounds_column(rt, inst, pipe) {
-            Some((column, true)) => warnings.push(format!(
-                "A datetime wasn't specified for {pipe}.\n    Using column \"{column}\" for datetime bounds..."
-            )),
-            Some(_) => {}
-            None => {
-                bounds = false;
-                warnings.push(format!(
-                    "No datetime could be determined for {pipe}!\n    Ignoring datetime bounds..."
-                ));
-            }
-        }
-    }
-    // PARITY: v4 drops an `end` without a `begin` after Valkey's inclusive range read.
-    if bounds && query.begin.is_none() && inst.type_name() == "valkey" {
+    if !filters.is_empty() && types.is_empty() {
         warnings.push(format!(
-            "Rows of {pipe} at exactly --end are deleted too, because --begin is not given."
+            "Could not read the columns of {pipe}: --params on missing columns may be ignored."
+        ));
+    } else {
+        let mut ignored = Vec::new();
+        filters.retain(|column, _| {
+            let known = types.contains_key(column);
+            if !known {
+                ignored.push(format!("'{column}'"));
+            }
+            known
+        });
+        if !ignored.is_empty() {
+            warnings.push(format!(
+                "Ignoring --params on columns that {pipe} does not have: {}.",
+                ignored.join(", ")
+            ));
+        }
+        if valkey && !filters.is_empty() {
+            warnings.push(format!(
+                "{pipe} ignores --params on a column that no row in the range has."
+            ));
+        }
+    }
+
+    let configured = resolved.column("datetime");
+    let guess = (bounded && configured.is_none() && !valkey)
+        .then(|| guess_datetime(&resolved, &dtypes))
+        .flatten();
+    let bounds = bounded && (configured.is_some() || guess.is_some());
+    if let Some(column) = &guess {
+        let api = if inst.type_name() == "api" {
+            " (ignored if the API's instance is Valkey)"
+        } else {
+            ""
+        };
+        warnings.push(format!(
+            "A datetime wasn't specified for {pipe}.\n    Using column \"{column}\" for datetime bounds{api}..."
+        ));
+    } else if bounded && !bounds {
+        warnings.push(format!(
+            "No datetime could be determined for {pipe}!\n    Ignoring datetime bounds..."
         ));
     }
+    // PARITY: Valkey scores are whole seconds, and v4 compares a datetime `end` with the rows
+    // themselves only when there is a `begin`.
+    let through_end = valkey
+        && bounds
+        && query.begin.is_none()
+        && configured
+            .and_then(|column| dtypes.get(&column))
+            .is_none_or(|dtype| are_dtypes_equal(dtype, "datetime"));
     if filters.is_empty()
         && !bounds
         && let Some(last) = warnings.last_mut()
@@ -137,7 +154,11 @@ pub fn applied(rt: &mut Runtime<'_>, inst: &Instance, pipe: &Pipe, query: &DataQ
     for warning in warnings {
         warn(rt, &warning);
     }
-    Applied { filters, bounds }
+    Applied {
+        filters,
+        bounds,
+        through_end,
+    }
 }
 
 /// The range and filters of a deletion, one indented line each, without what every pipe ignores.
@@ -149,10 +170,14 @@ pub fn range_text(args: &ArgsMap, applied: &Applied) -> String {
         text.push_str(&format!("\n    Newer than (>=) {begin}"));
     }
     if let Some(end) = &end {
-        text.push_str(&format!(
-            "\n    Older than (<){} {end}",
-            if begin.is_some() { " " } else { "" }
-        ));
+        text.push_str(&if applied.through_end {
+            format!("\n    Through the second of (<=) {end}")
+        } else {
+            format!(
+                "\n    Older than (<){} {end}",
+                if begin.is_some() { " " } else { "" }
+            )
+        });
     }
     if !applied.filters.is_empty() {
         text.push_str(&format!(

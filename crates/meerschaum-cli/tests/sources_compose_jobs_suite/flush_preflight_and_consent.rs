@@ -1307,6 +1307,31 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
             "sql": "SELECT 1 AS id",
         }),
     );
+    // The deletion finds these columns through a reference and through a role's dtype.
+    for (name, columns) in [
+        ("timed", serde_json::json!({"datetime": "updated"})),
+        ("seq", serde_json::json!({"datetime": "id"})),
+    ] {
+        sb.register_sql_pipe(
+            &format!("base_{name}"),
+            serde_json::json!({"columns": columns, "target": "timed"}),
+        );
+        sb.register_sql_pipe(
+            &format!("child_{name}"),
+            serde_json::json!({
+                "reference": {"connector": "sql:local", "metric": format!("base_{name}")},
+                "target": "timed",
+            }),
+        );
+    }
+    sb.register_sql_pipe(
+        "text_role",
+        serde_json::json!({
+            "columns": {"value": "created", "other": "updated"},
+            "dtypes": {"value": "string", "other": "string"},
+            "target": "timed",
+        }),
+    );
     let prompt = |args: &[&str]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"))
             .env_clear()
@@ -1377,6 +1402,30 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
     assert!(out.contains("delete 1 rows across 1 pipe "), "{out}");
     assert!(out.contains("Older than (<)"), "{out}");
     assert!(!out.contains(entire), "{out}");
+    for (metric, end, rows) in [("child_timed", "2024-01-02", 0), ("child_seq", "2", 1)] {
+        let out = prompt(&["clear", "pipes", "-m", metric, "--end", end]);
+        assert!(!out.contains("datetime"), "{out}");
+        assert!(
+            out.contains(&format!("delete {rows} rows across 1 pipe ")),
+            "{out}"
+        );
+        assert!(out.contains("Older than (<)"), "{out}");
+    }
+    let out = prompt(&["clear", "pipes", "-m", "text_role", "--end", "2024-01-02"]);
+    assert!(out.contains("delete 2 rows across 1 pipe "), "{out}");
+    assert!(out.contains(entire), "{out}");
+    // A pipe without a table adds nothing to the range.
+    let out = prompt(&[
+        "clear",
+        "pipes",
+        "-m",
+        "kept",
+        "absent",
+        "--begin",
+        "2024-01-01",
+    ]);
+    assert_eq!(out.matches(entire).count(), 1, "{out}");
+    assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
     let huge = ["--begin", "9223372036854775808"];
     for action in ["clear", "flush"] {
         let out = sb.run(&[&[action, "pipes", "-m", "kept", "--yes"], &huge[..]].concat());
