@@ -314,6 +314,14 @@ impl InstanceConnector for ValkeyConnector {
         ValkeyConnector::get_pipe_rowcount(self, pipe, query).await
     }
 
+    async fn get_pipe_rowcount_checked(
+        &self,
+        pipe: &Pipe,
+        query: &DataQuery,
+    ) -> ConnectorResult<i64> {
+        ValkeyConnector::get_pipe_rowcount_checked(self, pipe, query).await
+    }
+
     async fn get_pipe_columns_types(
         &self,
         pipe: &Pipe,

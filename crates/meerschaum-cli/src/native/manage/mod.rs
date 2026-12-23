@@ -17,7 +17,7 @@ use crate::format::{OptionsArgs, TupleArgs};
 use crate::value::ArgsMap;
 
 use super::pipes::{SelectedPipe, Selection, explicit_pipes, hydrate, selected_pipes};
-use super::show::{bound, bound_str};
+use super::show::bound_str;
 use super::{Instance, flag, info, plural, pprint, print_tuple, session, warn, words, yes_no};
 use super::{access, params, pipes, sync};
 use meerschaum_core::static_config::separate_negation_values;
@@ -622,26 +622,6 @@ fn ask_with_rowcounts(
     for sp in pipes.iter_mut() {
         hydrate(rt, inst, sp);
         progress.inc();
-        let cols = sp.pipe.columns();
-        let has_dt = cols.get("datetime").is_some_and(|v| !v.is_null());
-        if (query.begin.is_some() || query.end.is_some()) && !has_dt {
-            match sp.pipe.guess_datetime() {
-                None => warn(
-                    rt,
-                    &format!(
-                        "No datetime could be determined for {}!\n    THIS WILL DELETE THE ENTIRE TABLE!",
-                        sp.pipe
-                    ),
-                ),
-                Some(dt) => warn(
-                    rt,
-                    &format!(
-                        "A datetime wasn't specified for {}.\n    Using column \"{dt}\" for datetime bounds...",
-                        sp.pipe
-                    ),
-                ),
-            }
-        }
     }
     drop(progress);
     super::deletion::confirm_deletion(rt, inst, pipes, args, query)
@@ -650,12 +630,7 @@ fn ask_with_rowcounts(
 /// `clear pipes`.
 pub fn clear_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let (inst, mut pipes) = selected_pipes(rt, args)?;
-    let query = DataQuery {
-        begin: bound(args, "begin"),
-        end: bound(args, "end"),
-        params: super::params(args),
-        ..Default::default()
-    };
+    let query = super::deletion::deletion_query(args)?;
     if !flag(args, "force") && !ask_with_rowcounts(rt, &inst, &mut pipes, args, &query)? {
         return Ok(SuccessTuple::fail("No rows were deleted."));
     }

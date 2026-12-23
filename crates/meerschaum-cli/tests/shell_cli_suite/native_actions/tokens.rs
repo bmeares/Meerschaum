@@ -65,21 +65,15 @@ fn tokens_register_show_and_edit() {
             .contains("Expiration: 2030-01-01T00:00:00+00:00")
     );
 
-    // `--nopretty` ends with one JSON record: the only time the secret is shown.
+    // `--nopretty` prints one JSON record: the only time the secret is shown.
     let raw = home.ask(
         &["register", "tokens", "--name", "script", "--nopretty"],
         "1\n",
     );
     assert_eq!(raw.code, 0, "{}", raw.text);
-    let records: Vec<serde_json::Value> = raw
-        .text
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .filter(serde_json::Value::is_object)
-        .collect();
-    let [record] = &records[..] else {
-        panic!("one JSON record: {}", raw.text)
-    };
+    // `text` starts with stdout, so the menu and its question are not on it.
+    let record: serde_json::Value = serde_json::from_str(raw.text.lines().next().unwrap())
+        .unwrap_or_else(|e| panic!("{e}: {}", raw.text));
     assert_eq!(record["label"], "script");
     assert!(uuid::Uuid::parse_str(record["id"].as_str().unwrap()).is_ok());
     assert!(!record["secret"].as_str().unwrap().is_empty());

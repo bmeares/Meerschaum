@@ -12,6 +12,7 @@ mod pipeline_metadata_move;
 mod protected_instances;
 mod replace_sync;
 mod retry_connect;
+mod rowcount_checked;
 mod valkey_first_user;
 mod valkey_misc;
 mod valkey_registration;

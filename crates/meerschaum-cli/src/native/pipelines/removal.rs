@@ -3,6 +3,7 @@
 
 use super::analysis::change_tag;
 use super::*;
+use crate::native::deletion;
 
 pub(super) fn scheduled_reference(
     args: &[String],
@@ -154,14 +155,11 @@ pub(super) fn destructive(
         ));
         frozen.push((inst, pipe));
     }
-    let query = DataQuery {
-        begin: super::show::bound(args, "begin"),
-        end: super::show::bound(args, "end"),
-        params: super::params(args),
-        ..Default::default()
-    };
+    let query = deletion::deletion_query(args)?;
     let scope = if action == "drop" {
-        let filtered = query.begin.is_some() || query.end.is_some() || query.params.is_some();
+        let filtered = query.begin.is_some()
+            || query.end.is_some()
+            || query.params.as_ref().is_some_and(|p| !p.is_empty());
         format!(
             "Each member's whole table is dropped.{}",
             if filtered {
@@ -171,9 +169,13 @@ pub(super) fn destructive(
             }
         )
     } else {
+        let filters = frozen
+            .iter()
+            .flat_map(|(inst, pipe)| deletion::warn_ignored(rt, inst, pipe, &query))
+            .collect();
         format!(
             "Rows are deleted in the following range:\n{}",
-            crate::native::deletion::range_text(args)
+            deletion::range_text(args, &filters)
         )
     };
     rt.print(&format!(

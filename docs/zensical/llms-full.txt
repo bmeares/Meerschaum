@@ -14257,7 +14257,7 @@ Fixes a security issue in how SQL names are quoted. Upgrade any API that other p
 
 ### Commands
 
-- **Deletion prompts count what will be deleted.** `clear pipes` and a bounded `flush pipes` now apply `--params` to the row count and list them in the question. A count that fails is shown as `unknown`, not `0`.
+- **Deletion prompts count what will be deleted.** `clear pipes` and a bounded `flush pipes` now apply `--params` to the row count and list them in the question. They warn about filters on columns a pipe does not have, which the deletion ignores, and show `unknown` for a count that fails. `--begin` and `--end` values that are too large are refused instead of ignored.
 - **`clear pipelines` and `drop pipelines` say what they remove.** `clear` lists the range and filters. `drop` says that it drops whole tables and ignores `--begin`, `--end` and `--params`.
 - **`register token --nopretty` prints the token as JSON.** Before, it registered the token and then failed without showing the secret.
 

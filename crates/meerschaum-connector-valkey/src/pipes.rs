@@ -625,7 +625,10 @@ impl ValkeyConnector {
         pipe: &Pipe,
         query: &DataQuery,
     ) -> ConnectorResult<Option<Frame>> {
-        Ok(self.get_pipe_data_with_budget(pipe, query, None).await?.0)
+        Ok(self
+            .get_pipe_data_with_budget(pipe, query, None, false)
+            .await?
+            .0)
     }
 
     /// Metrics-only bounded candidates; ordinary reads retain their parity behavior.
@@ -635,7 +638,7 @@ impl ValkeyConnector {
         query: &DataQuery,
         budget: usize,
     ) -> ConnectorResult<(Option<Frame>, bool)> {
-        self.get_pipe_data_with_budget(pipe, query, Some(budget))
+        self.get_pipe_data_with_budget(pipe, query, Some(budget), false)
             .await
     }
 
@@ -679,11 +682,13 @@ impl ValkeyConnector {
         Ok(())
     }
 
+    /// `strict` makes a document that cannot be read an error instead of an empty result.
     async fn get_pipe_data_with_budget(
         &self,
         pipe: &Pipe,
         query: &DataQuery,
         budget: Option<usize>,
+        strict: bool,
     ) -> ConnectorResult<(Option<Frame>, bool)> {
         if !self.pipe_exists(pipe).await? {
             return Ok((None, false));
@@ -740,6 +745,7 @@ impl ValkeyConnector {
             match self.get(&key).await {
                 Ok(Some(s)) if !s.is_empty() => docs.push(loads_doc(&s)?),
                 Ok(_) => {}
+                Err(e) if strict => return Err(e),
                 Err(e) => {
                     tracing::warn!("Failed to fetch documents for {pipe}:\n{e}");
                     docs.clear();
@@ -1263,6 +1269,27 @@ impl ValkeyConnector {
                 .await?
                 .map_or(0, |df| df.height() as i64),
         ))
+    }
+
+    /// `InstanceConnector::get_pipe_rowcount_checked`: [`Self::get_pipe_rowcount`], where a read
+    /// that fails is an error.
+    pub async fn get_pipe_rowcount_checked(
+        &self,
+        pipe: &Pipe,
+        query: &DataQuery,
+    ) -> ConnectorResult<i64> {
+        let filtered = query.begin.is_some()
+            || query.end.is_some()
+            || query.params.as_ref().is_some_and(|p| !p.is_empty());
+        if filtered {
+            let (rows, _) = self
+                .get_pipe_data_with_budget(pipe, query, None, true)
+                .await?;
+            return Ok(rows.map_or(0, |df| df.height() as i64));
+        }
+        self.get_pipe_rowcount(pipe, query)
+            .await?
+            .ok_or_else(|| ConnectorError::Backend(format!("Could not count the rows of {pipe}.")))
     }
 
     /// Return the keys for the registered pipes (list form with an empty parameters dict).

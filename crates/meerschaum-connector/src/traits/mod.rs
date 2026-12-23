@@ -847,11 +847,7 @@ pub trait InstanceConnector: Connector {
         pipe: &Pipe,
         params: Option<&Map>,
     ) -> ConnectorResult<bool> {
-        let query = DataQuery {
-            params: params.cloned(),
-            ..Default::default()
-        };
-        Ok(self.get_pipe_rowcount_checked(pipe, &query).await? > 0)
+        rowcount::has_rows(self, pipe, params).await
     }
 
     /// Return the data types for the columns in the target table for data type enforcement.

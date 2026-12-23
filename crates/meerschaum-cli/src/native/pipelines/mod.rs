@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use meerschaum_connector::DataQuery;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 use meerschaum_engine::{PipeRef, Selection};
 use serde::{Deserialize, Serialize};
@@ -14,7 +13,7 @@ use super::pipes::{SelectedPipe, build_pipe, defaults};
 use super::{Instance, flag, session, words};
 use super::{
     bootstrap, editor, float, get_instance, graph_plan, info, items_str, jobs, jobs_laps, params,
-    pipes, prompt, py_to_value, show, string, sync, warn, yes_no,
+    pipes, prompt, py_to_value, string, sync, warn, yes_no,
 };
 
 mod analysis;

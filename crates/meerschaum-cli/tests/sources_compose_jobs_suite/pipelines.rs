@@ -532,9 +532,12 @@ fn destructive_previews_say_what_is_deleted() {
     let filters = ["--begin", "2024-01-01", "--params", r#"{"id":1}"#];
     let preview = |action: &str, filters: &[&str]| {
         let args = [&[action, "pipelines", "daily"], filters].concat();
-        String::from_utf8_lossy(&env.run(&args).stdout).to_string()
+        let out = env.run(&args);
+        let text = [out.stdout, out.stderr].concat();
+        String::from_utf8_lossy(&text).to_string()
     };
     let clear = preview("clear", &filters);
+    assert!(clear.contains("No datetime could be determined"), "{clear}");
     assert!(
         clear.contains("Newer than (>=) 2024-01-01 00:00:00"),
         "{clear}"

@@ -734,4 +734,6 @@ async fn an_undetermined_count_is_zero_only_without_a_table() {
         fake.get_pipe_rowcount_checked(&pipe, &query).await.unwrap(),
         0
     );
+    // An incremental copy would then read everything, so it needs a count.
+    assert!(fake.pipe_has_rows_checked(&pipe, None).await.is_err());
 }

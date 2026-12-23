@@ -1000,12 +1000,7 @@ pub fn flush_pipes(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let mut results: Vec<(meerschaum_core::Pipe, SuccessTuple)> = Vec::new();
 
     if bounded {
-        let query = meerschaum_connector::DataQuery {
-            begin: super::show::bound(args, "begin"),
-            end: super::show::bound(args, "end"),
-            params: super::params(args),
-            ..Default::default()
-        };
+        let query = super::deletion::deletion_query(args)?;
         for sp in pipes.iter_mut() {
             hydrate(rt, &inst, sp);
         }

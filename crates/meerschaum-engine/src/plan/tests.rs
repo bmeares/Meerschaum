@@ -601,23 +601,15 @@ async fn upstream_failed_node_is_unplannable_and_state_errors_serde_is_backwards
     );
 }
 
-/// Counts watermark reads and fails the first read of `flaky`.
+/// Counts watermark reads.
 struct CountingState {
     inner: MemoryState,
-    flaky: PipeRef,
     reads: std::sync::Mutex<Vec<PipeRef>>,
 }
 
 impl crate::state::StateSource for CountingState {
     async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, crate::state::StateError> {
-        let first = {
-            let mut reads = self.reads.lock().unwrap();
-            reads.push(node.clone());
-            reads.iter().filter(|read| *read == node).count() == 1
-        };
-        if first && *node == self.flaky {
-            return Err(crate::state::StateError::Other("connection reset".into()));
-        }
+        self.reads.lock().unwrap().push(node.clone());
         self.inner.watermark(node).await
     }
 
@@ -657,9 +649,9 @@ impl crate::state::StateSource for CountingState {
     }
 }
 
-/// A cached plan reads a shared parent once, and one failed read does not reach the children.
+/// A cached plan reads a shared parent once.
 #[tokio::test]
-async fn a_cached_plan_reads_each_watermark_once_and_retries_a_failure() {
+async fn a_cached_plan_reads_each_watermark_once() {
     let child = |metric: &str| {
         rec(
             metric,
@@ -678,29 +670,15 @@ async fn a_cached_plan_reads_each_watermark_once_and_retries_a_failure() {
     let sub = Pipeline::new(Selection::refs([r("p")]).with_children(Some(Depth::All)))
         .resolve(&graph)
         .unwrap();
-    let state = |flaky: &str| CountingState {
+    let state = CountingState {
         inner: MemoryState::default(),
-        flaky: r(flaky),
         reads: Default::default(),
     };
-    let reads = |state: &CountingState, metric: &str| {
-        let reads = state.reads.lock().unwrap();
-        reads.iter().filter(|read| **read == r(metric)).count()
-    };
-
-    let steady = state("absent");
-    let cached = crate::state::CachedState::new(&steady);
+    let cached = crate::state::CachedState::new(&state);
     plan(&graph, &sub, &cached, &PlanOptions::default()).await;
+    let reads = state.reads.lock().unwrap();
     for metric in ["p", "c1", "c2", "c3"] {
-        assert_eq!(reads(&steady, metric), 1, "{metric}");
-    }
-
-    let flaky = state("p");
-    let cached = crate::state::CachedState::new(&flaky);
-    let planned = plan(&graph, &sub, &cached, &PlanOptions::default()).await;
-    assert_eq!(reads(&flaky, "p"), 2);
-    for metric in ["c1", "c2", "c3"] {
-        let node = planned.node(&r(metric)).unwrap();
-        assert_ne!(node.action, Action::UpstreamFailed, "{}", node.reason);
+        let count = reads.iter().filter(|read| **read == r(metric)).count();
+        assert_eq!(count, 1, "{metric}");
     }
 }

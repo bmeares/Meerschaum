@@ -17,7 +17,7 @@ use crate::format::rich::table::{Column, ROUNDED, Table};
 use crate::format::rich::text::Text;
 use crate::value::{ArgsMap, PyValue, datetime_isoformat};
 
-use super::ask::{Ask, ask, choose};
+use super::ask::{Ask, ask, choose_on};
 use super::{Instance, flag, print_tuple, session, warn, words, yes_no};
 
 /// Whether `s` is a UUID (`is_uuid`).
@@ -285,12 +285,13 @@ pub fn register_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
                 inst.keys()
             )));
         }
-        choose(
+        choose_on(
             rt,
             "To which user should this token be registered? Enter the number.",
             &usernames,
             None,
             true,
+            nopretty,
         )?
         .unwrap_or_default()
     } else {
@@ -405,9 +406,7 @@ pub fn register_tokens(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
-        // The user menu leaves its question open when the answer is piped in.
-        let start = if inst.type_name() == "api" { "" } else { "\n" };
-        rt.print(&format!("{start}{}\n", Value::Map(shown).json_dumps()));
+        rt.print(&format!("{}\n", Value::Map(shown).json_dumps()));
         return Ok(SuccessTuple::ok(format!(
             "Successfully registered token '{}'.",
             token.label.unwrap_or_default()

@@ -532,7 +532,7 @@ fn connectors_register_copy_show_and_delete() {
     let first = home.run(&[
         "register",
         "connectors",
-        "valkey:w15n1",
+        "valkey:cache",
         "--params",
         "host:localhost",
     ]);

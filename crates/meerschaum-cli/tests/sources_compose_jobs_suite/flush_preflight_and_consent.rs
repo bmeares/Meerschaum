@@ -1283,14 +1283,16 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
     sb.exec_sql(&[
         "CREATE TABLE kept (id INTEGER, v INTEGER)",
         "INSERT INTO kept VALUES (1, 1), (2, 1), (3, 2)",
+        "CREATE TABLE other (id INTEGER)",
+        "INSERT INTO other VALUES (1)",
         "CREATE TABLE gone (id INTEGER)",
         "CREATE VIEW broken AS SELECT id FROM gone",
         "DROP TABLE gone",
     ]);
-    for (metric, target) in [("kept", "kept"), ("broken", "broken"), ("absent", "absent")] {
+    for metric in ["kept", "other", "broken", "absent"] {
         sb.register_sql_pipe(
             metric,
-            serde_json::json!({"columns": {"id": "id"}, "target": target, "sql": "SELECT 1 AS id"}),
+            serde_json::json!({"columns": {"id": "id"}, "target": metric, "sql": "SELECT 1 AS id"}),
         );
     }
     let prompt = |args: &[&str]| {
@@ -1318,6 +1320,40 @@ fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
         assert!(out.contains(r#"Matching params: {"v": 1}"#), "{out}");
         assert!(!out.contains("Unbounded"), "{out}");
     }
+    // The deletion ignores a filter on a column which the pipe does not have, so the prompt does too.
+    let entire = "THIS WILL DELETE THE ENTIRE TABLE!";
+    for action in ["clear", "flush"] {
+        let out = prompt(&[action, "pipes", "-m", "kept", "--params", r#"{"vv":1}"#]);
+        assert!(out.contains("does not have: 'vv'."), "{out}");
+        assert!(out.contains(entire), "{out}");
+        assert!(out.contains("delete 3 rows across 1 pipe "), "{out}");
+        assert!(!out.contains("Matching params"), "{out}");
+    }
+    let out = prompt(&[
+        "clear",
+        "pipes",
+        "-m",
+        "kept",
+        "other",
+        "--params",
+        r#"{"v":1}"#,
+        "--begin",
+        "2024-01-01",
+    ]);
+    assert!(out.contains("delete 3 rows across 2 pipes "), "{out}");
+    assert_eq!(out.matches(entire).count(), 2, "{out}");
+    assert!(out.contains("Ignoring datetime bounds..."), "{out}");
+    let huge = ["--begin", "9223372036854775808"];
+    for action in ["clear", "flush"] {
+        let out = sb.run(&[&[action, "pipes", "-m", "kept", "--yes"], &huge[..]].concat());
+        assert!(!out.status.success());
+        assert!(
+            combined(&out).contains("is not a usable bound"),
+            "{}",
+            combined(&out)
+        );
+    }
+    assert_eq!(sb.query_ids("kept"), vec![1, 2, 3]);
     let out = prompt(&["clear", "pipes", "-m", "kept", "absent"]);
     assert!(out.contains("delete 3 rows across 2 pipes "), "{out}");
     assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
