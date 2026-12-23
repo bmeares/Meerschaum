@@ -95,7 +95,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Fixes a security issue in how SQL names are quoted. Upgrade any API that other people have accounts on, or that runs with --no-auth.
+- [v5](https://meerschaum.io/changelog/v5/): Fixes a security issue in how SQL names are quoted. Upgrade any API that other people have accounts on, or that runs with --no-auth. Also corrects several prompts and messages, and speeds up filtering
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.
