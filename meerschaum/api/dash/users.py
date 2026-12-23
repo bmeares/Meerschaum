@@ -34,6 +34,7 @@ from meerschaum.core import Plugin, User
 from meerschaum.api.dash import debug
 from meerschaum.api.dash import access, teams as team_records
 from meerschaum.api.dash import team_setup
+from meerschaum.api.dash.passwords import validate_password
 from meerschaum.api.dash.team_widgets import team_badges, team_secrets_button
 
 USERS_PER_PAGE: int = 50
@@ -266,17 +267,6 @@ def validate_new_user(username: str, password: str, confirm: Optional[str], emai
         return False, password_message
     if email and not EMAIL_REGEX.match(str(email).strip()):
         return False, f"'{email}' is not a valid email address."
-    return True, "Success"
-
-
-def validate_password(password: Optional[str], confirm: Optional[str]) -> SuccessTuple:
-    """A password long enough, typed twice the same."""
-    from meerschaum._internal.static import STATIC_CONFIG
-    min_length = STATIC_CONFIG['users']['min_password_length']
-    if not password or len(password) < min_length:
-        return False, f"Passwords must have at least {min_length} characters."
-    if confirm is not None and password != confirm:
-        return False, "The passwords do not match."
     return True, "Success"
 
 

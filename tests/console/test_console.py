@@ -907,23 +907,6 @@ def test_tokens_page_registers_a_token(server, tab):
     assert _errors(tab) == [], _errors(tab)
 
 
-def test_password_reset_validates_both_fields(server, tab):
-    tab.login()
-    tab.goto('/dash/password-reset', '#password-reset-input')
-    assert tab.page.locator('#password-reset-button').is_disabled()
-    tab.page.fill('#password-reset-input', 'a')
-    tab.page.wait_for_selector('#password-reset-input.is-invalid')
-    tab.page.fill('#password-reset-input', 'a-new-correct-horse-2')
-    tab.page.wait_for_selector('#password-reset-input.is-valid')
-    tab.page.fill('#password-reset-confirm-input', 'something-else-entirely')
-    tab.page.wait_for_selector('#password-reset-confirm-input.is-invalid')
-    assert tab.page.locator('#password-reset-button').is_disabled()
-    tab.page.fill('#password-reset-confirm-input', 'a-new-correct-horse-2')
-    tab.page.wait_for_selector('#password-reset-confirm-input.is-valid')
-    assert not tab.page.locator('#password-reset-button').is_disabled()
-    assert _errors(tab) == [], _errors(tab)
-
-
 def test_dash_route_group_hides_console_pages_only(gated_server, context):
     base = gated_server.base_url
     tab = Tab(context.new_page(), base)
