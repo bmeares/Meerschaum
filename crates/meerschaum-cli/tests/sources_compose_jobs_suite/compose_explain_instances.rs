@@ -245,7 +245,8 @@ const EPSILON_SQL: &str = "SELECT * FROM {{ Pipe('sql:w9v', 'alpha') }} \
     JOIN {{ Pipe('sql:w9v', 'delta', 'north') }}";
 
 /// v4's commands, with one difference (`530-COMPOSE-REGISTERS-AS-WRITTEN` in `PARITY.md`): v4
-/// registers epsilon's query with its references rendered to table names.
+/// registers epsilon's query with its references rendered to table names (to alpha's default
+/// table, not its `target`, before alpha is registered).
 fn expected_commands(run: &serde_json::Value) -> Vec<Vec<serde_json::Value>> {
     run["commands"]
         .as_array()
@@ -261,7 +262,11 @@ fn expected_commands(run: &serde_json::Value) -> Vec<Vec<serde_json::Value>> {
             let mut sysargs = normalized(&sysargs);
             for arg in &mut sysargs {
                 if let Some(sql) = arg.get_mut("sql")
-                    && sql == "SELECT * FROM \"w9_alpha_tbl\" JOIN \"sql_w9v_delta_north\""
+                    && sql.as_str().is_some_and(|sql| {
+                        ["w9_alpha_tbl", "sql_w9v_alpha"].iter().any(|alpha| {
+                            sql == format!("SELECT * FROM \"{alpha}\" JOIN \"sql_w9v_delta_north\"")
+                        })
+                    })
                 {
                     *sql = EPSILON_SQL.into();
                 }

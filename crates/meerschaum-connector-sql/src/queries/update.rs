@@ -409,7 +409,7 @@ pub struct UpdateQueriesArgs<'a> {
     /// SQLite / GeoPackage updates that find the stored rows through the key's index: `f.key IS
     /// p.key` without v4's self-join and `COALESCE(...)` equality, which compare every stored row
     /// of the patch's range with every new one. `false` renders v4's statement, as does a key
-    /// whose two columns convert values differently ([`sqlite_affinity`]).
+    /// whose two columns convert values differently (`sqlite_affinity`).
     pub indexed_match: bool,
 }
 
