@@ -108,6 +108,43 @@ def test_the_version_file_is_a_packaging_input(changes):
     assert _on(changes, 'meerschaum/config/_version.py') == {'pytest', 'package'}
 
 
+@pytest.mark.parametrize('files,needed', [
+    (('meerschaum/api/dash/job_form.py',), True),
+    (('crates/meerschaum-server/src/lib.rs',), True),
+    (('tests/console/chromium_netns.sh',), True),
+    (('scripts/ci/reap_test_processes.py',), True),
+    (('.github/workflows/isolated-gate.yaml',), True),
+    (('requirements/full.txt',), True),
+    (('some/new/place/file.bin',), True),
+    (('docs/a.md', 'some/new/place/file.bin'), True),
+    (('tests/test_sync.py', 'tests/console/test_jobs_table.py'), False),
+    (('crates/meerschaum-server/tests/routes_access_suite/routes.rs', 'crates/meerschaum-core/README.md'), False),
+    (('Dockerfile', 'scripts/docker/buildx.sh', '.github/workflows/wheels.yaml'), False),
+    (('docs/a.md', 'CHANGELOG.md'), False),
+    ((), False),
+])
+def test_the_isolated_gate_follows_what_it_exercises(changes, files, needed):
+    assert changes.needs_isolated_gate(files) is needed
+
+
+def test_every_module_the_isolated_scenario_imports_is_an_input(changes):
+    for name in ('tests/console/test_isolated_member_workflow.py', 'tests/console/test_webterm.py',
+                 'tests/console/conftest.py'):
+        source = (REPO / name).read_text()
+        modules = set(re.findall(r'^\s*from ((?:tests|scripts)[\w.]*) import', source, re.M))
+        for module in {name.removesuffix('.py').replace('/', '.'), *modules}:
+            path = module.replace('.', '/')
+            path += '/__init__.py' if (REPO / path).is_dir() else '.py'
+            assert changes.needs_isolated_gate([path]), f'{name} imports {path}: add it to ISOLATED_GATE'
+
+
+def test_the_isolated_gate_table_names_existing_files(changes):
+    tracked = subprocess.run(['git', 'ls-files'], cwd=REPO, check=True, capture_output=True, text=True).stdout.split('\n')
+    for pattern in (*changes.ISOLATED_GATE, *changes.PACKAGE, *changes.VERSION_FILES):
+        regex = changes._regex(pattern)
+        assert any(regex.match(path) for path in tracked), f'{pattern} matches no file'
+
+
 def test_an_unknown_file_runs_the_safe_default(changes):
     assert {'rust', 'rust_test', 'pytest'} <= _on(changes, 'some/new/place/file.bin')
 

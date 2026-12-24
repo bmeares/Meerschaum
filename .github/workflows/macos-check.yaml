@@ -1,0 +1,83 @@
+# `cargo check` on macOS for pull requests that touch Rust code. Otherwise only nightly and release
+# runs compile for macOS, and an error found there costs a whole release candidate.
+#
+# Nothing waits for this workflow. It is a run of its own, outside `rust / summary`, and a job that finds
+# no free Mac only stays queued, so `give-up` cancels the run after 10 minutes without a start. A
+# *failed* check is a real compile error; a *cancelled* one means that no Mac was free.
+name: macos
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 1, persist-credentials: false, ref: '${{ github.sha }}' }
+      - id: changes
+        name: Does this change touch Rust code?
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/changes.py --event pull_request --after "$GITHUB_SHA" --base "$BASE"
+
+  # The self-hosted Mac when the repository variable MACOS_RUNNER is `self-hosted`, but never for a
+  # fork: its code must not reach the maintainer's machine. Forks use GitHub's `macos-latest`.
+  check:
+    name: check (macos-latest)
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name == github.repository && vars.MACOS_RUNNER == 'self-hosted') && fromJSON('["self-hosted","macOS","ARM64","mrsm-mac"]') || 'macos-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { clean: false, persist-credentials: false, ref: '${{ github.sha }}' }
+      - name: Clean the workspace (keep target/)
+        run: git clean -ffdx -e /target
+      - uses: actions/setup-python@v7
+        # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
+        if: ${{ runner.environment == 'github-hosted' }}
+        with:
+          python-version: '3.13'
+      - name: Toolchain
+        run: scripts/rust/ci.sh setup
+      - name: cargo check --workspace
+        run: scripts/rust/ci.sh check
+
+  give-up:
+    name: give up when no Mac is free
+    needs: changes
+    # A fork's token cannot cancel a run.
+    if: ${{ needs.changes.outputs.rust == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this run if the check has not started within 10 minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 600))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.name == "check (macos-latest)") | .status' || true)"
+            case "$status" in in_progress|completed) echo "The check is $status."; exit 0 ;; esac
+            sleep 20
+          done
+          echo '::notice::No Mac started the check within 10 minutes. Nightly and release runs still compile for macOS.'
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"

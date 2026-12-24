@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Decide which CI jobs a change needs (used by the `changes` job of rust.yaml and pytest.yaml).
+Decide which CI jobs a change needs (used by the `changes` job of rust.yaml, pytest.yaml and macos-check.yaml).
 
     python scripts/ci/changes.py --event push --before <sha> --after <sha>
     python scripts/ci/changes.py --event pull_request --base <sha>
@@ -10,7 +10,7 @@ Decide which CI jobs a change needs (used by the `changes` job of rust.yaml and 
 
 Prints `name=true|false` lines (and appends them to `$GITHUB_OUTPUT` when set):
 
-    rust        fmt, clippy and the hosted `cargo check` legs
+    rust        fmt, clippy, the hosted `cargo check` legs and the macOS check of pull requests
     rust_test   the self-hosted `cargo nextest` job (also reads a few Python files and imports `meerschaum`)
     pytest      the Python suite (it builds the `_core` extension, so every Rust change runs it)
     parity      regenerate the v4.1.4 fixtures: only the generators, the fixtures and the reference harness
@@ -102,6 +102,7 @@ RUST = (
     'scripts/ci/changes.py',
     'scripts/check_packaging.py',
     '.github/workflows/rust.yaml',
+    '.github/workflows/macos-check.yaml',
 )
 
 # What the Rust tests read or run outside `crates/`: the worker tests import `meerschaum` through the
@@ -205,6 +206,45 @@ DUCKDB = (
     '.github/workflows/rust.yaml',
 )
 
+# What the isolated-member workflow gate exercises (tests/console/test_isolated_member_workflow.py: the
+# console, the team terminal, the local CLI, plugins, jobs and pipes of one isolated team), its harness
+# and what builds its wheel and CLI. The Python lanes run it too (`needs_isolated_gate`, test_plan.py).
+ISOLATED_GATE = (
+    'crates/**',
+    'Cargo.toml',
+    'Cargo.lock',
+    'rust-toolchain.toml',
+    '.cargo/**',
+    'meerschaum/**',
+    '_meerschaum_mrsm.py',
+    'pyproject.toml',
+    'requirements/**',
+    'tests/__init__.py',
+    'tests/_binary.py',
+    'tests/conftest.py',
+    'tests/console/__init__.py',
+    'tests/console/_ports.py',
+    'tests/console/chromium_netns.sh',
+    'tests/console/conftest.py',
+    'tests/console/test_isolated_member_workflow.py',
+    'tests/console/test_webterm.py',
+    'tests/plugins/w7_*/**',
+    'scripts/check_packaging.py',
+    'scripts/ci/artifacts.py',
+    'scripts/ci/build_pytest.sh',
+    'scripts/ci/changes.py',
+    'scripts/ci/isolated_gate.py',
+    'scripts/ci/local_artifacts.py',
+    'scripts/ci/prepare_pytest.sh',
+    'scripts/ci/reap_test_processes.py',
+    'scripts/ci/requirements-browser.txt',
+    'scripts/ci/test_plan.py',
+    'scripts/rust/ci.sh',
+    'scripts/rust/ci_tools.sh',
+    '.github/workflows/isolated-gate.yaml',
+    '.github/workflows/pytest.yaml',
+)
+
 
 def _regex(pattern: str) -> 're.Pattern[str]':
     """`**` matches across directories, `*` and `?` stay inside one path segment."""
@@ -250,6 +290,27 @@ _is_parity = _matcher(PARITY)
 _is_frontcrate = _matcher(FRONTCRATE)
 _is_package = _matcher(PACKAGE)
 _is_duckdb = _matcher(DUCKDB)
+_is_isolated_gate = _matcher(ISOLATED_GATE)
+_is_crate_check = _matcher(('crates/*/tests/**', 'crates/*/benches/**'))
+
+
+def is_known(path: str) -> bool:
+    """Whether some table above claims the path; an unknown one runs the safe default."""
+    return any(test(path) for test in (
+        _is_ignored, _is_rust, _is_rust_test, _is_pytest, _is_parity, _is_frontcrate, _is_package, _is_duckdb,
+    ))
+
+
+def needs_isolated_gate(files: Iterable[str]) -> bool:
+    """Whether a change can affect the isolated-member workflow gate; an unknown file can."""
+    for raw in files:
+        path = raw.strip().removeprefix('./')
+        if not path or _is_ignored(path) or _is_crate_check(path) or (
+                path.startswith('crates/') and path.endswith(('.md', '/LICENSE', '/NOTICE'))):
+            continue
+        if _is_isolated_gate(path) or not is_known(path):
+            return True
+    return False
 
 
 def everything() -> Dict[str, bool]:

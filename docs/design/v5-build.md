@@ -8,11 +8,12 @@ Coding conventions are in `CODING_STANDARDS.md`; crate layering and crates.io pu
 | Workflow | Ordinary pushes and PRs | Full validation |
 |---|---|---|
 | `rust.yaml` | Linux fmt, Clippy, rustdoc and broad Rust tests; affected feature/package/driver checks | Nightly and reusable full call: every platform, reference regeneration, all feature/package checks |
-| `pytest.yaml` | One CI-profile wheel and debug CLI, then core/Postgres and affected backend lanes | Nightly: every lane and console browser tests; release call: test the shipping wheel and CLI with browsers required |
+| `pytest.yaml` | One CI-profile wheel and debug CLI, then core/Postgres, affected backend lanes and, when affected, the isolated-member workflow gate | Nightly: every lane, console browser tests and that gate; release call: test the shipping wheel and CLI with browsers required |
 | `wheels.yaml` | No automatic build | Manual/reusable: selected release wheel matrix, standalone binaries and sdist |
 | `wheel-platform.yaml` | Called by the wheel matrix | Each platform builds, immediately runs its own compatible smokes, then stages a validated artifact |
 | `docs.yaml` | Strict build when docs inputs change; hosted runners only | Included in the release gate; uploads a website preview |
-| `isolated-gate.yaml` | No automatic run | Release call (and manual, with a candidate run): the isolated-member workflow gate on the shipping wheel and CLI |
+| `isolated-gate.yaml` | Called by `pytest.yaml` on its CI-profile wheel and debug CLI | Release call (and manual, with a candidate run): the isolated-member workflow gate on the shipping wheel and CLI |
+| `macos-check.yaml` | PRs that touch Rust code: `cargo check` for macOS; nothing waits for it | None: `rust.yaml` checks and tests macOS itself |
 | `release.yaml` | Definition changes run a metadata check | One manual full candidate; tag pushes only verify an existing successful candidate |
 | `docker-build.yaml` | No automatic build | Explicit manual build/publish; size and offline smoke gates retained |
 
@@ -55,6 +56,24 @@ Playwright package and Chromium must launch successfully; unavailable browser de
 these required runs. Their native plugin fixture travels as a separate verified artifact from
 the existing CLI producer, tied to that CLI's bytes and current SDK. Consumers need no cached
 SDK or Rust compiler. Ordinary PRs retain the faster API-host coverage and skip fixture builds.
+
+### Release checks that also run on PRs
+
+Two checks that used to run only in a release candidate also run before the merge:
+
+- **The isolated-member workflow gate** (about 1.5 minutes) runs in `pytest.yaml` on the wheel and CLI
+  that its `artifacts` job already built, so nothing extra is compiled. `ISOLATED_GATE` in
+  `scripts/ci/changes.py` lists the paths it exercises; a file that no table knows selects it too. It
+  runs on same-repository PRs, on pushes that did not take it over from the PR run, and nightly. A
+  failure fails `pytest / summary`. It needs no native console fixture. A `release`-profile run of
+  `pytest.yaml` leaves the gate to `release.yaml`, which runs it on the shipping bytes.
+- **`cargo check` on macOS** (`macos-check.yaml`) runs on PRs that touch Rust code. Same-repository PRs
+  use the self-hosted Mac when the repository variable `MACOS_RUNNER` is `self-hosted`; forks, and
+  every PR when it is not, use GitHub's `macos-latest`. A workflow cannot ask whether a self-hosted
+  runner is online, so this one is a run of its own that no other job or summary needs, and its
+  `give-up` job cancels it when no Mac has started the check within 10 minutes. A **failed** check is a
+  compile error to fix before the merge; a **cancelled** one only means that no Mac was free. Do not
+  make it a required status check.
 
 ### Artifact reuse
 

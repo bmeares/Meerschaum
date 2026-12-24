@@ -115,6 +115,10 @@ NEW_CARGO=5.1.2      NEW_PEP=5.1.2          # a pre-release: 5.2.0-rc.1 and 5.2.
    to `main` (gitmoji title, changelog-verbatim body); after review and green CI, merge it and run 5.2 on the
    merged commit. Keep fixes in ordinary PRs: a PR with only the version bump, changelog and docs runs
    the packaging and docs checks, not the Rust and Python suites, which the candidate runs in full.
+   A PR also runs the isolated-member workflow gate (`pytest / isolated-gate`) when it touches what the
+   gate covers, and `cargo check` for macOS (workflow `macos`) when it touches Rust code. Nothing waits
+   for the macOS check, so look at it before merging: *failed* is a compile error that would fail the
+   candidate; *cancelled* means that no Mac was free, so check that the Mac is online before 5.2.
 
 ## 5.2 CI on the release commit
 
@@ -164,6 +168,35 @@ gh workflow run release.yaml --ref main -f candidate_run_id=RUN_ID
 A pushed `v5*` tag only verifies the successful unexpired candidate for that exact commit and
 matching version. `wheels.yaml` and `rust.yaml` no longer rebuild on a tag. No workflow publishes
 PyPI/crates.io/GitHub releases; Docker still requires its explicit publish input and authorization.
+
+### Option, not yet tried: test the release branch, then fast-forward `main`
+
+The flow above tests the merged commit, so the candidate starts only after the merge. The candidate can
+instead run on the release branch's commit, and `main` then moves to that same commit. Commit and tree
+stay identical, so no provenance check changes. **Nobody has run this yet**: it was only read through in
+the code. Try it first on a release where falling back to the flow above is acceptable. Each push and
+dispatch needs the same authorization as above; the last push updates `main` directly, so name it when
+you ask.
+
+```bash
+git fetch origin && git rebase origin/main          # exactly one release commit on top of main
+git push origin HEAD:release/5.3.1                  # open the PR from this branch
+SHA=$(git rev-parse HEAD)
+gh workflow run release.yaml --ref release/5.3.1    # right after the push: the PR's checks wait for it and reuse it
+# When the candidate is green (RUN is its run id, its headSha must equal $SHA):
+gh workflow run docker-build.yaml --ref release/5.3.1 -f candidate_run_id=RUN -f size_gate=enforce
+git push origin "$SHA:refs/heads/main"              # refused unless it is a fast-forward
+```
+
+- **Do not use the PR's merge button.** Squash and rebase merges create another commit, and the artifacts
+  belong to `$SHA`. GitHub marks the PR as merged when `$SHA` reaches `main`. After an accidental
+  squash merge, use the flow above: dispatch the candidate on `main`.
+- **If `main` moved, the last push is refused.** Never force it: rebase, push the branch and run a new
+  candidate.
+- `main` has no branch protection that checks the run, so confirm the PR's review, the candidate's
+  success and its `headSha` yourself before the last push.
+- The checks of the push to `main` find the finished candidate by its commit and reuse it. Tagging and
+  publishing continue as in 5.3 and later.
 
 ## 5.3 Collect the artifacts of that exact commit
 

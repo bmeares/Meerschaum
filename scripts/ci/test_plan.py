@@ -20,6 +20,8 @@ spec.loader.exec_module(changes)
 
 # One shared worker budget, weighted by the measured Oracle-heavy call time.
 LANES = {name: lane['workers'] for name, lane in runpy.run_path(str(Path(__file__).with_name('shards.py')))['SHARDS'].items()}
+# The gate's job as a run of pytest.yaml names it (the calling job, then the called workflow's).
+ISOLATED_GATE_JOB = 'isolated-gate / isolated-member workflow'
 BACKENDS = {
     'postgres': ('postgres', 'timescale', 'postgis', 'citus', 'cockroach'),
     'mysql': ('mysql', 'mariadb'),
@@ -35,6 +37,7 @@ def plan(files: list[str], *, full: bool = False, requested: str = '', passed: l
     """
     flags = changes.classify(files)
     enabled = full or flags['pytest']
+    isolated_gate = full or (enabled and changes.needs_isolated_gate(files))
     selected = set(LANES) if full else ({'core', 'postgres'} if enabled else set())
     for path in files:
         normalized = path.removeprefix('./')
@@ -44,10 +47,7 @@ def plan(files: list[str], *, full: bool = False, requested: str = '', passed: l
             'tests/connectors.py',
         ):
             selected.update(LANES)
-        elif not any(test(normalized) for test in (
-            changes._is_ignored, changes._is_rust, changes._is_rust_test, changes._is_pytest,
-            changes._is_parity, changes._is_frontcrate, changes._is_package, changes._is_duckdb,
-        )):
+        elif not changes.is_known(normalized):
             selected.update(LANES)
         if enabled and not changes._is_ignored(normalized) and (
             any(word in normalized.lower() for word in ('token', 'team', 'cache', 'instance', 'credential'))
@@ -67,14 +67,16 @@ def plan(files: list[str], *, full: bool = False, requested: str = '', passed: l
             raise ValueError('Full validation must include every test lane.')
         selected = explicit
         enabled = True
+        isolated_gate = full
     if passed and not full:
         selected = {lane for lane in selected if f'tests ({lane})' not in passed}
-        enabled = bool(selected)
+        isolated_gate = isolated_gate and ISOLATED_GATE_JOB not in passed
+        enabled = bool(selected) or isolated_gate
     matrix = {'include': [{'shard': lane, 'workers': count} for lane, count in LANES.items() if lane in selected]}
     # An empty matrix is rejected by Actions even when the consumer is skipped.
     if not matrix['include']:
         matrix['include'] = [{'shard': 'core', 'workers': LANES['core']}]
-    return {'pytest': enabled, 'full': full, 'matrix': matrix}
+    return {'pytest': enabled, 'full': full, 'matrix': matrix, 'isolated_gate': isolated_gate}
 
 
 def main() -> int:
@@ -110,6 +112,8 @@ def main() -> int:
         result = plan(files, full=full, requested=args.shards, passed=passed)
     except ValueError as exc:
         parser.exit(2, f'{exc}\n')
+    # release.yaml runs the gate itself, on the shipping wheel and CLI.
+    result['isolated_gate'] = result['isolated_gate'] and args.profile != 'release'
     version = tomllib.loads((REPO / 'Cargo.toml').read_text())['workspace']['package']['version']
     convert = runpy.run_path(str(REPO / 'scripts/check_packaging.py'))['cargo_to_pep440']
     result.update(

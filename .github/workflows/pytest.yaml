@@ -62,6 +62,7 @@ jobs:
       wheel_artifact: ${{ steps.plan.outputs.wheel_artifact }}
       binary_artifact: ${{ steps.plan.outputs.binary_artifact }}
       binary_profile: ${{ steps.plan.outputs.binary_profile }}
+      isolated_gate: ${{ steps.plan.outputs.isolated_gate }}
       reused: ${{ steps.reuse.outputs.reused }}
     steps:
       - uses: actions/checkout@v7
@@ -90,7 +91,7 @@ jobs:
           PASSED_JOBS: ${{ steps.reuse.outputs.passed_jobs }}
         run: |
           if [ "$REUSED" = true ]; then
-            printf '%s\n' pytest=false full=false 'matrix={"include":[]}' wheel_artifact= binary_artifact= binary_profile= >> "$GITHUB_OUTPUT"
+            printf '%s\n' pytest=false full=false 'matrix={"include":[]}' wheel_artifact= binary_artifact= binary_profile= isolated_gate=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$PROFILE" = release ] && [ -z "$ARTIFACTS_RUN" ]; then
@@ -259,10 +260,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # One isolated team member's whole workflow, on this run's wheel and CLI (about two minutes, nothing
+  # compiled) when the change can affect it: scripts/ci/changes.py, `ISOLATED_GATE`. A release runs it
+  # from release.yaml on the shipping artifacts instead.
+  isolated-gate:
+    needs: [changes, artifacts]
+    if: ${{ needs.changes.outputs.isolated_gate == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/isolated-gate.yaml
+    with:
+      profile: ci
+      artifacts_run_id: ${{ format('{0}', github.run_id) }}
+      local_attempt: ${{ needs.artifacts.outputs.local_attempt }}
+
   summary:
     name: summary
     if: ${{ !cancelled() }}
-    needs: [changes, artifacts, tests]
+    needs: [changes, artifacts, tests, isolated-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
