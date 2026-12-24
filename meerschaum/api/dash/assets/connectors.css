@@ -7,11 +7,11 @@
 
 #connectors-table .connectors-group-heading > th {
   padding: 22px 8px 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+  border-bottom: 1px solid var(--mrsm-border-strong);
   background: transparent;
   box-shadow: none;
-  color: #e5edf3;
-  font-size: 0.95rem;
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-md);
   font-weight: 600;
 }
 #connectors-table > tbody:first-of-type > .connectors-group-heading > th { padding-top: 14px; }
@@ -22,16 +22,16 @@
 #connectors-table .connectors-group-heading .fa-solid {
   width: 1.25em;
   margin-right: 8px;
-  color: #85caff;
+  color: var(--mrsm-link);
   text-align: center;
 }
 #connectors-table .connectors-group-count {
   margin-left: 4px;
   padding: 1px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #b6bdc5;
-  font-size: 0.75rem;
+  border-radius: var(--mrsm-radius-pill);
+  background: var(--mrsm-surface-2);
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-xs);
   font-weight: 500;
   vertical-align: 1px;
 }
@@ -54,21 +54,21 @@
   align-items: center;
   gap: 6px;
   margin-left: 0;
-  color: #85caff;
-  font-size: 0.875rem;
+  color: var(--mrsm-link);
+  font-size: var(--mrsm-text-sm);
 }
 #connectors-page .connectors-plugin:hover,
 #connectors-page .connectors-plugin:focus-visible,
 .connector-info-modal .connectors-plugin:hover,
-.connector-info-modal .connectors-plugin:focus-visible { color: #b5dcff; }
+.connector-info-modal .connectors-plugin:focus-visible { color: var(--mrsm-link); }
 #connectors-page .connectors-plugin .fa-solid,
-.connector-info-modal .connectors-plugin .fa-solid { font-size: 0.8rem; }
+.connector-info-modal .connectors-plugin .fa-solid { font-size: var(--mrsm-text-sm); }
 
 /* The modal: Source and the connection settings in one list, then the other settings. */
 .connector-info-modal .connector-info-summary { align-items: center; margin-bottom: 0; }
-.connector-info-modal .connector-info-summary dt { font-weight: 400; color: #b6bdc5; }
+.connector-info-modal .connector-info-summary dt { font-weight: 400; color: var(--mrsm-muted); }
 .connector-info-modal .connector-info-source { margin: 0; }
-.connector-info-modal .connector-inspection h5 { font-size: 1rem; margin-bottom: 4px; }
+.connector-info-modal .connector-inspection h5 { font-size: var(--mrsm-text-md); margin-bottom: 4px; }
 
 @media (max-width: 767.98px), (pointer: coarse) {
   #connectors-page .connectors-plugin,

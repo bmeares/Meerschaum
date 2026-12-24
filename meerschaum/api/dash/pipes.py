@@ -199,7 +199,6 @@ def build_pipe_card(
                             ),
                         ],
                         direction="up",
-                        menu_variant="dark",
                         size='sm',
                         color='secondary',
                     )

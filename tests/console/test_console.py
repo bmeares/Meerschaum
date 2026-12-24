@@ -916,10 +916,10 @@ def test_dash_route_group_hides_console_pages_only(gated_server, context):
     tab.page.fill('#username-input', USERNAME)
     tab.page.fill('#password-input', PASSWORD)
     tab.page.click('#login-button')
-    tab.page.wait_for_selector('#logo-img, h2:has-text("Page not found")', timeout=30000)
+    tab.page.wait_for_selector('#logo-img, #page-not-found', timeout=30000)
     ### The console's own pages are gone (v4's error page); other route groups keep working.
     for hidden in ('/dash/pipes', '/dash/jobs', '/dash/users', '/dash/tokens'):
-        tab.goto(hidden, 'h2:has-text("Page not found")')
+        tab.goto(hidden, '#page-not-found')
     ### Plugin pages are always served.
     tab.goto('/dash/w7-figure')
     _rendered_figure(_frame(tab.page))

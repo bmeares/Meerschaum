@@ -143,7 +143,7 @@ def build_list_cards(registry: str, viewer: Any = None) -> List[Any]:
                 + ([dbc.DropdownMenu([
                     dbc.DropdownMenuItem(label, href=pipeline_path(name, instance=registry, open=action))
                     for action, label in manage
-                ], label='Manage', direction='up', size='sm', color='secondary', menu_variant='dark')]
+                ], label='Manage', direction='up', size='sm', color='secondary')]
                    if manage else []),
                 className='pipeline-list-actions', **{'data-label': 'Actions'}),
             ], className='pipeline-list-row'),

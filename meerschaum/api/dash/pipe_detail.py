@@ -246,7 +246,6 @@ def build_header(
             label='Manage',
             size='sm',
             color='secondary',
-            menu_variant='dark',
             align_end=True,
             id='pipe-manage-menu',
         ))

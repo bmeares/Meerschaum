@@ -1,11 +1,11 @@
 /* The MCP client picker (Tokens page: "Connect an agent", and the token-created dialog). */
 .mcp-details { min-width: 0; }
-.mcp-details-registered { margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.15); }
+.mcp-details-registered { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--mrsm-border); }
 /* As on the Performance page: the dark theme leaves a select's text dark. */
-.mcp-details .form-select, .mcp-details .form-select option { color: #fff; background-color: #303030; }
+.mcp-details .form-select, .mcp-details .form-select option { color: var(--mrsm-text); background-color: var(--mrsm-surface); }
 .mcp-block { margin-top: 16px; min-width: 0; }
 .mcp-block-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.mcp-block-label { font-family: var(--bs-font-monospace); font-size: 0.85rem; color: #b8c7d6; overflow-wrap: anywhere; min-width: 0; }
+.mcp-block-label { font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); color: var(--mrsm-muted); overflow-wrap: anywhere; min-width: 0; }
 /* Code scrolls inside its own box, never the page. */
 .mcp-code {
     margin: 0;
@@ -14,10 +14,10 @@
     max-height: 45vh;
     overflow: auto;
     white-space: pre;
-    background: #17212b;
-    color: #dceaf6;
-    border-radius: 6px;
-    font-size: 0.8rem;
+    background: var(--mrsm-surface);
+    color: var(--mrsm-text);
+    border-radius: var(--mrsm-radius);
+    font-size: var(--mrsm-text-sm);
 }
 .mcp-url { min-height: 38px; }
 .mcp-copy {
@@ -31,7 +31,7 @@
     border-radius: var(--bs-border-radius-sm);
     color: var(--bs-light);
     background: transparent;
-    font-size: 0.875rem;
+    font-size: var(--mrsm-text-sm);
     cursor: pointer;
     user-select: none;
 }

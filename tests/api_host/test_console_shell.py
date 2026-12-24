@@ -949,3 +949,36 @@ print('JSON:' + json.dumps({
     assert out['enabled']['mgr_unpub'] == {'console-nav-grafana': '/grafana/'}
     assert out['enabled']['admin_only'] == {'console-nav-grafana': '/grafana/'}
     assert out['disabled'] == {}
+
+
+def test_an_unknown_address_is_not_the_overview(sandbox):
+    """An address nothing serves says so (it opened the Overview before 5.3.0)."""
+    root, plugins = sandbox
+    out = _out(run_python(root, plugins, ROUTE + '''
+import json
+from starlette.testclient import TestClient
+from meerschaum.api.host import build_app
+from meerschaum.api.dash import dash_app
+client = TestClient(build_app())
+client.get('/dash/_dash-layout')
+sign_in('alice', user_type='admin', session_id='00000000-0000-4000-8000-0000005e1101')
+client.cookies.set('mrsm-session-id', '00000000-0000-4000-8000-0000005e1101')
+print('JSON:' + json.dumps({
+    path: [i for i in ids(route(client, dash_app, path)) if i in ('page-not-found', 'overview-page')]
+    for path in ('/dash', '/dash/', '/dash/no-such-page', '/dash/no/such/page')
+}))
+'''))
+    assert out == {
+        '/dash': ['overview-page'], '/dash/': ['overview-page'],
+        '/dash/no-such-page': ['page-not-found'], '/dash/no/such/page': ['page-not-found'],
+    }
+
+
+def test_states_share_one_set_of_colors():
+    """`ui.py` states map to one set of colors, and its HTML is escaped."""
+    from meerschaum.api.dash import ui
+    assert ui.state_kind('Upstream failed') == ui.state_kind('failing') == 'bad'
+    assert ui.state_kind('nobody-knows') == 'none'
+    assert ui.status_html('failed', '<b>{x}</b>') == (
+        '<span className="mrsm-status mrsm-status-bad">&lt;b&gt;&#123;x&#125;&lt;/b&gt;</span>'
+    )

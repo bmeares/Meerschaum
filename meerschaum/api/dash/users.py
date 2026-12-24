@@ -560,7 +560,6 @@ def build_user_row_menu(username: str) -> Any:
         color='link',
         size='sm',
         align_end=True,
-        menu_variant='dark',
         class_name='user-row-menu',
     )
 
@@ -855,7 +854,6 @@ def build_teams_table(
             color='link',
             size='sm',
             align_end=True,
-            menu_variant='dark',
             class_name='team-row-menu',
         ) if items else ''
         body.append(html.Tr(

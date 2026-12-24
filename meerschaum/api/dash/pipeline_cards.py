@@ -38,6 +38,6 @@ def get_pipeline_cards(state):
                 *[dbc.DropdownMenuItem(label, id={'type': 'manage-pipeline-card', 'name': name,
                     'instance': registry, 'action': action}) for action, label in
                   [('sync', 'Sync'), ('show', 'Show'), ('analyze', 'Analyze'), ('edit', 'Edit')]]],
-                label='Manage', direction='up', color='secondary', size='sm', menu_variant='dark')),
+                label='Manage', direction='up', color='secondary', size='sm')),
         ]))
     return cards, []

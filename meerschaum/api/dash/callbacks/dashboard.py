@@ -49,7 +49,7 @@ from meerschaum.api.dash.components import (
 from meerschaum.api.dash.keys import build_flags_row, build_flags_options
 from meerschaum.api.dash.execute import omit_actions
 from meerschaum.api.dash import pages
-from meerschaum.utils.typing import Dict
+from meerschaum.utils.typing import Dict, Union
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
 from meerschaum.utils.misc import filter_keywords, flatten_list, string_to_dict
 from meerschaum.utils.yaml import yaml
@@ -121,6 +121,8 @@ _paths = {
 }
 # The confined source adapter may shadow a plugin-owned page, never a Core console page.
 _core_paths = frozenset(_paths)
+### A plugin may replace a core page (its own login page), and then the plugin's theme applies.
+_core_layouts = dict(_paths)
 _required_login = {
     '', '/dash', '/dash/', '/dash/tokens', '/dash/jobs', '/dash/pipes',
     '/dash/pipelines', '/dash/runs', '/dash/terminal', '/dash/webterm', '/dash/connectors',
@@ -140,8 +142,7 @@ _required_permission = {
     '/dash/connectors': 'connectors:read',
     '/dash/plugins': 'plugins:read',
 }
-### Endpoints (plugin pages with `@web_page(dark_theme=False)`) that opt out of the
-### `dbc_dark` component theme; populated by `add_plugin_pages`.
+### Plugin pages with the light theme (`@web_page(dark_theme=False)`); populated by `add_plugin_pages`.
 _paths_without_dbc_dark = set()
 ### The console's pages by name; `add_plugin_pages` adds the plugins' (the navbar's Pages menu).
 _pages = {
@@ -199,7 +200,7 @@ def update_page_layout_div(
     pathname: str,
     session_store_data: Dict[str, Any],
     location_href: str,
-) -> Tuple[List[Any], Dict[str, Any], bool]:
+) -> Tuple[List[Any], Dict[str, Any], Union[bool, str]]:
     """
     Route the user to the correct page.
 
@@ -247,12 +248,14 @@ def update_page_layout_div(
         path_str = complete_path
     elif base_path in _paths:
         path_str = base_path
-    else:
+    elif complete_path in ('', '/dash'):
         path_str = '/dash'
+    else:
+        path_str = None
 
     path = (
         path_str
-        if no_auth or path_str not in _required_login else (
+        if no_auth or (path_str is not None and path_str not in _required_login) else (
             path_str
             if is_session_active(session_id)
             else '/dash/login'
@@ -263,7 +266,7 @@ def update_page_layout_div(
         from meerschaum.api.dash.components import build_pages_navbar
         layout = [build_pages_navbar(), source_page]
     else:
-        layout = _paths.get(path, pages.error.layout)
+        layout = _paths.get(path, pages.error.not_found)
     permission = _required_permission.get(path, None)
     if permission and not no_auth and path != '/dash/login':
         from meerschaum.api.dash.access import resolve_viewer
@@ -273,12 +276,16 @@ def update_page_layout_div(
             allowed = False
         if not allowed:
             layout = pages.error.not_available
-    apply_dbc_dark = path not in _paths_without_dbc_dark
+    ### The console's pages take the user's theme; a plugin's, the one it was written for.
+    console_page = path == '/dash/password-reset' or _paths.get(path) is _core_layouts.get(path)
+    page_theme = 'console' if (console_page and not source_page_handled) else (
+        path not in _paths_without_dbc_dark
+    )
     ### A link into v4's dashboard opens the Terminal page (`assets/global_instance.js` follows it).
     redirect = terminal_redirect(path, location_href)
     if redirect:
         marker = html.Div(**{'data-mrsm-redirect': redirect})
-        return html.Div([marker], key='page-content::redirect'), session_store_to_return, True
+        return html.Div([marker], key='page-content::redirect'), session_store_to_return, 'console'
 
     ### The navbar names the viewer and marks the current page (`components.build_pages_navbar`).
     nav_session_id = (
@@ -300,24 +307,14 @@ def update_page_layout_div(
     ### leaves a previous page's subtree (and its still-firing callbacks) lingering,
     ### bleeding one page's content into another. A unique key forces a clean unmount.
     keyed_layout = html.Div(layout, key=f'page-content::{path}')
-    return keyed_layout, session_store_to_return, apply_dbc_dark
+    return keyed_layout, session_store_to_return, page_theme
 
 
-### Switch the Bootstrap theme per route: a plugin page registered with
-### `@web_page(dark_theme=False)` renders with the light (Flatly) theme, while the
-### console and all other pages stay dark (Darkly + dbc_dark). Exactly one of the two
-### theme stylesheets is enabled at a time.
+### The route's theme (`assets/00_theme.js`).
 dash_app.clientside_callback(
     """
-    function(apply_dark){
-        const dark = apply_dark !== false;
-        if (document.body){
-            document.body.classList.toggle('dbc_dark', dark);
-        }
-        const darkLink = document.getElementById('mrsm-theme-dark');
-        const lightLink = document.getElementById('mrsm-theme-light');
-        if (darkLink){ darkLink.disabled = !dark; }
-        if (lightLink){ lightLink.disabled = dark; }
+    function(kind){
+        window.mrsmTheme.apply(kind);
         return dash_clientside.no_update;
     }
     """,

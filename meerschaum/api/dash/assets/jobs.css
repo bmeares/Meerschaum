@@ -43,8 +43,8 @@
     padding: 0.55rem 0.75rem;
 }
 #jobs-table.jobs-grid > thead th {
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 0.8rem;
+    color: var(--mrsm-muted);
+    font-size: var(--mrsm-text-sm);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -59,37 +59,37 @@
     gap: 10px;
     padding-top: 1.4rem;
     padding-bottom: 0.45rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.28);
-    font-size: 0.95rem;
+    border-bottom: 1px solid var(--mrsm-border-strong);
+    font-size: var(--mrsm-text-md);
     font-weight: 600;
-    color: #f0f6fc;
+    color: var(--mrsm-text);
 }
 #jobs-table tr.jobs-group-row > th::before {
     content: '';
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: #8b949e;
+    background: var(--mrsm-idle);
 }
-#jobs-table tr.jobs-group-running > th::before { background: #7ee2a8; }
-#jobs-table tr.jobs-group-paused > th::before { background: #d2a8ff; }
+#jobs-table tr.jobs-group-running > th::before { background: var(--mrsm-ok); }
+#jobs-table tr.jobs-group-paused > th::before { background: var(--mrsm-paused); }
 .jobs-group-count {
     min-width: 1.6rem;
     padding: 0 0.45rem;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.1);
-    color: rgba(255, 255, 255, 0.8);
-    font-size: 0.8rem;
+    border-radius: var(--mrsm-radius-pill);
+    background: var(--mrsm-surface-2);
+    color: var(--mrsm-text);
+    font-size: var(--mrsm-text-sm);
     font-variant-numeric: tabular-nums;
     text-align: center;
 }
 
-#jobs-table tr.job-row:hover > td { background-color: rgba(255, 255, 255, 0.035); }
+#jobs-table tr.job-row:hover > td { background-color: var(--mrsm-surface-2); }
 #jobs-table td.job-row-name {
     font-weight: 600;
     overflow-wrap: anywhere;
 }
-#jobs-table td.job-row-name .job-name-link { color: #f0f6fc; }
+#jobs-table td.job-row-name .job-name-link { color: var(--mrsm-text); }
 
 /* Status: one word with its state's dot (the Overview's colors). */
 .job-status {
@@ -97,7 +97,7 @@
     align-items: center;
     gap: 0.45rem;
     white-space: nowrap;
-    color: rgba(255, 255, 255, 0.86);
+    color: var(--mrsm-text);
 }
 .job-status::before {
     content: '';
@@ -105,20 +105,20 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: #8b949e;
+    background: var(--mrsm-idle);
 }
-.job-status.job-state-running::before { background: #7ee2a8; }
-.job-status.job-state-stalled::before { background: #e0a526; }
+.job-status.job-state-running::before { background: var(--mrsm-ok); }
+.job-status.job-state-stalled::before { background: var(--mrsm-warn); }
 .job-status.job-state-failing::before,
-.job-status.job-state-failed::before { background: #ff7b72; }
-.job-status.job-state-paused::before { background: #d2a8ff; }
-.job-status.job-state-stalled { color: #e0a526; }
+.job-status.job-state-failed::before { background: var(--mrsm-bad); }
+.job-status.job-state-paused::before { background: var(--mrsm-paused); }
+.job-status.job-state-stalled { color: var(--mrsm-warn); }
 .job-status.job-state-failing,
-.job-status.job-state-failed { color: #ff7b72; }
+.job-status.job-state-failed { color: var(--mrsm-bad); }
 
 #jobs-table td.job-row-last-run {
     white-space: nowrap;
-    color: rgba(255, 255, 255, 0.7);
+    color: var(--mrsm-muted);
     font-variant-numeric: tabular-nums;
 }
 
@@ -131,8 +131,8 @@
     overflow: visible;
     text-overflow: clip;
     overflow-wrap: anywhere;
-    color: #dceaf6;
-    font-size: 0.85rem;
+    color: var(--mrsm-text);
+    font-size: var(--mrsm-text-sm);
     line-height: 1.5;
     -webkit-user-select: text;
     user-select: text;
@@ -173,7 +173,7 @@
     #jobs-table tr.job-row > td.job-row-last-run { grid-area: last-run; padding-bottom: 4px; }
     #jobs-table tr.job-row > td.job-row-command { grid-area: command; }
     #jobs-table tr.job-row > td.job-row-menu-cell { grid-area: menu; align-self: center; }
-    #jobs-table td.job-row-command .job-command { font-size: 0.8rem; }
+    #jobs-table td.job-row-command .job-command { font-size: var(--mrsm-text-sm); }
     #jobs-table .job-row-menu-toggle { min-height: 44px; }
     #jobs-table tr.jobs-group-row > th { padding-top: 1.1rem; }
 }

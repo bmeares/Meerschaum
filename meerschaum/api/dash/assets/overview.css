@@ -8,7 +8,7 @@
 }
 .overview-title,
 .connectors-title {
-  font-size: 1.5rem;
+  font-size: var(--mrsm-text-xl);
   font-weight: 600;
   margin: 4px 0 16px;
 }
@@ -29,9 +29,9 @@
   flex-direction: column;
   min-width: 0;
   padding: 16px 18px;
-  background: #2a3037;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px;
+  background: var(--mrsm-surface);
+  border: 1px solid var(--mrsm-border);
+  border-radius: var(--mrsm-radius-lg);
 }
 @media (min-width: 992px) {
   .overview-tile-pipes,
@@ -88,19 +88,19 @@
 }
 .overview-tile-heading {
   margin: 0 0 4px;
-  font-size: 1rem;
+  font-size: var(--mrsm-text-md);
   font-weight: 600;
 }
 .overview-tile-title {
   display: inline-flex;
   align-items: center;
   min-height: 32px;
-  color: rgba(255, 255, 255, 0.86);
+  color: var(--mrsm-text);
   text-decoration: none;
 }
 a.overview-tile-title:hover,
 a.overview-tile-title:focus-visible {
-  color: #fff;
+  color: var(--mrsm-text);
   text-decoration: underline;
 }
 /* The body fills the tile, so a chart (the Pipelines' history) can take the row's height. */
@@ -127,15 +127,15 @@ a.overview-tile-title:focus-visible {
   text-decoration: none;
 }
 .overview-stat-value {
-  color: #fff;
-  font-size: 2.25rem;
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-num);
   font-weight: 600;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 .overview-aside {
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.875rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
   white-space: nowrap;
 }
 .overview-tile-action {
@@ -160,8 +160,8 @@ a.overview-tile-title:focus-visible {
   height: 8px;
   margin: 6px 0 4px;
   overflow: hidden;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
+  border-radius: var(--mrsm-radius);
+  background: var(--mrsm-surface-2);
 }
 .overview-bar-part {
   flex-basis: 0;
@@ -174,29 +174,29 @@ a.overview-tile-title:focus-visible {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #8b949e;
+  background: var(--mrsm-idle);
 }
 .overview-bar-ok,
 .overview-bar-succeeded,
 .overview-bar-running,
 .overview-dot-ok,
 .overview-dot-succeeded,
-.overview-dot-running { background: #7ee2a8; }
+.overview-dot-running { background: var(--mrsm-ok); }
 .overview-bar-failing,
 .overview-bar-failed,
 .overview-dot-failing,
-.overview-dot-failed { background: #ff7b72; }
+.overview-dot-failed { background: var(--mrsm-bad); }
 .overview-bar-stalled,
-.overview-dot-stalled { background: #e0a526; }
+.overview-dot-stalled { background: var(--mrsm-warn); }
 .overview-bar-paused,
-.overview-dot-paused { background: #d2a8ff; }
+.overview-dot-paused { background: var(--mrsm-paused); }
 .overview-bar-stopped,
-.overview-dot-stopped { background: #8b949e; }
+.overview-dot-stopped { background: var(--mrsm-idle); }
 .overview-bar-unrecorded,
-.overview-bar-none { background: rgba(255, 255, 255, 0.2); }
+.overview-bar-none { background: var(--mrsm-idle); }
 /* A Pipeline run in progress is blue, as in Recent runs (a running job is green). */
 .overview-tile-pipelines .overview-bar-running,
-.overview-tile-pipelines .overview-dot-running { background: #79c0ff; }
+.overview-tile-pipelines .overview-dot-running { background: var(--mrsm-run); }
 
 /* Lists inside tiles (states, latest syncs, runs): 44px rows. */
 .overview-list {
@@ -209,7 +209,7 @@ a.overview-tile-title:focus-visible {
   align-items: center;
   gap: 10px;
   min-height: 44px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--mrsm-border);
 }
 .overview-pipeline-link,
 .overview-pipe-link {
@@ -222,14 +222,14 @@ a.overview-tile-title:focus-visible {
 .overview-pipeline-link:hover .mrsm-repr-name { text-decoration: underline; }
 .overview-pipe-link code,
 .overview-run-targets code {
-  color: #dceaf6;
-  font-size: 0.875rem;
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-sm);
 }
 .overview-pipe-link:hover code { text-decoration: underline; }
 .overview-when {
   margin-left: auto;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.875rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
   white-space: nowrap;
 }
 .overview-more {
@@ -239,14 +239,14 @@ a.overview-tile-title:focus-visible {
 }
 .overview-none {
   margin: 8px 0 0;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--mrsm-muted);
 }
 .overview-error {
   margin-top: 8px;
   padding: 8px 10px;
-  color: #ffb4ad;
-  background: rgba(255, 123, 114, 0.1);
-  border-radius: 6px;
+  color: var(--mrsm-bad);
+  background: var(--mrsm-bad-tint);
+  border-radius: var(--mrsm-radius);
   overflow-wrap: anywhere;
 }
 
@@ -254,21 +254,21 @@ a.overview-tile-title:focus-visible {
 .overview-status {
   flex: 0 0 auto;
   padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.78rem;
+  border-radius: var(--mrsm-radius-pill);
+  font-size: var(--mrsm-text-xs);
   font-weight: 600;
   text-transform: capitalize;
-  color: #d0d7de;
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--mrsm-text);
+  background: var(--mrsm-surface-2);
   white-space: nowrap;
 }
-.overview-status-succeeded { color: #0d1117; background: #7ee2a8; }
+.overview-status-succeeded { color: var(--mrsm-on-status); background: var(--mrsm-ok); }
 .overview-status-failed,
 .overview-status-error,
-.overview-status-upstream_failed { color: #fff; background: #d1495b; }
-.overview-status-running { color: #0d1117; background: #79c0ff; }
+.overview-status-upstream_failed { color: var(--mrsm-text); background: var(--mrsm-bad); }
+.overview-status-running { color: var(--mrsm-on-status); background: var(--mrsm-run); }
 .overview-status-stopped,
-.overview-status-none { color: #d0d7de; background: rgba(255, 255, 255, 0.12); }
+.overview-status-none { color: var(--mrsm-text); background: var(--mrsm-surface-2); }
 
 /* States (pipes, Pipelines, jobs): a dot, the state and the count, linked to the filtered page. */
 .overview-job-link {
@@ -277,10 +277,10 @@ a.overview-tile-title:focus-visible {
   gap: 10px;
   width: 100%;
   min-height: 44px;
-  color: rgba(255, 255, 255, 0.86);
+  color: var(--mrsm-text);
   text-decoration: none;
 }
-a.overview-job-link:hover { color: #fff; }
+a.overview-job-link:hover { color: var(--mrsm-text); }
 a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 .overview-job-count {
   margin-left: auto;
@@ -302,7 +302,7 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 .overview-dot-unrecorded,
 .overview-dot-none {
   background: transparent;
-  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.35);
+  box-shadow: inset 0 0 0 2px var(--mrsm-border-strong);
 }
 
 /* Pipes: the states beside the latest syncs (or beside Connectors when no syncs are recorded yet). */
@@ -321,7 +321,7 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 }
 .overview-pipes-detail {
   padding-left: 28px;
-  border-left: 1px solid rgba(255, 255, 255, 0.06);
+  border-left: 1px solid var(--mrsm-border);
 }
 .overview-pipes-detail,
 .overview-pipes-detail > .overview-pipes-section,
@@ -347,8 +347,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   align-items: center;
   min-height: 32px;
   margin: 0;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.875rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
   font-weight: 600;
 }
 .overview-pipes-section .overview-list { margin-top: 0; }
@@ -357,8 +357,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 .overview-jobs-section .overview-list { margin-top: 0; }
 .overview-next-job {
   min-width: 0;
-  color: #dceaf6;
-  font-size: 0.875rem;
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-sm);
   text-decoration: none;
   overflow-wrap: anywhere;
 }
@@ -369,7 +369,7 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   overflow: hidden;
 }
 .overview-latest-pipe .overview-pipe-link { display: block; }
-.overview-latest-failing .overview-when { color: #ff9b94; }
+.overview-latest-failing .overview-when { color: var(--mrsm-bad); }
 .overview-chips {
   display: flex;
   flex-wrap: wrap;
@@ -382,17 +382,17 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   max-width: 100%;
   min-height: 32px;
   padding: 0 10px;
-  color: rgba(255, 255, 255, 0.86);
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 6px;
+  color: var(--mrsm-text);
+  background: var(--mrsm-surface-2);
+  border: 1px solid var(--mrsm-border);
+  border-radius: var(--mrsm-radius);
   text-decoration: none;
 }
 .overview-chip code {
   min-width: 0;
   overflow: hidden;
-  color: #dceaf6;
-  font-size: 0.875rem;
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -402,8 +402,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 }
 .overview-chip:hover,
 .overview-chip:focus-visible {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--mrsm-text);
+  background: var(--mrsm-surface-2);
 }
 
 /* Pipelines: their states in two columns, then their runs over the last day, hour by hour (the chart takes the row's spare height). */
@@ -432,19 +432,19 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   flex-direction: column-reverse;
   gap: 1px;
   min-width: 0;
-  border-bottom: 2px solid rgba(255, 255, 255, 0.14);
+  border-bottom: 2px solid var(--mrsm-border);
 }
 .overview-hour-part {
   min-height: 3px;
   border-radius: 2px 2px 0 0;
 }
-.overview-hour-unread { border-bottom-style: dotted; border-bottom-color: rgba(255, 255, 255, 0.08); }
+.overview-hour-unread { border-bottom-style: dotted; border-bottom-color: var(--mrsm-border); }
 .overview-history-axis {
   display: flex;
   justify-content: space-between;
   margin-top: 4px;
-  color: rgba(255, 255, 255, 0.5);
-  font-size: 0.75rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-xs);
 }
 .overview-facts {
   display: grid;
@@ -454,8 +454,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 }
 .overview-fact { min-width: 0; }
 .overview-fact dt {
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.8125rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
   font-weight: 400;
 }
 .overview-fact dd {
@@ -470,29 +470,29 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   display: inline-flex;
   align-items: center;
   min-height: 32px;
-  color: #fff;
+  color: var(--mrsm-text);
   font-weight: 600;
   text-decoration: none;
 }
 .overview-fact-link:hover,
 .overview-fact-link:focus-visible {
-  color: #fff;
+  color: var(--mrsm-text);
   text-decoration: underline;
 }
 .overview-fact-name {
   min-width: 0;
   max-width: 100%;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.8125rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
   overflow-wrap: anywhere;
 }
 .overview-fact-none {
   display: inline-flex;
   align-items: center;
   min-height: 32px;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--mrsm-muted);
 }
-#overview-pipelines-last-failure .overview-fact-link { color: #ff9b94; }
+#overview-pipelines-last-failure .overview-fact-link { color: var(--mrsm-bad); }
 
 /* Recent runs: status, what ran, when, how long, what changed. */
 .overview-run {
@@ -509,14 +509,14 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 }
 .overview-repeat {
   flex: 0 0 auto;
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 0.8rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
 }
-.overview-failures { color: #ff9b94; }
+.overview-failures { color: var(--mrsm-bad); }
 .overview-duration,
 .overview-counts {
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.875rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -551,8 +551,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 .overview-skeleton-line {
   height: 14px;
   margin: 12px 0;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.08);
+  border-radius: var(--mrsm-radius);
+  background: var(--mrsm-surface-2);
   animation: overview-pulse 1.4s ease-in-out infinite;
 }
 .overview-skeleton-line.short { width: 55%; }
@@ -570,7 +570,7 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 }
 .overview-empty-title {
   margin: 4px 0 16px;
-  font-size: 1.375rem;
+  font-size: var(--mrsm-text-xl);
   font-weight: 600;
 }
 .overview-empty-actions {
@@ -685,8 +685,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   vertical-align: middle;
 }
 .connectors-keys {
-  color: #dceaf6;
-  font-size: 0.9rem;
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-sm);
   white-space: nowrap;
 }
 .connectors-details summary {
@@ -699,10 +699,10 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   max-width: 36rem;
   margin: 6px 0 0;
   padding: 8px 10px;
-  color: #c9d1d9;
-  background: rgba(0, 0, 0, 0.25);
-  border-radius: 6px;
-  font-size: 0.8rem;
+  color: var(--mrsm-text);
+  background: var(--mrsm-surface-2);
+  border-radius: var(--mrsm-radius);
+  font-size: var(--mrsm-text-sm);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -710,10 +710,10 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 .connectors-plugin,
 .connectors-source-detail {
   margin-left: 6px;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.8rem;
+  color: var(--mrsm-muted);
+  font-size: var(--mrsm-text-sm);
 }
-.connectors-source-detail { color: #dceaf6; }
+.connectors-source-detail { color: var(--mrsm-text); }
 .connectors-col-flavor,
 .connectors-col-port,
 .connectors-col-type {
@@ -732,12 +732,12 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
 }
 .connectors-test-result {
   margin-top: 4px;
-  font-size: 0.85rem;
+  font-size: var(--mrsm-text-sm);
   overflow-wrap: anywhere;
 }
-.connectors-test-success { color: #7ee2a8; }
-.connectors-test-failure { color: #ff9b94; }
-.connectors-none { color: rgba(255, 255, 255, 0.6); }
+.connectors-test-success { color: var(--mrsm-ok); }
+.connectors-test-failure { color: var(--mrsm-bad); }
+.connectors-none { color: var(--mrsm-muted); }
 
 @media (max-width: 767.98px) {
   .connectors-filter.form-control {
@@ -756,8 +756,8 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   .connectors-table tr {
     margin-bottom: 12px;
     padding: 8px 12px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
+    border: 1px solid var(--mrsm-border);
+    border-radius: var(--mrsm-radius-lg);
   }
   .connectors-table td {
     display: flex;
@@ -769,7 +769,7 @@ a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
   .connectors-table td[data-label]::before {
     content: attr(data-label);
     flex: 0 0 6rem;
-    color: rgba(255, 255, 255, 0.55);
+    color: var(--mrsm-muted);
   }
   /* The value beside its label: it wraps inside the card (a long variable name, a path). */
   .connectors-cell {

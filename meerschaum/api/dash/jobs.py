@@ -614,7 +614,6 @@ def build_job_card(
                 size="sm",
                 align_end=True,
                 color="secondary",
-                menu_variant='dark',
                 class_name='job-logs-menu',
             ),
         ),
@@ -903,7 +902,6 @@ def build_job_row_menu(job: Job, rights: Optional[Dict[str, bool]] = None) -> An
         color='link',
         size='sm',
         align_end=True,
-        menu_variant='dark',
         class_name='job-row-menu',
     )
 

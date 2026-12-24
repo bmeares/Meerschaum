@@ -174,7 +174,7 @@ def build_detail_header(name, registry, rights=None):
             dbc.Button('Edit', id='pipeline-edit-toggle', n_clicks=0, size='sm', color='secondary',
                        className='pipeline-read-only', style=shown('edit')),
             dbc.DropdownMenu(items, label='Manage', direction='up', size='sm', color='secondary',
-                             menu_variant='dark', id='pipeline-manage-menu',
+                             id='pipeline-manage-menu',
                              className='pipeline-read-only',
                              style=(None if any_item else {'display': 'none'})),
             html.Div([

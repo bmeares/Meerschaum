@@ -6,22 +6,22 @@
 .plugin-new-button {
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 50%;
-    background: transparent; color: #85caff; font-size: 1.75rem; line-height: 1;
+    background: transparent; color: var(--mrsm-link); font-size: var(--mrsm-text-num); line-height: 1;
 }
-.plugin-new-button:hover { color: #b8e0ff; background: transparent; }
-.plugin-new-button:focus-visible { outline: 2px solid #85caff; outline-offset: 2px; color: #b8e0ff; }
+.plugin-new-button:hover { color: var(--mrsm-link); background: transparent; }
+.plugin-new-button:focus-visible { outline: 2px solid var(--mrsm-accent); outline-offset: 2px; color: var(--mrsm-link); }
 
 /* The languages' logos (Font Awesome brands). */
 .plugin-language { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
-.plugin-language i { font-size: 1.2rem; }
-.plugin-language-python i { color: #6cb6ff; }
-.plugin-language-rust i { color: #f0a070; }
+.plugin-language i { font-size: var(--mrsm-text-lg); }
+.plugin-language-python i { color: var(--mrsm-link); }
+.plugin-language-rust i { color: var(--mrsm-syn-number); }
 .plugins-table .plugin-kind { text-align: left; }
 .plugin-mobile-meta { display: flex; align-items: center; gap: 2px; }
-.plugin-mobile-meta .plugin-language i { font-size: 0.95rem; }
+.plugin-mobile-meta .plugin-language i { font-size: var(--mrsm-text-md); }
 .plugin-detail-language { display: inline-flex; align-items: center; gap: 8px; }
-.plugin-source-file-kind .plugin-language i { font-size: 1rem; }
-.plugin-source-toolbar .plugin-source-toolbar-language i { font-size: 1.05rem; }
+.plugin-source-file-kind .plugin-language i { font-size: var(--mrsm-text-md); }
+.plugin-source-toolbar .plugin-source-toolbar-language i { font-size: var(--mrsm-text-md); }
 .plugin-source-toolbar .plugin-source-toolbar-language + code { margin-left: -4px; }
 
 /* The New plugin dialog. */
@@ -35,33 +35,33 @@
 
 /* Edit, Save and Cancel in a file's toolbar. */
 .plugin-source-action { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
-.plugin-source-action i { font-size: 0.9rem; }
-.plugin-source-action.btn-outline-secondary { color: #dceaf6; border-color: #5b6875; }
+.plugin-source-action i { font-size: var(--mrsm-text-sm); }
+.plugin-source-action.btn-outline-secondary { color: var(--mrsm-text); border-color: var(--mrsm-border-strong); }
 .plugin-source-action.btn-outline-secondary:hover, .plugin-source-action.btn-outline-secondary:focus-visible {
-    color: #fff; background: #213449; border-color: #85caff;
+    color: var(--mrsm-text); background: var(--mrsm-surface-2); border-color: var(--mrsm-accent);
 }
 .plugin-source-alert:empty { display: none; }
 .plugin-source-alert .alert { margin: 0 0 8px; overflow-wrap: anywhere; }
 
 /* The editor (CodeMirror, `codemirror.bundle.js`): the code view's colors and size. */
-.plugin-source-code.plugin-source-editor-code { display: flex; flex-direction: column; background: #17212b; }
-.plugin-source-editor-code:focus-within { box-shadow: inset 0 0 0 1px #85caff; }
+.plugin-source-code.plugin-source-editor-code { display: flex; flex-direction: column; background: var(--mrsm-surface); }
+.plugin-source-editor-code:focus-within { box-shadow: inset 0 0 0 1px var(--mrsm-accent); }
 .plugin-source-editor { min-width: 0; min-height: 12rem; }
 .plugin-source-editor .cm-editor { min-height: 12rem; max-height: 65vh; }
-.plugin-source-editor[aria-busy="true"] { background: #17212b; }
+.plugin-source-editor[aria-busy="true"] { background: var(--mrsm-surface); }
 /* Vim: pressed while Vim keybindings are on; Vim's status line matches the editor. */
-.plugin-source-vim.active, .plugin-source-vim[aria-pressed="true"] { color: #fff; background: #24425f; border-color: #85caff; }
-.plugin-source-editor .cm-vim-panel { padding: 2px 12px; background: #131c25; color: #dceaf6;
-    font-family: var(--bs-font-monospace); font-size: 0.8rem; }
-.plugin-source-editor .cm-vim-panel input { background: transparent; color: #dceaf6; border: 0; outline: none; }
-.plugin-source-editor .cm-fat-cursor { background: #85caff !important; color: #17212b !important; }
+.plugin-source-vim.active, .plugin-source-vim[aria-pressed="true"] { color: var(--mrsm-text); background: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+.plugin-source-editor .cm-vim-panel { padding: 2px 12px; background: var(--mrsm-sunken); color: var(--mrsm-text);
+    font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); }
+.plugin-source-editor .cm-vim-panel input { background: transparent; color: var(--mrsm-text); border: 0; outline: none; }
+.plugin-source-editor .cm-fat-cursor { background: var(--mrsm-accent) !important; color: var(--mrsm-on-status) !important; }
 /* Without the editor's script: a plain text area with the same look. */
 .plugin-source-plain-editor,
 .dbc_dark .plugin-source-editor-code textarea.plugin-source-plain-editor {
     display: block; width: 100%; min-height: 12rem; height: 65vh; margin: 0; padding: 12px 16px;
     border: 0; border-radius: 0; outline: none; resize: vertical;
-    background-color: #17212b !important; color: #dceaf6 !important; caret-color: #85caff;
-    font-family: var(--bs-font-monospace); font-size: 0.8rem; line-height: 1.5;
+    background-color: var(--mrsm-surface) !important; color: var(--mrsm-text) !important; caret-color: var(--mrsm-accent);
+    font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); line-height: 1.5;
     white-space: pre; overflow: auto; tab-size: 4;
 }
 /* The tree keeps the edited file open until Save or Cancel. */
@@ -90,24 +90,24 @@
 .plugin-new-mode .btn {
     display: flex; align-items: center; justify-content: center; width: 100%; height: 100%;
     min-height: 40px; padding: 6px 8px; border-radius: 0; line-height: 1.2;
-    color: #d4dde6; border-color: #53677a; background: transparent;
+    color: var(--mrsm-text); border-color: var(--mrsm-border); background: transparent;
 }
 .plugin-new-mode .form-check + .form-check .btn { margin-left: -1px; }
 .plugin-new-mode .form-check:first-child .btn { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
 .plugin-new-mode .form-check:last-child .btn { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-.plugin-new-mode .btn:hover { background: #2f3a45; color: #fff; }
-.plugin-new-mode .btn.active, .plugin-new-mode .btn-check:checked + .btn { background: #3a6a96; border-color: #3a6a96; color: #fff; }
-.plugin-new-mode .btn-check:focus-visible + .btn { outline: 2px solid #85caff; outline-offset: 1px; }
+.plugin-new-mode .btn:hover { background: var(--mrsm-surface-2); color: var(--mrsm-text); }
+.plugin-new-mode .btn.active, .plugin-new-mode .btn-check:checked + .btn { background: var(--mrsm-selected); border-color: var(--mrsm-accent); color: var(--mrsm-text); }
+.plugin-new-mode .btn-check:focus-visible + .btn { outline: 2px solid var(--mrsm-accent); outline-offset: 1px; }
 .plugin-upload { display: block; width: 100%; cursor: pointer; }
 .plugin-upload-zone {
     display: flex; align-items: center; justify-content: center; gap: 10px;
-    min-height: 72px; padding: 12px; border: 1px dashed #5b6875; border-radius: 6px;
-    background: #17212b; color: #dceaf6; text-align: center;
+    min-height: 72px; padding: 12px; border: 1px dashed var(--mrsm-border-strong); border-radius: var(--mrsm-radius);
+    background: var(--mrsm-surface); color: var(--mrsm-text); text-align: center;
 }
 .plugin-upload:hover .plugin-upload-zone, .plugin-upload:focus-within .plugin-upload-zone,
-.plugin-upload-active .plugin-upload-zone { border-color: #85caff; background: #1d2a37; }
-.plugin-upload-zone i { color: #85caff; }
+.plugin-upload-active .plugin-upload-zone { border-color: var(--mrsm-accent); background: var(--mrsm-surface); }
+.plugin-upload-zone i { color: var(--mrsm-link); }
 .plugin-upload-chosen { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 767.98px) {
-    .plugin-new-mode .btn { min-height: 44px; font-size: 0.9rem; }
+    .plugin-new-mode .btn { min-height: 44px; font-size: var(--mrsm-text-sm); }
 }

@@ -15,6 +15,7 @@ api/dash/
 ├── callbacks/         # the callbacks of those pages; dashboard.py is the router (`_paths`,
 │                      #   `_required_login`, `_pages`); custom.py registers the plugins'
 │                      #   `@dash_plugin` functions and `@web_page` pages (and their assets)
+├── ui.py              # the parts every page is built from: page, header, table, status, empty state
 ├── components.py      # the top navigation (build_pages_navbar, build_plugin_navbar), icons,
 │                      #   buttons, build_cards_grid, alert_from_success_tuple, ...
 ├── overview.py        # what the Overview's tiles read (one bulk call each) and draw
@@ -39,6 +40,15 @@ api/dash/
                        #   nav.css, overview.css, ...)
 ```
 
+- **One look.** Pages are built from `ui.py` (`page()`, `section()`, `filters()`, `table()`, `status()`,
+  `tag()`, `empty_state()`), styled by `assets/01_ui.css` in the tokens of `assets/00_tokens.css`: no
+  other file names a color, type size or radius. Every page has one `h1`, its actions at the right of the
+  header with the main one last, and no captions.
+- **Theme.** System (the default), Light or Dark, chosen in the user menu and kept in the browser
+  (`assets/00_theme.js`). `<html data-mrsm-theme>` is the theme shown and `data-mrsm-console` marks the
+  console's own pages, which alone get the Bootstrap rules of `01_ui.css`: a plugin's `@web_page` keeps the
+  theme it was written for. Plotly figures name colors as tokens (`'token:ok'`) and go through
+  `mrsmTheme.figure()` in a clientside callback, which runs again on `mrsm-theme-change`.
 - **Navigation.** Every console page starts with `components.build_pages_navbar()`: the logo (the
   Overview), Pipes, Pipelines, Jobs, Connectors, Plugins, Terminal and the plugins' Pages menu, the
   global instance selector (`pages-instance-select`; the Terminal page's is `instance-select`) and

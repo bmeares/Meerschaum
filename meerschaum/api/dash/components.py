@@ -672,7 +672,23 @@ def _build_pages_menu(pathname: Optional[str], viewer: Any = None) -> Any:
         in_navbar=True,
         id='console-nav-pages',
         toggle_class_name='console-nav-link' + (' active' if active else ''),
-        menu_variant='dark',
+    )
+
+
+def build_theme_choice() -> Any:
+    """System, Light or Dark: the console's theme in this browser (`assets/00_theme.js`)."""
+    return html.Div(
+        [
+            html.Button(
+                label,
+                type='button',
+                **{'data-mrsm-theme-choice': value, 'aria-pressed': 'false'},
+            )
+            for value, label in (('system', 'System'), ('light', 'Light'), ('dark', 'Dark'))
+        ],
+        className='mrsm-theme-choice',
+        role='group',
+        **{'aria-label': 'Theme'},
     )
 
 
@@ -720,9 +736,11 @@ def _build_user_menu(state: Dict[str, Any], paths: Optional[Dict[str, Any]], act
                 ))
     except Exception:
         pass
+    if items:
+        items.append(dbc.DropdownMenuItem(divider=True))
+    items.append(build_theme_choice())
     if not no_auth:
-        if items:
-            items.append(dbc.DropdownMenuItem(divider=True))
+        items.append(dbc.DropdownMenuItem(divider=True))
         items.append(dbc.DropdownMenuItem('Sign out', id='sign-out-button', n_clicks=0))
     username = state['username'] or ('Guest' if no_auth else 'Account')
     return dbc.DropdownMenu(
@@ -737,7 +755,6 @@ def _build_user_menu(state: Dict[str, Any], paths: Optional[Dict[str, Any]], act
         id='console-nav-user',
         toggle_class_name='console-nav-link console-nav-user-toggle'
         + (' active' if active in ('users', 'tokens', 'settings') else ''),
-        menu_variant='dark',
     )
 
 
@@ -834,8 +851,7 @@ def build_pages_navbar(
                 fluid=True,
                 class_name='console-nav-container',
             ),
-            dark=True,
-            color='dark',
+            color=None,
             expand='xl',
             class_name='console-nav',
         ),
@@ -871,8 +887,7 @@ def build_plugin_navbar() -> Any:
                 fluid=True,
                 class_name='console-nav-container',
             ),
-            dark=True,
-            color='dark',
+            color=None,
             expand='xl',
             class_name='console-nav console-nav-plugin',
         ),

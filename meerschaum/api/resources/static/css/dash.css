@@ -1,7 +1,8 @@
-a {
+/* A plugin's page keeps the console's yellow links; the console's own pages use `01_ui.css`. */
+:where(:root:not([data-mrsm-console])) a {
   color: var(--bs-yellow);
 }
-.btn-link {
+:where(:root:not([data-mrsm-console])) .btn-link {
   color: var(--bs-light);
 }
 .content-div-right pre {
@@ -18,8 +19,8 @@ a {
   overflow-y: scroll;
   max-height: 85vh;
   height: 84vh;
-  color: white;
-  background-color: black;
+  color: var(--mrsm-term-text);
+  background-color: var(--mrsm-term-bg);
   padding: 0.5em;
 }
 #webterm-iframe {
@@ -29,20 +30,20 @@ a {
 }
 .codeblock {
   background-color: var(--bs-secondary) !important;
-  color: white !important;
+  color: var(--mrsm-text) !important;
   display: block !important;
   overflow-x: auto !important;
   padding: 0.5em !important;
 
 }
 .running-job {
-  color: limegreen;
+  color: var(--mrsm-ok);
 }
 .paused-job {
-  color: yellow;
+  color: var(--mrsm-warn);
 }
 .stopped-job {
-  color: tomato;
+  color: var(--mrsm-bad);
 }
 .plugin-description {
   border: 0px solid transparent !important;
@@ -65,7 +66,7 @@ a {
 }
 .plugin-card:hover {
   transform: translateY(-2px);
-  box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.35);
+  box-shadow: 0 0.5rem 1rem var(--mrsm-shadow);
 }
 .plugin-card-detail:hover {
   transform: none;
@@ -78,7 +79,7 @@ a {
 .plugin-version-badge {
   font-family: Consolas, Menlo, Monaco, "Lucida Console", monospace;
   background-color: var(--bs-secondary);
-  color: white;
+  color: var(--mrsm-text);
   padding: 0.15em 0.55em;
   border-radius: 0.3rem;
   font-size: 0.85rem;
@@ -203,7 +204,7 @@ a {
 }
 .instance-select {
   background-color : var(--bs-secondary) !important;
-  color: white;
+  color: var(--mrsm-text);
   margin-top: 5px;
 }
 .input-text {
@@ -227,7 +228,7 @@ a {
   background-color: transparent !important;
 }
 #pages-offcanvas .list-group-item:hover {
-  background-color: rgba(127, 127, 127, 0.15) !important;
+  background-color: var(--mrsm-surface-2) !important;
 }
 /* Accordion group headers (e.g. "Settings") match the nav links, not a dark box. */
 #pages-offcanvas .accordion,
@@ -238,12 +239,12 @@ a {
   box-shadow: none !important;
 }
 #pages-offcanvas .accordion-button:hover {
-  background-color: rgba(127, 127, 127, 0.15) !important;
+  background-color: var(--mrsm-surface-2) !important;
 }
 /* The current page is highlighted with a slightly darker "selected" shade. */
 #pages-offcanvas .sidebar-nav-active,
 #pages-offcanvas .sidebar-nav-active:hover {
-  background-color: rgba(127, 127, 127, 0.30) !important;
+  background-color: var(--mrsm-selected) !important;
 }
 
 /* restyle radio items */
@@ -267,8 +268,8 @@ a {
   overflow-y: scroll;
   max-height: 83vh;
   height: 78vh;
-  color: white;
-  background-color: black;
+  color: var(--mrsm-term-text);
+  background-color: var(--mrsm-term-bg);
   padding: 0.5em;
 }
 #exec-view pre {
@@ -288,8 +289,8 @@ a {
   overflow-y: auto;
   margin: 0;
   padding: 0.5em;
-  color: white;
-  background-color: black;
+  color: var(--mrsm-term-text);
+  background-color: var(--mrsm-term-bg);
   white-space: pre-wrap;
   word-break: break-word;
 }
