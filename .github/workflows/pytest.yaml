@@ -226,8 +226,9 @@ jobs:
       - name: Clean up only this shard's owned services after failure or cancellation
         if: ${{ always() }}
         run: python scripts/ci/services.py cleanup --root "$RUNNER_TEMP/mrsm-tests-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.shard }}"
+      # Also for a test that passed on its retry: the lane is green, the evidence of the flake stays.
       - name: Preserve failing console tests' screenshots, network timelines and server logs
-        if: ${{ failure() && matrix.shard == 'core' && env.MRSM_TEST_CONSOLE == '1' }}
+        if: ${{ !cancelled() && matrix.shard == 'core' && env.MRSM_TEST_CONSOLE == '1' }}
         uses: actions/upload-artifact@v7
         with:
           name: console-diagnostics-${{ github.run_attempt }}
@@ -244,6 +245,7 @@ jobs:
             ${{ runner.temp }}/mrsm-tests-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}/collection.json
             ${{ runner.temp }}/mrsm-tests-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}/users-collection.json
             ${{ runner.temp }}/mrsm-tests-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}/results.xml
+            ${{ runner.temp }}/mrsm-tests-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}/failures.json
             ${{ runner.temp }}/mrsm-upgrade-${{ github.run_id }}-${{ github.run_attempt }}/work/run-release/out/findings.json
             ${{ runner.temp }}/mrsm-collection-${{ github.run_id }}-${{ github.run_attempt }}/*.json
             ${{ runner.temp }}/mrsm-collection-${{ github.run_id }}-${{ github.run_attempt }}/*.log

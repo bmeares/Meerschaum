@@ -104,6 +104,14 @@ always does. A test about access, isolation, credentials or lost data cannot be 
 fails (`is_protected`). The partition proof still covers every test. `collection.json` holds the reason
 beside each test left out, and the job summary counts them.
 
+### One retry
+
+After a lane's run with failed tests, `scripts/ci/pytest_retry.py` runs those tests once more in a new
+process while the services are still up. A test that passes only then is a warning and an entry under
+"Flaky Python tests" in the job summary; `results.xml` keeps it as a `flakyFailure`. There is no retry on
+a nightly run, after a crash or a collection error, for more than ten failures, or when a test that
+cannot be deferred failed.
+
 ### Isolated backend lanes
 
 Each lane owns a scratch root, Compose project, volumes, loopback-mapped database ports and API
