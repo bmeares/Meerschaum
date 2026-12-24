@@ -539,6 +539,7 @@ impl SqlConnector {
             return Ok((true, plan.new_dtypes));
         }
 
+        let mut warnings = Vec::new();
         if matches!(self.flavor, Flavor::Sqlite | Flavor::Geopackage) {
             self.sqlite_validate_explicit_casts(sp, &plan.explicit_alters)
                 .await?;
@@ -546,19 +547,13 @@ impl SqlConnector {
             plan = self.alter_columns_plan(sp, input, Some(&sqlite_ctx));
         }
         if self.flavor == Flavor::Mssql {
-            let columns: Vec<&str> = plan
-                .explicit_alters
-                .iter()
-                .map(|alter| alter.column.as_str())
-                .collect();
-            let (dropped, created) =
-                self.mssql_index_statements(sp, &columns)
-                    .await
-                    .map_err(|e| {
-                        format_explicit_alter_error(sp, &plan.explicit_alters, &e.to_string())
-                    })?;
-            plan.queries.splice(0..0, dropped);
-            plan.queries.extend(created);
+            let change = self
+                .mssql_index_change(sp, &plan.explicit_alters)
+                .await
+                .map_err(|e| format_explicit_alter_error(sp, &plan.explicit_alters, &e))?;
+            plan.queries.splice(0..0, change.drop);
+            plan.queries.extend(change.create);
+            warnings = change.warnings;
         }
 
         let mut tx =
@@ -585,6 +580,9 @@ impl SqlConnector {
                 &plan.explicit_alters,
                 &e.to_string(),
             ));
+        }
+        for warning in warnings {
+            tracing::warn!("{warning}");
         }
         self.forget_catalog_table(&sp.target);
         Ok((true, plan.new_dtypes))

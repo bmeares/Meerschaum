@@ -1,11 +1,15 @@
 //! SQL Server refuses to change the type of an indexed column: the indices of the column are
-//! dropped before the change and created again after it, in the same transaction.
+//! dropped before the change and created again after it, in the same transaction. A column whose
+//! new type cannot be an index key (`NVARCHAR(MAX)`) stays out of the keys, as in a new table.
+
+use indexmap::IndexMap;
 
 use crate::ident::sql_item_name;
 use crate::pipe::SqlPipe;
+use crate::queries::index::is_non_indexable_col;
 
-use super::super::{Flavor, SqlConnector, be, frame_docs, kv_int, kv_str};
-use meerschaum_connector::ConnectorResult;
+use super::super::{Flavor, SqlConnector, frame_docs, kv_int, kv_str};
+use super::schema::ExplicitColumnAlter;
 
 /// One index of a table as `sys.indexes` describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,36 +75,90 @@ fn quoted(name: &str) -> String {
     sql_item_name(name, Flavor::Mssql, None)
 }
 
-/// The statements to run before and after the types of `columns` change. The clustered index goes
-/// last and comes back first, so that the others are built once.
+/// What a change of column types does to the indices of a table.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct IndexChange {
+    /// The statements to run before the change.
+    pub(super) drop: Vec<String>,
+    /// The statements to run after it.
+    pub(super) create: Vec<String>,
+    /// What the created indices no longer cover, in words.
+    pub(super) warnings: Vec<String>,
+}
+
+/// The statements to run around the change of `columns` (name and new database type). The
+/// clustered index goes last and comes back first, so that the others are built once.
+///
+/// A column that can no longer be a key is left out of an index, and an index of no other column
+/// stays dropped. A unique index is not narrowed (it would refuse valid rows) nor given up (it
+/// would admit duplicates): the change is an error naming it, and nothing is altered. A unique
+/// constraint or a primary key ends the same way, by SQL Server's own refusal.
 fn statements(
     table: &str,
     mut indices: Vec<Index>,
-    columns: &[&str],
-) -> (Vec<String>, Vec<String>) {
-    indices.retain(|index| index.covers(columns));
+    columns: &IndexMap<String, String>,
+) -> Result<IndexChange, String> {
+    let names: Vec<&str> = columns.keys().map(String::as_str).collect();
+    let refused: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| is_non_indexable_col(name, columns, Flavor::Mssql))
+        .collect();
+    indices.retain(|index| index.covers(&names));
     indices.sort_by_key(|index| !index.clustered);
-    (
-        indices
+    let mut change = IndexChange {
+        drop: indices
             .iter()
             .rev()
             .map(|index| index.drop_query(table))
             .collect(),
-        indices
-            .iter()
-            .map(|index| index.create_query(table))
-            .collect(),
-    )
+        ..Default::default()
+    };
+    for mut index in indices {
+        let (lost, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut index.keys)
+            .into_iter()
+            .partition(|(key, _)| refused.iter().any(|name| name.eq_ignore_ascii_case(key)));
+        index.keys = keys;
+        if !lost.is_empty() {
+            let lost: Vec<String> = lost.iter().map(|(key, _)| format!("'{key}'")).collect();
+            let lost = lost.join(", ");
+            if index.unique {
+                return Err(format!(
+                    "The unique index '{}' has {lost} in its key, and SQL Server cannot index the \
+                     new type. Drop the index, or declare a dtype it can index.",
+                    index.name
+                ));
+            }
+            if index.keys.is_empty() {
+                change.warnings.push(format!(
+                    "Dropped the index '{}' on {table}: SQL Server cannot index the new type of \
+                     {lost}.",
+                    index.name
+                ));
+                continue;
+            }
+            change.warnings.push(format!(
+                "Left {lost} out of the index '{}' on {table}: SQL Server cannot index the new type.",
+                index.name
+            ));
+        }
+        change.create.push(index.create_query(table));
+    }
+    Ok(change)
 }
 
 impl SqlConnector {
-    /// The statements that drop the indices of `columns` and create them again. Constraints
-    /// (a primary key) are left alone: SQL Server's refusal names them.
-    pub(super) async fn mssql_index_statements(
+    /// The statements that drop the indices of the columns `alters` changes and create them
+    /// again. Constraints (a primary key) are left alone: SQL Server's refusal names them.
+    pub(super) async fn mssql_index_change(
         &self,
         sp: &SqlPipe,
-        columns: &[&str],
-    ) -> ConnectorResult<(Vec<String>, Vec<String>)> {
+        alters: &[ExplicitColumnAlter],
+    ) -> Result<IndexChange, String> {
+        let columns: IndexMap<String, String> = alters
+            .iter()
+            .map(|alter| (alter.column.clone(), alter.target_sql_type.clone()))
+            .collect();
         let table = self.pipe_table_name(sp);
         let schema = self.get_pipe_schema(sp);
         let literal = |name: &str| name.replace('\'', "''");
@@ -138,7 +196,7 @@ impl SqlConnector {
                 literal(&sp.target),
             ))
             .await
-            .map_err(be)?;
+            .map_err(|e| e.to_string())?;
         let mut indices: Vec<Index> = Vec::new();
         for row in frame_docs(&rows) {
             let text = |key: &str| kv_str(row.get(key)).filter(|value| !value.is_empty());
@@ -171,13 +229,58 @@ impl SqlConnector {
                 index.included.push(column);
             }
         }
-        Ok(statements(&table, indices, columns))
+        statements(&table, indices, &columns)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn retyped(columns: &[(&str, &str)]) -> IndexMap<String, String> {
+        columns
+            .iter()
+            .map(|(name, dtype)| (name.to_string(), dtype.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_column_that_cannot_be_a_key_leaves_the_indices_but_never_a_unique_one() {
+        let index = |name: &str, unique: bool, keys: &[&str]| Index {
+            name: name.into(),
+            unique,
+            keys: keys.iter().map(|key| (key.to_string(), false)).collect(),
+            ..Default::default()
+        };
+        let mut covering = index("IX_covering", false, &["ts"]);
+        covering.included = vec!["v".into()];
+        let mut clustered = index("IX_ts", false, &["ts", "V"]);
+        clustered.clustered = true;
+        let indices = vec![index("IX_v", false, &["v"]), covering, clustered];
+        let text = retyped(&[("v", "NVARCHAR(MAX)")]);
+
+        let change = statements("[t]", indices.clone(), &text).unwrap();
+        assert_eq!(change.drop.len(), 3);
+        assert_eq!(
+            change.create,
+            [
+                "CREATE CLUSTERED INDEX [IX_ts] ON [t] ([ts])",
+                "CREATE INDEX [IX_covering] ON [t] ([ts]) INCLUDE ([v])",
+            ]
+        );
+        assert_eq!(change.warnings.len(), 2, "{:?}", change.warnings);
+        assert!(change.warnings[0].starts_with("Left 'V' out of the index 'IX_ts'"));
+        assert!(change.warnings[1].starts_with("Dropped the index 'IX_v'"));
+
+        // A type that can be a key keeps every index.
+        let change = statements("[t]", indices, &retyped(&[("v", "FLOAT")])).unwrap();
+        assert_eq!((change.create.len(), change.warnings.len()), (3, 0));
+
+        let unique = vec![index("IX_u", true, &["id", "v"])];
+        let refusal = statements("[t]", unique, &text).unwrap_err();
+        assert!(refusal.contains("unique index 'IX_u'"), "{refusal}");
+        assert!(refusal.contains("'v'"), "{refusal}");
+    }
 
     #[test]
     fn only_the_indices_of_a_changed_column_are_rebuilt_and_the_clustered_one_first() {
@@ -205,16 +308,17 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let (dropped, created) = statements("[dbo].[t]", indices, &["v"]);
+        let change = statements("[dbo].[t]", indices, &retyped(&[("v", "FLOAT")])).unwrap();
+        assert!(change.warnings.is_empty());
         assert_eq!(
-            dropped,
+            change.drop,
             [
                 "DROP INDEX [IX_v] ON [dbo].[t]",
                 "DROP INDEX [IX_ts] ON [dbo].[t]"
             ]
         );
         assert_eq!(
-            created,
+            change.create,
             [
                 "CREATE CLUSTERED INDEX [IX_ts] ON [dbo].[t] ([ts], [V]) \
                  WITH (DATA_COMPRESSION = PAGE) ON [scheme]([ts])",
