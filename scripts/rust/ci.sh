@@ -48,9 +48,9 @@
 #   guardrails   scripts/check_architecture.py, then scripts/parity/check_fixture_hygiene.sh over the tracked
 #                text files listed (one per line) in MRSM_CI_HYGIENE_FILES, or every tracked file without it.
 #   frontcrate   Compile the `meerschaum` front crate with `--no-default-features`, with each of
-#                `sql cli valkey api engine server plugin` alone (`cli` builds the `mrsm` binary), the SQL
-#                connector without its optional drivers (`-p meerschaum-connector-sql --no-default-features`), and
-#                `cargo test -p meerschaum --features full` (the `meerschaum` features are otherwise only built together by the workspace).
+#                `sql valkey api engine server plugin full` alone, and the SQL connector without its optional
+#                drivers (`-p meerschaum-connector-sql --no-default-features`). Compile checks only: the
+#                `test` step runs the crate's tests, and `cli` is a default feature.
 #   package      cargo package --workspace --no-verify (the crates.io tarballs: manifests, `include` lists,
 #                lockstep versions) then scripts/rust/check_packages.py (size < 10 MB, no tests/fixtures/
 #                benches). Fast: nothing is compiled. MRSM_PACKAGE_ALLOW_DIRTY=1 allows a dirty tree.
@@ -306,15 +306,23 @@ step_test()   {
   if [ -z "${MRSM_TEST_PYTHON:-}" ]; then
     "$REPO/scripts/parity/setup_reference.sh"
   fi
+  # The debug build takes seconds per password hash at the configured rounds (never read by a release build).
+  export MRSM_TEST_HASH_ROUNDS="${MRSM_TEST_HASH_ROUNDS:-1000}"
+  # The tests start many Python workers at once: one numeric thread each, and compiled bytecode.
+  export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+  [ -z "${MRSM_PYTHON:-}" ] || "$MRSM_PYTHON" -m compileall -q meerschaum
   if ci_have_nextest; then
+    # One feature set for every test binary: `-p meerschaum-cli` would compile the crates again.
+    log "cargo nextest run --workspace --no-run"
+    cargo nextest run --locked --workspace --no-run
     # These executables are also native launchers for their confined child processes.
     # Run them directly so their coverage does not depend on libtest discovery.
-    cargo test --locked -p meerschaum-cli --test team_sessions \
+    cargo test --locked --workspace --test team_sessions \
       --test host_api_terminals --test host_plugin_discovery --no-fail-fast
     # nextest runs every test in its own process (and does not run doc tests: those follow).
     # Exclude the three launcher binaries already run above so they do not execute twice.
     log "cargo nextest run --workspace --no-fail-fast (DuckDB library: $MRSM_DUCKDB_LIB)"
-    cargo nextest run --workspace --no-fail-fast \
+    cargo nextest run --locked --workspace --no-fail-fast \
       -E 'not (package(meerschaum-cli) and (binary(=team_sessions) | binary(=host_api_terminals) | binary(=host_plugin_discovery)))'
     log "cargo test --workspace --doc"
     cargo test --workspace --doc
@@ -445,14 +453,13 @@ step_frontcrate() {
   log "cargo check -p meerschaum --no-default-features --all-targets"
   cargo check -p meerschaum --no-default-features --all-targets
   local feature
-  for feature in sql cli valkey api engine server plugin; do
+  # `cli` is a default feature, so the workspace jobs already compile it.
+  for feature in sql valkey api engine server plugin full; do
     log "cargo check -p meerschaum --no-default-features --all-targets --features $feature"
     cargo check -p meerschaum --no-default-features --all-targets --features "$feature"
   done
   log "cargo check -p meerschaum-connector-sql --no-default-features"
   cargo check -p meerschaum-connector-sql --no-default-features
-  log "cargo test -p meerschaum --features full"
-  cargo test -p meerschaum --features full
 }
 step_package() {
   log "cargo package --workspace --no-verify"
