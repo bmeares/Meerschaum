@@ -8,7 +8,7 @@
 use chrono::{NaiveDateTime, Utc};
 
 use crate::driver::SqlParam;
-use crate::driver::params::placeholder;
+use crate::driver::params::{placeholder, placeholders};
 use crate::flavor::{DriverFamily, Flavor, max_name_len_for};
 use crate::ident::sql_item_name;
 
@@ -220,9 +220,13 @@ fn utc_now_naive() -> NaiveDateTime {
     Utc::now().naive_utc()
 }
 
-/// How long ago a staged table must have been recorded as ready to drop for a process which did
-/// not stage it to drop it.
+/// How old a staged table's record must be for a process which did not stage it to drop it: this
+/// much since it was marked as ready to drop, and at least this much since a running sync renewed
+/// it (`stale_temporary_tables_minutes` is usually far longer).
 const LEFT_BEHIND_MINUTES: i64 = 5;
+
+/// The most tables one statement about their records names.
+const RECORD_BATCH_SIZE: usize = 500;
 
 impl SqlConnector {
     /// `sql_item_name(table, self.flavor, self.instance_schema)` for an instance table, as
@@ -335,6 +339,41 @@ impl SqlConnector {
             .collect()
     }
 
+    /// The statements that delete the records of `tables` from `mrsm_temp_tables`.
+    pub(super) fn delete_temp_table_rows(&self, tables: &[String]) -> Vec<(String, Vec<SqlParam>)> {
+        let table_name = self.instance_table_name("mrsm_temp_tables");
+        let col = sa_quote("table", self.flavor);
+        tables
+            .chunks(RECORD_BATCH_SIZE)
+            .map(|chunk| {
+                let query = format!(
+                    "DELETE FROM {table_name} WHERE {table_name}.{col} IN ({})",
+                    placeholders(self.flavor, 1, chunk.len())
+                );
+                (query, chunk.iter().cloned().map(SqlParam::Text).collect())
+            })
+            .collect()
+    }
+
+    /// The statements that make the records of `tables` in `mrsm_temp_tables` new again.
+    pub(super) fn renew_temp_table_rows(&self, tables: &[String]) -> Vec<(String, Vec<SqlParam>)> {
+        let table_name = self.instance_table_name("mrsm_temp_tables");
+        let col = sa_quote("table", self.flavor);
+        tables
+            .chunks(RECORD_BATCH_SIZE)
+            .map(|chunk| {
+                let query = format!(
+                    "UPDATE {table_name} SET date_created = {} WHERE {table_name}.{col} IN ({})",
+                    placeholder(self.flavor, 1),
+                    placeholders(self.flavor, 2, chunk.len())
+                );
+                let mut params = vec![self.timestamp_param(utc_now_naive())];
+                params.extend(chunk.iter().cloned().map(SqlParam::Text));
+                (query, params)
+            })
+            .collect()
+    }
+
     /// `_log_temporary_tables_creation(tables, ready_to_drop, create)`.
     pub async fn log_temporary_tables_creation(
         &self,
@@ -424,17 +463,17 @@ impl SqlConnector {
     }
 
     /// `_drop_temporary_tables()`: the tables this connector staged, else those another process
-    /// left behind. A sync records its staged tables as it commits and drops them itself right
-    /// after, so a record counts as left behind once it is `LEFT_BEHIND_MINUTES` old: dropping
-    /// a younger one would race its sync, and the next sync of the pipe, whose staged tables may
-    /// have the same names (Oracle's limit leaves one character of the transaction ID).
+    /// left behind. A process drops the tables it marks as ready itself, so a mark counts as left
+    /// behind once it is `LEFT_BEHIND_MINUTES` old: dropping a younger one would race its sync.
+    /// Nor is a table dropped that has another record without the mark: a running sync may have
+    /// staged one of the same name (Oracle's limit leaves one character of the transaction ID).
     pub async fn drop_temporary_tables(&self) -> (bool, String) {
         let table_name = self.instance_table_name("mrsm_temp_tables");
         let col = sa_quote("table", self.flavor);
         let (mut tables_to_drop, unlogged) = self.take_ready_temp_tables();
         if tables_to_drop.is_empty() {
             let query = format!(
-                "SELECT DISTINCT {table_name}.{col} \nFROM {table_name} \nWHERE {table_name}.ready_to_drop < {}",
+                "SELECT {table_name}.{col} \nFROM {table_name} \nGROUP BY {table_name}.{col} \nHAVING COUNT(*) = COUNT({table_name}.ready_to_drop) AND MAX({table_name}.ready_to_drop) < {}",
                 placeholder(self.flavor, 1)
             );
             let left_behind = utc_now_naive() - chrono::Duration::minutes(LEFT_BEHIND_MINUTES);
@@ -466,18 +505,11 @@ impl SqlConnector {
             .filter(|t| !unlogged.contains(t))
             .collect();
         if !dropped.is_empty() {
-            const DELETE_BATCH_SIZE: usize = 500;
-            let f = self.flavor;
-            for chunk in dropped.chunks(DELETE_BATCH_SIZE) {
-                let query = format!(
-                    "DELETE FROM {table_name} WHERE {table_name}.{col} IN ({})",
-                    crate::driver::params::placeholders(f, 1, chunk.len())
-                );
-                let params: Vec<SqlParam> = chunk.iter().cloned().map(SqlParam::Text).collect();
+            for (query, params) in self.delete_temp_table_rows(&dropped) {
                 if let Err(e) = self.driver().exec_with(&query, &params).await {
                     tracing::warn!(
                         "Failed to remove {} dropped temporary table record(s) from {table_name}: {e}",
-                        chunk.len()
+                        params.len()
                     );
                 }
             }
@@ -499,7 +531,10 @@ impl SqlConnector {
         }
     }
 
-    /// `_drop_old_temporary_tables(refresh)`.
+    /// `_drop_old_temporary_tables(refresh)`: drop the tables that are ready, and at most once a
+    /// minute mark the stale ones first. A running in-place sync renews its records (see
+    /// `renewing_staged`), so only those of a sync that ended without dropping its tables go
+    /// stale. A table is as old as its newest record.
     pub async fn drop_old_temporary_tables(&self, refresh: bool) -> (bool, String) {
         let now_ts = std::time::Instant::now();
         let last_check = self.stale_check();
@@ -508,12 +543,13 @@ impl SqlConnector {
         }
         self.set_stale_check(now_ts);
         let now = utc_now_naive();
-        let end = now - chrono::Duration::minutes(self.settings.stale_temporary_tables_minutes);
+        let stale_minutes = self.settings.stale_temporary_tables_minutes;
+        let end = now - chrono::Duration::minutes(stale_minutes.max(LEFT_BEHIND_MINUTES));
         let table_name = self.instance_table_name("mrsm_temp_tables");
         let col = sa_quote("table", self.flavor);
         let f = self.flavor;
         let query = format!(
-            "SELECT DISTINCT {table_name}.{col} \nFROM {table_name} \nWHERE {table_name}.date_created < {}",
+            "SELECT {table_name}.{col} \nFROM {table_name} \nGROUP BY {table_name}.{col} \nHAVING MAX({table_name}.date_created) < {}",
             placeholder(f, 1)
         );
         let Ok(df) = self.read_params(&query, &[self.timestamp_param(end)]).await else {

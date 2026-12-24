@@ -38,29 +38,9 @@ mod sqlite_storage;
 mod staged;
 
 use sqlite_storage::{sqlite_canonical_updates, sqlite_repair_window_query, untyped};
-use staged::session_execute;
-
-/// What the sync's own transaction did about its staged tables.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StagedTables {
-    /// It drops them.
-    Dropped,
-    /// It records them as ready to drop: a later sync drops what this process does not get to.
-    Recorded,
-    /// Nothing: only this process knows them.
-    Unrecorded,
-}
+use staged::{RecordedTables, session_execute};
 
 impl SqlConnector {
-    /// Open the transaction of the merge. On MySQL and MariaDB each `CREATE TABLE ... AS` that
-    /// staged the rows ended the one before it, after which every statement would commit alone.
-    async fn begin_merge(&self, tx: &mut Option<SqlTransaction>) -> Result<(), String> {
-        if self.flavor.driver_family() == DriverFamily::Mysql {
-            session_execute(self, tx, "START TRANSACTION", self.flavor).await?;
-        }
-        Ok(())
-    }
-
     /// Create the native range partitions (PostgreSQL, PostGIS) that the rows of `staged` (a
     /// table this transaction staged, so read in it) need in the pipe's partitioned table.
     /// The partitions are created on their own connection and kept, as the frame path creates
@@ -221,7 +201,8 @@ impl SqlConnector {
     ) -> SuccessTuple {
         // Boxed: the in-place sync's future is large and deeply nested (callers' layouts stay
         // within the compiler's query depth).
-        let mut result = Box::pin(self.sync_pipe_inplace_unlocked(
+        let recorded = RecordedTables::default();
+        let sync = Box::pin(self.sync_pipe_inplace_unlocked(
             pipe,
             params,
             begin,
@@ -229,8 +210,9 @@ impl SqlConnector {
             check_existing,
             replace,
             observer,
-        ))
-        .await;
+            &recorded,
+        ));
+        let mut result = self.renewing_staged(&recorded, sync).await;
         if !result.success
             && let Ok(sp) = self.sql_pipe(pipe)
         {
@@ -255,6 +237,7 @@ impl SqlConnector {
         check_existing: bool,
         replace: bool,
         observer: Option<&dyn InplaceObserver>,
+        recorded: &RecordedTables,
     ) -> SuccessTuple {
         let flavor = self.flavor;
         let pipe = &self.prepare_pipe(pipe).await;
@@ -381,24 +364,8 @@ impl SqlConnector {
         }
 
         let clean_up = |tables: Vec<String>, ready_to_drop: bool| {
-            // Every exit awaits cleanup. Returning a boxed future also keeps its state
-            // out of each of those await sites in this large state machine's poll method.
-            Box::pin(async move {
-                if ready_to_drop {
-                    self.stage_temp_tables_for_drop(&tables);
-                } else if !tables.is_empty() {
-                    let (ok, msg) = self
-                        .log_temporary_tables_creation(&tables, false, !pipe.temporary)
-                        .await;
-                    if !ok {
-                        tracing::warn!("{msg}");
-                    }
-                }
-                let (ok, msg) = self.drop_old_temporary_tables(false).await;
-                if !ok {
-                    tracing::warn!("{msg}");
-                }
-            })
+            // Boxed: every exit awaits this, and its state stays out of this large future.
+            Box::pin(self.clean_up_staged(tables, ready_to_drop, !pipe.temporary, recorded))
         };
 
         if !state.exists && sqlite_family {
@@ -418,6 +385,7 @@ impl SqlConnector {
                 Ok(q) => q,
                 Err(e) => return SuccessTuple::fail(e.to_string()),
             };
+            self.record_apart(staged, recorded).await;
             if !self.exec_queries_all(&stage, false, true).await {
                 clean_up(staged_list(), false).await;
                 return SuccessTuple::fail(format!(
@@ -473,6 +441,7 @@ impl SqlConnector {
                         "Could not insert new data into {pipe} from its SQL query definition."
                     ));
                 }
+                clean_up(staged_list(), true).await;
                 if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
                     tracing::warn!("Failed to create indices for {pipe}. Continuing...");
                 }
@@ -482,7 +451,6 @@ impl SqlConnector {
                     .ok()
                     .flatten()
                     .unwrap_or(0);
-                clean_up(staged_list(), true).await;
                 return SuccessTuple::ok(format!(
                     "Inserted {}, updated 0 rows.",
                     thousands(rowcount)
@@ -545,16 +513,19 @@ impl SqlConnector {
                     return SuccessTuple::fail(e);
                 }
             };
-            if let Some(t) = tx.take()
-                && let Err(e) = t.commit().await
-            {
+            let settled = self.settle_staged(&mut tx, &staged_list(), recorded).await;
+            let committed = match (settled, tx.take()) {
+                (Ok(_), Some(t)) => t.commit().await.map_err(|e| e.to_string()),
+                (settled, _) => settled.map(|_| ()),
+            };
+            if let Err(e) = committed {
                 clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(e.to_string());
+                return SuccessTuple::fail(e);
             }
+            clean_up(Vec::new(), true).await;
             if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
                 tracing::warn!("Failed to create indices for {pipe}. Continuing...");
             }
-            clean_up(staged_list(), true).await;
             return SuccessTuple::ok(format!("Inserted {}, updated 0 rows.", thousands(inserted)));
         }
 
@@ -585,6 +556,7 @@ impl SqlConnector {
                 Ok(q) => stage.extend(q),
                 Err(e) => return SuccessTuple::fail(e.to_string()),
             }
+            self.record_apart(staged, recorded).await;
             if !self.exec_queries_all(&stage, false, true).await {
                 clean_up(staged_list(), false).await;
                 return SuccessTuple::fail(format!(
@@ -691,6 +663,7 @@ impl SqlConnector {
                     "Could not insert new data into {pipe} from its SQL query definition."
                 ));
             }
+            clean_up(staged_list(), true).await;
             if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
                 tracing::warn!("Failed to create indices for {pipe}. Continuing...");
             }
@@ -700,7 +673,6 @@ impl SqlConnector {
                 .ok()
                 .flatten()
                 .unwrap_or(0);
-            clean_up(staged_list(), true).await;
             SuccessTuple::ok(format!(
                 "Inserted {}, updated 0 rows.",
                 thousands(rowcount)
@@ -751,6 +723,7 @@ impl SqlConnector {
                     Err(e) => return SuccessTuple::fail(e.to_string()),
                 }
                 first_sync_staged.push(staged.clone());
+                self.record_apart(staged, recorded).await;
                 if !self.exec_queries_all(&stage, false, true).await {
                     clean_up(first_sync_staged, false).await;
                     return SuccessTuple::fail(format!(
@@ -791,6 +764,7 @@ impl SqlConnector {
                     "Could not insert new data into {pipe} from its SQL query definition."
                 ));
             }
+            clean_up(first_sync_staged, true).await;
             if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
                 tracing::warn!("Failed to create indices for {pipe}. Continuing...");
             }
@@ -800,11 +774,12 @@ impl SqlConnector {
                 .ok()
                 .flatten()
                 .unwrap_or(0);
-            clean_up(first_sync_staged, true).await;
             return SuccessTuple::ok(format!("Inserted {}, updated 0 rows.", thousands(rowcount)));
         }
 
         let mut staged_tables: Vec<String> = Vec::new();
+        let new_root = if !upsert { "new" } else { "update" };
+        self.record_early(&temp_tables[new_root], recorded).await;
         let mut tx: Option<SqlTransaction> = match self.driver().begin_write().await {
             Ok(t) => Some(t),
             Err(e) => return SuccessTuple::fail(e.to_string()),
@@ -830,11 +805,11 @@ impl SqlConnector {
                 return SuccessTuple::fail($msg);
             }};
         }
-        // Commit the merge, together with the drops of its staged tables or their records.
+        // Commit the merge, together with the drops of its staged tables where they can be in it.
         macro_rules! commit {
             () => {{
-                let settled = match self.settle_staged(&mut tx, &staged_tables).await {
-                    Ok(settled) => settled,
+                let left = match self.settle_staged(&mut tx, &staged_tables, recorded).await {
+                    Ok(left) => left,
                     Err(e) => fail!(e),
                 };
                 if let Some(t) = tx.take()
@@ -843,22 +818,14 @@ impl SqlConnector {
                     clean_up(staged_tables, false).await;
                     return SuccessTuple::fail(e.to_string());
                 }
-                let unrecorded = match settled {
-                    StagedTables::Dropped => Vec::new(),
-                    StagedTables::Recorded => {
-                        self.record_temp_tables(&staged_tables, true);
-                        Vec::new()
-                    }
-                    StagedTables::Unrecorded => staged_tables,
-                };
-                clean_up(unrecorded, true).await;
+                clean_up(left, true).await;
             }};
         }
         // Hand `observer` the rows about to be written (inside the transaction).
         // On SQLite (one writer at a time) the observer's own writes would wait on this
         // session's write lock, so the staged tables are committed first (v4's `sqlite3`
-        // autocommits that DDL anyway), the observer runs outside the session, and a new
-        // session performs the merge.
+        // autocommits that DDL anyway) with their records, the observer runs outside the
+        // session, and a new session performs the merge.
         // `observe!(query, window)`: a replacing sync hands over its window too.
         macro_rules! observe {
             ($query:expr) => {
@@ -873,6 +840,7 @@ impl SqlConnector {
                         Option<&meerschaum_connector::DateBound>,
                     )> = $window;
                     if flavor.driver_family() == DriverFamily::Sqlite {
+                        self.record_staged(&mut tx, &staged_tables, recorded).await;
                         if let Some(t) = tx.take() {
                             if let Err(e) = t.commit().await {
                                 fail!(e.to_string());
@@ -918,12 +886,17 @@ impl SqlConnector {
             }};
         }
 
-        let new_root = if !upsert { "new" } else { "update" };
         let create_new_query = match ctas(&metadef, &temp_tables[new_root]) {
             Ok(q) => q,
             Err(e) => fail!(e),
         };
-        staged_tables.push(temp_tables[new_root].clone());
+        self.stage(
+            &mut tx,
+            &mut staged_tables,
+            &temp_tables[new_root],
+            recorded,
+        )
+        .await;
         self.log(&create_new_query);
         let new_count = match session_execute(self, &mut tx, &create_new_query, flavor).await {
             Ok(n) => n,
@@ -1037,11 +1010,13 @@ impl SqlConnector {
             flavor.driver_family(),
             DriverFamily::Sqlite | DriverFamily::Duckdb
         );
-        if sqlite
-            && let Some(t) = tx.take()
-            && let Err(e) = t.commit().await
-        {
-            fail!(e.to_string());
+        if sqlite {
+            self.record_staged(&mut tx, &staged_tables, recorded).await;
+            if let Some(t) = tx.take()
+                && let Err(e) = t.commit().await
+            {
+                fail!(e.to_string());
+            }
         }
         let pipe_schema = self.get_pipe_schema(&sp);
         // PARITY: a static pipe's table is never changed by a sync (v4's
@@ -1472,7 +1447,13 @@ impl SqlConnector {
                 Ok(q) => q,
                 Err(e) => fail!(e),
             };
-            staged_tables.push(temp_tables["backtrack"].clone());
+            self.stage(
+                &mut tx,
+                &mut staged_tables,
+                &temp_tables["backtrack"],
+                recorded,
+            )
+            .await;
             self.log(&create_backtrack_query);
             if let Err(e) = session_execute(self, &mut tx, &create_backtrack_query, flavor).await {
                 fail!(e);
@@ -1686,7 +1667,8 @@ impl SqlConnector {
                 Ok(q) => q,
                 Err(e) => fail!(e),
             };
-            staged_tables.push(temp_tables["delta"].clone());
+            self.stage(&mut tx, &mut staged_tables, &temp_tables["delta"], recorded)
+                .await;
             self.log(&create_delta_query);
             if let Err(e) = session_execute(self, &mut tx, &create_delta_query, flavor).await {
                 fail!(e);
@@ -1758,7 +1740,13 @@ impl SqlConnector {
                 Ok(q) => q,
                 Err(e) => fail!(e),
             };
-            staged_tables.push(temp_tables["joined"].clone());
+            self.stage(
+                &mut tx,
+                &mut staged_tables,
+                &temp_tables["joined"],
+                recorded,
+            )
+            .await;
             self.log(&create_joined_query);
             if let Err(e) = session_execute(self, &mut tx, &create_joined_query, flavor).await {
                 fail!(e);
@@ -1797,7 +1785,13 @@ impl SqlConnector {
                 Ok(q) => q,
                 Err(e) => fail!(e),
             };
-            staged_tables.push(temp_tables["unseen"].clone());
+            self.stage(
+                &mut tx,
+                &mut staged_tables,
+                &temp_tables["unseen"],
+                recorded,
+            )
+            .await;
             self.log(&create_unseen_query);
             if let Err(e) = session_execute(self, &mut tx, &create_unseen_query, flavor).await {
                 fail!(e);
@@ -1817,7 +1811,13 @@ impl SqlConnector {
                 Ok(q) => q,
                 Err(e) => fail!(e),
             };
-            staged_tables.push(temp_tables["update"].clone());
+            self.stage(
+                &mut tx,
+                &mut staged_tables,
+                &temp_tables["update"],
+                recorded,
+            )
+            .await;
             self.log(&create_update_query);
             if let Err(e) = session_execute(self, &mut tx, &create_update_query, flavor).await {
                 fail!(e);
