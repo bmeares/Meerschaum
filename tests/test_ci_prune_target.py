@@ -29,7 +29,7 @@ def test_only_old_artifacts_of_the_workspace_go(tmp_path):
     debug, triple = tmp_path / 'debug', tmp_path / 'aarch64-apple-darwin' / 'release'
     ours = 'crates/meerschaum-core/src/lib.rs'
     gone = [*unit(debug, 'meerschaum_core', 'a', OLD, ours),
-            *unit(debug, 'renamed_test', 'b', OLD, 'crates/meerschaum-cli/tests/renamed_test.rs'),
+            *unit(debug, 'renamed_test', 'b', OLD, ours.replace('src/lib', 'tests/since_renamed')),
             *unit(debug, 'native_demo', 'c', OLD, 'crates/meerschaum-plugin/examples/native_demo.rs', 'examples'),
             *unit(triple, 'meerschaum_core', 'd', OLD, ours)]
     kept = [*unit(debug, 'meerschaum_core', 'e', RECENT, ours),
