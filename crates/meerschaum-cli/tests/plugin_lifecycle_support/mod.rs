@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 /// The repository root (what `PYTHONPATH` points the Python worker at).
 pub fn repo_root() -> PathBuf {
@@ -580,35 +580,6 @@ fn answer(
     }
 }
 
-/// The built `native_demo` example library (a C-ABI plugin with no `setup`).
-pub fn native_demo_library() -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-p",
-                "meerschaum-plugin",
-                "--example",
-                "native_demo",
-            ])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}native_demo.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
-
 /// Install the native demo plugin into `plugins`.
 pub fn install_native_demo(plugins: &Path) {
     let dir = plugins.join("native_demo");
@@ -619,7 +590,7 @@ pub fn install_native_demo(plugins: &Path) {
     )
     .unwrap();
     std::fs::copy(
-        native_demo_library(),
+        crate::native_examples::library("native_demo"),
         dir.join(meerschaum_plugin::discovery::library_name("native_demo")),
     )
     .unwrap();

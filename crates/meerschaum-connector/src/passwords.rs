@@ -198,6 +198,12 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn hashing_and_verifying_never_stall_the_runtime() {
+        // The hash must take long enough to measure: undo a test run's lower rounds.
+        // SAFETY: nextest runs this test in its own process; `cargo test` leaves the variable unset.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::remove_var("MRSM_TEST_HASH_ROUNDS")
+        };
         let started = Instant::now();
         let reference = hash_password("calibration", None, None).unwrap();
         let one_hash = started.elapsed();
