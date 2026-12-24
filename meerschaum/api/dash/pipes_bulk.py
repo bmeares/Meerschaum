@@ -281,27 +281,29 @@ def job_success(job: Any) -> Optional[bool]:
 def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple[int, int, int]:
     """
     `(failed, unknown, pipes)` of the pipes a job was started on, from their own records: a job
-    which synced one of its pipes succeeds, whatever became of the others. A failure older than
-    `since` (the job's start, in seconds) is not the job's. `unknown` pipes have no record that
-    can be read. Only pipes the viewer may see are counted by what became of them.
+    which synced one of its pipes succeeds, whatever became of the others. `unknown` pipes have no
+    record that can be read, or none since the job's start (`since`, in seconds). Only pipes the
+    viewer may see are counted by what became of them.
     """
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import engine, overview
     refs = {ref for ref in refs if isinstance(ref, str) and ref.count('|') >= 3}
     failed = unknown = 0
     for keys in {ref.split('|', 1)[0] for ref in refs}:
         try:
             instance = engine.get_instance(keys, strict=True)
             visible = {row['ref'] for row in pipes_table.listing(instance, viewer=viewer)} & refs
-            statuses = pipes_table.get_sync_statuses(instance)
+            statuses = overview.get_sync_statuses(instance, strict=True)
         except Exception:
             unknown += sum(1 for ref in refs if ref.split('|', 1)[0] == keys)
             continue
         unknown += sum(1 for ref in refs - visible if ref.split('|', 1)[0] == keys)
-        for status in (statuses.get(ref) for ref in visible):
-            if pipes_table.status_kind({'status': status}) != 'failing':
-                continue
-            at = pipes_table.parse_timestamp(status.get('last_failure') or status.get('last_attempt'))
-            failed += not (at and since) or at.timestamp() >= float(since) - 1
+        for ref in visible:
+            status = statuses.get(ref) or {}
+            at = pipes_table.parse_timestamp(status.get('last_attempt') or status.get('last_failure'))
+            if at is None or (since and at.timestamp() < float(since) - 1):
+                unknown += 1
+            else:
+                failed += pipes_table.status_kind({'status': status}) == 'failing'
     return failed, unknown, len(refs)
 
 

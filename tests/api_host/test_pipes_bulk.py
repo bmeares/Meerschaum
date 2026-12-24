@@ -132,6 +132,10 @@ trigger('pipes-select-matching.n_clicks')
 out['sorted'] = [[ref.split('|')[2] for ref in callbacks.select_matching_pipes(
     1, store, 'ac_', 'any', None, {'column': 'pipe', 'ascending': ascending}, SESSIONS['admin'])['refs']] for ascending in (True, False)]
 pipes_bulk.MAX_SELECTED = 2000
+### Mine is the current viewer's, whoever listed the pipes.
+listed = {**store, 'me': {'username': 'ac-member', 'teams': ['data']}}
+out['mine'] = [[ref.split('|')[2] for ref in callbacks.select_matching_pipes(
+    1, listed, 'ac_', 'any', 'mine', None, SESSIONS[who])['refs']] for who in ('member', 'admin')]
 
 STARTED.clear()
 trigger('pipes-bulk-sync.n_clicks')
@@ -158,6 +162,7 @@ print('JSON:' + json.dumps(out, default=str))
     assert 'ac_data' in selected and 'ac_ops' not in selected and 'ac_shared' not in selected
     assert out['sorted'][0] == sorted(out['sorted'][0]) and out['sorted'][1] == sorted(out['sorted'][1], reverse=True)
     assert out['sorted'][0] != out['sorted'][1]
+    assert out['mine'] == [['ac_secret'], []]
     assert 'ac_data' in out['acting_matching'] and 'ac_ops' not in out['acting_matching']
     assert out['bar_member'] is True and out['bar_viewer'] is False
 
@@ -311,6 +316,44 @@ print('JSON:' + json.dumps([counts, sorted(read('data')['tags']), added, raced, 
     assert success is False and 'at the same time' in reason
 
 
+def test_an_editor_saves_only_what_its_user_changed(sandbox):
+    """What was saved elsewhere since the editor opened stays, and a key changed in both is not saved."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + """
+from meerschaum.api.dash.pipe_writes import replace_parameters
+admin = access.resolve_viewer(SESSIONS['admin'])
+pipe = lambda: mrsm.Pipe('ac:src', 'ac_edited', instance=conn)
+stored = lambda: pipe().get_parameters(apply_symlinks=False, refresh=True)
+def saved(mine, elsewhere=None):
+    base = {'columns': {'datetime': 'ts', 'id': 'id'}, 'tags': ['a'], 'fetch': {'x': 1}, 'when': '2026-01-01'}
+    mrsm.Pipe('ac:src', 'ac_edited', instance=conn).delete()
+    assert mrsm.Pipe('ac:src', 'ac_edited', instance=conn, parameters=base).register()[0]
+    other = pipe()
+    other.get_parameters(refresh=True)
+    for key, value in (elsewhere or {}).items():
+        other.parameters[key] = value
+    assert other.edit()[0]
+    success, message = replace_parameters(pipe(), {**base, **mine}, base, viewer=admin)
+    now = stored()
+    return [success, message, {key: now.get(key) for key in ('columns', 'tags', 'fetch', 'when', 'upsert')}]
+out = {
+    'tag': saved({'upsert': True}, {'tags': ['a', 'b']}),
+    'nested': saved({'columns': {'datetime': 'ts'}}, {'columns': {'datetime': 'ts', 'id': 'id', 'x': 'x'}}),
+    'both': saved({'fetch': {'x': 2}}, {'fetch': {'x': 3}}),
+    'same': saved({'fetch': {'x': 2}}, {'fetch': {'x': 2}}),
+}
+print('JSON:' + json.dumps(out))
+"""))
+    columns = {'datetime': 'ts', 'id': 'id'}
+    kept = {'columns': columns, 'tags': ['a'], 'fetch': {'x': 1}, 'when': '2026-01-01', 'upsert': None}
+    success, _, now = out['tag']
+    assert success and now == {**kept, 'tags': ['a', 'b'], 'upsert': True}, out['tag']
+    assert out['nested'][0] and out['nested'][2] == {**kept, 'columns': {'datetime': 'ts', 'x': 'x'}}, out['nested']
+    success, message, now = out['both']
+    assert not success and '`fetch:x`' in message and now == {**kept, 'fetch': {'x': 3}}, out['both']
+    assert out['same'][0] and out['same'][2]['fetch'] == {'x': 2}
+
+
 def test_only_a_result_says_that_the_pipes_were_synced(sandbox):
     """
     The end of the job's log is not its result: a running job and one whose result is not written
@@ -343,26 +386,28 @@ import time
 now = time.time()
 stamp = lambda ago: datetime.fromtimestamp(now - ago, timezone.utc).isoformat()
 bad = lambda ago: {'success': False, 'consecutive_failures': 1, 'last_failure': stamp(ago)}
+good = lambda ago: {'success': True, 'consecutive_failures': 0, 'last_attempt': stamp(ago)}
 def counted(who, records):
     pipes_table.clear_cache()
     records = {REFS[name]: record for name, record in records.items()}
-    pipes_table.get_sync_statuses = lambda instance: records
+    mrsm.get_sync_statuses = lambda instance: records
     refs = [REFS[name] for name in ('data', 'every', 'ops')]
     return list(pipes_bulk.outcomes_since(access.resolve_viewer(SESSIONS[who]), refs, now - 60))
 some = {
-    'one': counted('admin', {'data': bad(5), 'every': {'success': True}}),
-    'before': counted('admin', {'data': bad(500)}),
+    'all': counted('admin', {'data': good(5), 'every': good(4), 'ops': good(3)}),
+    'one': counted('admin', {'data': bad(5), 'every': good(5)}),
+    'before': counted('admin', {'data': bad(500), 'every': good(500), 'ops': good(5)}),
     'hidden': counted('member', {'ops': bad(5), 'data': bad(5)}),
 }
 ### Records that cannot be read say nothing: the job's own result is not every pipe's.
 def unreadable(instance):
     raise RuntimeError('down')
-statuses = pipes_table.get_sync_statuses
-pipes_table.get_sync_statuses = unreadable
+statuses = mrsm.get_sync_statuses
+mrsm.get_sync_statuses = unreadable
 some['unreadable'] = list(pipes_bulk.outcomes_since(access.resolve_viewer(SESSIONS['admin']), [REFS['data']], now))
 started = {**started, 'refs': [REFS['data'], REFS['every']]}
 unread = asked({'status': 'stopped', 'result': [True, 'x']})
-pipes_table.get_sync_statuses = statuses
+mrsm.get_sync_statuses = statuses
 started = {**started, 'refs': None}
 print('JSON:' + json.dumps({
     'unread': unread,
@@ -381,7 +426,9 @@ print('JSON:' + json.dumps({
     assert out['failed'] == ['danger', True, False, True]
     assert out['synced'] == ['warning', True, True, True]
     assert out['another'] == 'prevented'
-    assert out['some'] == {'one': [1, 0, 3], 'before': [0, 0, 3], 'hidden': [1, 1, 3], 'unreadable': [0, 1, 1]}
+    assert out['some'] == {
+        'all': [0, 0, 3], 'one': [1, 1, 3], 'before': [0, 2, 3], 'hidden': [1, 2, 3], 'unreadable': [0, 1, 1],
+    }
     assert out['unread'] == ['warning', True, False, True]
 
 

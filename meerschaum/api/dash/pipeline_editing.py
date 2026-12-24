@@ -114,10 +114,11 @@ def apply_edits(edits, roots, viewer=None):
             pipe = make_pipe(ref)
             from meerschaum.core.Pipeline._saved import _mutation_lock
             with _mutation_lock(pipe.instance_connector, pipe):
-                if fingerprint(dict(pipe.get_parameters(apply_symlinks=False))) != edit['baseline']:
+                current = deepcopy(dict(pipe.get_parameters(apply_symlinks=False)))
+                if fingerprint(current) != edit['baseline']:
                     raise ValueError('Parameters changed since validation.')
                 success, message = pipe_writes.save_parameters(
-                    pipe, deepcopy(edit['parameters']), viewer=viewer,
+                    pipe, deepcopy(edit['parameters']), viewer=viewer, base=current,
                 )
             results.append((ref, bool(success), str(message)))
         except Exception as exc:

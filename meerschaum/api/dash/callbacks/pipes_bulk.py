@@ -59,6 +59,11 @@ def lines_alert(message: Any, refused: List[str], refused_count: int, color: str
     )
 
 
+def left_out(count: Any) -> Any:
+    """The pipes which waited on a failed one and were not started with it (Retry on the Overview)."""
+    return f"Left out: {pipes_bulk.count_text(int(count))} which waited on them" if count else None
+
+
 def output_link(job: Optional[str]) -> Any:
     return dcc.Link('Output', href='/dash/jobs/' + quote(str(job), safe='')) if job else None
 
@@ -72,7 +77,7 @@ def select_matching_pipes(n_clicks, rows_store, search, status, scope, sort, ses
     matching, _, _, _ = pipes_table.visible_rows(
         rows, pipes_table.known_stats(instance, rows), search, status,
         column=str((sort or {}).get('column') or 'pipe'), ascending=bool((sort or {}).get('ascending', True)),
-        page_size=pipes_bulk.MAX_SELECTED, scope=scope, me=rows_store.get('me'),
+        page_size=pipes_bulk.MAX_SELECTED, scope=scope, me=pipes_table.viewer_summary(viewer),
     )
     return {'refs': [row['ref'] for row in matching], 'at': time.time()}
 
@@ -159,7 +164,7 @@ def finish_selected_pipes(check, started, session_data):
         else 'warning' if refused or unknown or success is None else 'success'
     )
     return (
-        lines_alert([message, output_link(name)], refused, int(started.get('refused_count') or 0), color),
+        lines_alert([message, left_out(started.get('left')), output_link(name)], refused, int(started.get('refused_count') or 0), color),
         time.time(),
         dash.no_update,
     )

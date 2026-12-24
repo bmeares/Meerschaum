@@ -9,6 +9,8 @@ the server side of the callback (`meerschaum.api.dash.access`, `meerschaum.api.d
 - `save_parameters`: a pipe's parameters (the Parameters and Definition tabs, `fetch`, its
   parents and children): edit rights, the right to change `access` and `locks`, the
   `pipes:define_sql` permission and the SQL guard for a SQL definition, and its locks;
+- `replace_parameters`: what an editor of all the parameters saves: only what its user changed,
+  so that a tag or a query saved elsewhere meanwhile stays;
 - `register_pipe`: a new pipe (New pipe, Copy): `pipes:register`, the connector's `teams`, the
   same SQL checks, and its `access` (the viewer owns it, in their primary team by default);
 - `set_access` / `set_locks`: Manage > Access… and Locks…;
@@ -19,11 +21,12 @@ Locks are enforced again by the core on every write, whoever writes.
 
 from __future__ import annotations
 
+import functools
 import threading
 from copy import deepcopy
 
 import meerschaum as mrsm
-from meerschaum.utils.typing import Any, Dict, List, Optional, SuccessTuple, Tuple
+from meerschaum.utils.typing import Any, Callable, Dict, List, Optional, SuccessTuple, Tuple
 from meerschaum.api.dash import access
 from meerschaum.api.dash import sql_guard
 
@@ -160,6 +163,15 @@ def _save_lock(pipe: mrsm.Pipe) -> Any:
     return _SAVE_LOCKS[hash(keys) % len(_SAVE_LOCKS)]
 
 
+def _taking_turns(save: Callable[..., SuccessTuple]) -> Callable[..., SuccessTuple]:
+    """A function which reads a pipe's parameters and saves them, one at a time for each pipe."""
+    @functools.wraps(save)
+    def wrapper(pipe: mrsm.Pipe, *args: Any, **kwargs: Any) -> SuccessTuple:
+        with _save_lock(pipe):
+            return save(pipe, *args, **kwargs)
+    return wrapper
+
+
 def save_parameters(
     pipe: mrsm.Pipe,
     parameters: Dict[str, Any],
@@ -205,30 +217,83 @@ def _save_parameters(
     return pipe.edit()
 
 
-def update_parameters(pipe: mrsm.Pipe, patch: Any, viewer: Any = None) -> SuccessTuple:
-    """
-    Merge `patch` into a pipe's parameters (one level deep for `fetch`) and save them. A function
-    is given the pipe's current parameters and returns the patch (`None`: nothing to save).
-    """
+def _change_parameters(
+    pipe: mrsm.Pipe,
+    change: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]],
+    viewer: Any,
+) -> SuccessTuple:
+    """Save what `change` makes of a pipe's current parameters (`None`: nothing to save)."""
     with _save_lock(pipe):
         for _ in range(PATCH_ATTEMPTS):
             try:
                 base = deepcopy(access.read_pipe_parameters(pipe, refresh=True))
             except Exception as e:
                 return False, f"Could not read {pipe}: {e}"
-            changes = patch(deepcopy(base)) if callable(patch) else patch
-            if callable(patch) and changes is None:
+            parameters = change(deepcopy(base))
+            if parameters is None:
                 return True, "Nothing to change."
-            parameters = deepcopy(base)
-            for key, value in (changes or {}).items():
-                if isinstance(value, dict) and isinstance(parameters.get(key), dict):
-                    parameters[key] = {**parameters[key], **value}
-                else:
-                    parameters[key] = value
             success, message = save_parameters(pipe, parameters, viewer=viewer, base=base)
             if message != CHANGED_MEANWHILE:
                 break
         return success, message
+
+
+def update_parameters(pipe: mrsm.Pipe, patch: Any, viewer: Any = None) -> SuccessTuple:
+    """
+    Merge `patch` into a pipe's parameters (one level deep for `fetch`) and save them. A function
+    is given the pipe's current parameters and returns the patch (`None`: nothing to save).
+    """
+    def change(parameters):
+        changes = patch(deepcopy(parameters)) if callable(patch) else (patch or {})
+        if changes is None:
+            return None
+        for key, value in changes.items():
+            if isinstance(value, dict) and isinstance(parameters.get(key), dict):
+                parameters[key] = {**parameters[key], **value}
+            else:
+                parameters[key] = value
+        return parameters
+
+    return _change_parameters(pipe, change, viewer)
+
+
+def _merge_changes(base: Dict[str, Any], mine: Dict[str, Any], theirs: Dict[str, Any], path: str = '') -> Dict[str, Any]:
+    """
+    `theirs` with what `mine` changed of `base`. A `ValueError` names a key both of them changed,
+    each in its own way.
+    """
+    absent = object()
+    merged = {}
+    for key in dict.fromkeys((*theirs, *mine)):
+        old, my, their = (values.get(key, absent) for values in (base, mine, theirs))
+        if my == old or my == their:
+            value = their
+        elif their == old:
+            value = my
+        elif isinstance(my, dict) and isinstance(their, dict):
+            value = _merge_changes(old if isinstance(old, dict) else {}, my, their, f'{path}{key}:')
+        else:
+            raise ValueError(f"`{path}{key}` was also changed elsewhere since this page was opened. Reload it to see the change.")
+        if value is not absent:
+            merged[key] = value
+    return merged
+
+
+def replace_parameters(
+    pipe: mrsm.Pipe, parameters: Dict[str, Any], base: Dict[str, Any], viewer: Any = None,
+) -> SuccessTuple:
+    """
+    Save an edited copy of a pipe's parameters: `base` is what the editor showed at first. Only
+    the differences are saved, and none when one of them was changed elsewhere since.
+    """
+    from meerschaum.utils.yaml import yaml
+    try:
+        ### The current parameters as the editor would show them, to compare the same types.
+        return _change_parameters(
+            pipe, lambda current: _merge_changes(base, parameters, yaml.load(yaml.dump(current)) or {}), viewer,
+        )
+    except ValueError as e:
+        return False, str(e)
 
 
 def new_access(
@@ -292,6 +357,7 @@ def register_pipe(
         return False, f"Failed to register {new_pipe}: {e}"
 
 
+@_taking_turns
 def set_access(
     pipe: mrsm.Pipe,
     owner: Optional[str],
@@ -335,6 +401,7 @@ def set_access(
     return pipe.edit()
 
 
+@_taking_turns
 def set_locks(pipe: mrsm.Pipe, locks: List[str], viewer: Any = None) -> SuccessTuple:
     """Manage > Locks…: lock and unlock a pipe (its owner, team managers and admins)."""
     viewer = _viewer(viewer)

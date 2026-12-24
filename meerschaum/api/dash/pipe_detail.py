@@ -627,8 +627,10 @@ def definition_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False) -
     )
     children = [html.Dl(source, className='mrsm-panel pipe-facts')]
     if editing:
+        text = fetch_text(pipe)
         children.append(ui.section('Fetch parameters', [
-            build_editor('pipe-fetch-editor', fetch_text(pipe)),
+            build_editor('pipe-fetch-editor', text),
+            dcc.Store(id='pipe-fetch-base', data=text),
             html.Div(
                 html.Div(dbc.Button('Update', id='pipe-fetch-update', n_clicks=0, size='sm'),
                          className='mrsm-page-actions'),

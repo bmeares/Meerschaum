@@ -867,20 +867,26 @@ def update_pipe_accordion(item, session_store_data):
 
 @dash_app.callback(
     Output({'type': 'update-parameters-success-div', 'index': MATCH}, 'children'),
+    Output({'type': 'parameters-base', 'index': MATCH}, 'data'),
     Input({'type': 'update-parameters-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
+    State({'type': 'parameters-base', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_parameters_click(n_clicks, parameters_editor_text, session_store_data):
-    """Save the parameters editor (edit rights, access, locks and SQL checks: `pipe_writes`)."""
+def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, session_store_data):
+    """
+    Save what was changed in the parameters editor (edit rights, access, locks and SQL checks:
+    `pipe_writes`), which then shows what the next changes are made to.
+    """
     if not n_clicks:
         raise PreventUpdate
     from meerschaum.api.dash import access, pipe_writes
+    from meerschaum.api.dash.new_pipe import parse_parameters_text
     viewer = access.resolve_viewer(session_store_data)
     allowed, reason = viewer.can_write_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason))
+        return alert_from_success_tuple((False, reason)), dash.no_update
     triggered = dash.callback_context.triggered
     if triggered[0]['value'] is None:
         raise PreventUpdate
@@ -888,28 +894,20 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, session_store
     if pipe is None:
         raise PreventUpdate
 
-    if parameters_editor_text is None:
-        success, msg = False, f"Unable to update parameters for {pipe}."
-    else:
-        text_format = 'JSON' if parameters_editor_text.lstrip().startswith('{') else 'YAML'
+    params, msg = parse_parameters_text(parameters_editor_text)
+    base, _ = parse_parameters_text(base_text)
+    success = False
+    if not str(parameters_editor_text or '').strip():
+        msg = "Enter the pipe's parameters (`{}` for none)."
+    elif params is not None and base is None:
+        msg = "Reload the page to edit the parameters."
+    elif params is not None:
         try:
-            params = (
-                json.loads(parameters_editor_text)
-                if text_format == 'JSON'
-                else yaml.load(parameters_editor_text)
-            )
+            success, msg = pipe_writes.replace_parameters(pipe, params, base, viewer=viewer)
         except Exception as e:
-            params = None
-            success, msg = False, f"Invalid {text_format}:\n{e}"
-        if params is not None:
-            try:
-                success, msg = pipe_writes.save_parameters(
-                    pipe, params, viewer=viewer,
-                )
-            except Exception as e:
-                success, msg = False, str(e)
+            msg = str(e)
 
-    return alert_from_success_tuple((success, msg))
+    return alert_from_success_tuple((success, msg)), (parameters_editor_text if success else dash.no_update)
 
 
 @dash_app.callback(
@@ -1184,9 +1182,10 @@ def sign_out_button_click(
 
 @dash_app.callback(
     Output({'type': 'parameters-editor', 'index': MATCH}, 'value'),
+    Output({'type': 'parameters-base', 'index': MATCH}, 'data', allow_duplicate=True),
     Input({'type': 'parameters-as-yaml-button', 'index': MATCH}, 'n_clicks'),
     Input({'type': 'parameters-as-json-button', 'index': MATCH}, 'n_clicks'),
-    Input({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value'),
+    Input({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value', allow_optional=True),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     prevent_initial_call=True,
 )
@@ -1215,12 +1214,13 @@ def parameters_as_yaml_or_json_click(
     if pipe is None:
         raise PreventUpdate
 
-    parameters = pipe.get_parameters(apply_symlinks=resolve_symlinks_value)
+    base = pipe.get_parameters(apply_symlinks=False, refresh=True)
+    parameters = pipe.get_parameters(apply_symlinks=True) if resolve_symlinks_value else base
 
     if as_json:
-        return json.dumps(parameters, indent=4, separators=(',', ': '), sort_keys=True)
+        return json.dumps(parameters, indent=4, separators=(',', ': '), sort_keys=True), yaml.dump(base)
 
-    return yaml.dump(parameters)
+    return yaml.dump(parameters), yaml.dump(base)
 
 
 @dash_app.callback(

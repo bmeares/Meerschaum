@@ -15,7 +15,7 @@ import json
 import pytest
 
 from tests.console.conftest import Server, Tab, USERNAME, PASSWORD, CONNECTOR_SECRET
-from tests.console.test_console import SETUP_PIPES, _wait_text, _errors
+from tests.console.test_console import SETUP_PIPES, _set_editor, _wait_text, _errors
 
 pytestmark = pytest.mark.console
 
@@ -391,6 +391,51 @@ def test_register_and_sync_follows_the_first_sync(server, tab):
             "document.getElementById('pipe-action-status').textContent === 'finished'", timeout=120000,
         )
         assert _pipe(server, metric)['rows'] == 2
+        assert _errors(tab) == [], _errors(tab)
+    finally:
+        server.python(f"import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console').delete()\n")
+
+
+def test_the_parameters_editor_keeps_what_was_saved_elsewhere(server, tab):
+    """A tag added in another tab stays when the editor saves something else, and can be removed after."""
+    metric = 'w7edited'
+    change = (
+        "import meerschaum as mrsm\n"
+        f"pipe = mrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console')\n"
+        "pipe.get_parameters(refresh=True)\npipe.parameters['tags'] = {}\nassert pipe.edit()[0]\n"
+    )
+    made = server.python(
+        f"import meerschaum as mrsm\nassert mrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console',"
+        " parameters={'columns': {'datetime': 'dt'}, 'tags': ['first']}).register()[0]\n"
+    )
+    assert made.returncode == 0, made.stderr[-2000:]
+    parameters = lambda: _pipe(server, metric)['parameters']
+    try:
+        tab.login()
+        tab.goto(f'/dash/pipes/sql:w7console/{metric}?tab=parameters', '#pipe-edit-toggle')
+        tab.page.click('#pipe-edit-toggle')
+        update = tab.page.locator('#pipe-detail-content button:text-is("Update")')
+        update.wait_for()
+        assert server.python(change.format(['first', 'second'])).returncode == 0
+        text = {'columns': {'datetime': 'dt', 'id': 'id'}, 'tags': ['first']}
+        _set_editor(tab.page, 'parameters-editor', json.dumps(text))
+        update.click()
+        _wait_text(tab.page, '#pipe-detail-content', 'Successfully edited')
+        saved = parameters()
+        assert saved['columns'] == text['columns'] and saved['tags'] == ['first', 'second'], saved
+        ### The same key changed in both places is refused by name.
+        _set_editor(tab.page, 'parameters-editor', json.dumps({**text, 'tags': []}))
+        update.click()
+        _wait_text(tab.page, '#pipe-detail-content', 'tags')
+        _wait_text(tab.page, '#pipe-detail-content', 'also changed elsewhere')
+        assert parameters()['tags'] == ['first', 'second']
+        ### YAML shows the pipe as it is now, and what is changed there is saved.
+        tab.page.click('#pipe-detail-content button:text-is("YAML")')
+        tab.page.wait_for_function("document.querySelector('#pipe-detail-content .ace_editor').env.editor.getValue().includes('second')")
+        _set_editor(tab.page, 'parameters-editor', json.dumps({**text, 'tags': []}))
+        update.click()
+        _wait_text(tab.page, '#pipe-detail-content', 'Successfully edited')
+        assert parameters()['tags'] == []
         assert _errors(tab) == [], _errors(tab)
     finally:
         server.python(f"import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console').delete()\n")

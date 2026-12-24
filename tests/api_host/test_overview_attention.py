@@ -441,7 +441,7 @@ listed = {}
 job_pages.get_job_snapshots = lambda **kwargs: dict(listed)
 access.filter_jobs = lambda viewer, found: found
 _, _, started, _ = ask('admin', [hidden, shared])
-def ended(state, failing, who='admin', refs=None):
+def ended(state, failing, who='admin', refs=None, left=0):
     listed.clear()
     if state:
         listed['execute-1'] = JobSnapshot({'name': 'execute-1', **state})
@@ -450,12 +450,12 @@ def ended(state, failing, who='admin', refs=None):
         name: {'consecutive_failures': int(name in failing), 'success': name not in failing,
                'last_failure': at, 'last_success': at, 'message': 'x'} for name in (hidden, shared)}
     _, disabled, store, alert = ask(who, [], prop='overview-retry-interval.n_intervals',
-                                    together={**started, 'refs': refs or started['refs']})
+                                    together={**started, 'refs': refs or started['refs'], 'left': left})
     return [disabled, None if alert is dash.no_update else dump(alert), None if store is dash.no_update else store.get('job')]
 done = {'status': 'stopped', 'result': [True, 'x']}
 print('JSON:' + json.dumps({
     'running': ended({'status': 'running'}, []), 'unwritten': ended({'status': 'stopped'}, []),
-    'some': ended(done, [shared]), 'all_synced': ended(done, []),
+    'some': ended(done, [shared]), 'all_synced': ended(done, []), 'left': ended(done, [], left=3),
     'failed': ended({'status': 'stopped', 'result': [False, 'x']}, [hidden, shared]),
     ### Pipes the browser adds do not count for a viewer who may not see them.
     'forged': ended(done, [hidden], who='editor'),
@@ -465,6 +465,7 @@ print('JSON:' + json.dumps({
         assert out[state][0] is False and 'Synced' not in str(out[state][1]), out[state]
     assert '1 of 2 pipes failed' in out['some'][1] and 'Synced' not in out['some'][1]
     assert out['some'][0] is True and out['some'][2] is None
-    assert 'Synced 2 pipes' in out['all_synced'][1]
+    assert 'Synced 2 pipes' in out['all_synced'][1] and 'Left out' not in out['all_synced'][1]
+    assert 'Left out: 3 pipes which waited on them' in out['left'][1]
     assert 'Synced' not in out['failed'][1] and out['failed'][0] is True
     assert 'of 2 pipes failed' not in out['forged'][1]

@@ -332,11 +332,12 @@ def retry_row(clicks, n_intervals, buttons, retries, together, store, session_da
             followed = {
                 'action': 'sync', 'job': job, 'count': result['count'], 'refs': result['refs'], 'at': started,
                 'refused': pipes_bulk.refusal_lines(result['refused']), 'refused_count': len(result['refused']),
+                'left': result['left'],
             }
             alert = bulk_callbacks.result_alert(
                 result, [
                     ui.status('running', f"Syncing {count}"),
-                    f"Left out: {pipes_bulk.count_text(result['left'])} which waited on them" if result['left'] else None,
+                    bulk_callbacks.left_out(result['left']),
                     bulk_callbacks.output_link(job),
                 ], running=True,
             )
@@ -345,7 +346,9 @@ def retry_row(clicks, n_intervals, buttons, retries, together, store, session_da
                 for ref in result['refs'] if ref in listed
             })
         elif result['success']:
-            alert = bulk_callbacks.result_alert(result, f"Synced {pipes_bulk.count_text(result['count'])}.")
+            alert = bulk_callbacks.result_alert(
+                result, [f"Synced {pipes_bulk.count_text(result['count'])}.", bulk_callbacks.left_out(result['left'])],
+            )
     elif clicked:
         kind, name = str(trigger.get('kind')), str(trigger.get('name'))
         key = attention.retry_key(kind, name)

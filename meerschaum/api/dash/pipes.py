@@ -625,15 +625,15 @@ def build_parameters_body(
 ) -> Any:
     """
     The Parameters section: the parameters editor (YAML or JSON; **Show resolved values** shows
-    them with their references resolved, unless not `show_resolve`), with Update for
-    authenticated sessions unless `read_only`, and
-    the reference, parent and child pipes' headers when `include_relatives`.
+    them with their references resolved, unless not `show_resolve`), with Update for authenticated
+    sessions unless `read_only`, and its relatives' headers when `include_relatives`.
     """
     pipe_meta_str = _pipe_meta_str(pipe)
     text = yaml.dump(pipe.get_parameters(apply_symlinks=False, refresh=True, debug=debug))
     editing = authenticated and not read_only
     parameters_div_children = [
         build_editor({'type': 'parameters-editor', 'index': pipe_meta_str}, text, read_only=read_only),
+        dcc.Store(id={'type': 'parameters-base', 'index': pipe_meta_str}, data=text),
         _editor_actions(
             _format_button('YAML', {'type': 'parameters-as-yaml-button', 'index': pipe_meta_str}),
             _format_button('JSON', {'type': 'parameters-as-json-button', 'index': pipe_meta_str}),

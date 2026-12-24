@@ -85,8 +85,7 @@ def load_pipes_rows(
         ### A failed read (no key) is tried again on the next change of the URL.
         'rows_key': None,
         'loaded': time.time(),
-        ### Mine / My teams, and whether the Team column has anything to say.
-        'me': pipes_table.viewer_summary(viewer),
+        ### Whether the Team column has anything to say.
         'teams': bool(viewer.own_teams),
     }
     if not refreshed and (page_meta or {}).get('instance_blocked'):
@@ -166,7 +165,7 @@ def fill_pipes_stats(rendered, rows_store, sort, search, status, session_data, s
     column, ascending = _sort_args(sort)
     needed, _ = pipes_table.rows_needing_stats(
         rows, pipes_table.known_stats(instance, rows), search, status, column, ascending,
-        int(rendered.get('page') or 1), scope=scope, me=rows_store.get('me'),
+        int(rendered.get('page') or 1), scope=scope, me=pipes_table.viewer_summary(viewer),
     ) if rows else ([], 0)
     if not needed or not pipes_table.compute_stats(
         str(instance), needed, viewer=viewer, budget=pipes_table.STATS_BUDGET_SECONDS,
@@ -210,7 +209,7 @@ def render_pipes_table(rows_store, stats_read, search, status, sort, page, scope
         instance, rows = None, []
     stats = pipes_table.known_stats(instance, rows) if rows else {}
     column, ascending = _sort_args(sort)
-    me = rows_store.get('me')
+    me = pipes_table.viewer_summary(viewer)
     page_rows, page, num_pages, num_matching = pipes_table.visible_rows(
         rows, stats, search, status, column, ascending, page or 1, scope=scope, me=me,
     )
@@ -784,34 +783,33 @@ dash_app.clientside_callback(
 
 @dash_app.callback(
     Output('pipe-fetch-alert', 'children'),
+    Output('pipe-fetch-base', 'data'),
     Input('pipe-fetch-update', 'n_clicks'),
     State('pipe-fetch-editor', 'value'),
+    State('pipe-fetch-base', 'data'),
     State('pipe-detail-meta', 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_fetch(n_clicks, text, meta, session_data):
-    """Update a non-SQL pipe's `fetch` parameters (Definition, in Edit mode)."""
+def update_pipe_fetch(n_clicks, text, base_text, meta, session_data):
+    """Save what was changed of a non-SQL pipe's `fetch` parameters (Definition, in Edit mode)."""
     if not n_clicks:
         raise PreventUpdate
     viewer = access.resolve_viewer(session_data)
     allowed, reason = viewer.can_write_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason))
+        return alert_from_success_tuple((False, reason)), dash.no_update
     pipe = _meta_pipe(meta, session_data)
     fetch, message = new_pipe.parse_parameters_text(text)
-    if fetch is None:
-        return alert_from_success_tuple((False, message.replace('parameters', '`fetch` parameters')))
-    from copy import deepcopy
+    base, _ = new_pipe.parse_parameters_text(base_text)
+    if fetch is None or base is None:
+        message = message.replace('parameters', '`fetch` parameters') or "Reload the page to edit it."
+        return alert_from_success_tuple((False, message)), dash.no_update
     from meerschaum.api.dash import pipe_writes
-    parameters = deepcopy(pipe.get_parameters(apply_symlinks=False, refresh=True) or {})
-    if fetch:
-        parameters['fetch'] = fetch
-    else:
-        parameters.pop('fetch', None)
-    return alert_from_success_tuple(
-        pipe_writes.save_parameters(pipe, parameters, viewer=viewer)
+    success, message = pipe_writes.replace_parameters(
+        pipe, {'fetch': fetch} if fetch else {}, {'fetch': base} if base else {}, viewer=viewer,
     )
+    return alert_from_success_tuple((success, message)), (text if success else dash.no_update)
 
 
 # ------------------------------------------------------------------------------------------------
