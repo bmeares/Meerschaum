@@ -119,8 +119,10 @@ ci_accel() {
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-${MRSM_CI_SCCACHE_SIZE:-20G}}"
     # One sccache server per runner: the runner kills the processes a job started when the job ends, which
     # would cut a server another runner's compile is using. The servers share the disk cache, not a port.
+    # The port is below the kernel's ephemeral range (32768 up): a server cannot start on a port that some
+    # program's outgoing connection holds ("Connection to server timed out: Connection refused").
     if [ -z "${SCCACHE_SERVER_PORT:-}" ]; then
-      SCCACHE_SERVER_PORT=$((43000 + $(printf '%s' "${RUNNER_NAME:-$(id -un)}" | cksum | cut -d' ' -f1) % 1000))
+      SCCACHE_SERVER_PORT=$((23000 + $(printf '%s' "${RUNNER_NAME:-$(id -un)}" | cksum | cut -d' ' -f1) % 1000))
       export SCCACHE_SERVER_PORT
     fi
     mkdir -p "$SCCACHE_DIR"
