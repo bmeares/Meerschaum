@@ -11,8 +11,7 @@ use indexmap::IndexMap;
 use meerschaum_core::pipe::Pipe;
 use meerschaum_core::pyfmt::{JsonStyle, json_dumps, py_str};
 use meerschaum_core::success::SuccessTuple;
-use meerschaum_core::template::TemplateResolver;
-use meerschaum_core::value::{Map, Value, apply_patch_maps};
+use meerschaum_core::value::{Map, Value};
 
 use crate::command::{CommandRunner, MrsmCommand, RunOptions, build_command, execute};
 use crate::error::{ComposeError, ErrorKind, Messages};
@@ -883,67 +882,6 @@ pub fn py_eq(a: &Value, b: &Value) -> bool {
             (Some(x), Some(y)) => x == y,
             _ => false,
         },
-    }
-}
-
-/// A resolver over the instance for `pipe.parameters` (`{{ Pipe() }}` references load the
-/// referenced pipes' registered parameters; table references need a live connector).
-struct InstanceResolver<'a> {
-    instance: std::cell::RefCell<&'a mut dyn InstanceOps>,
-    defaults: meerschaum_core::pipe::PipeDefaults,
-    config: &'a meerschaum_core::Config,
-}
-
-impl TemplateResolver for InstanceResolver<'_> {
-    fn defaults(&self) -> meerschaum_core::pipe::PipeDefaults {
-        self.defaults.clone()
-    }
-
-    fn table_reference(&self, pipe: &Pipe) -> Result<String, String> {
-        self.instance.borrow_mut().table_reference(pipe)
-    }
-
-    fn load_pipe(&self, pipe: &Pipe) -> Pipe {
-        let mut out = pipe.clone();
-        if let Some(params) = self.instance.borrow_mut().get_parameters(pipe) {
-            out.set_parameters(apply_patch_maps(&params, pipe.raw_parameters()));
-        }
-        out
-    }
-
-    fn config(&self) -> Option<&meerschaum_core::Config> {
-        Some(self.config)
-    }
-}
-
-/// `pipe.parameters` (the property): the registered parameters patched with the local ones,
-/// with references, `{{ Pipe() }}` templates and `MRSM{}` symlinks resolved.
-fn effective_parameters(ctx: &mut Ctx, pc: &ProjectConfig, pipe: &Pipe) -> Map {
-    let local = pipe.raw_parameters().clone();
-    let remote = if pipe.temporary {
-        None
-    } else {
-        ctx.instance.get_parameters(pipe)
-    };
-    let merged = match remote {
-        Some(r) => apply_patch_maps(&r, &local),
-        None => local,
-    };
-    let mut with = pipe.clone();
-    with.set_parameters(merged.clone());
-    let resolver = InstanceResolver {
-        instance: std::cell::RefCell::new(&mut *ctx.instance),
-        defaults: pc.pipe_defaults(),
-        config: pc.registry(),
-    };
-    match with.resolved_parameters(&resolver, Some(pc.registry())) {
-        Ok(resolved) => {
-            for w in resolved.warnings {
-                ctx.out.messages.warn(w);
-            }
-            resolved.parameters
-        }
-        Err(_) => merged,
     }
 }
 

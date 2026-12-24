@@ -2,6 +2,7 @@
 //! jobs the project does not own.
 
 use super::*;
+use meerschaum_core::value::apply_patch_maps;
 
 /// `compose up` (and `compose run`, which is `up --no-jobs --presync`).
 pub(super) fn compose_up(
@@ -105,14 +106,13 @@ pub(super) fn compose_up(
                     .instance
                     .get_parameters(pipe)
                     .unwrap_or_else(|| remote_params.clone());
-                let effective = effective_parameters(ctx, pc, pipe);
+                let mut merged = apply_patch_maps(&fresh, &local_params);
                 let mut merged_tags: Vec<Value> = Vec::new();
-                for t in tags_list(&fresh).into_iter().chain(tags_list(&effective)) {
+                for t in tags_list(&fresh).into_iter().chain(tags_list(&merged)) {
                     if !merged_tags.contains(&t) {
                         merged_tags.push(t);
                     }
                 }
-                let mut merged = effective.clone();
                 merged.insert("tags".into(), Value::List(merged_tags));
                 let mut remote_pipe = pipe.clone();
                 remote_pipe.set_parameters(merged);
@@ -125,7 +125,7 @@ pub(super) fn compose_up(
                 }
             } else {
                 ctx.out.messages.info(format!("Registering {pipe}..."));
-                let params = effective_parameters(ctx, pc, pipe);
+                // As written: a `{{ Pipe() }}` reference makes this pipe wait for its parent.
                 let mut a: Vec<String> = vec![
                     "register".into(),
                     "pipes".into(),
@@ -138,7 +138,7 @@ pub(super) fn compose_up(
                     "-i".into(),
                     pipe.instance_keys().into(),
                     "--params".into(),
-                    json_dumps(&Value::Map(params), JsonStyle::Compact, true),
+                    json_dumps(&Value::Map(local_params), JsonStyle::Compact, true),
                     "--noask".into(),
                 ];
                 a.extend(no_daemon_flags.iter().cloned());

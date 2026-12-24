@@ -45,10 +45,13 @@ Redesigns the web console, with a light theme, an Overview that opens with what 
 #### Syncing
 
 - **In-place SQL syncs keep the declared types.** New rows are cast to the pipe's `dtypes`, `NUMERIC` columns keep their precision instead of becoming `DOUBLE`, and SQL Server keeps a table's indices when a column's type changes.
+- **The first `compose up` syncs pipes in the right order.** Pipes were registered with their `{{ Pipe() }}` references already replaced by table names, so a child could sync before its parent and fail until the second `up`.
+- **Large syncs to an API on SQLite work.** Sending 100,000 rows failed with "Could not read your credentials", because a large SQLite transaction locked out every reader until it was saved.
 - **Read commands use a pipe's registered parameters on Valkey instances.** `show rowcounts` and similar commands counted without the pipe's datetime column and dtypes.
 
 #### Performance
 
+- **Updating existing rows on SQLite is much faster.** Syncing 20,000 changed rows takes 2.5 s instead of 27 s, and the time no longer grows with the square of the number of rows.
 - **Syncs with nothing new take about half the time.** An idle sync of 50 pipes takes 1.9 s on PostgreSQL (was 3.7 s) and 5.6 s on SQLite (was 10.7 s).
 - **Run history and pipe lists load faster.** With 2,000 pipes, `show runs` takes about 90 ms on PostgreSQL (was 320 ms), the Overview's run activity 27 ms (was 400 ms), and `get_pipes(as_list=True)` 0.3 s (was 1.1 s).
 - **The API and console send compressed responses.** Text files and large pipe data use zstd, brotli or gzip: 100,000 rows of JSON are 1.1 MB instead of 11 MB, and a first visit to the console downloads 1 MB instead of 3.2 MB. Browsers check static files again after an upgrade.

@@ -31,7 +31,7 @@ import zipfile
 EXPECTED_STEPS = (
     'setup.require_sockets_sandbox',
     'console.publish_plugin_with_dependency',
-    'console.publisher_on_own_and_shared_cards',
+    'console.publisher_on_own_and_shared_plugins',
     'console.install_granted_plugin',
     'console.reinstall_granted_plugin',
     'console.uninstall_granted_plugin',
