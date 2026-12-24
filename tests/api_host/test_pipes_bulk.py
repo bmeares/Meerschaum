@@ -294,7 +294,7 @@ def late(*args, **kwargs):
         elsewhere('urgent')
     return save(*args, **kwargs)
 pipe_writes.save_parameters = late
-raced = pipes_bulk.change_tag(admin, conn, [REFS['every']], 'nightly')
+raced = pipes_bulk.change_tag(admin, conn, [REFS['every']], 'raced')
 once = read('every')['tags']
 def always(*args, **kwargs):
     saves.append(1)
@@ -307,7 +307,7 @@ print('JSON:' + json.dumps([counts, sorted(read('data')['tags']), added, raced, 
     counts, tags, added, raced, once, success, reason = out
     assert counts == [1] * 6 and set(added) <= set(tags)
     assert raced['count'] == 1, raced
-    assert once[-2:] == ['urgent', 'nightly']
+    assert once[-2:] == ['urgent', 'raced']
     assert success is False and 'at the same time' in reason
 
 
