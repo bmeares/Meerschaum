@@ -44,8 +44,12 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        clean: ${{ runner.environment != 'self-hosted' }}
         persist-credentials: false
         ref: ${{ github.sha }}
+    - name: Clean the workspace (keep target/)
+      if: ${{ runner.environment == 'self-hosted' }}
+      run: git clean -ffdx -e /target
     - uses: actions/setup-python@v7
       # The self-hosted Mac keeps its Pythons in its tool cache (setup-python cannot install there).
       if: ${{ runner.environment == 'github-hosted' }}
@@ -60,12 +64,23 @@ jobs:
         test -n "$dir" || { echo "No Python $want under $RUNNER_TOOL_CACHE/Python" >&2; exit 1; }
         echo "$dir" >> "$GITHUB_PATH"
         "$dir/python" --version
+    - name: Rust toolchain
+      run: scripts/rust/ci.sh setup
+    - name: Disk guard
+      if: ${{ runner.environment == 'self-hosted' }}
+      run: scripts/rust/ci.sh disk-guard
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       # A persistent self-hosted runner keeps its own build cache; this action's cleanup deleted its rustup.
       if: ${{ runner.environment == 'github-hosted' }}
       with:
         shared-key: wheel-${{ inputs.target }}-release${{ inputs.experimental && '-cp314t' || '' }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: Prepare Cargo registry mount for container builds
+      id: cargo-mount
+      if: ${{ runner.os == 'Linux' && runner.environment == 'github-hosted' }}
+      run: |
+        mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
+        printf 'options=-v %s/.cargo/registry:/root/.cargo/registry -v %s/.cargo/git:/root/.cargo/git\n' "$HOME" "$HOME" >> "$GITHUB_OUTPUT"
     - name: Record the host build compiler
       if: ${{ runner.os != 'Linux' }}
       run: |
@@ -77,7 +92,14 @@ jobs:
         manylinux: ${{ inputs.manylinux }}
         target: ${{ inputs.target }}
         args: --release --locked --out dist ${{ inputs.experimental && '--interpreter python3.14t' || '' }}
+        docker-options: ${{ steps.cargo-mount.outputs.options }}
         before-script-linux: rustc -Vv > wheel-toolchain.txt
+    - name: Restore ownership of mounted Cargo caches after container build
+      if: ${{ always() && runner.os == 'Linux' && runner.environment == 'github-hosted' && steps.cargo-mount.outcome == 'success' }}
+      run: |
+        for p in "$HOME/.cargo/registry" "$HOME/.cargo/git" target; do
+          [ -e "$p" ] && sudo chown -R --no-dereference -- "$(id -u):$(id -g)" "$p"
+        done
     - name: Check the wheel agrees on the version
       if: ${{ !inputs.experimental }}
       shell: bash

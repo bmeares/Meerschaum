@@ -71,7 +71,7 @@ rustix = { version = "1", features = ["process", "fs"] }
 # aws-lc-rs (rustls) assembles with NASM on Windows x86_64; the prebuilt objects make the build need
 # no extra tool. Keep this minor equal to the `aws-lc-sys` in Cargo.lock (one aws-lc-sys per tree).
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-aws-lc-sys = { version = "0.46", features = ["prebuilt-nasm"] }
+aws-lc-sys = { version = "0.47", features = ["prebuilt-nasm"] }
 
 [dev-dependencies]
 # Certificates for the HTTPS tests (`aws_lc_rs`: RSA keys too).

@@ -50,7 +50,7 @@ assert 'yaml' not in sys.modules
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_manylinux_returns_only_fixture_output_to_the_host_owner(tmp_path):
+def test_manylinux_returns_container_outputs_to_the_host_owner(tmp_path):
     workflow = yaml.safe_load((REPO / '.github/workflows/wheels.yaml').read_text())
     run = next(step['run'] for step in workflow['jobs']['binaries']['steps']
                if step.get('name') == 'Build mrsm (manylinux_2_28 container)')
@@ -59,27 +59,49 @@ def test_manylinux_returns_only_fixture_output_to_the_host_owner(tmp_path):
     programs = tmp_path / 'programs'
     programs.mkdir()
     capture = tmp_path / 'docker-arguments.json'
-    ownership = tmp_path / 'ownership-arguments.json'
-    for name, destination in [('docker', capture), ('chown', ownership)]:
-        command = programs / name
-        command.write_text(f'#!{sys.executable}\nimport json, pathlib, sys\n'
-                           f'pathlib.Path({str(destination)!r}).write_text(json.dumps(sys.argv[1:]))\n')
-        command.chmod(0o755)
+    ownership = tmp_path / 'ownership-arguments.jsonl'
+    docker_shim = programs / 'docker'
+    docker_shim.write_text(f'#!{sys.executable}\nimport json, pathlib, sys\n'
+                           f'pathlib.Path({str(capture)!r}).write_text(json.dumps(sys.argv[1:]))\n')
+    docker_shim.chmod(0o755)
+    chown_shim = programs / 'chown'
+    chown_shim.write_text(
+        f'#!{sys.executable}\nimport json, pathlib, sys\n'
+        f'with pathlib.Path({str(ownership)!r}).open("a") as fh:\n'
+        f'    fh.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+    )
+    chown_shim.chmod(0o755)
     env = {key: value for key, value in os.environ.items() if key not in ('TMUX', 'TMUX_PANE')}
     env.update(PATH=str(programs) + os.pathsep + env.get('PATH', ''),
                GITHUB_WORKSPACE=str(tmp_path))
     subprocess.run(['/bin/bash', '-euc', run], env=env, cwd=tmp_path, check=True)
     arguments = json.loads(capture.read_text())
+    assert f'{tmp_path}:{tmp_path}' in arguments
+    assert arguments[arguments.index('-w') + 1] == str(tmp_path)
     passed = dict(arguments[index + 1].split('=', 1)
                   for index, argument in enumerate(arguments) if argument == '-e')
-    assert passed['CONSOLE_FIXTURE_UID'] == str(os.getuid())
-    assert passed['CONSOLE_FIXTURE_GID'] == str(os.getgid())
-    command = re.search(r'chown\s+[^;]+', arguments[-1]).group()
+    assert passed['HOST_UID'] == str(os.getuid())
+    assert passed['HOST_GID'] == str(os.getgid())
+    # Run the container's EXIT trap directly on a failing shell to prove ownership returns
+    # to the host user even when the build fails, without touching tracked source files.
+    trap_match = re.search(r"trap\s+'([^']+)'\s+EXIT", arguments[-1])
+    assert trap_match, arguments[-1]
+    (tmp_path / 'target').mkdir()
+    (tmp_path / 'console-native-fixture').mkdir()
+    (tmp_path / 'binary-toolchain.txt').write_text('rustc 1.101.0\n')
+    (tmp_path / 'cli-build.jsonl').write_text('{}\n')
+    (tmp_path / 'tracked-source.rs').write_text('fn main() {}\n')
     env.update(passed)
-    subprocess.run(['/bin/bash', '-euc', command], env=env, cwd=tmp_path, check=True)
-    assert json.loads(ownership.read_text()) == [
-        '-R', '--no-dereference', '--', f'{os.getuid()}:{os.getgid()}', 'console-native-fixture',
-    ]
+    trap_script = f"trap '{trap_match.group(1)}' EXIT; exit 1"
+    result = subprocess.run(['/bin/bash', '-euc', trap_script], env=env, cwd=tmp_path)
+    assert result.returncode == 1
+    calls = [json.loads(line) for line in ownership.read_text().splitlines() if line]
+    expected_uid_gid = f'{os.getuid()}:{os.getgid()}'
+    assert [
+        ['-R', '--no-dereference', '--', expected_uid_gid, path]
+        for path in ('target', 'binary-toolchain.txt', 'cli-build.jsonl', 'console-native-fixture')
+    ] == calls
+    assert all('tracked-source.rs' not in call for call in calls)
 
 
 def fixture_manifest(producer, profile='release'):

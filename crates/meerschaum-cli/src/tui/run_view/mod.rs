@@ -207,7 +207,7 @@ impl NodeState {
     pub fn rows_per_second(&self, now: DateTime<Utc>) -> Option<f64> {
         let secs = self.duration_seconds(now)?;
         let changed = self.changed();
-        (secs > 0.0 && changed > 0).then(|| changed as f64 / secs)
+        (secs > 0.0 && changed > 0).then_some(changed as f64 / secs)
     }
 
     /// Inserted, updated and upserted rows.

@@ -48,7 +48,7 @@ futures-util = { version = "0.3", optional = true, default-features = false, fea
 # build need no extra tool (a NASM on the PATH is still preferred). Keep this minor equal to the
 # `aws-lc-sys` in Cargo.lock (one aws-lc-sys per tree): bump it together with `aws-lc-rs`.
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
-aws-lc-sys = { version = "0.46", features = ["prebuilt-nasm"], optional = true }
+aws-lc-sys = { version = "0.47", features = ["prebuilt-nasm"], optional = true }
 
 [dev-dependencies]
 meerschaum-connector = { workspace = true, features = ["testing"] }

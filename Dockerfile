@@ -35,7 +35,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_INCREMENTAL=0
 
 ### The exact toolchain (with rust-toolchain.toml's components) is the image's default; the
-### repository's `stable` channel file is not copied, so nothing here follows a moving channel.
+### repository's toolchain file is not copied, so image layers move only with ARG rust_toolchain.
 RUN --mount=type=cache,id=mrsm-dnf-${TARGETARCH},target=/var/cache/libdnf5,sharing=locked \
     dnf install -y --setopt=install_weak_deps=False --nodocs \
       gcc gcc-c++ make pkgconf-pkg-config \

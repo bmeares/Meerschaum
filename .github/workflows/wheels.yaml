@@ -110,20 +110,45 @@ jobs:
       with:
         persist-credentials: false
         ref: ${{ github.sha }}
+    - name: Rust toolchain
+      run: scripts/rust/ci.sh setup
     - name: Build the meerschaum sdist
       uses: PyO3/maturin-action@v1
       with:
         command: sdist
         args: --out dist
     - name: Build and install the candidate source archive outside the checkout
-      env:
-        CARGO_PROFILE_RELEASE_LTO: 'false'
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '256'
-        CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
       run: |
         python -m venv "$RUNNER_TEMP/source-venv"
         archive=$(realpath dist/*.tar.gz)
         toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
+        # Cargo ignores env vars for [profile.release.package.<crate>]; write a temporary
+        # config.toml so the throwaway smoke install lowers both profile and per-package
+        # optimization levels without changing the shipped sdist tarball.
+        cargo_cfg="${CARGO_HOME:-$HOME/.cargo}/config.toml"
+        mkdir -p "$(dirname "$cargo_cfg")"
+        if [ -e "$cargo_cfg" ]; then
+          cp "$cargo_cfg" "$RUNNER_TEMP/orig-cargo-config.toml"
+          trap 'mv -f -- "$RUNNER_TEMP/orig-cargo-config.toml" "$cargo_cfg"' EXIT
+        else
+          trap 'rm -f -- "$cargo_cfg"' EXIT
+        fi
+        python - "$cargo_cfg" <<'PY'
+        import pathlib, sys, tomllib
+        manifest = tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))
+        pkgs = manifest.get('profile', {}).get('release', {}).get('package', {})
+        lines = [
+            '[profile.release]',
+            'opt-level = 0',
+            'lto = false',
+            'codegen-units = 256',
+            '',
+        ]
+        for pkg in sorted(pkgs):
+            lines.append(f'[profile.release.package."{pkg}"]')
+            lines.append('opt-level = 0')
+        pathlib.Path(sys.argv[1]).write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        PY
         cd "$RUNNER_TEMP"
         export RUSTUP_TOOLCHAIN="$toolchain" MRSM_ROOT_DIR="$RUNNER_TEMP/source-root" MRSM_PLUGINS_DIR="$RUNNER_TEMP/source-plugins"
         mkdir -p "$MRSM_ROOT_DIR" "$MRSM_PLUGINS_DIR"
@@ -153,8 +178,12 @@ jobs:
     steps:
     - uses: actions/checkout@v7
       with:
+        clean: ${{ runner.environment != 'self-hosted' }}
         persist-credentials: false
         ref: ${{ github.sha }}
+    - name: Clean the workspace (keep target/)
+      if: ${{ runner.environment == 'self-hosted' }}
+      run: git clean -ffdx -e /target
     - uses: actions/setup-python@v7
       # The self-hosted Mac keeps its Pythons in its tool cache (setup-python cannot install there).
       if: ${{ runner.environment == 'github-hosted' }}
@@ -169,6 +198,11 @@ jobs:
         test -n "$dir" || { echo "No Python $want under $RUNNER_TOOL_CACHE/Python" >&2; exit 1; }
         echo "$dir" >> "$GITHUB_PATH"
         "$dir/python" --version
+    - name: Rust toolchain
+      run: scripts/rust/ci.sh setup
+    - name: Disk guard
+      if: ${{ runner.environment == 'self-hosted' }}
+      run: scripts/rust/ci.sh disk-guard
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       # A persistent self-hosted runner keeps its own build cache; this action's cleanup deleted its rustup.
       if: ${{ runner.environment == 'github-hosted' }}
@@ -183,21 +217,28 @@ jobs:
       if: ${{ matrix.container_arch }}
       run: |
         mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
-        docker run --rm -v "$GITHUB_WORKSPACE:/io" -w /io \
+        docker run --rm \
+          -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
           -v "$HOME/.cargo/registry:/root/.cargo/registry" \
           -v "$HOME/.cargo/git:/root/.cargo/git" \
           -e BUILD_CONSOLE_FIXTURE="${{ matrix.target == 'x86_64-unknown-linux-gnu' && '1' || '0' }}" \
-          -e CONSOLE_FIXTURE_UID="$(id -u)" -e CONSOLE_FIXTURE_GID="$(id -g)" \
+          -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
           "quay.io/pypa/manylinux_2_28_${{ matrix.container_arch }}:latest" \
-          bash -euxc 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
-            && . "$HOME/.cargo/env" \
-            && rustc -Vv > binary-toolchain.txt \
-            && { cargo build --release --locked -p meerschaum --bin mrsm --message-format=json-render-diagnostics > cli-build.jsonl || { cat cli-build.jsonl; exit 1; }; } \
-            && if [ "$BUILD_CONSOLE_FIXTURE" = 1 ]; then \
+          bash -euxc '
+            trap '\''for p in target /root/.cargo/registry /root/.cargo/git binary-toolchain.txt cli-build.jsonl console-native-fixture; do
+              [ -e "$p" ] && chown -R --no-dereference -- "$HOST_UID:$HOST_GID" "$p" || true
+            done'\'' EXIT
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            . "$HOME/.cargo/env"
+            rustup toolchain install
+            rustc -Vv > binary-toolchain.txt
+            { cargo build --release --locked -p meerschaum --bin mrsm --message-format=json-render-diagnostics > cli-build.jsonl || { cat cli-build.jsonl; exit 1; }; }
+            if [ "$BUILD_CONSOLE_FIXTURE" = 1 ]; then
               /opt/python/cp313-cp313/bin/python scripts/ci/console_fixture.py build \
                 --messages cli-build.jsonl --binary target/release/mrsm \
-                --output console-native-fixture --profile release \
-              && chown -R --no-dereference -- "$CONSOLE_FIXTURE_UID:$CONSOLE_FIXTURE_GID" console-native-fixture; fi'
+                --output console-native-fixture --profile release
+            fi
+          '
     - name: Build mrsm (macOS)
       if: ${{ runner.os == 'macOS' }}
       env:

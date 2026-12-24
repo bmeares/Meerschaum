@@ -57,7 +57,7 @@ seccompiler = "0.5.0"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
 # The standalone plugin SDK also builds the core's credential encryption on Windows.
-aws-lc-sys = { version = "0.46", features = ["prebuilt-nasm"] }
+aws-lc-sys = { version = "0.47", features = ["prebuilt-nasm"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["fs"] }

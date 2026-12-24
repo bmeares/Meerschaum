@@ -156,9 +156,11 @@ jobs:
     needs: [ changes, fmt ]
     if: ${{ !cancelled() && needs.changes.outputs.rust_test == 'true' && needs.fmt.result != 'failure' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, Linux, X64]
+    # One at a time on the shared host. Without `queue: max` GitHub keeps a single waiting job and cancels
+    # the others, so a third pull request failed the second one's checks.
     concurrency:
       group: mrsm-rust-test
-      cancel-in-progress: false
+      queue: max
     timeout-minutes: 75
     env:
       # The runner owns this per-runner daemon, outside the supervised test tree.
@@ -270,9 +272,6 @@ jobs:
     needs: [ changes ]
     if: ${{ !cancelled() && needs.changes.outputs.parity == 'true' && (inputs.full || vars.MRSM_SKIP_PARITY != 'true') && (inputs.full || github.event_name != 'workflow_dispatch' || inputs.parity) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: mrsm-rust-parity
-      cancel-in-progress: false
     timeout-minutes: 40
     services:
       valkey:
@@ -315,7 +314,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Clean the workspace (keep target/)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: git clean -ffdx -e /target
       - uses: actions/setup-python@v7
         # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
         if: ${{ runner.environment == 'github-hosted' }}
@@ -323,6 +328,9 @@ jobs:
           python-version: '3.13'
       - name: Toolchain
         run: scripts/rust/ci.sh setup
+      - name: Disk guard
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: scripts/rust/ci.sh disk-guard
       # Hosted runners are ephemeral, so this cache lives in GitHub's cache storage, not on the
       # self-hosted disk. Restored on every run, saved from `main` only (a PR cache cannot be shared).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -381,7 +389,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Clean the workspace (keep target/)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: git clean -ffdx -e /target
       - uses: actions/setup-python@v7
         # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
         if: ${{ runner.environment == 'github-hosted' }}
@@ -389,6 +403,9 @@ jobs:
           python-version: '3.13'
       - name: Toolchain
         run: scripts/rust/ci.sh setup
+      - name: Disk guard
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: scripts/rust/ci.sh disk-guard
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # A persistent self-hosted runner keeps its own build cache; this action's cleanup deleted its rustup.
         if: ${{ runner.environment == 'github-hosted' }}

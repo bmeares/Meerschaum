@@ -372,7 +372,7 @@ fn host_memory_available_percent(paths: &SystemPaths) -> Option<f64> {
     };
     let total = field("MemTotal")?;
     let available = field("MemAvailable")?;
-    (total > 0.0).then(|| available / total * 100.0)
+    (total > 0.0).then_some(available / total * 100.0)
 }
 
 /// What is left of the tightest memory limit on this process's cgroup path, in percent (cgroup
