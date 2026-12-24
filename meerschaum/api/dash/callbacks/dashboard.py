@@ -1189,13 +1189,11 @@ def sign_out_button_click(
 def parameters_as_yaml_or_json_click(yaml_n_clicks, json_n_clicks, text):
     """Write the parameters editor's text, with what was changed in it, as YAML or JSON."""
     from meerschaum.api.dash.new_pipe import parse_parameters_text
-    triggered = dash.callback_context.triggered_id
-    if not triggered or not (yaml_n_clicks or json_n_clicks):
-        raise PreventUpdate
     parameters, _ = parse_parameters_text(text, required=True)
-    if parameters is None:
+    if parameters is None or not (yaml_n_clicks or json_n_clicks):
         raise PreventUpdate
-    return editors.parameters_text(parameters, as_json=triggered['type'] == 'parameters-as-json-button')
+    as_json = dash.callback_context.triggered_id['type'] == 'parameters-as-json-button'
+    return editors.parameters_text(parameters, as_json)
 
 
 @dash_app.callback(
