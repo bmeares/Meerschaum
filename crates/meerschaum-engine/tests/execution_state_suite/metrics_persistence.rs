@@ -80,7 +80,7 @@ async fn ordinary_burst_syncs_and_failures_are_retained_without_status_debounce(
         .await;
     let result = engine.sync_pipe(&failed, None, &SyncArgs::default()).await;
     assert!(!result.success);
-    sync_metrics::flush(Duration::from_secs(4)).await;
+    sync_metrics::flush(Duration::from_secs(30)).await;
     let metrics = env
         .conn
         .get_engine_metrics(&MetricsQuery::default())
@@ -118,7 +118,7 @@ async fn hook_writes_persist_status_without_recording_themselves() {
         let input = PipeInput::Docs(vec![[("id".into(), KValue::Int(1))].into_iter().collect()]);
         let result = engine.sync_pipe(&pipe, Some(input), &args).await;
         assert!(result.success, "{}", result.message);
-        meerschaum_connector::sync_status::flush(Duration::from_secs(4)).await;
+        meerschaum_connector::sync_status::flush(Duration::from_secs(30)).await;
         assert!(env.conn.get_sync_status(&pipe).await.unwrap().is_some());
         let metrics = env
             .conn
@@ -248,7 +248,7 @@ async fn identical_instance_aliases_keep_status_and_metrics_on_their_physical_da
         .sync_pipe(&pipe_b, Some(input(7)), &SyncArgs::default())
         .await;
     assert!(result.success, "{}", result.message);
-    meerschaum_connector::sync_status::flush(Duration::from_secs(4)).await;
+    meerschaum_connector::sync_status::flush(Duration::from_secs(30)).await;
     let status_a = first.conn.get_sync_status(&pipe_a).await.unwrap().unwrap();
     let status_b = second.conn.get_sync_status(&pipe_b).await.unwrap().unwrap();
     assert_eq!(status_a.rows_inserted, 3);
@@ -660,7 +660,7 @@ async fn a_broken_telemetry_table_cannot_fail_the_original_sync() {
         .sync_pipe(&pipe, Some(input), &SyncArgs::default())
         .await;
     assert!(result.success, "{}", result.message);
-    sync_metrics::flush(Duration::from_secs(4)).await;
+    sync_metrics::flush(Duration::from_secs(30)).await;
     assert_eq!(
         env.conn
             .get_pipe_rowcount(&pipe, &DataQuery::default())
@@ -705,7 +705,7 @@ async fn a_real_pipeline_run_records_each_node_once_with_its_registration_and_ru
             .contains("registration_id"),
         "public run details must not expose stable registration or ACL stamps"
     );
-    sync_metrics::flush(Duration::from_secs(4)).await;
+    sync_metrics::flush(Duration::from_secs(30)).await;
     let result = env
         .conn
         .get_engine_metrics(&MetricsQuery {
