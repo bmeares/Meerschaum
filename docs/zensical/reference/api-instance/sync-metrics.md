@@ -6,11 +6,11 @@ Writes made by sync hooks update the destination pipe’s latest status and skip
 
 ## In the console
 
-Open **Performance** in the navigation, or choose **View performance** on the Overview card. Pick a time window, then narrow it to a Pipe or Pipeline.
+Open **Performance** in the navigation, or choose **Last 24 hours** on the Overview. Pick a time window, then narrow it to a Pipe or Pipeline.
 
-- **Duration** shows the average time per sync.
-- **Write rate** shows **rows affected/s**.
-- **Results** shows successful and failed syncs over time.
+- **Average sync duration** shows the average time per sync.
+- **Rows affected per second of sync** shows the write rate.
+- **Syncs** shows successful and failed syncs over time.
 
 The tables below compare Pipes and Pipelines. Choose a name to narrow the view; use your browser's **Back** button to return. **Recent syncs** shows 50 outcomes per page. Changing a filter starts at the first page; **Refresh** keeps your place and reads the latest measurements.
 

@@ -21,9 +21,12 @@ Every console page shares the same top bar:
 | **Logo** | Returns to [Overview](#overview). |
 | **Core tabs** | **Pipes**, **Pipelines**, **Performance**, **Jobs**, **Connectors**, **Plugins**, and **Terminal** (hidden when unauthorized). |
 | **Pages** | Plugin `@web_page` links filtered by allowed plugins; multi-page groups nest cleanly with page counts. |
+| **Search** | Finds pipes, Pipelines, jobs, connectors, plugins, pages, and commands. Press **Ctrl+K** (**Cmd+K** on a Mac) anywhere. |
 | **Team switcher** | Lets admins and multi-team members preview the console as a specific team (or **Everyone**) without escalating permissions. |
 | **Instance** | Switches the active instance across pages (override in the URL with `?instance=sql:other`). |
-| **User menu** | **Users & Teams**, **Tokens**, **Settings**, **Grafana**, and **Sign out**. |
+| **User menu** | **Theme**, **Users & Teams**, **Tokens**, **Settings**, **Grafana**, and **Sign out**. |
+
+The console follows your system's light or dark theme. Choose **System**, **Light**, or **Dark** in the user menu or **Settings** to change it on this browser.
 
 Plugin pages can opt into this bar with `@web_page(..., navbar=True)`—see [Web Pages and Routes](../plugins/web-pages.md).
 
@@ -36,7 +39,11 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 ## Overview
 
-`/dash` refreshes every 30 seconds with live tiles for **Pipes**, **Pipelines** (24h hourly runs), **Jobs & Next runs**, **Recent runs**, and 24h **Performance**.
+`/dash` refreshes every 30 seconds and starts with **Needs attention**: failing and stalled pipes, Pipelines, and jobs with their last error.
+
+- **Retry** syncs a failing pipe again.
+- Failures caused by an upstream pipe are grouped under that pipe (**Affects 2 pipes, 1 Pipeline**).
+- Below are counts by state, **Recent runs**, and the **Last 24 hours** of syncs.
 
 ## Performance
 
@@ -44,7 +51,7 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 ## Terminal
 
-**Terminal** (`/dash/terminal`) pairs a command builder with an interactive web terminal (requires `webterm:use`; **Exec** also needs `actions:execute`):
+**Terminal** (`/dash/terminal`) pairs a command builder with an interactive web terminal (requires `webterm:use`; **Run** also needs `actions:execute`):
 
 - **Admins** get a full `mrsm` shell.
 - **Non-admins** get a restricted `mrsm` shell checked against `POST /execute`—no raw shell escapes, Python, or editors ([Who may run actions](permissions.md#who-may-run-actions)).
@@ -55,9 +62,7 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 <img src="/assets/screenshots/web-console-webterm.png" alt="Webterm">
 
-Click **Exec** to run a command in the terminal, or trigger async **Manage** / Pipeline actions that stream live logs and engine events.
-
-<img src="/assets/screenshots/web-console-execute-action-button.png" alt="Execute actions via the webterm">
+Choose an action, pipes, and flags; **Command** shows the exact command line. Click **Run** to run it in the terminal.
 
 Tabs run on a private `tmux` server separate from `~/.tmux.conf`:
 
@@ -83,12 +88,24 @@ api:
 | Column | Shows |
 |---|---|
 | **Pipe** | Connector, metric, location, and lock badge when [locked](#pipe-access-and-locks). |
+| **Status** | Last sync outcome across CLI, jobs, Pipelines, API, and Python. |
 | **Rows** | Exact count (SQLite, DuckDB, <100k rows) or fast DB estimate (`~1.2M`). |
 | **Sync time** | Latest UTC datetime or integer watermark. |
-| **Status** | Last sync outcome across CLI, jobs, Pipelines, API, and Python. |
 | **Team / Tags / Jobs** | Visibility badge, [tags](/reference/pipes/tags/), and matching [jobs](/reference/background-jobs/). |
 
-Click any pipe to inspect **Overview**, **Data** (CSV export + JSON sync), **Parameters**, **Definition**, **Lineage**, and **Runs**, or trigger **Sync**, **Verify**, **Edit**, and **Manage**.
+Select pipes (across pages, or all that match the filters) to **Sync**, **Verify**, or change their tags together.
+
+### A pipe's page
+
+| Tab | What it does |
+|---|---|
+| **Overview** | The last sync with its whole error, row and time facts, columns, and indices. |
+| **Data** | Plot columns over time, split them by another column, and filter, sort, and page the rows. The URL keeps the view, so you can share it. Export CSV or sync JSON rows. |
+| **Parameters / Definition** | Edit the parameters as YAML or JSON, or the SQL query. |
+| **Lineage** | A graph of the pipe's parents and children with the state of each. |
+| **Runs** | Recent syncs with their outcome and duration. |
+
+**Sync**, **Verify**, **Edit**, and **Manage** are at the top of every tab.
 
 <img src="/assets/screenshots/web-console-pipe.png" alt="A pipe's Overview">
 
@@ -105,9 +122,9 @@ See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 
 ## Connectors, Pipelines & Plugins
 
-- **Connectors (`/dash/connectors`):** Lists visible connectors with passwords masked (`••••••`). Admins can inspect settings and click **Test connection**.
+- **Connectors (`/dash/connectors`):** Lists visible connectors with passwords masked (`••••••`). Admins can inspect settings and click **Test** in a connector's row.
 - **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)). Nodes waiting for flush approval expose **Flush** (`--yes`) and **Accept definition** (`--skip-flush`) actions in the pipe inspector and Plan dialog, gated by `pipes:write`, pipe edit rights, and pipe locks.
-- **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, and install/uninstall as tracked runs.
+- **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, install missing packages, and install/uninstall as tracked runs.
 
 <img src="/assets/screenshots/web-console-plugins.png" alt="Plugins page">
 
@@ -122,7 +139,9 @@ See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 | **Failing** | Consecutive failed laps while running. |
 | **Paused / Stopped / Failed** | Paused, stopped cleanly, or exited with an error. |
 
-Use a row's **⋮** menu to **Start**, **Pause**, **Stop**, **Restart**, **Delete**, **View logs**, or **Download logs**, or click **New job** to create one-off, scheduled (`-s`), or looping (`--loop`) jobs.
+Each row shows the last run, the next run, and the last line of an error. **Start** or **Stop** a job in its row; the **⋮** menu has **Pause**, **Restart**, **Delete**, and its logs, which you can follow, search, copy, and download.
+
+Click **New job** to create one-off, scheduled (`-s`), or looping (`--loop`) jobs. The form previews the command and the schedule's next three runs.
 
 ## Users, Teams & Tokens
 
@@ -132,12 +151,12 @@ Use a row's **⋮** menu to **Start**, **Pause**, **Stop**, **Restart**, **Delet
 | Capability | Viewer | Editor | Operator | Team manager | Admin |
 |---|---|---|---|---|---|
 | Browse Pipes, Pipelines, Jobs, Plugins, Connectors | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Terminal & Exec | | | ✓ | (by role) | ✓ |
+| Terminal & Run | | | ✓ | (by role) | ✓ |
 | Register, edit, and sync pipes | | ✓ | ✓ | ✓ | ✓ |
 | Access… & Locks… | own | own | own | team's | all |
 | Users & Teams emails / Add users & teams | | | | team emails | all / ✓ |
 
-<img src="/assets/screenshots/web-console-tokens-register.png" alt="Register token popup">
+<img src="/assets/screenshots/web-console-tokens-register.png" alt="New token dialog">
 
 ## Dash MCP server
 

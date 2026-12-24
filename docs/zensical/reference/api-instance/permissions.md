@@ -77,7 +77,7 @@ The first account created on an empty instance becomes an administrator. After t
 
 Running remote actions needs `actions:execute` and opening the web terminal needs `webterm:use` (Operator or Admin). Clicking **Sync** or **Verify** on a pipe only needs `pipes:write` and edit access on that pipe.
 
-Non-administrators can only run approved Meerschaum actions through `/execute`, `/jobs`, `/actions`, console **Exec**, MCP `execute_action`, and the web terminal—never raw shell commands (`sh`, `os`, `python`, `!command`), editors, or SQL clients.
+Non-administrators can only run approved Meerschaum actions through `/execute`, `/jobs`, `/actions`, the console's **Run**, MCP `execute_action`, and the web terminal—never raw shell commands (`sh`, `os`, `python`, `!command`), editors, or SQL clients.
 
 - Lock all remote actions and terminals to admins with `mrsm start api --secure` (`api:permissions:actions:non_admin: false`).
 - Isolated teams with `plugins_write` run sandboxed [team commands and terminals](teams.md#commands-of-a-team-that-runs-code); eligible teams without `plugins_write` can run [API-only commands](../team-executors.md#commands-under-the-callers-identity).

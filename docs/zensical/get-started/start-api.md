@@ -34,7 +34,7 @@ Open **Pipelines → climate**. The workspace puts the graph beside the selected
 
 ![The climate Pipeline in the v5 console](../assets/screenshots/v5-pipeline.png){ .mrsm-screenshot }
 
-On a phone, switch between **Graph**, **Pipe details**, and **Output** to focus on one thing at a time.
+On a phone, the graph becomes a list of its stages.
 
 The **Performance** page follows the same work over time. Filter by `climate` to see its runs and sync measurements. See [Sync metrics](../reference/api-instance/sync-metrics.md) for the chart labels and history limits.
 
