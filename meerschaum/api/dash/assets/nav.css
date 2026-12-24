@@ -284,6 +284,33 @@
   }
 }
 
+/* Just above the toggler's width: the selects and the username give way before the links do. */
+@media (min-width: 1200px) and (max-width: 1519.98px) {
+  .console-nav .console-nav-link.nav-link,
+  .console-nav .console-nav-link.dropdown-toggle {
+    padding: 0 8px;
+  }
+  .console-nav-right {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-left: 12px;
+    justify-content: flex-end;
+  }
+  .console-nav-instance,
+  .console-nav-team {
+    flex: 0 1 11rem;
+    min-width: 5rem;
+  }
+  .console-nav-instance .instance-select,
+  .console-nav-team .team-select {
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+  .console-nav-username {
+    max-width: 7rem;
+  }
+}
+
 /* Narrow screens: the links stack behind the toggler, each a full-width 44px row. */
 @media (max-width: 1199.98px) {
   /* Keep the brand and toggler in a fixed first row while Collapse animates below it. */
@@ -335,13 +362,37 @@
   }
 }
 
-/* The Terminal page's toolbar: icon buttons, the fullscreen icon follows its column. */
+/* The Terminal page: the action builder, and the output under its tabs. */
+.terminal-page { padding: 12px var(--mrsm-gutter) 24px; }
+.terminal-title { display: flex; align-items: center; min-height: 40px; margin-bottom: 12px; }
+.terminal-form { container-type: inline-size; }
+.terminal-form .mrsm-section { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--mrsm-border); }
+.terminal-form .mrsm-section-title { font-size: var(--mrsm-text-md); }
+.terminal-form .mrsm-section-actions .btn { padding: 0; }
+.terminal-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+@container (max-width: 26rem) {
+  .terminal-fields { grid-template-columns: minmax(0, 1fr); }
+}
+.terminal-code.form-control, .terminal-flag-row { font-family: var(--bs-font-monospace); }
+.terminal-flag-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 8px; }
+.terminal-flag-remove.btn { min-width: 36px; padding: 6px; color: var(--mrsm-muted); }
+#flags-dropdown, #input-flags-div { margin-bottom: 14px; }
+#command-preview { min-height: 2.9rem; }
+.terminal-run { margin-top: 12px; }
+#content-col-right { position: relative; }
+.terminal-tabs { margin-bottom: 12px; }
+.terminal-tabs .nav-link { min-height: 40px; }
+#terminal-exec-status:not(:empty) { margin-bottom: 8px; color: var(--mrsm-warn); }
+
+/* The terminal's icon buttons share the tabs' row; the fullscreen icon follows the column. */
+#webterm-controls-div { position: absolute; top: 0; right: calc(var(--bs-gutter-x) * 0.5); display: flex; gap: 4px; }
 #webterm-controls-div .btn {
-  min-width: 36px;
-  min-height: 32px;
+  min-width: 40px;
+  min-height: 40px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  color: var(--mrsm-text);
 }
 #webterm-fullscreen-button .webterm-icon-exit {
   display: none;
@@ -352,7 +403,17 @@
 #content-col-right[data-fullscreen="1"] #webterm-fullscreen-button .webterm-icon-exit {
   display: inline-block;
 }
-#tokens-refresh-button,
+@media (max-width: 991.98px) {
+  #content-col-right { margin-top: 16px; }
+}
+@media (max-width: 767.98px) {
+  .terminal-page :is(.btn, .form-control, .custom-select, .nav-link, .dash-dropdown) { min-height: 44px; }
+  #webterm-controls-div { position: static; justify-content: flex-end; }
+  #webterm-controls-div .btn { min-width: 44px; }
+  .webterm-keys { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin-bottom: 8px; }
+  .webterm-keys .btn { padding: 0; font-size: var(--mrsm-text-xs); }
+  .terminal-flag-remove.btn { min-width: 44px; }
+}
 #pipelines-refresh-button {
   display: inline-flex;
   align-items: center;

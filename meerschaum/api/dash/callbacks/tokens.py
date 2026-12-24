@@ -7,22 +7,19 @@ Define the callbacks for the tokens page.
 
 import json
 from typing import Optional, List, Dict, Any, Tuple
-from datetime import datetime, timezone
+from datetime import datetime
 
 import dash
 from dash.dependencies import Input, Output, State, MATCH, ALL
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 import dash.html as html
-import dash.dcc as dcc
 
-import meerschaum as mrsm
 from meerschaum.api import get_api_connector, debug
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash import dash_app, ui
 from meerschaum.api.dash.sessions import get_user_from_session
-from meerschaum.api.dash.components import alert_from_success_tuple, build_cards_grid
+from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.tokens import (
-    get_tokens_cards,
     get_tokens_table,
     build_tokens_register_input_modal,
     build_tokens_register_output_modal,
@@ -34,7 +31,6 @@ from meerschaum.api.dash.mcp_details import (
     mcp_component_id,
 )
 from meerschaum._internal.static import STATIC_CONFIG
-from meerschaum.utils.daemon import get_new_daemon_name
 from meerschaum.core import Token
 
 
@@ -42,15 +38,15 @@ from meerschaum.core import Token
     Output('tokens-output-div', 'children'),
     Output('tokens-register-input-modal', 'children'),
     Output('tokens-alert-div', 'children'),
-    Input('tokens-refresh-button', 'n_clicks'),
+    Input('tokens-refresh', 'data'),
     State('session-store', 'data'),
 )
-def refresh_tokens_button_click(
-    n_clicks: Optional[int],
+def render_tokens(
+    refresh: Optional[int],
     session_data: Optional[Dict[str, Any]] = None,
 ):
     """
-    Build the tokens cards on load or refresh.
+    List the tokens on load and after each dialog (`tokens-refresh`).
     """
     ### Like the other token callbacks, this is reachable directly via
     ### `/dash/_dash-update-component`, so it must not list tokens for
@@ -61,7 +57,9 @@ def refresh_tokens_button_click(
     viewer = resolve_viewer(session_data)
     if not (viewer.signed_in or viewer.no_auth):
         return (
-            html.P("You are not authenticated."),
+            ui.empty_state(
+                'Sign in to see your tokens', dbc.Button('Sign in', href='/dash/login', color='primary'),
+            ),
             dash.no_update,
             [],
         )
@@ -72,7 +70,7 @@ def refresh_tokens_button_click(
     register_form = build_tokens_register_input_modal(user)
     if not tokens_table:
         return (
-            html.Div(html.H5('No tokens'), className='console-empty'),
+            ui.empty_state('No tokens'),
             register_form,
             alerts,
         )
@@ -278,7 +276,7 @@ def register_token_click(
             dash.no_update,
             True,
             [
-                dbc.ModalHeader(html.H4(["Failed to register token ", html.B(name)])),
+                dbc.ModalHeader(dbc.ModalTitle(['Failed to create ', html.B(name)])),
                 dbc.ModalBody(
                     alert_from_success_tuple((False, "Select at least one scope."))
                 ),
@@ -303,12 +301,12 @@ def register_token_click(
 
 
 @dash_app.callback(
-    Output("tokens-refresh-button", "n_clicks"),
+    Output('tokens-refresh', 'data'),
     Input("tokens-register-output-modal", "is_open"),
     Input({'type': 'tokens-edit-modal', 'index': ALL}, 'is_open'),
     Input({'type': 'tokens-invalidate-modal', 'index': ALL}, 'is_open'),
     Input({'type': 'tokens-delete-modal', 'index': ALL}, 'is_open'),
-    State("tokens-refresh-button", "n_clicks"),
+    State('tokens-refresh', 'data'),
     prevent_initial_call=True,
 )
 def register_token_modal_close_refresh(
@@ -316,10 +314,10 @@ def register_token_modal_close_refresh(
     edit_is_open_list,
     invalidate_is_open_list,
     delete_is_open_list,
-    n_clicks: int,
+    refresh: Optional[int],
 ):
     """
-    Refresh the cards when the registration, edit, invalidate, or delete modals changes visibility.
+    List the tokens again when the registration, edit, invalidate, or delete modals changes visibility.
     """
     if any(
         edit_is_open_list
@@ -328,7 +326,7 @@ def register_token_modal_close_refresh(
     ):
         raise PreventUpdate
 
-    return (n_clicks or 0) + 1
+    return (refresh or 0) + 1
 
 
 @dash_app.callback(
@@ -388,19 +386,17 @@ def close_register_output_modal(n_clicks: int) -> bool:
     return False
 
 
-### Each item of a token's menu opens its dialog and closes the menu (a `legacy` popover stays open
-### on a click inside it, above the dialog).
+### Each item of a token's menu opens its dialog.
 
 @dash_app.callback(
     Output({'type': 'tokens-edit-modal', 'index': MATCH}, 'is_open'),
-    Output({'type': 'tokens-context-popover', 'index': MATCH}, 'is_open', allow_duplicate=True),
     Input({'type': 'tokens-edit-button', 'index': MATCH}, 'n_clicks'),
     prevent_initial_call=True,
 )
 def edit_token_button_click(n_clicks: int):
     if not n_clicks:
         raise PreventUpdate
-    return True, False
+    return True
 
 
 @dash_app.callback(
@@ -457,26 +453,24 @@ def edit_token_submit_button_click(
 
 @dash_app.callback(
     Output({'type': 'tokens-invalidate-modal', 'index': MATCH}, 'is_open'),
-    Output({'type': 'tokens-context-popover', 'index': MATCH}, 'is_open', allow_duplicate=True),
     Input({'type': 'tokens-invalidate-button', 'index': MATCH}, 'n_clicks'),
     prevent_initial_call=True,
 )
 def invalidate_token_click(n_clicks: int):
     if not n_clicks:
         raise PreventUpdate
-    return True, False
+    return True
 
 
 @dash_app.callback(
     Output({'type': 'tokens-delete-modal', 'index': MATCH}, 'is_open'),
-    Output({'type': 'tokens-context-popover', 'index': MATCH}, 'is_open', allow_duplicate=True),
     Input({'type': 'tokens-delete-button', 'index': MATCH}, 'n_clicks'),
     prevent_initial_call=True,
 )
 def delete_token_click(n_clicks: int):
     if not n_clicks:
         raise PreventUpdate
-    return True, False
+    return True
 
 
 

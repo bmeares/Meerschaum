@@ -7,7 +7,7 @@ The web terminal in the console: an iframe of the native terminal, `/webterm/<se
 the Rust server serves (xterm.js over a PTY; the API host never serves it).
 """
 
-from typing import Optional, Tuple, Any
+from typing import Tuple, Any
 
 import meerschaum as mrsm
 from meerschaum.api import CHECK_UPDATE
@@ -36,73 +36,32 @@ WEBTERM_EXTRA_KEYS = {
 }
 
 
-def _webterm_key_button(index: str, grid_area: Optional[str] = None) -> Any:
-    """
-    Return one Termux-style key button. `webterm-key-btn` lets the focus-preserving
-    listener (assets/webterm_keys.js) keep the soft keyboard up when tapped.
-    """
-    label, title = WEBTERM_EXTRA_KEYS[index]
-    style = {
-        'width': '100%',
-        'min-width': '0',
-        'padding': '2px 0',
-        'font-size': '0.7rem',
-        'line-height': '1.1',
-    }
-    if grid_area:
-        style['grid-area'] = grid_area
-    return dbc.Button(
-        label,
-        id={'type': 'webterm-key-button', 'index': index},
-        color='light',
-        outline=True,
-        size='sm',
-        title=title,
-        n_clicks=0,
-        className='webterm-key-btn',
-        style=style,
-    )
-
-
 def build_webterm_extra_keys_row() -> Any:
     """
-    Return the mobile-only Termux key row, sitting right above the webterm: the
-    modifier/whitespace keys (ESC, CTRL, SHIFT, TAB) on the left, and the arrow keys
-    stacked like a real keyboard (↑ on top, ← ↓ → below) on the right, filling the
-    space up to the terminal controls. Hidden on md+ (physical keyboard).
+    Return the Termux-style keys a phone's keyboard lacks, above the terminal (hidden from `md` up).
+    The class `webterm-key-btn` lets the focus-preserving listener (assets/webterm_keys.js) keep the
+    soft keyboard up when one is tapped.
     """
-    mod_keys = html.Div(
-        [_webterm_key_button(index) for index in ('esc', 'ctrl', 'shift', 'tab')],
-        style={
-            'display': 'grid',
-            'grid-template-columns': 'repeat(2, 3.6em)',
-            'gap': '3px',
-            'align-content': 'flex-end',
-        },
-    )
-    arrow_keys = html.Div(
-        [
-            _webterm_key_button('up', grid_area='up'),
-            _webterm_key_button('left', grid_area='left'),
-            _webterm_key_button('down', grid_area='down'),
-            _webterm_key_button('right', grid_area='right'),
-        ],
-        style={
-            'display': 'grid',
-            'grid-template-columns': 'repeat(3, 1.4em)',
-            'grid-template-areas': '". up ." "left down right"',
-            'gap': '3px',
-        },
-    )
     return html.Div(
-        [mod_keys, arrow_keys],
-        className='d-md-none',
-        style={
-            'display': 'flex',
-            'align-items': 'flex-end',
-            'gap': '12px',  ### a little space between the mod keys and the arrows
-        },
+        [
+            dbc.Button(
+                label,
+                id={'type': 'webterm-key-button', 'index': index},
+                color='light',
+                outline=True,
+                size='sm',
+                title=title,
+                n_clicks=0,
+                class_name='webterm-key-btn',
+            )
+            for index, (label, title) in WEBTERM_EXTRA_KEYS.items()
+        ],
+        className='webterm-keys d-md-none',
     )
+
+
+def _control_button(icon: Any, button_id: str, title: str) -> Any:
+    return dbc.Button(icon, color='link', size='sm', id=button_id, title=title)
 
 
 def webterm_enabled() -> bool:
@@ -151,54 +110,27 @@ def get_webterm(state: WebState, fullscreen_button: bool = True) -> Tuple[Any, A
         [
             html.Div(
                 [
-                    ### Termux-style keys on the left (mobile only): ESC/CTRL/
-                    ### SHIFT/TAB then the arrow keys.
-                    build_webterm_extra_keys_row(),
-                    ### Terminal controls on the right, same row.
-                    html.Div(
-                        [
-                            dbc.Button(
-                                build_icon('refresh'),
-                                color='black',
-                                size='sm',
-                                id='webterm-refresh-button',
-                                title='Refresh terminal',
-                            ),
-                        ] + (
+                    _control_button(build_icon('refresh'), 'webterm-refresh-button', 'Refresh terminal'),
+                ] + (
+                    [
+                        ### The icon follows the column's `data-fullscreen` (nav.css).
+                        _control_button(
                             [
-                                ### The icon follows the column's `data-fullscreen` (nav.css).
-                                dbc.Button(
-                                    [
-                                        build_icon('fullscreen', 'webterm-icon-enter'),
-                                        build_icon('fullscreen-exit', 'webterm-icon-exit'),
-                                    ],
-                                    color='black',
-                                    size='sm',
-                                    id='webterm-fullscreen-button',
-                                    title='Fullscreen',
-                                ),
-                            ] if fullscreen_button else []
-                        ) + (
-                            [
-                                dbc.Button(
-                                    build_icon('plus'),
-                                    color='black',
-                                    size='sm',
-                                    id='webterm-new-tab-button',
-                                    title='New terminal tab',
-                                ),
-                            ] if TMUX_IS_ENABLED else []
+                                build_icon('fullscreen', 'webterm-icon-enter'),
+                                build_icon('fullscreen-exit', 'webterm-icon-exit'),
+                            ],
+                            'webterm-fullscreen-button',
+                            'Fullscreen',
                         ),
-                        id='webterm-controls-div',
-                        style={'margin-left': 'auto', 'text-align': 'right'},
-                    ),
-                ],
-                style={
-                    'display': 'flex',
-                    'align-items': 'flex-end',
-                    'gap': '8px',
-                },
+                    ] if fullscreen_button else []
+                ) + (
+                    [
+                        _control_button(build_icon('plus'), 'webterm-new-tab-button', 'New terminal tab'),
+                    ] if TMUX_IS_ENABLED else []
+                ),
+                id='webterm-controls-div',
             ),
+            build_webterm_extra_keys_row(),
             build_webterm_iframe(session_id),
         ],
         []

@@ -4,7 +4,7 @@
 
 """
 The parts every page of the console is built from, styled by `assets/01_ui.css` in the tokens of
-`assets/00_tokens.css`: a page with its header, sections, filters, tables, states, tags and empty
+`assets/00_tokens.css`: a page with its header, sections, filters, fields, tables, states, tags and empty
 states. Use these instead of a page's own classes, so the pages keep one look.
 
 `status_html()`, `tag_html()` and `esc()` are the same parts as escaped HTML, for the tables
@@ -19,6 +19,7 @@ from meerschaum.utils.typing import Any, List, Optional
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
+import dash_bootstrap_components as dbc
 
 #: The color of each state of a pipe, Pipeline, run or job: `ok`, `run`, `warn`, `bad`, `paused`,
 #: `idle` or `none` (nothing recorded yet).
@@ -119,20 +120,54 @@ def filters(*children: Any, **kwargs: Any) -> Any:
     return html.Div(list(children), className=_join('mrsm-filters', class_name), **kwargs)
 
 
-def table(header: List[Any], rows: List[Any], **kwargs: Any) -> Any:
+def field(label: str, control: Any, control_id: Any = None, **kwargs: Any) -> Any:
+    """A field of a form: its label above its control (`control_id` ties the two together)."""
+    class_name = kwargs.pop('className', None)
+    label_kwargs = {'htmlFor': control_id} if isinstance(control_id, str) else {}
+    return html.Div(
+        [html.Label(label, className='mrsm-field-label', **label_kwargs)] + _listed(control),
+        className=_join('mrsm-field', class_name),
+        **kwargs
+    )
+
+
+def table(header: Optional[List[Any]], rows: List[Any], **kwargs: Any) -> Any:
     """
-    A table in the console's frame. `header` is a list of labels (or `html.Th`), `rows` a list of
-    `html.Tr`. For more than about 50 rows, draw one `dcc.Markdown` instead (README.md).
+    A table in the console's frame. `header` is a list of labels (or `html.Th`, or nothing for a
+    table of facts), `rows` a list of `html.Tr`. With the class `mrsm-table-list` each row is a list on a phone (`cell`): the first
+    cell and the `mrsm-cell-actions` one share the first line. For more than about 50 rows, draw one `dcc.Markdown` instead (README.md).
     """
     class_name = kwargs.pop('className', None)
-    cells = [cell if hasattr(cell, 'to_plotly_json') else html.Th(cell) for cell in header]
+    cells = [
+        label if getattr(label, '_type', None) == 'Th' else html.Th(label) for label in (header or [])
+    ]
     return html.Div(
         html.Table(
-            [html.Thead(html.Tr(cells)), html.Tbody(rows)],
+            ([html.Thead(html.Tr(cells))] if cells else []) + [html.Tbody(rows)],
             className=_join('mrsm-table', class_name),
             **kwargs
         ),
         className='mrsm-table-frame',
+    )
+
+
+def cell(label: str, children: Any, **kwargs: Any) -> Any:
+    """A cell of a `mrsm-table-list` table: on a phone its row is a list, with `label` beside it."""
+    return html.Td(children, **{'data-label': label}, **kwargs)
+
+
+def row_menu(items: List[Any], label: str = 'Actions', **kwargs: Any) -> Any:
+    """The `⋮` menu of a table's row, in a cell of the class `mrsm-cell-actions`."""
+    class_name = kwargs.pop('class_name', None)
+    return dbc.DropdownMenu(
+        items,
+        label=[html.Span('⋮', **{'aria-hidden': 'true'}), html.Span(label, className='visually-hidden')],
+        toggle_class_name='job-row-menu-toggle',
+        color='link',
+        size='sm',
+        align_end=True,
+        class_name=_join('mrsm-row-menu', class_name),
+        **kwargs
     )
 
 

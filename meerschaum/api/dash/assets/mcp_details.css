@@ -1,5 +1,6 @@
 /* The MCP client picker (Tokens page: "Connect an agent", and the token-created dialog). */
 .mcp-details { min-width: 0; }
+.mcp-details-registered h3 { font-size: var(--mrsm-text-lg); font-weight: 700; }
 .mcp-details-registered { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--mrsm-border); }
 /* As on the Performance page: the dark theme leaves a select's text dark. */
 .mcp-details .form-select, .mcp-details .form-select option { color: var(--mrsm-text); background-color: var(--mrsm-surface); }
@@ -27,15 +28,15 @@
     justify-content: center;
     min-width: 72px;
     padding: 4px 12px;
-    border: 1px solid var(--bs-light);
-    border-radius: var(--bs-border-radius-sm);
-    color: var(--bs-light);
+    border: 1px solid var(--mrsm-border-strong);
+    border-radius: var(--mrsm-radius);
+    color: var(--mrsm-text);
     background: transparent;
     font-size: var(--mrsm-text-sm);
     cursor: pointer;
     user-select: none;
 }
-.mcp-copy:hover, .mcp-copy:focus-visible { background: var(--bs-light); color: var(--bs-dark); }
+.mcp-copy:hover, .mcp-copy:focus-visible { background: var(--mrsm-selected); border-color: var(--mrsm-accent); }
 @media (max-width: 576px) {
     .mcp-copy { min-height: 44px; min-width: 88px; }
     .mcp-details .form-select { min-height: 44px; }
