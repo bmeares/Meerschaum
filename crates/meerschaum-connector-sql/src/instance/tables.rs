@@ -220,6 +220,10 @@ fn utc_now_naive() -> NaiveDateTime {
     Utc::now().naive_utc()
 }
 
+/// How long ago a staged table must have been recorded as ready to drop for a process which did
+/// not stage it to drop it.
+const LEFT_BEHIND_MINUTES: i64 = 5;
+
 impl SqlConnector {
     /// `sql_item_name(table, self.flavor, self.instance_schema)` for an instance table, as
     /// SQLAlchemy renders it.
@@ -297,25 +301,23 @@ impl SqlConnector {
         Ok(ok)
     }
 
-    /// `_log_temporary_tables_creation(tables, ready_to_drop, create)`.
-    pub async fn log_temporary_tables_creation(
+    /// The inserts that write `tables` down in `mrsm_temp_tables`.
+    pub(super) fn temp_table_rows(
         &self,
         tables: &[String],
         ready_to_drop: bool,
-        create: bool,
-    ) -> (bool, String) {
-        let _ = self.ensure_instance_tables(create).await;
+    ) -> Vec<(String, Vec<SqlParam>)> {
         let now = utc_now_naive();
-        let table_name = self.instance_table_name("mrsm_temp_tables");
         let f = self.flavor;
         let query = format!(
-            "INSERT INTO {table_name} (date_created, {}, ready_to_drop) VALUES ({}, {}, {})",
+            "INSERT INTO {} (date_created, {}, ready_to_drop) VALUES ({}, {}, {})",
+            self.instance_table_name("mrsm_temp_tables"),
             sa_quote("table", f),
             placeholder(f, 1),
             placeholder(f, 2),
             placeholder(f, 3)
         );
-        let rows: Vec<(String, Vec<SqlParam>)> = tables
+        tables
             .iter()
             .map(|table| {
                 let ready = if ready_to_drop {
@@ -330,7 +332,18 @@ impl SqlConnector {
                 ];
                 (query.clone(), params)
             })
-            .collect();
+            .collect()
+    }
+
+    /// `_log_temporary_tables_creation(tables, ready_to_drop, create)`.
+    pub async fn log_temporary_tables_creation(
+        &self,
+        tables: &[String],
+        ready_to_drop: bool,
+        create: bool,
+    ) -> (bool, String) {
+        let _ = self.ensure_instance_tables(create).await;
+        let rows = self.temp_table_rows(tables, ready_to_drop);
         // NOTE: We may be running in a temporary context without instance tables.
         let success = self
             .driver()
@@ -410,16 +423,23 @@ impl SqlConnector {
         (dropped, failed)
     }
 
-    /// `_drop_temporary_tables()`.
+    /// `_drop_temporary_tables()`: the tables this connector staged, else those another process
+    /// left behind. A sync records its staged tables as it commits and drops them itself right
+    /// after, so a record counts as left behind once it is [`LEFT_BEHIND_MINUTES`] old: dropping
+    /// a younger one would race its sync, and the next sync of the pipe, whose staged tables may
+    /// have the same names (Oracle's limit leaves one character of the transaction ID).
     pub async fn drop_temporary_tables(&self) -> (bool, String) {
         let table_name = self.instance_table_name("mrsm_temp_tables");
         let col = sa_quote("table", self.flavor);
         let (mut tables_to_drop, unlogged) = self.take_ready_temp_tables();
         if tables_to_drop.is_empty() {
             let query = format!(
-                "SELECT DISTINCT {table_name}.{col} \nFROM {table_name} \nWHERE {table_name}.ready_to_drop IS NOT NULL"
+                "SELECT DISTINCT {table_name}.{col} \nFROM {table_name} \nWHERE {table_name}.ready_to_drop < {}",
+                placeholder(self.flavor, 1)
             );
-            if let Ok(df) = self.read(&query).await {
+            let left_behind = utc_now_naive() - chrono::Duration::minutes(LEFT_BEHIND_MINUTES);
+            let params = [self.timestamp_param(left_behind)];
+            if let Ok(df) = self.read_params(&query, &params).await {
                 for doc in super::frame_docs(&df) {
                     if let Some(t) = super::kv_str(doc.get("table"))
                         && !tables_to_drop.contains(&t)

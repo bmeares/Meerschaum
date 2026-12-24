@@ -38,46 +38,29 @@ mod sqlite_storage;
 mod staged;
 
 use sqlite_storage::{sqlite_canonical_updates, sqlite_repair_window_query, untyped};
+use staged::session_execute;
 
-/// `session_execute(session, query, with_results=True)`: run one statement in the transaction,
-/// rolling it back on failure. Returns the rows affected (`-1` for `CREATE TABLE ... AS` on SQLite,
-/// as `sqlite3` reports it).
-async fn session_execute(
-    conn: &SqlConnector,
-    tx: &mut Option<SqlTransaction>,
-    query: &str,
-    flavor: Flavor,
-) -> Result<i64, String> {
-    let Some(t) = tx.as_mut() else {
-        return Err("Failed to execute queries.\nThe session was rolled back.".into());
-    };
-    let result = t.exec(query).await;
-    conn.note_catalog_statement(query);
-    if result.is_err() {
-        conn.forget_catalog_failed(query);
-    }
-    match result {
-        Ok(n) => {
-            let ctas = query
-                .trim_start()
-                .to_uppercase()
-                .starts_with("CREATE TABLE");
-            if ctas && flavor.driver_family() == DriverFamily::Sqlite {
-                Ok(-1)
-            } else {
-                Ok(n as i64)
-            }
-        }
-        Err(e) => {
-            if let Some(t) = tx.take() {
-                let _ = t.rollback().await;
-            }
-            Err(format!("Failed to execute queries.\n{e}"))
-        }
-    }
+/// What the sync's own transaction did about its staged tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StagedTables {
+    /// It drops them.
+    Dropped,
+    /// It records them as ready to drop: a later sync drops what this process does not get to.
+    Recorded,
+    /// Nothing: only this process knows them.
+    Unrecorded,
 }
 
 impl SqlConnector {
+    /// Open the transaction of the merge. On MySQL and MariaDB each `CREATE TABLE ... AS` that
+    /// staged the rows ended the one before it, after which every statement would commit alone.
+    async fn begin_merge(&self, tx: &mut Option<SqlTransaction>) -> Result<(), String> {
+        if self.flavor.driver_family() == DriverFamily::Mysql {
+            session_execute(self, tx, "START TRANSACTION", self.flavor).await?;
+        }
+        Ok(())
+    }
+
     /// Create the native range partitions (PostgreSQL, PostGIS) that the rows of `staged` (a
     /// table this transaction staged, so read in it) need in the pipe's partitioned table.
     /// The partitions are created on their own connection and kept, as the frame path creates
@@ -847,11 +830,11 @@ impl SqlConnector {
                 return SuccessTuple::fail($msg);
             }};
         }
-        // Commit the merge, together with the drops of its staged tables where the flavor can.
+        // Commit the merge, together with the drops of its staged tables or their records.
         macro_rules! commit {
             () => {{
-                let dropped = match self.drop_staged(&mut tx, &staged_tables).await {
-                    Ok(dropped) => dropped,
+                let settled = match self.settle_staged(&mut tx, &staged_tables).await {
+                    Ok(settled) => settled,
                     Err(e) => fail!(e),
                 };
                 if let Some(t) = tx.take()
@@ -860,7 +843,15 @@ impl SqlConnector {
                     clean_up(staged_tables, false).await;
                     return SuccessTuple::fail(e.to_string());
                 }
-                clean_up(if dropped { Vec::new() } else { staged_tables }, true).await;
+                let unrecorded = match settled {
+                    StagedTables::Dropped => Vec::new(),
+                    StagedTables::Recorded => {
+                        self.record_temp_tables(&staged_tables, true);
+                        Vec::new()
+                    }
+                    StagedTables::Unrecorded => staged_tables,
+                };
+                clean_up(unrecorded, true).await;
             }};
         }
         // Hand `observer` the rows about to be written (inside the transaction).
@@ -1277,6 +1268,9 @@ impl SqlConnector {
                 ),
                 Some((query.begin.as_ref(), query.end.as_ref()))
             );
+            if let Err(e) = self.begin_merge(&mut tx).await {
+                fail!(e);
+            }
             let delete = format!("DELETE FROM {pipe_name}\n{window_where}");
             self.log(&delete);
             let deleted = match session_execute(self, &mut tx, &delete, flavor).await {
@@ -1321,6 +1315,9 @@ impl SqlConnector {
 
         if !check_existing && !upsert {
             observe!(format!("SELECT {observed_col} FROM {}", names["new"]));
+            if let Err(e) = self.begin_merge(&mut tx).await {
+                fail!(e);
+            }
             let insert_query = format!(
                 "INSERT INTO {pipe_name} ({new_cols_str})\nSELECT {new_cols_str}\nFROM {}{alias_as} {}",
                 names["new"], aliases["new"]
@@ -1880,6 +1877,9 @@ impl SqlConnector {
                 names["unseen"], names["update"]
             )
         });
+        if let Err(e) = self.begin_merge(&mut tx).await {
+            fail!(e);
+        }
         let mut unseen_count = 0;
         if !upsert {
             let apply_unseen_query = format!(

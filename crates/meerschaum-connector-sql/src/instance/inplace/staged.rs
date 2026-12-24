@@ -1,4 +1,5 @@
-//! The staged table of an in-place sync: its column types, and how they meet the declared ones.
+//! The staged tables of an in-place sync and the transaction that merges them: how it runs a
+//! statement and settles the tables, their column types, and how these meet the declared ones.
 
 use indexmap::IndexMap;
 use meerschaum_core::dtypes::{are_dtypes_equal, get_pd_type_from_db_type, is_dtype_numeric};
@@ -13,36 +14,109 @@ use crate::queries::table::{ColumnTypeRow, cols_types_from_rows, get_table_cols_
 use super::super::data::PipeState;
 use super::super::sync::schema::{explicit_declared_dtypes, pg_explicit_using_expr};
 use super::super::{SqlConnector, frame_docs, kv_int, kv_str};
-use super::session_execute;
+use super::StagedTables;
+
+/// `session_execute(session, query, with_results=True)`: run one statement in the transaction,
+/// rolling it back on failure. Returns the rows affected (`-1` for `CREATE TABLE ... AS` on SQLite,
+/// as `sqlite3` reports it).
+pub(super) async fn session_execute(
+    conn: &SqlConnector,
+    tx: &mut Option<SqlTransaction>,
+    query: &str,
+    flavor: Flavor,
+) -> Result<i64, String> {
+    let Some(t) = tx.as_mut() else {
+        return Err("Failed to execute queries.\nThe session was rolled back.".into());
+    };
+    let result = t.exec(query).await;
+    conn.note_catalog_statement(query);
+    if result.is_err() {
+        conn.forget_catalog_failed(query);
+    }
+    match result {
+        Ok(n) => {
+            let ctas = query
+                .trim_start()
+                .to_uppercase()
+                .starts_with("CREATE TABLE");
+            if ctas && flavor.driver_family() == DriverFamily::Sqlite {
+                Ok(-1)
+            } else {
+                Ok(n as i64)
+            }
+        }
+        Err(e) => {
+            if let Some(t) = tx.take() {
+                let _ = t.rollback().await;
+            }
+            Err(format!("Failed to execute queries.\n{e}"))
+        }
+    }
+}
 
 impl SqlConnector {
-    /// Drop the staged tables in the sync's own transaction (`true`), so they cost no commit of
-    /// their own, or leave them to the clean-up after it (`false`): where DDL would commit the
-    /// transaction. An error may have aborted the transaction, which must not be committed.
-    pub(super) async fn drop_staged(
+    /// Settle the staged tables in the merge's transaction, so that none outlives a process
+    /// which dies after the commit and no commit is added: drop them, or where DDL would commit
+    /// the transaction (MySQL, MariaDB, Oracle), record them for the clean-up after it. An error
+    /// may have aborted the transaction, which must not be committed.
+    pub(super) async fn settle_staged(
         &self,
         tx: &mut Option<SqlTransaction>,
         tables: &[String],
-    ) -> Result<bool, String> {
+    ) -> Result<StagedTables, String> {
+        if tables.is_empty() {
+            return Ok(StagedTables::Dropped);
+        }
+        if matches!(
+            self.flavor.driver_family(),
+            DriverFamily::Mysql | DriverFamily::Oracle
+        ) {
+            return self.record_staged(tx, tables).await;
+        }
         let names: Vec<String> = tables
             .iter()
             .map(|table| sql_item_name(table, self.flavor, self.internal_schema()))
             .collect();
         let queries = match self.flavor.driver_family() {
-            DriverFamily::Postgres if !names.is_empty() => {
+            DriverFamily::Postgres => {
                 vec![format!("DROP TABLE IF EXISTS {}", names.join(", "))]
             }
-            DriverFamily::Sqlite => names
+            _ => names
                 .iter()
                 .map(|name| format!("DROP TABLE IF EXISTS {name}"))
                 .collect(),
-            _ => return Ok(false),
         };
         for query in &queries {
             self.log(query);
             session_execute(self, tx, query, self.flavor).await?;
         }
-        Ok(true)
+        Ok(StagedTables::Dropped)
+    }
+
+    /// Record the staged tables as ready to drop. An instance without `mrsm_temp_tables` (or
+    /// where it cannot be written) syncs all the same, so a failed insert is undone alone. One
+    /// that took the whole transaction with it (a deadlock) took its savepoint too: an error.
+    async fn record_staged(
+        &self,
+        tx: &mut Option<SqlTransaction>,
+        tables: &[String],
+    ) -> Result<StagedTables, String> {
+        const SAVEPOINT: &str = "mrsm_staged";
+        session_execute(self, tx, &format!("SAVEPOINT {SAVEPOINT}"), self.flavor).await?;
+        for (query, params) in self.temp_table_rows(tables, true) {
+            let Some(t) = tx.as_mut() else {
+                return Err("The session was rolled back.".into());
+            };
+            if let Err(e) = t.exec_with(&query, &params).await {
+                meerschaum_core::dprint!("Failed to record the staged tables: {e}");
+                let undo = format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}");
+                session_execute(self, tx, &undo, self.flavor)
+                    .await
+                    .map_err(|_| format!("Failed to execute queries.\n{e}"))?;
+                return Ok(StagedTables::Unrecorded);
+            }
+        }
+        Ok(StagedTables::Recorded)
     }
 
     /// The `NUMERIC` columns declared as `float` (PostgreSQL family): `CREATE TABLE ... AS` made

@@ -267,3 +267,103 @@ async fn inplace_no_check_existing_drops_temp_table_immediately() {
     drop(conn);
     let _ = std::fs::remove_file(&path);
 }
+
+/// A process that dies right after the merge's commit leaves nothing for ever: what it staged is
+/// gone, or the next connector finds it written down and drops it.
+#[tokio::test]
+async fn staged_tables_do_not_outlive_a_process_that_dies_after_the_commit() {
+    let file = |extension: &str| {
+        std::env::temp_dir().join(format!(
+            "_mrsm_rs_staged_{}.{extension}",
+            uuid::Uuid::new_v4().simple()
+        ))
+    };
+    let (sqlite, duckdb) = (file("db"), file("duckdb"));
+    let mut uris = vec![format!("sqlite:///{}", sqlite.display())];
+    if std::env::var_os("MRSM_TEST_DUCKDB_PATH").is_some() {
+        uris.push(format!("duckdb:///{}", duckdb.display()));
+    }
+    for name in ["PG", "MYSQL", "MARIADB", "MSSQL", "ORACLE"] {
+        uris.extend(std::env::var(format!("MRSM_TEST_{name}_URI")).ok());
+    }
+    for uri in uris {
+        let dying = SqlConnector::from_uri("rs_staged", &uri).await.unwrap();
+        let flavor = dying.flavor();
+        assert!(dying.ensure_instance_tables(true).await, "{flavor:?}");
+        let staged = format!(
+            "_staged_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
+        let name = sql_item_name(&staged, flavor, dying.internal_schema());
+        let create = get_create_table_queries(
+            &QueryOrDtypes::Dtypes([("id".to_string(), "int".to_string())].into()),
+            &staged,
+            flavor,
+            &CreateTableOptions {
+                schema: dying.internal_schema().map(str::to_string),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut tx = Some(dying.driver().begin_write().await.unwrap());
+        for query in &create {
+            session_execute(&dying, &mut tx, query, flavor)
+                .await
+                .unwrap();
+        }
+        dying.begin_merge(&mut tx).await.unwrap();
+        let settled = dying
+            .settle_staged(&mut tx, std::slice::from_ref(&staged))
+            .await
+            .unwrap();
+        tx.take().unwrap().commit().await.unwrap();
+        let schema = dying.internal_schema().map(str::to_string);
+        let left = dying.table_exists(&staged, schema.as_deref()).await;
+        assert_eq!(left, settled == StagedTables::Recorded, "{flavor:?} {name}");
+        assert_ne!(settled, StagedTables::Unrecorded, "{flavor:?}");
+        drop(dying);
+
+        let next = SqlConnector::from_uri("rs_staged", &uri).await.unwrap();
+        let column = if flavor == Flavor::Oracle {
+            "\"table\"".to_string()
+        } else {
+            sql_item_name("table", flavor, None)
+        };
+        next.drop_temporary_tables().await;
+        if settled == StagedTables::Recorded {
+            // Its sync may be about to drop it.
+            assert!(next.table_exists(&staged, schema.as_deref()).await);
+            let aged = format!(
+                "UPDATE {} SET ready_to_drop = date_created - INTERVAL '10' MINUTE WHERE {} = '{staged}'",
+                next.instance_table_name("mrsm_temp_tables"),
+                column,
+            );
+            assert!(next.exec(&aged).await.is_some(), "{flavor:?}");
+            next.drop_temporary_tables().await;
+        }
+        assert!(
+            !next.table_exists(&staged, schema.as_deref()).await,
+            "{flavor:?}"
+        );
+        let records = format!(
+            "SELECT COUNT(*) FROM {} WHERE {} = '{staged}'",
+            next.instance_table_name("mrsm_temp_tables"),
+            column,
+        );
+        let records = next.value(&records).await.and_then(|v| v.as_i64());
+        assert_eq!(records, Some(0), "{flavor:?}");
+
+        // Without `mrsm_temp_tables` the merge commits all the same.
+        if settled == StagedTables::Recorded {
+            let mut tx = Some(next.driver().begin_write().await.unwrap());
+            next.begin_merge(&mut tx).await.unwrap();
+            let too_long = "x".repeat(300);
+            let settled = next.settle_staged(&mut tx, &[too_long]).await.unwrap();
+            assert_eq!(settled, StagedTables::Unrecorded, "{flavor:?}");
+            tx.take().unwrap().commit().await.unwrap();
+        }
+    }
+    for path in [sqlite, duckdb] {
+        let _ = std::fs::remove_file(path);
+    }
+}

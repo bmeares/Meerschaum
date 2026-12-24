@@ -93,12 +93,13 @@ async fn inplace(c: &Ctx, pipe: &Pipe, begin: Bound) {
 /// The tables a sync staged (as its `log` names them) are gone, and so are their records.
 /// Returns how many there were.
 async fn assert_nothing_staged(c: &Ctx, log: &[String]) -> usize {
-    // Quoted names: a hyphen in one is not a separator. The tests' tables begin with `w5`, and a
-    // staged table is named after its target with a leading underscore.
+    // Quoted names: a hyphen in one is not a separator. The tests' tables begin with `w5` (`w`
+    // where Oracle shortened them), and a staged table is named after its target with a leading
+    // underscore.
     let staged: std::collections::BTreeSet<&str> = log
         .iter()
         .flat_map(|query| query.split(['"', '`', '[', ']', '\'']))
-        .filter(|name| name.starts_with("_w5"))
+        .filter(|name| name.starts_with("_w"))
         .collect();
     let records = c.conn.instance_table_name("mrsm_temp_tables");
     let column = sql_item_name("table", c.conn.flavor(), None);

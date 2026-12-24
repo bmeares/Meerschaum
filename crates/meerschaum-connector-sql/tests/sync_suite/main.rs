@@ -10,6 +10,7 @@ mod frame_roundtrip;
 mod inplace_null_replacement;
 mod inplace_partitioned;
 mod inplace_rollups;
+mod inplace_staged;
 mod lookup_upserts;
 mod metrics_initialization;
 mod metrics_partitioning;
