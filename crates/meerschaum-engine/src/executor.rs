@@ -278,6 +278,8 @@ struct Dispatcher<'a, 'c, S, E, L> {
     persisted_rows: HashMap<PipeRef, NodeRow>,
     /// The running run's header is stored.
     header_recorded: bool,
+    /// How long chosen nodes wait for others ([`CHOSEN_WAIT`]).
+    chosen_wait: Duration,
     outcome: HashMap<PipeRef, ParentState>,
     indegree: HashMap<PipeRef, usize>,
     children: HashMap<PipeRef, Vec<PipeRef>>,
@@ -329,11 +331,13 @@ where
         }
         // The header of a running run does not change: it is written with the first nodes and
         // again when the run finishes.
+        let began = tokio::time::Instant::now();
         let recorded = if self.header_recorded {
             self.ctx.state.record_nodes(&record).await
         } else {
             self.ctx.state.record_run(&record).await
         };
+        self.chosen_wait = (began.elapsed() * 4).clamp(CHOSEN_WAIT[0], CHOSEN_WAIT[1]);
         if let Err(error) = recorded {
             let warning = format!("cannot record run progress: {error}");
             if !self.state_warnings.contains(&warning) {
@@ -954,8 +958,8 @@ fn merge_results(first: SyncResult, second: SyncResult) -> SyncResult {
 }
 
 /// How long a scheduling pass keeps the attempts it chose, to record them in one write, while it
-/// resolves other nodes.
-const CHOSEN_WAIT: Duration = Duration::from_millis(50);
+/// resolves other nodes: at least, and at most where writes are slow.
+const CHOSEN_WAIT: [Duration; 2] = [Duration::from_millis(50), Duration::from_secs(1)];
 
 /// An attempt a scheduling pass chose to start, with the worker slots it holds.
 struct Start {
@@ -1184,6 +1188,7 @@ where
         rows,
         persisted_rows: HashMap::new(),
         header_recorded: false,
+        chosen_wait: CHOSEN_WAIT[0],
         outcome: HashMap::new(),
         indegree,
         children,
@@ -1255,9 +1260,8 @@ where
         let mut started = false;
         let mut chosen_at = tokio::time::Instant::now();
         for r in std::mem::take(&mut ready) {
-            // Nor do the chosen nodes wait long for nodes that turn out to have nothing to sync, or
-            // for those of a connector without a slot: one write for each `CHOSEN_WAIT` at most.
-            if !starting.is_empty() && chosen_at.elapsed() >= CHOSEN_WAIT {
+            // Nor do the chosen nodes wait long for nodes without a slot or with nothing to sync.
+            if !starting.is_empty() && chosen_at.elapsed() >= d.chosen_wait {
                 let chosen = std::mem::take(&mut starting);
                 d.start(chosen, false, &running, &mut join).await;
             }

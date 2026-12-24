@@ -1247,12 +1247,13 @@ impl SyncExecutor for TimedStarts {
 }
 
 /// A parent and its 100 children, which sync for `took` each, `workers` at a time and as many of
-/// their connector as `connector` allows: when each child
+/// their connector as `connector` allows, where a write of the run takes `write`: when each child
 /// started, in milliseconds after the first cursor was read, and the writes by then.
 async fn slow_fan_out(
     took: Duration,
     workers: usize,
     connector: Option<usize>,
+    write: Duration,
 ) -> (Vec<u128>, usize) {
     let mut records = vec![rec("parent", "{}")];
     records.extend((0..100).map(|i| {
@@ -1283,6 +1284,7 @@ async fn slow_fan_out(
     let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
     // Resolving a child takes at least this long from here on.
     *h.state.cursor_delay.lock().unwrap() = Duration::from_millis(10);
+    *h.state.write_delay.lock().unwrap() = write;
     let executor = Arc::new(TimedStarts {
         recorded: WritesAtStart {
             state: h.state.clone(),
@@ -1318,28 +1320,35 @@ async fn slow_fan_out(
 #[tokio::test(start_paused = true)]
 async fn the_first_nodes_of_a_wide_fan_out_do_not_wait_for_the_others() {
     // Resolving all hundred children takes a second or more.
-    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 4, None).await;
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 4, None, Duration::ZERO).await;
     assert!(starts[3] < 200, "{starts:?}");
     assert!(starts[4] > 60_000, "{starts:?}");
     // Three writes for the parent, one for each of the 25 rounds of four and the finished run.
     assert!(writes <= 30, "{writes}");
 
     // Children that end while the others are being resolved hand their slots on.
-    let (starts, writes) = slow_fan_out(Duration::from_millis(1), 4, None).await;
+    let (starts, writes) = slow_fan_out(Duration::from_millis(1), 4, None, Duration::ZERO).await;
     assert!(starts[20] < 600, "{starts:?}");
     assert!(writes <= 104, "{writes}");
 
     // With a worker for each child, none ends the wait of those before it.
-    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 200, None).await;
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 200, None, Duration::ZERO).await;
     assert!(starts[0] < 200, "{starts:?}");
     assert!(starts[50] < 1_200, "{starts:?}");
     // One for each 50 ms of resolving, at most.
     assert!(writes <= 45, "{writes}");
 
     // Nor does a free worker while the connector has no slot.
-    let (starts, writes) = slow_fan_out(Duration::from_millis(1), 200, Some(2)).await;
+    let (starts, writes) =
+        slow_fan_out(Duration::from_millis(1), 200, Some(2), Duration::ZERO).await;
     assert!(starts[10] < 700, "{starts:?}");
     assert!(writes <= 104, "{writes}");
+
+    // Slow writes are made less often.
+    let write = Duration::from_millis(100);
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 200, None, write).await;
+    assert!(starts[0] < 1_000, "{starts:?}");
+    assert!(writes <= 15, "{writes}");
 }
 
 #[tokio::test(start_paused = true)]

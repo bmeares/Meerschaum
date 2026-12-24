@@ -197,6 +197,9 @@ pub struct MemoryState {
     /// How long each read of an edge cursor takes.
     #[cfg(test)]
     pub(crate) cursor_delay: Mutex<std::time::Duration>,
+    /// How long each write of a run takes.
+    #[cfg(test)]
+    pub(crate) write_delay: Mutex<std::time::Duration>,
 }
 
 impl MemoryState {
@@ -208,6 +211,8 @@ impl MemoryState {
             run_writes: Mutex::default(),
             #[cfg(test)]
             cursor_delay: Mutex::default(),
+            #[cfg(test)]
+            write_delay: Mutex::default(),
         }
     }
 
@@ -393,10 +398,16 @@ impl StateWriter for MemoryState {
 
     async fn record_run(&self, run: &RunRecord) -> Result<(), StateError> {
         #[cfg(test)]
-        self.run_writes
-            .lock()
-            .unwrap()
-            .push((true, run.nodes.clone()));
+        {
+            self.run_writes
+                .lock()
+                .unwrap()
+                .push((true, run.nodes.clone()));
+            let delay = *self.write_delay.lock().unwrap();
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let mut data = self.lock();
         if let Some(existing) = data
             .runs
