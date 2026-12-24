@@ -126,6 +126,9 @@ ci_accel() {
       export SCCACHE_SERVER_PORT
     fi
     mkdir -p "$SCCACHE_DIR"
+    # Cargo keeps the result of `rustc -vV` in target/, a failure too: one failed start of the server
+    # would fail every later job of this checkout.
+    if grep -qs 'sccache: error' "$REPO/target/.rustc_info.json"; then rm -f "$REPO/target/.rustc_info.json"; fi
   fi
   if [ "${MRSM_CI_MOLD:-0}" = 1 ] && command -v mold >/dev/null 2>&1; then
     case " ${RUSTFLAGS:-} " in
