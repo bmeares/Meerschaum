@@ -65,7 +65,7 @@
 /* Phones: each row is a card, sorted by a select. */
 @media (max-width: 767.98px) {
   .pipes-table-page .mrsm-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .pipes-table-page .pipes-filters-button { display: block; }
+  .pipes-table-page .pipes-filters-button { display: inline-flex; }
   .pipes-more-filters { display: none; grid-column: 1 / -1; grid-template-columns: 1fr 1fr; gap: 8px; }
   .pipes-filters-button[aria-expanded="true"] + .pipes-more-filters { display: grid; }
   .pipes-table-page .pipes-scope { grid-column: 1 / -1; }

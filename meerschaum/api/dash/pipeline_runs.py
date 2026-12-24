@@ -27,7 +27,7 @@ def run_label(run_id: str) -> Any:
     """A run's ID as a table shows it, beside when it started: its name and its unique end."""
     parts = _RUN_ID.fullmatch(run_id)
     if parts is None:
-        return run_id
+        return html.Span(run_id, className='pipeline-run-name')
     return [html.Span(parts[1], className='pipeline-run-name'), html.Span(f'…{parts[2]}')]
 
 
