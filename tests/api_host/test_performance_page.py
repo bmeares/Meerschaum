@@ -231,3 +231,48 @@ assert denied_ref not in (acting_result['_visible_refs'] or []), acting_result['
 assert acting_result['summary']['syncs'] >= 1, acting_result['summary']
 assert all(p['pipe_ref'] != denied_ref for p in acting_result.get('pipes', [])), acting_result['pipes']
 '''))
+
+
+def test_the_charts_leave_out_the_empty_part_of_a_window(sandbox):
+    """Syncs in a small part of the window: the three charts share a time axis fitted to them."""
+    root, plugins = sandbox
+    check(run_python(root, plugins, '''
+from datetime import datetime, timedelta, timezone
+from meerschaum.api.dash import performance
+end = datetime(2026, 10, 28, 12, tzinfo=timezone.utc)
+SYNCS = []
+reads = []
+def read(begin, end, **kwargs):
+    """The series as the engine returns it: 48 buckets, those with syncs only."""
+    reads.append((begin, end))
+    width = (end - begin) / performance.METRICS_BUCKETS
+    counts = {}
+    for moment in SYNCS:
+        if begin <= moment <= end:
+            index = min(int((moment - begin) / width), performance.METRICS_BUCKETS - 1)
+            counts[index] = counts.get(index, 0) + 1
+    return {'series': [{'ts': (begin + index * width).isoformat(), 'syncs': count, 'successes': count, 'failures': 0,
+                        'avg_duration_seconds': 1.0, 'rows_per_second': 1.0} for index, count in sorted(counts.items())],
+            'begin': begin.isoformat(), 'end': end.isoformat(), 'buckets': performance.METRICS_BUCKETS}
+def fitted(*minutes, hours=24):
+    SYNCS[:] = [end - timedelta(minutes=value) for value in minutes]
+    data = {**read(end - timedelta(hours=hours), end), 'summary': {'syncs': len(minutes)}}
+    reads.clear()
+    out = performance.fit_charts(data, read)
+    assert out['summary'] == data['summary'] and len(reads) <= performance.MAX_CHART_READS
+    return out, performance._utc(out['begin']), performance._utc(out['end'])
+
+### Every sync stays inside the shorter span, for one, a few and at the end of the window.
+for minutes in ((90,), (0,), (5, 10, 20), (600, 640), (1439,)):
+    out, begin, last = fitted(*minutes)
+    assert sum(item['syncs'] for item in out['series']) == len(minutes), (minutes, out)
+    assert performance.MIN_CHART_SPAN <= last - begin < timedelta(hours=3), (minutes, begin, last)
+    assert end - timedelta(hours=24) <= begin and last <= end
+    axes = {str(figure['layout']['xaxis'].get('range')) for figure in performance.chart_figures(out, '24h').values()}
+    assert len(axes) == 1 and 'None' not in axes, axes
+### A window that is mostly full, or empty, is read once and shown whole.
+for minutes in ((30, 1000), (), tuple(range(0, 1440, 60))):
+    out, begin, last = fitted(*minutes)
+    assert (begin, last) == (end - timedelta(hours=24), end) and not reads, minutes
+assert performance.fit_charts({'summary': {}, 'series': []}, read) == {'summary': {}, 'series': []}
+'''))

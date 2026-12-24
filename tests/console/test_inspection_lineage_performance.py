@@ -156,7 +156,7 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
                 own = rows.locator('tr[data-keys="sql:rc16_ops"]')
                 assert rows.locator('button:text-is("Inspect")').count() == 0
                 assert tab.page.locator('#connectors-table thead th').all_text_contents() == [
-                    'Connector','Flavor','Host','Source','Connection']
+                    'Connector','Flavor','Host or file','Source','Connection']
                 key_button = own.get_by_role('button',name='sql:rc16_ops',exact=True)
                 ### Connector links carry no underline, at rest or on hover.
                 assert key_button.evaluate('e => getComputedStyle(e).textDecorationLine') == 'none'

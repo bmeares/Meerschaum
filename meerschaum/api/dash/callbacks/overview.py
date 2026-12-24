@@ -5,7 +5,7 @@
 """
 The Overview loads after the page and refreshes every `OVERVIEW_REFRESH_MS`: one callback reads
 everything once (`read_overview`) and redraws the parts that changed. Another one starts
-the retries of Needs attention, follows them and is the only writer of their store.
+the retries of Needs attention, follows them and is the only writer of their stores.
 """
 
 from __future__ import annotations
@@ -19,9 +19,10 @@ import dash
 from dash.dependencies import ALL, ClientsideFunction, Input, Output, State
 from dash.exceptions import PreventUpdate
 
-from meerschaum.utils.typing import Any, Callable, Dict, Optional, Tuple
+from meerschaum.utils.typing import Any, Callable, Dict, List, Optional, Tuple
 from meerschaum.api.dash import dash_app
-from meerschaum.api.dash import attention, overview
+from meerschaum.api.dash import attention, overview, pipes_bulk, ui
+from meerschaum.api.dash.callbacks import pipes_bulk as bulk_callbacks
 
 #: The parts of the page, each in `overview-<part>-body`.
 PARTS = ('attention', 'pipes', 'pipelines', 'jobs', 'runs', 'activity', 'next')
@@ -264,38 +265,115 @@ def _start(
     return False, "Nothing to retry.", None
 
 
+def start_retry_all(viewer: Any, session_id: Optional[str], instance: Any, listed: List[str]) -> Dict[str, Any]:
+    """
+    Sync the `listed` pipes which failed by themselves, then what waited on them, as one job
+    (`pipes_bulk.run()`, which checks each one).
+    """
+    from meerschaum.api.dash import access
+    since = datetime.now(timezone.utc) - timedelta(hours=overview.HISTORY_HOURS)
+    statuses, nodes = attention.read_syncs(instance, since)
+    failed, waiting = attention.failed_pipes(
+        viewer, instance, access.visible_registrations(viewer, instance), statuses, nodes, listed,
+    )
+    return pipes_bulk.run(viewer, session_id, instance, failed, 'sync', waiting=waiting)
+
+
+def follow_retry_all(viewer: Any, instance: Any, started: Dict[str, Any], session_data: Any) -> Tuple[Any, Any]:
+    """
+    `(alert, store)` of the job Retry all started: how it ended as the Pipes table says it, once it
+    has. A job that synced some of its pipes counts as a success, so the pipes that failed are
+    counted from their own records.
+    """
+    alert, finished, wait = bulk_callbacks.finish_selected_pipes(
+        {'job': started.get('job'), 'attempt': started.get('attempt')}, started, session_data,
+    )
+    if finished is dash.no_update:
+        return dash.no_update, {**started, 'attempt': wait['attempt']}
+    from meerschaum.api.dash import access
+    visible = {
+        overview.pipe_ref(str(instance), ck, mk, lk)
+        for ck, mk, lk, _ in access.visible_registrations(viewer, instance)
+    }
+    refs = visible.intersection(ref for ref in started.get('refs') or [] if isinstance(ref, str))
+    statuses = overview.get_sync_statuses(instance)
+    failed = sum(overview.is_failing(statuses.get(ref)) for ref in refs)
+    if failed and failed < len(refs):
+        alert = bulk_callbacks._alert_lines(
+            [
+                ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(len(refs))} failed"),
+                bulk_callbacks._output_link(started.get('job')),
+            ],
+            [str(line) for line in started.get('refused') or []], int(started.get('refused_count') or 0),
+            'warning',
+        )
+    return alert, {}
+
+
 @dash_app.callback(
     Output('overview-retries', 'data'),
     Output('overview-retry-interval', 'disabled'),
+    Output('overview-retry-all', 'data'),
+    Output('overview-retry-alert', 'children'),
     Input({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'n_clicks'),
     Input('overview-retry-interval', 'n_intervals'),
+    State({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'id'),
     State('overview-retries', 'data'),
+    State('overview-retry-all', 'data'),
     State('overview-store', 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def retry_row(clicks, n_intervals, retries, store, session_data):
+def retry_row(clicks, n_intervals, buttons, retries, together, store, session_data):
     """
-    Retry a row of Needs attention, and follow the runs that retries started until they end
-    (`start_retry` checks that the viewer may: the row's id comes from the browser).
+    Retry a row of Needs attention, or all its pipes, and follow the runs that retries started until
+    they end (`start_retry` and `pipes_bulk.run()` check that the viewer may: the buttons' ids
+    come from the browser).
     """
     triggered = dash.callback_context.triggered
     trigger = dash.callback_context.triggered_id
     viewer = _viewer(session_data)
     retries = retries if isinstance(retries, dict) else {}
-    updated = attention.follow(viewer, retries)
-    if isinstance(trigger, dict):
-        ### A row drawn anew also triggers its button, without a click.
-        if not triggered or not triggered[0].get('value'):
-            raise PreventUpdate
+    together = together if isinstance(together, dict) else {}
+    updated, followed, alert = attention.follow(viewer, retries), together, dash.no_update
+    clicked = isinstance(trigger, dict)
+    ### A row drawn anew also triggers its button, without a click.
+    if clicked and (not triggered or not triggered[0].get('value')):
+        raise PreventUpdate
+    if clicked and trigger.get('kind') == attention.RETRY_ALL:
+        started, session_id = time.time(), (session_data or {}).get('session-id', None)
+        listed = [str(button.get('name')) for button in buttons or [] if button.get('kind') == 'pipe']
+        result = start_retry_all(viewer, session_id, _instance(store, strict=True), listed)
+        followed, alert, job = {}, bulk_callbacks._alert(result, result['message']), result['job']
+        if result['success'] and job:
+            count = pipes_bulk.count_text(result['count'])
+            followed = {
+                'action': 'sync', 'job': job, 'count': result['count'], 'refs': result['refs'],
+                'refused': pipes_bulk.refusal_lines(result['refused']), 'refused_count': len(result['refused']),
+            }
+            alert = bulk_callbacks._alert(
+                result, [ui.status('running', f"Syncing {count}"), bulk_callbacks._output_link(job)], running=True,
+            )
+            updated.update({
+                attention.retry_key('pipe', ref): {'job': job, 'started': started, 'together': True}
+                for ref in result['refs'] if ref in listed
+            })
+        elif result['success']:
+            alert = bulk_callbacks._alert(result, f"Synced {pipes_bulk.count_text(result['count'])}.")
+    elif clicked:
         kind, name = str(trigger.get('kind')), str(trigger.get('name'))
         key = attention.retry_key(kind, name)
         if not attention.is_pending(updated.get(key)):
             updated[key] = start_retry(
                 viewer, (session_data or {}).get('session-id', None), _instance(store, strict=True), kind, name,
             )
-    pending = any(attention.is_pending(entry) for entry in updated.values())
-    return (dash.no_update if updated == retries else updated), not pending
+    elif together.get('job'):
+        alert, followed = follow_retry_all(viewer, _instance(store), together, session_data)
+    pending = bool(followed.get('job')) or any(attention.is_pending(entry) for entry in updated.values())
+    return (
+        (dash.no_update if updated == retries else updated), not pending,
+        (dash.no_update if followed == together else followed), alert,
+    )
 
 
 ### A clicked Retry is disabled at once; the row drawn with its result has a new button.

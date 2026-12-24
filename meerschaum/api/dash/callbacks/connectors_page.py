@@ -81,7 +81,6 @@ dash_app.clientside_callback(
     State('session-store', 'data'),
     running=[
         (Output({'type': 'connector-test-button', 'index': MATCH}, 'disabled'), True, False),
-        (Output({'type': 'connector-test-button', 'index': MATCH}, 'children'), 'Testing', 'Test'),
     ],
     prevent_initial_call=True,
 )

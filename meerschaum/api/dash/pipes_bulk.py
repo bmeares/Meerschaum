@@ -153,12 +153,16 @@ def build_sysargs(
     instance_keys: str,
     selected: Iterable[Key],
     registered: Iterable[Key],
+    graph: bool = False,
 ) -> Tuple[Optional[List[str]], str]:
     """
     `(sysargs, message)`: one command line that runs `action` on exactly the selected pipes, as
-    an action chain (`+`) when their keys do not combine to one selection.
+    an action chain (`+`) when their keys do not combine to one selection. With `graph` each pipe
+    waits for its parents among them, and is not synced when one fails: only one command can say so.
     """
     parts = partition(selected, registered)
+    if graph and len(parts) > 1:
+        return None, "These pipes do not fit in one command."
     sysargs: List[str] = []
     for connectors, metrics, locations in parts:
         sysargs += (['+'] if sysargs else []) + [
@@ -166,32 +170,56 @@ def build_sysargs(
         ]
     if not parts:
         return None, "No pipes are selected."
+    if graph:
+        ### A depth of 0 follows the graph between the selected pipes and adds none to them.
+        sysargs += ['--parents', '0']
     if len(parts) > MAX_CHAIN_STEPS or len(sysargs) > MAX_CHAIN_WORDS:
         return None, f"These {count_text(len(set(selected)))} do not fit in one job. Select fewer pipes."
     return sysargs, ''
 
 
-def run(viewer: Any, session_id: Optional[str], instance: Any, refs: List[str], action: str) -> Dict[str, Any]:
+def _key(row: Dict[str, Any]) -> Key:
+    return row['ck'], row['mk'], str(row['lk'])
+
+
+def run(
+    viewer: Any,
+    session_id: Optional[str],
+    instance: Any,
+    refs: List[str],
+    action: str,
+    waiting: Iterable[str] = (),
+) -> Dict[str, Any]:
     """
     Start `action` (`sync` or `verify`) on the selected pipes as one job of the server.
 
+    `waiting` are pipes which were not synced because one of `refs` failed: they sync in the same
+    job, each after its parents and only if these succeed. They are left out when one command
+    cannot select exactly these pipes, or when the viewer may not sync all of them (what waits
+    behind such a pipe would no longer wait for anything).
+
     Returns
     -------
-    `{'success', 'message', 'count', 'refused', 'job', 'stream'}`; without a `job`, a success is
-    already finished.
+    `{'success', 'message', 'count', 'refused', 'job', 'stream', 'refs'}`; without a `job`, a
+    success is already finished. `refs` are the pipes which were started.
     """
-    result = {'success': False, 'message': '', 'count': 0, 'refused': [], 'job': None, 'stream': None}
+    result = {
+        'success': False, 'message': '', 'count': 0, 'refused': [], 'job': None, 'stream': None, 'refs': [],
+    }
     if action not in ACTION_LABELS:
         return {**result, 'message': f"The action '{action}' cannot be run on several pipes."}
     if len(refs) > MAX_SELECTED:
         return {**result, 'message': f"Select at most {count_text(MAX_SELECTED)}."}
+    waiting = [ref for ref in dict.fromkeys(waiting) if ref not in refs]
+    if len(refs) + len(waiting) > MAX_SELECTED:
+        waiting = []
     allowed, refused = check(viewer, instance, refs, action)
     refused += [
         (row['label'], "A command cannot select its keys.")
         for row in allowed if not _has_command_keys(row)
     ]
     allowed = [row for row in allowed if _has_command_keys(row)]
-    result.update(count=len(allowed), refused=refused)
+    result.update(count=len(allowed), refused=refused, refs=[row['ref'] for row in allowed])
     if not allowed:
         return {**result, 'message': "None of these pipes can be changed." if refused else "No pipes are selected."}
 
@@ -211,11 +239,19 @@ def run(viewer: Any, session_id: Optional[str], instance: Any, refs: List[str], 
         return {**result, 'success': count > 0, 'count': count, 'refused': refused + failed}
 
     ### Every registered pipe, also those the viewer may not see: no command may reach them.
-    sysargs, message = build_sysargs(
-        action, str(instance),
-        [(row['ck'], row['mk'], str(row['lk'])) for row in allowed],
-        [(ck, mk, str(lk)) for ck, mk, lk, _ in access.registered_pipes(instance)],
-    )
+    registered = [(ck, mk, str(lk)) for ck, mk, lk, _ in access.registered_pipes(instance)]
+    sysargs = None
+    if waiting and not refused:
+        followers, blocked = check(viewer, instance, waiting, action)
+        if not blocked and all(_has_command_keys(row) for row in followers):
+            together = allowed + followers
+            sysargs, message = build_sysargs(
+                action, str(instance), map(_key, together), registered, graph=True,
+            )
+            if sysargs is not None:
+                result.update(count=len(together), refs=[row['ref'] for row in together])
+    if sysargs is None:
+        sysargs, message = build_sysargs(action, str(instance), map(_key, allowed), registered)
     if sysargs is None:
         return {**result, 'message': message}
     from meerschaum.api.dash.execute import run_action

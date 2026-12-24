@@ -139,11 +139,12 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     })
     _shot(page, 'desktop')
 
-    ### Groups: Running, then Paused, then Stopped, each job under its own group's header.
+    ### Groups: Failed, Running, Paused, then Stopped, each job under its own group's header.
     states, groups = _states(page), _groups(page)
+    assert groups['failed']['y'] < states['w28-fail']['y'] < groups['running']['y']
     assert groups['running']['y'] < states['w28-run-a']['y'] < groups['paused']['y']
     assert groups['paused']['y'] < states['w28-pause']['y'] < groups['stopped']['y']
-    assert groups['stopped']['y'] < states['w28-once']['y'] and groups['stopped']['y'] < states['w28-fail']['y']
+    assert groups['stopped']['y'] < states['w28-once']['y']
     assert states['w28-run-b']['group'] == 'job-group-running'
     ### Status is one word; the last and the next run are columns of their own.
     headers = page.locator('#jobs-table thead th').all_inner_texts()
@@ -240,7 +241,7 @@ def test_jobs_table_on_a_phone(server, context, mixed_jobs):
     _wait_for_states(page, {'w28-run-a': 'Running', 'w28-pause': 'Paused'})
     _shot(page, 'phone')
     assert page.evaluate('document.documentElement.scrollWidth') <= 390
-    ### Each job: its name and menu, its Status and Last Run, then its command (wrapped).
+    ### Each job: its name and menu, its status, its last and next run, then its command (wrapped).
     geometry = page.evaluate("""() => {
         const tr = [...document.querySelectorAll('#jobs-table tr.job-row')].find(tr => tr.innerText.includes('w28-long'));
         const box = sel => { const r = tr.querySelector(sel).getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; };
@@ -248,8 +249,18 @@ def test_jobs_table_on_a_phone(server, context, mixed_jobs):
                 command: box('.job-command'), menu: box('.job-row-menu-toggle')};
     }""")
     assert geometry['status'][1] >= geometry['name'][1] + geometry['name'][3] - 1, geometry
-    assert abs(geometry['status'][1] - geometry['last'][1]) < 8, geometry
-    assert geometry['command'][1] >= geometry['status'][1] + geometry['status'][3] - 1, geometry
+    assert geometry['last'][1] >= geometry['status'][1] + geometry['status'][3] - 1, geometry
+    assert geometry['command'][1] >= geometry['last'][1] + geometry['last'][3] - 1, geometry
+    ### Both times are named where both show, and stand apart.
+    times = page.evaluate("""() => [...document.querySelectorAll('#jobs-table tr.job-row')]
+        .filter(tr => tr.querySelector('.job-next-run').textContent)
+        .map(tr => ['.job-row-last-run', '.job-row-next-run'].map(sel => {
+            const td = tr.querySelector(sel), r = td.getBoundingClientRect();
+            return [getComputedStyle(td, '::before').content, r.left, r.right];
+        }))""")
+    for last, following in times:
+        assert last[0] == '"Last run "' and following[0] == '"Next run "', times
+        assert following[1] >= last[2] + 8, times
     assert geometry['command'][0] + geometry['command'][2] <= 390, geometry
     assert geometry['menu'][2] >= 44 and geometry['menu'][3] >= 44, geometry
     assert tab.errors == [], tab.errors

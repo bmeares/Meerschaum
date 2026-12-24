@@ -15,6 +15,13 @@ METRICS_LIMIT = 1000
 METRICS_BUCKETS = 48
 HISTORY_PAGE_SIZE = 10
 
+#: The charts leave out the empty part of a window when its syncs take less than this share of it,
+#: reading that shorter time again (its buckets are shorter too) at most `MAX_CHART_READS` times and
+#: down to `MIN_CHART_SPAN`.
+SPARSE_SHARE = 0.5
+MAX_CHART_READS = 3
+MIN_CHART_SPAN = timedelta(minutes=10)
+
 
 def selection(href: Optional[str]) -> Dict[str, Any]:
     """The same selection for an initial page and a query-only drilldown / Back navigation."""
@@ -34,6 +41,47 @@ def filter_options(options=None, value=None, kind='Pipe'):
     if isinstance(value, str) and value and not any(item.get('value') == value for item in choices):
         choices.append({'label': f'Selected {kind}', 'value': value})
     return choices
+
+
+def _utc(value: Any) -> datetime:
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def chart_span(data: Dict[str, Any], window: Optional[tuple] = None) -> Optional[tuple]:
+    """
+    The `(begin, end)` that holds the syncs of `data`, when they leave most of its time empty.
+    `window` is the one asked for, which the span stays inside (by default the time of `data`).
+    """
+    if not data.get('begin') or not data.get('end'):
+        return None
+    begin, end = _utc(data['begin']), _utc(data['end'])
+    starts = [_utc(item['ts']) for item in data.get('series') or [] if item.get('syncs') and item.get('ts')]
+    if not starts or end - begin <= MIN_CHART_SPAN:
+        return None
+    width = (end - begin) / (data.get('buckets') or METRICS_BUCKETS)
+    first, last = max(begin, min(starts)), min(end, max(starts) + width)
+    if last - first >= (end - begin) * SPARSE_SHARE:
+        return None
+    ### A few syncs stay in the middle of the shortest span, not at its edge.
+    begin, end = window or (begin, end)
+    spare = max(MIN_CHART_SPAN - (last - first), timedelta(0))
+    first = max(begin, min(first, min(end, last + spare / 2) - MIN_CHART_SPAN))
+    return first, min(end, max(last, first + MIN_CHART_SPAN))
+
+
+def fit_charts(data: Dict[str, Any], read: Any) -> Dict[str, Any]:
+    """`data` with the series (and its `begin` and `end`) of `chart_span()`, from `read(begin, end)`."""
+    window = (_utc(data['begin']), _utc(data['end'])) if data.get('begin') and data.get('end') else None
+    for _ in range(MAX_CHART_READS):
+        span = chart_span(data, window)
+        if span is None:
+            break
+        fitted = read(*span)
+        if not any(item.get('syncs') for item in fitted.get('series') or []):
+            break
+        data = {**data, **{key: fitted.get(key) for key in ('series', 'begin', 'end', 'buckets')}}
+    return data
 
 
 def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None, pipeline=None,
@@ -78,14 +126,18 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
         raise PermissionError('This selection is not available to your account.')
     end = datetime.now(timezone.utc)
     hours = WINDOW_HOURS[window] or (24 * mrsm._core.metrics_max_query_days())
-    result = mrsm.get_engine_metrics(
-        instance=instance, begin=end - timedelta(hours=hours), end=end,
-        pipe_ref=pipe or None, pipeline=pipeline or None, limit=METRICS_LIMIT,
-        buckets=METRICS_BUCKETS if with_options else buckets,
-        summary_only=not with_options,
-        visible_refs=(sorted(refs) if refs is not None else None),
-        visible_pipelines=(sorted(names) if names is not None else None),
-    )
+    def read(begin, end, summary_only=True):
+        return mrsm.get_engine_metrics(
+            instance=instance, begin=begin, end=end,
+            pipe_ref=pipe or None, pipeline=pipeline or None, limit=METRICS_LIMIT,
+            buckets=METRICS_BUCKETS if with_options else buckets,
+            summary_only=summary_only,
+            visible_refs=(sorted(refs) if refs is not None else None),
+            visible_pipelines=(sorted(names) if names is not None else None),
+        )
+    result = read(end - timedelta(hours=hours), end, summary_only=not with_options)
+    if with_options:
+        result = fit_charts(result, read)
     return {**result, '_instance': str(instance), '_pipe_filter': pipe, '_pipeline_filter': pipeline,
             # Host-only: the same fresh ceiling for the Engine section (`engine_health()`).
             '_visible_refs': (sorted(refs) if refs is not None else None), '_viewer': who,
