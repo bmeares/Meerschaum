@@ -279,6 +279,9 @@ async fn download_and_extract(
             }
         }))
         .connect_timeout(Duration::from_secs(30))
+        // The archive is hashed as it was published.
+        .no_gzip()
+        .no_zstd()
         .build()
         .map_err(|e| e.to_string())?;
     let resp = request_with_retries(&client, url).await?;

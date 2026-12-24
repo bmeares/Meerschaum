@@ -491,7 +491,8 @@ impl APIConnector {
         ))
     }
 
-    /// Read a finite response, enforcing the host's limit for per-request authentication.
+    /// Read a finite response, enforcing the host's limit for per-request authentication. The
+    /// limit counts the bytes of the decompressed body, which has no length before it is read.
     pub(crate) async fn response_bytes(
         &self,
         response: reqwest::Response,

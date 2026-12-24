@@ -556,7 +556,9 @@ impl Follow {
             .conn
             .http
             .get(&url)
-            .header("Accept", "text/event-stream");
+            .header("Accept", "text/event-stream")
+            // Each event is read as it comes, never held back by a compressor on the way.
+            .header("Accept-Encoding", "identity");
         if let Some(seq) = self.last {
             req = req.header("Last-Event-ID", seq.to_string());
         }

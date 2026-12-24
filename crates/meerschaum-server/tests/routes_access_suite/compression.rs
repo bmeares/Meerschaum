@@ -413,3 +413,217 @@ mod host {
         }
     }
 }
+
+/// The `api:` connector over a real connection.
+mod client {
+    use std::sync::Mutex;
+
+    use axum::body::Bytes;
+    use axum::middleware::{Next, from_fn};
+    use axum::response::Response;
+    use meerschaum_connector_api::APIConnector;
+    use meerschaum_connector_api::client::RequestOptions;
+    use meerschaum_core::{Map, Value};
+
+    use super::*;
+
+    /// What was sent for each request: its coding and the length of its body.
+    type Sent = Arc<Mutex<Vec<(String, usize)>>>;
+
+    /// `app` on a free port, with what it sends.
+    async fn serve(app: Router) -> (u16, Sent) {
+        let sent = Sent::default();
+        let record = sent.clone();
+        let app = app.layer(from_fn(move |request: Request<Body>, next: Next| {
+            let record = record.clone();
+            async move {
+                let (parts, body) = next.run(request).await.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let coding = value(&parts.headers, "content-encoding").to_string();
+                record.lock().unwrap().push((coding, body.len()));
+                Response::from_parts(parts, Body::from(body))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let service = app.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+        (port, sent)
+    }
+
+    fn connector(port: u16) -> APIConnector {
+        let mut attributes = Map::new();
+        for (key, attribute) in [
+            ("host", Value::Str("127.0.0.1".into())),
+            ("port", Value::Int(port.into())),
+            ("username", Value::Str("admin".into())),
+            ("password", Value::Str("pass".into())),
+        ] {
+            attributes.insert(key.into(), attribute);
+        }
+        APIConnector::new(Some("compressed"), attributes).unwrap()
+    }
+
+    fn anonymous(headers: &[(&str, &str)]) -> RequestOptions {
+        RequestOptions {
+            use_token: false,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_pipes_listing_is_read_compressed() {
+        let root = tempfile::tempdir().unwrap();
+        let app = static_app(&root);
+        let bearer = login(&app, "admin", "pass", None).await;
+        for i in 0..300 {
+            let parameters = serde_json::json!({
+                "columns": {"datetime": "ts", "id": "id"},
+                "dtypes": {"ts": "datetime64[ns, UTC]", "id": "int64", "value": "float64"},
+                "tags": ["weather", format!("station-{i}")],
+                "description": format!("Readings of the weather station {i}."),
+            });
+            let body = ("application/json", parameters.to_string().into_bytes());
+            let uri = format!("/pipes/sql:src/m{i}/None/register");
+            let r = send(&app, req("POST", &uri, Some(&bearer), Some(body))).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        }
+        let (port, sent) = serve(app).await;
+        let connector = connector(port);
+        // As a client on another machine, whose proxy names it.
+        let options = |more: &[(&str, &str)]| RequestOptions {
+            use_token: true,
+            ..anonymous(&[&[("x-forwarded-for", "192.0.2.7")], more].concat())
+        };
+        let plain = connector
+            .get("/pipes", options(&[("accept-encoding", "identity")]))
+            .await
+            .unwrap();
+        let small = connector.get("/pipes", options(&[])).await.unwrap();
+        assert!(plain.ok() && small.ok());
+        assert_eq!(small.bytes, plain.bytes);
+        assert_eq!(small.json().unwrap(), plain.json().unwrap());
+
+        let sent = sent.lock().unwrap();
+        let [.., (before, before_bytes), (after, after_bytes)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        println!("a listing of 300 pipes: {before_bytes} bytes, {after_bytes} compressed");
+        assert_eq!((before.as_str(), after.as_str()), ("", "zstd"));
+        assert_eq!(*before_bytes, plain.bytes.len());
+        assert!(after_bytes * 5 < *before_bytes);
+    }
+
+    fn encoded(coding: &str, body: &[u8]) -> Bytes {
+        use std::io::Write as _;
+        match coding {
+            "zstd" => zstd::bulk::compress(body, 3).unwrap().into(),
+            "gzip" => {
+                let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+                encoder.write_all(body).unwrap();
+                encoder.finish().unwrap().into()
+            }
+            _ => Bytes::copy_from_slice(body),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_limit_counts_the_decompressed_bytes() {
+        const SIZE: usize = 4 * 1024 * 1024;
+        let mut app = Router::new();
+        for coding in ["identity", "gzip", "zstd"] {
+            let body = encoded(coding, &vec![b'a'; SIZE]);
+            app = app.route(
+                &format!("/{coding}"),
+                get(move || async move { ([(header::CONTENT_ENCODING, coding)], body) }),
+            );
+        }
+        let (port, sent) = serve(app).await;
+        let connector = connector(port);
+        for coding in ["identity", "gzip", "zstd"] {
+            let path = format!("/{coding}");
+            let unbounded = connector.get(&path, anonymous(&[])).await.unwrap();
+            assert_eq!(unbounded.bytes.len(), SIZE, "{coding}");
+            let exact = connector.with_response_byte_limit(SIZE);
+            let exact = exact.get(&path, anonymous(&[])).await.unwrap();
+            assert_eq!(exact.bytes.len(), SIZE, "{coding}");
+            let error = connector
+                .with_response_byte_limit(SIZE - 1)
+                .get(&path, anonymous(&[]))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("size limit"), "{error}");
+        }
+        // The compressed bodies are far below the limit they break.
+        let sent = sent.lock().unwrap();
+        assert!(sent.iter().any(|(c, n)| c == "gzip" && *n < SIZE / 100));
+        assert!(sent.iter().any(|(c, n)| c == "zstd" && *n < SIZE / 100));
+    }
+
+    #[tokio::test]
+    async fn files_ranges_and_head_requests_arrive_as_sent() {
+        let archive = encoded("gzip", &[7u8; 5000]);
+        let served = archive.clone();
+        let app = Router::new()
+            .route(
+                "/plugin.tar.gz",
+                get(move || async move { ([("content-type", "application/gzip")], served) }),
+            )
+            .route(
+                "/part",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(value(&headers, "range"), "bytes=0-3");
+                    (
+                        StatusCode::PARTIAL_CONTENT,
+                        [("content-range", "bytes 0-3/10")],
+                        "0123",
+                    )
+                }),
+            )
+            .route(
+                "/head",
+                get(|| async { ([("content-encoding", "zstd")], encoded("zstd", b"body")) }),
+            );
+        let (port, _) = serve(app).await;
+        let connector = connector(port);
+        let file = connector.get("/plugin.tar.gz", anonymous(&[])).await;
+        assert_eq!(file.unwrap().bytes, archive);
+        let range = [("range", "bytes=0-3"), ("accept-encoding", "identity")];
+        let part = connector.get("/part", anonymous(&range)).await.unwrap();
+        assert_eq!((part.status, &part.bytes[..]), (206, &b"0123"[..]));
+        let head = connector
+            .make_request(
+                meerschaum_connector_api::client::Method::Head,
+                "/head",
+                anonymous(&[]),
+            )
+            .await
+            .unwrap();
+        assert_eq!((head.status, head.bytes.len()), (200, 0));
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_is_never_asked_for_compressed() {
+        use futures_util::StreamExt as _;
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let app = Router::new().fallback(move |headers: HeaderMap| {
+            let seen = seen.clone();
+            async move {
+                let accept = value(&headers, "accept-encoding").to_string();
+                seen.lock().unwrap().push(accept);
+                StatusCode::NOT_FOUND
+            }
+        });
+        let (port, _) = serve(app).await;
+        let mut events = connector(port).follow_engine_run("run", None, None).await;
+        if let Ok(events) = &mut events {
+            assert!(events.next().await.is_none_or(|event| event.is_err()));
+        }
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "identity");
+    }
+}

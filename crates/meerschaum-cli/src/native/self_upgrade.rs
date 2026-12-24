@@ -221,6 +221,9 @@ fn client() -> Result<reqwest::Client, String> {
         .user_agent(concat!("meerschaum/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(180))
+        // An archive is hashed as it was published.
+        .no_gzip()
+        .no_zstd()
         .build()
         .map_err(|e| e.to_string())
 }

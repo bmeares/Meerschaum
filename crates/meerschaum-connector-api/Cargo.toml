@@ -31,7 +31,10 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-reqwest = { workspace = true, optional = true, features = ["multipart"] }
+# `gzip`, `zstd`: the client asks for compressed answers and reads them as they were. Cargo turns
+# these on for every reqwest client of a build, so the clients which must see a body as it was sent
+# (downloads checked against a hash, the Grafana proxy) say `.no_gzip().no_zstd()`.
+reqwest = { workspace = true, optional = true, features = ["multipart", "gzip", "zstd"] }
 tokio = { workspace = true, optional = true }
 # `rustls-tls-native-roots` only compiles the `wss://` connector type in; the TLS configuration is built
 # in `client::wss` (an explicit crypto provider and the platform verifier, like reqwest), because the
