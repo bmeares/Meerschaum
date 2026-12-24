@@ -17,7 +17,7 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional
 from meerschaum.api.dash import ui
 from meerschaum.api.dash.pipe_data import (
-    ROW_CAP, DEFAULT_COLUMNS, MAX_COLUMNS, _EPOCH, _axis_bound, _chosen, _number, axis_number, check_params,
+    ROW_CAP, DEFAULT_COLUMNS, _EPOCH, _axis_bound, _chosen, _number, axis_number, check_params,
     read_facts, resolve_range,
 )
 
@@ -39,11 +39,11 @@ def _read(pipe: mrsm.Pipe, query: Dict[str, Any], rows: Optional[int] = None) ->
     """
     The rows a table query matches, in its order: `{docs, columns, facts, total, capped, cap,
     sort, kept}`. Never more than `cap` (the row and cell caps); `capped` when that left some out.
-    A page asks for the first `rows` of them and draws at most `MAX_COLUMNS` columns.
+    A page asks for the first `rows` of them.
     """
     facts = read_facts(pipe)
     names = list(facts['columns'])
-    columns = _chosen(facts, query.get('columns'), names, 'a column', most=(MAX_COLUMNS if rows else None)) or names[:DEFAULT_COLUMNS]
+    columns = _chosen(facts, query.get('columns'), names, 'a column', most=None) or names[:DEFAULT_COLUMNS]
     params = check_params(facts, query.get('params'))
     begin, end = resolve_range(pipe, facts, query, params)
     axis = facts['datetime']

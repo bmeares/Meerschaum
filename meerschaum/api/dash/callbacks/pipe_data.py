@@ -93,7 +93,11 @@ def load_pipe_run(run_id, meta, session_data):
         )
     except Exception as e:
         return _problem(pipe, e)
-    return pipeline_runs.build_gantt_children(detail) if detail else ui.empty_state('This run is not available')
+    ref = access.pipe_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
+    ### The address names the run: one without this pipe is not among its runs.
+    if not detail or all(node.get('pipe_ref') != ref for node in detail.get('nodes') or []):
+        return ui.empty_state('This run is not available')
+    return pipeline_runs.build_gantt_children(detail)
 
 
 def show_runs_tab(meta, session_data):

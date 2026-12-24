@@ -63,7 +63,7 @@ def output_link(job: Optional[str]) -> Any:
     return dcc.Link('Output', href='/dash/jobs/' + quote(str(job), safe='')) if job else None
 
 
-def select_matching_pipes(n_clicks, rows_store, search, status, scope, session_data):
+def select_matching_pipes(n_clicks, rows_store, search, status, scope, sort, session_data):
     """Every pipe the filters leave, in the table's order (at most `pipes_bulk.MAX_SELECTED`)."""
     if not n_clicks:
         raise PreventUpdate
@@ -71,6 +71,7 @@ def select_matching_pipes(n_clicks, rows_store, search, status, scope, session_d
     instance, rows = pipes_table.store_rows(rows_store, viewer=viewer)
     matching, _, _, _ = pipes_table.visible_rows(
         rows, pipes_table.known_stats(instance, rows), search, status,
+        column=str((sort or {}).get('column') or 'pipe'), ascending=bool((sort or {}).get('ascending', True)),
         page_size=pipes_bulk.MAX_SELECTED, scope=scope, me=rows_store.get('me'),
     )
     return {'refs': [row['ref'] for row in matching], 'at': time.time()}
@@ -137,14 +138,17 @@ def finish_selected_pipes(check, started, session_data):
     action = str(started.get('action') or '')
     done = pipes_bulk.ACTION_LABELS.get(action, ('', 'Finished'))[1]
     count = pipes_bulk.count_text(int(started.get('count') or 0))
-    failed = pipes = 0
+    failed = unknown = pipes = 0
     if success is not None and isinstance(started.get('refs'), list):
         pipes_table.clear_cache()
-        failed, pipes = pipes_bulk.failed_since(viewer, started['refs'], started.get('at'))
+        failed, unknown, pipes = pipes_bulk.outcomes_since(viewer, started['refs'], started.get('at'))
     some = 0 < failed < pipes
+    unread = f"The result of {pipes_bulk.count_text(unknown)} is not known"
     message = (
-        ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(pipes)} failed") if some
+        ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(pipes)} failed") if some and not unknown
+        else ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(pipes)} failed. {unread}") if some
         else ui.status('failed', f"Could not {action} {count}") if failed
+        else ui.status(None, unread) if success and unknown
         else ui.status('succeeded', f"{done} {count}") if success
         else ui.status('failed', f"Could not {action} every pipe") if success is False
         else ui.status(None, "The job's result is not available")
@@ -152,7 +156,7 @@ def finish_selected_pipes(check, started, session_data):
     refused = [str(line) for line in started.get('refused') or []]
     color = (
         'warning' if some else 'danger' if failed or success is False
-        else 'warning' if refused or success is None else 'success'
+        else 'warning' if refused or unknown or success is None else 'success'
     )
     return (
         lines_alert([message, output_link(name)], refused, int(started.get('refused_count') or 0), color),
@@ -221,6 +225,7 @@ def register_callbacks(app: Any) -> None:
         State('pipes-search', 'value'),
         State('pipes-status-select', 'value'),
         State('pipes-scope-select', 'value', allow_optional=True),
+        State('pipes-sort-store', 'data'),
         State('session-store', 'data'),
         prevent_initial_call=True,
     )(select_matching_pipes)

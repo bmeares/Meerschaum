@@ -618,13 +618,13 @@ def _retry_button(item: Dict[str, Any]) -> Any:
 
 
 def _retry_all_button(items: List[Dict[str, Any]]) -> Any:
-    """Retry all, when at least two of the listed pipes that failed by themselves can be retried."""
+    """Retry N pipes, when at least two of the listed pipes that failed by themselves can be retried."""
     count = sum(
         1 for item in items
         if item['kind'] == 'pipe' and item['state'] == 'failing' and item['retry']
     )
     return dbc.Button(
-        'Retry all', size='sm', color='secondary', class_name='overview-retry-all',
+        f'Retry {count} pipes', size='sm', color='secondary', class_name='overview-retry-all',
         id={'type': 'overview-retry', 'kind': RETRY_ALL, 'name': 'pipes'},
     ) if count > 1 else None
 

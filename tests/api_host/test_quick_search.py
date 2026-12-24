@@ -155,7 +155,15 @@ many = [row('sql:main', f'm{i}') for i in range(400)]
 items, matching = qs.matching_pipes(many, ['sql:main'])
 failing = {rows[2]['ref'], rows[3]['ref']}
 found = qs.matching_pipes(rows, ['failing', 'daily'], failing)[0]
+### A job that failed is found by either word, one that runs by neither.
+from meerschaum.api.dash import access, jobs
+states = {'a': 'failed', 'b': 'failing', 'c': 'running'}
+access.filter_jobs = lambda viewer, found: found
+jobs.get_job_snapshots = lambda *args, **kwargs: states
+jobs.is_automatic_job, jobs.job_state = (lambda job: False), (lambda job: job)
+words = {item['label']: item['also'] for item in qs._jobs(None)}
 print('JSON:' + json.dumps({
+    'jobs': words,
     'daily': ranked('daily'), 'rain': ranked('RAIN'), 'two': ranked('noaa daily'), 'none': ranked('daily nothing'),
     'failing': [[item['label'], item['state'], item['kind']] for item in found],
     'keys': [items[0]['keys'], 'state' in items[0]], 'bounded': [len(items), matching], 'words': len(qs.query_words('a ' * 500)),
@@ -168,5 +176,6 @@ print('JSON:' + json.dumps({
     assert out['two'] == ['plugin:noaa / weather / daily_gauge'] and out['none'] == []
     ### The state is found like the pipe's own words.
     assert out['failing'] == [['plugin:noaa / weather / daily_gauge', 'Failed', 'bad']]
+    assert out['jobs'] == {'a': 'failing failed', 'b': 'failing failed', 'c': 'running'}
     assert out['keys'] == [['sql:main', 'm0'], False]
     assert out['bounded'] == [20, 400] and out['words'] == 8

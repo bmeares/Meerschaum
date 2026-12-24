@@ -108,7 +108,7 @@ for who, session in {**SESSIONS, 'nobody': {}}.items():
     trigger('pipes-bulk-sync.n_clicks')
     calls = [attempt(callbacks.run_on_selected_pipes, 1, None, selection, store, session)]
     trigger('pipes-select-matching.n_clicks')
-    calls.append(attempt(callbacks.select_matching_pipes, 1, store, '', 'any', None, session))
+    calls.append(attempt(callbacks.select_matching_pipes, 1, store, '', 'any', None, None, session))
     for button in ('pipes-bulk-tag', 'pipes-bulk-untag'):
         trigger(button + '.n_clicks')
         calls.append(attempt(callbacks.open_tag_dialog, 1, 1, selection, store, session))
@@ -124,8 +124,14 @@ with components.console_nav_context('/dash/pipes', SESSIONS['admin']['session-id
     out['acting'] = [viewer.acting_team, names(result['refused']), STARTED[-1][0][5:-4]]
     trigger('pipes-select-matching.n_clicks')
     out['acting_matching'] = [
-        ref.split('|')[2] for ref in callbacks.select_matching_pipes(1, store, 'ac_', 'any', None, SESSIONS['admin'])['refs']
+        ref.split('|')[2] for ref in callbacks.select_matching_pipes(1, store, 'ac_', 'any', None, None, SESSIONS['admin'])['refs']
     ]
+### The first pipes are the first as the table is sorted.
+pipes_bulk.MAX_SELECTED = 2
+trigger('pipes-select-matching.n_clicks')
+out['sorted'] = [[ref.split('|')[2] for ref in callbacks.select_matching_pipes(
+    1, store, 'ac_', 'any', None, {'column': 'pipe', 'ascending': ascending}, SESSIONS['admin'])['refs']] for ascending in (True, False)]
+pipes_bulk.MAX_SELECTED = 2000
 
 STARTED.clear()
 trigger('pipes-bulk-sync.n_clicks')
@@ -150,6 +156,8 @@ print('JSON:' + json.dumps(out, default=str))
     team, refused, selected = out['acting']
     assert team == 'data' and 'ac_ops' in refused and 'ac_shared' in refused
     assert 'ac_data' in selected and 'ac_ops' not in selected and 'ac_shared' not in selected
+    assert out['sorted'][0] == sorted(out['sorted'][0]) and out['sorted'][1] == sorted(out['sorted'][1], reverse=True)
+    assert out['sorted'][0] != out['sorted'][1]
     assert 'ac_data' in out['acting_matching'] and 'ac_ops' not in out['acting_matching']
     assert out['bar_member'] is True and out['bar_viewer'] is False
 
@@ -261,6 +269,48 @@ print('JSON:' + json.dumps([result['count'], tags]))
     assert out == [2, {'data': ['urgent', 'nightly'], 'every': ['nightly']}]
 
 
+def test_changes_of_one_pipe_at_the_same_time_are_both_kept(sandbox):
+    """Tags added by several batches at once, and a save of another process between read and write."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+from concurrent.futures import ThreadPoolExecutor
+from meerschaum.api.dash import pipe_writes
+admin = access.resolve_viewer(SESSIONS['admin'])
+added = [f't{i}' for i in range(6)]
+with ThreadPoolExecutor(6) as pool:
+    counts = list(pool.map(lambda tag: pipes_bulk.change_tag(admin, conn, [REFS['data']], tag)['count'], added))
+read = lambda name: mrsm.Pipe('ac:src', PIPES[name].metric_key, instance=conn).get_parameters(refresh=True)
+
+def elsewhere(tag):
+    """A save by another process."""
+    other = mrsm.Pipe('ac:src', PIPES['every'].metric_key, instance=conn)
+    other.get_parameters(refresh=True)
+    other.parameters['tags'] = [*(other.parameters.get('tags') or []), tag]
+    assert other.edit()[0]
+save, saves = pipe_writes.save_parameters, []
+def late(*args, **kwargs):
+    saves.append(1)
+    if len(saves) == 1:
+        elsewhere('urgent')
+    return save(*args, **kwargs)
+pipe_writes.save_parameters = late
+raced = pipes_bulk.change_tag(admin, conn, [REFS['every']], 'nightly')
+once = read('every')['tags']
+def always(*args, **kwargs):
+    saves.append(1)
+    elsewhere(f'x{len(saves)}')
+    return save(*args, **kwargs)
+pipe_writes.save_parameters = always
+given_up = pipes_bulk.change_tag(admin, conn, [REFS['every']], 'late')
+print('JSON:' + json.dumps([counts, sorted(read('data')['tags']), added, raced, once, given_up['success'], given_up['refused'][0][1]]))
+'''))
+    counts, tags, added, raced, once, success, reason = out
+    assert counts == [1] * 6 and set(added) <= set(tags)
+    assert raced['count'] == 1, raced
+    assert once[-2:] == ['urgent', 'nightly']
+    assert success is False and 'at the same time' in reason
+
+
 def test_only_a_result_says_that_the_pipes_were_synced(sandbox):
     """
     The end of the job's log is not its result: a running job and one whose result is not written
@@ -298,13 +348,24 @@ def counted(who, records):
     records = {REFS[name]: record for name, record in records.items()}
     pipes_table.get_sync_statuses = lambda instance: records
     refs = [REFS[name] for name in ('data', 'every', 'ops')]
-    return list(pipes_bulk.failed_since(access.resolve_viewer(SESSIONS[who]), refs, now - 60))
+    return list(pipes_bulk.outcomes_since(access.resolve_viewer(SESSIONS[who]), refs, now - 60))
 some = {
     'one': counted('admin', {'data': bad(5), 'every': {'success': True}}),
     'before': counted('admin', {'data': bad(500)}),
     'hidden': counted('member', {'ops': bad(5), 'data': bad(5)}),
 }
+### Records that cannot be read say nothing: the job's own result is not every pipe's.
+def unreadable(instance):
+    raise RuntimeError('down')
+statuses = pipes_table.get_sync_statuses
+pipes_table.get_sync_statuses = unreadable
+some['unreadable'] = list(pipes_bulk.outcomes_since(access.resolve_viewer(SESSIONS['admin']), [REFS['data']], now))
+started = {**started, 'refs': [REFS['data'], REFS['every']]}
+unread = asked({'status': 'stopped', 'result': [True, 'x']})
+pipes_table.get_sync_statuses = statuses
+started = {**started, 'refs': None}
 print('JSON:' + json.dumps({
+    'unread': unread,
     'running': asked({'status': 'running'}, attempt=3),
     'unwritten': asked({'status': 'stopped'}),
     'gone': asked(None), 'gone_for_good': asked(None, attempt=pipes_bulk.RESULT_ATTEMPTS),
@@ -320,7 +381,8 @@ print('JSON:' + json.dumps({
     assert out['failed'] == ['danger', True, False, True]
     assert out['synced'] == ['warning', True, True, True]
     assert out['another'] == 'prevented'
-    assert out['some'] == {'one': [1, 3], 'before': [0, 3], 'hidden': [1, 2]}
+    assert out['some'] == {'one': [1, 0, 3], 'before': [0, 0, 3], 'hidden': [1, 1, 3], 'unreadable': [0, 1, 1]}
+    assert out['unread'] == ['warning', True, False, True]
 
 
 def test_what_waited_on_a_failed_pipe_syncs_after_it_in_the_same_job(sandbox):

@@ -74,7 +74,7 @@ api/dash/
   own layout under `build_plugin_navbar()` (logo and Sign out) unless it passes `navbar=True`.
 - **Overview** (`/dash`): Needs attention (`attention.py`: failing and stalled pipes, Pipelines and
   jobs, newest first, those that failed because of another pipe grouped under it, each with its
-  error and Retry; Retry all runs one job through `pipes_bulk.run()`, followed by the same interval and
+  error and Retry; Retry N pipes runs one job through `pipes_bulk.run()`, followed by the same interval and
   kept in `overview-retry-all`), then the numbers (first on phones), recent runs, the last 24 hours and the next runs. One callback
   (`callbacks/overview.py`) reads everything in bulk every 30 s and redraws only what changed.
   Links to the Pipes and Jobs pages carry `?status=` (`failing`; `running`, `stalled`, `failing`,

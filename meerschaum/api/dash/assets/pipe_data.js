@@ -37,18 +37,19 @@
         /* A tab just opened has drawn nothing yet. */
         if (!tableNow) { drawn = null; naming = false; }
         const custom = range === 'custom';
+        const typed = (value) => (custom && text(value) !== '' ? value : null);
         scopeNow = {range: range, begin: begin, end: end};
         /* Choosing another range (or pipe) ends the zoom. */
         const top = zooms[zooms.length - 1];
         if (top && !(custom && top.pipe === pipeRef() && text(top.begin) === text(begin) && text(top.end) === text(end))) zooms = [];
         const zoomOut = {display: zooms.length ? null : 'none'};
-        if (custom && !begin && !end && drawn) {
+        if (custom && typed(begin) === null && typed(end) === null && drawn) {
             /* Custom starts from the range on screen. */
             setProps('pipe-data-begin', {value: drawn.begin});
             setProps('pipe-data-end', {value: drawn.end});
             return [no, no, false, no, no];
         }
-        const scope = {range: range || null, begin: custom ? begin || null : null, end: custom ? end || null : null, params: params || {}};
+        const scope = {range: range || null, begin: typed(begin), end: typed(end), params: params || {}};
         const order = {...scope, columns: columns || [], sort: sort || ''};
         const turned = triggered.length === 1 && triggered[0] === 'pipe-data-page.data';
         const before = tableNow && {...tableNow, page: undefined, columns: undefined};

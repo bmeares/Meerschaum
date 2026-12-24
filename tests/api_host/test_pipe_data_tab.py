@@ -208,7 +208,19 @@ def definition(session):
         return None
 hidden = {who: page_callbacks.render_pipe_detail_tab('data', False, 0, pipe_detail.meta_of(private), session)
           for who, session in sessions.items() if who in ('member', 'other')}
+### The address names a run: only one with this pipe opens on its page.
+from meerschaum.api.dash import engine
+meta = pipe_detail.meta_of(private)
+ref = '|'.join([str(conn), 'pdt', 'private', 'None'])
+def opened(*refs):
+    engine.get_run_detail = lambda *args, **kwargs: {
+        'summary': {'run_id': 'r1', 'status': 'succeeded'}, 'nodes': [{'pipe_ref': name} for name in refs], 'bars': []}
+    return 'not available' not in str(callbacks.load_pipe_run('r1', meta, sessions['admin']))
+read_run = engine.get_run_detail
+runs = [opened(ref, 'x|y|z|None'), opened('x|y|z|None'), opened()]
+engine.get_run_detail = read_run
 print('JSON:' + json.dumps({
+    'runs': runs,
     'private': {who: answers(private, session) for who, session in sessions.items()},
     'alias': {who: answers(alias, session) for who, session in sessions.items()},
     'elsewhere': refused(callbacks.load_pipe_data_table, {'range': 'all'},
@@ -222,7 +234,7 @@ print('JSON:' + json.dumps({
         'other': [None] * 6, 'no_pipes': [None] * 6, 'nobody': [None] * 6,
     }
     assert set(map(tuple, out['alias'].values())) == {(None,) * 6}
-    assert out['elsewhere'] == 'PreventUpdate'
+    assert out['elsewhere'] == 'PreventUpdate' and out['runs'] == [True, False, False]
     assert out['definition']['member'] == {'display': 'none'}
     assert out['definition']['other'] is None and out['definition']['nobody'] is None
     assert out['tab'] == {'member': [True, True], 'other': [False, False]}
@@ -255,7 +267,8 @@ wide = mrsm.Pipe('pdt', 'wide_csv', instance=conn)
 assert wide.sync([{f'c{i:02}': i for i in range(pipe_data.MAX_COLUMNS + 5)}])[0]
 names = [f'c{i:02}' for i in range(pipe_data.MAX_COLUMNS + 5)]
 out['wide'] = [len(next(csv.reader(io.StringIO(pipe_rows.read_csv(wide, {'columns': names})['content'])))),
-               len(pipe_rows.read_table(wide, {'columns': names})['columns'])]
+               len(pipe_rows.read_table(wide, {'columns': names})['columns']),
+               len(pipe_data.first_view(wide, pipe_data.read_facts(wide), {'columns': ['*'], 'range': 'all'})['columns'])]
 pipe_data.ROW_CAP = pipe_rows.ROW_CAP = 100
 out['cut'] = []
 for query in ({}, {'sort': 'ts'}, {'params': {'status': 'paid'}, 'sort': '-value'}):
@@ -272,7 +285,8 @@ print('JSON:' + json.dumps(out, default=str))
     assert out['range'][0] in (84, 85) and out['range'][1] == '2026-01-02'
     assert out['none'] == []
     assert all(out['refused']) and 'PreventUpdate' not in out['refused'], out['refused']
-    assert out['wide'] == [65, 60]
+    ### The table, its CSV and a reopened address have the same columns.
+    assert out['wide'] == [65, 65, 65]
     assert out['cut'] == [
         [100, '599', 'The CSV has only the newest 100 of 600 rows.'],
         [100, '0', 'The CSV has only the oldest 100 of 600 rows.'],
@@ -293,6 +307,9 @@ for name, chosen in {'time': pipe, 'integer': steps}.items():
     layout = pipe_data.read_chart(chosen, {'y': ['value'], 'range': 'all', 'width': 800})['figure']['layout']
     out[name] = [layout['dragmode'], bool(layout['xaxis'].get('fixedrange')), layout['yaxis'].get('fixedrange')]
 part = pipe_data.read_chart(steps, {'y': ['value'], 'range': 'custom', 'begin': '20', 'end': '40', 'width': 800})
+assert steps.sync([{'n': -i, 'value': 0.0} for i in range(1, 9)])[0]
+out['zero'] = [pipe_data.read_chart(steps, {'y': ['value'], 'range': 'custom', 'begin': begin, 'end': '20', 'width': 800})['rows']
+               for begin in (0, '0', None)]
 out['rows'] = [part['rows'], part['from'], part['to']]
 ### A bar covers the bucket it counts.
 bars = pipe_data.read_chart(pipe, {'y': [], 'chart': 'bar', 'range': 'all', 'width': 400})['figure']['data'][0]
@@ -301,6 +318,8 @@ print('JSON:' + json.dumps(out, default=str))
 '''))
     assert out['time'] == out['integer'] == ['zoom', False, True]
     assert out['rows'][0] in (20, 21) and str(out['rows'][1]) == '20'
+    ### Zero is a bound.
+    assert out['zero'][0] == out['zero'][1] == out['zero'][2] - 8
     assert out['bars'][0] == out['bars'][1] and out['bars'][2]
 
 

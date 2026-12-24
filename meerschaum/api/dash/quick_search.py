@@ -131,6 +131,8 @@ def _jobs(viewer: Any) -> List[Dict[str, Any]]:
         item = {'label': str(name), 'href': '/dash/jobs/' + quote(str(name), safe=''), 'also': state}
         if state != 'stopped':
             item.update(state=ui.state_label(state), kind=ui.state_kind(state))
+        if state in FAILING_WORDS.split():
+            item['also'] = FAILING_WORDS
         items.append(item)
     return items
 

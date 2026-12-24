@@ -200,17 +200,20 @@ def run(
 
     Returns
     -------
-    `{'success', 'message', 'count', 'refused', 'job', 'stream', 'refs'}`; without a `job`, a
-    success is already finished. `refs` are the pipes which were started.
+    `{'success', 'message', 'count', 'refused', 'job', 'stream', 'refs', 'left'}`; without a
+    `job`, a success is already finished. `refs` are the pipes which were started, and `left` is
+    how many of `waiting` were not.
     """
     result = {
         'success': False, 'message': '', 'count': 0, 'refused': [], 'job': None, 'stream': None, 'refs': [],
+        'left': 0,
     }
     if action not in ACTION_LABELS:
         return {**result, 'message': f"The action '{action}' cannot be run on several pipes."}
     if len(refs) > MAX_SELECTED:
         return {**result, 'message': f"Select at most {count_text(MAX_SELECTED)}."}
     waiting = [ref for ref in dict.fromkeys(waiting) if ref not in refs]
+    result['left'] = len(waiting)
     if len(refs) + len(waiting) > MAX_SELECTED:
         waiting = []
     allowed, refused = check(viewer, instance, refs, action)
@@ -249,7 +252,7 @@ def run(
                 action, str(instance), map(_key, together), registered, graph=True,
             )
             if sysargs is not None:
-                result.update(count=len(together), refs=[row['ref'] for row in together])
+                result.update(count=len(together), refs=[row['ref'] for row in together], left=0)
     if sysargs is None:
         sysargs, message = build_sysargs(action, str(instance), map(_key, allowed), registered)
     if sysargs is None:
@@ -275,29 +278,31 @@ def job_success(job: Any) -> Optional[bool]:
     return bool(job.result[0])
 
 
-def failed_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple[int, int]:
+def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple[int, int, int]:
     """
-    `(failed, pipes)` of the pipes a job was started on, from their own records: a job which
-    synced one of its pipes succeeds, whatever became of the others. A record older than `since`
-    (the job's start, in seconds) says nothing of the job. Only pipes the viewer may see count.
+    `(failed, unknown, pipes)` of the pipes a job was started on, from their own records: a job
+    which synced one of its pipes succeeds, whatever became of the others. A failure older than
+    `since` (the job's start, in seconds) is not the job's. `unknown` pipes have no record that
+    can be read. Only pipes the viewer may see are counted by what became of them.
     """
     from meerschaum.api.dash import engine
     refs = {ref for ref in refs if isinstance(ref, str) and ref.count('|') >= 3}
-    failed = pipes = 0
+    failed = unknown = 0
     for keys in {ref.split('|', 1)[0] for ref in refs}:
         try:
             instance = engine.get_instance(keys, strict=True)
             visible = {row['ref'] for row in pipes_table.listing(instance, viewer=viewer)} & refs
             statuses = pipes_table.get_sync_statuses(instance)
         except Exception:
+            unknown += sum(1 for ref in refs if ref.split('|', 1)[0] == keys)
             continue
-        pipes += len(visible)
+        unknown += sum(1 for ref in refs - visible if ref.split('|', 1)[0] == keys)
         for status in (statuses.get(ref) for ref in visible):
             if pipes_table.status_kind({'status': status}) != 'failing':
                 continue
             at = pipes_table.parse_timestamp(status.get('last_failure') or status.get('last_attempt'))
             failed += not (at and since) or at.timestamp() >= float(since) - 1
-    return failed, pipes
+    return failed, unknown, len(refs)
 
 
 # ------------------------------------------------------------------------------------------------

@@ -89,7 +89,8 @@ def view_from_query(query: Dict[str, List[str]]) -> Dict[str, Any]:
     """The view in a parsed query string (`parse_qs`); unusable values are left out."""
     first = lambda key: str((query.get(key) or [''])[0] or '')
     view: Dict[str, Any] = {
-        key: _texts(query.get(key)) for key in ('y', 'columns') if query.get(key)
+        key: _texts(query.get(key), None if key == 'columns' else MAX_COLUMNS)
+        for key in ('y', 'columns') if query.get(key)
     }
     view.update({
         key: first(key) for key in ('split', 'agg', 'chart', 'range', 'begin', 'end', 'sort')
@@ -284,7 +285,7 @@ def _axis_bound(number: Optional[float], facts: Dict[str, Any], up: bool = False
 
 
 def _typed_bound(text: Any, facts: Dict[str, Any], label: str) -> Optional[float]:
-    text = str(text or '').strip()[:40]
+    text = str('' if text is None else text).strip()[:40]
     if not text:
         return None
     number = None
@@ -667,14 +668,13 @@ def first_view(pipe: mrsm.Pipe, facts: Dict[str, Any], view: Optional[Dict[str, 
     if _texts(asked.get('columns')) == ['*'] and '*' not in known:
         asked['columns'] = list(known)
     out: Dict[str, Any] = {
-        'columns': [name for name in _texts(asked.get('columns')) if name in known] or list(known)[:DEFAULT_COLUMNS],
+        'columns': [name for name in _texts(asked.get('columns'), None) if name in known] or list(known)[:DEFAULT_COLUMNS],
         'sort': asked['sort'] if str(asked.get('sort') or '').lstrip('-') in known else '',
         'page': asked.get('page') or 1,
         'params': asked['params'] if isinstance(asked.get('params'), dict) else {},
         'agg': asked['agg'] if asked.get('agg') in dict(AGGREGATES) else 'avg',
         'chart': asked['chart'] if asked.get('chart') in dict(CHART_KINDS) else ('line' if numeric else 'bar'),
-        'begin': str(asked.get('begin') or '')[:40],
-        'end': str(asked.get('end') or '')[:40],
+        **{key: str('' if asked.get(key) is None else asked[key])[:40] for key in ('begin', 'end')},
         'range': asked['range'] if asked.get('range') in RANGE_SECONDS else '',
     }
     chosen = [name for name in _texts(asked.get('y')) if name in numeric]

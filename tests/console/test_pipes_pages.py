@@ -171,6 +171,11 @@ for name in ('w7sync_a', 'w7sync_b'):
     count('4 pipes selected')
     ### A checkbox never opens its pipe.
     assert page.url.split('?')[0].endswith('/dash/pipes')
+    ### Skip to content only moves the focus.
+    page.focus('#console-skip-link')
+    page.keyboard.press('Enter')
+    page.wait_for_timeout(300)
+    count('4 pipes selected')
     page.click('#pipes-sort-pipe')
     page.wait_for_function("document.getElementById('pipes-header-pipe').getAttribute('aria-sort') === 'descending'")
     page.wait_for_function("document.querySelectorAll('#pipes-table .pipes-select:checked').length === 4")

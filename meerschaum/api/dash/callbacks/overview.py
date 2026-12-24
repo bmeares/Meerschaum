@@ -334,7 +334,11 @@ def retry_row(clicks, n_intervals, buttons, retries, together, store, session_da
                 'refused': pipes_bulk.refusal_lines(result['refused']), 'refused_count': len(result['refused']),
             }
             alert = bulk_callbacks.result_alert(
-                result, [ui.status('running', f"Syncing {count}"), bulk_callbacks.output_link(job)], running=True,
+                result, [
+                    ui.status('running', f"Syncing {count}"),
+                    f"Left out: {pipes_bulk.count_text(result['left'])} which waited on them" if result['left'] else None,
+                    bulk_callbacks.output_link(job),
+                ], running=True,
             )
             updated.update({
                 attention.retry_key('pipe', ref): {'job': job, 'started': started, 'together': True}

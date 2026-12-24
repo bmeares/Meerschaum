@@ -112,7 +112,8 @@
         if (button && button.id === 'pipes-clear-selection') return clear();
         if (button && button.id === 'pipes-select-matching') asked = {filters: shown.filters, revision: revision};
         var link = target.closest('a[href]');
-        if (link && link.pathname === window.location.pathname && link.origin === window.location.origin
+        // "Skip to content" only moves the focus.
+        if (link && link.getAttribute('href').charAt(0) !== '#' && link.pathname === window.location.pathname && link.origin === window.location.origin
             && !event.ctrlKey && !event.metaKey && !event.shiftKey) window.setTimeout(navigated, 0);
         var cell = target.closest('.pipes-col-select');
         if (cell) {
@@ -182,11 +183,12 @@
         selectMatching: function (refs) {
             if (!asked || asked.filters !== shown.filters || asked.revision !== revision) return;
             asked = null;
+            selected.clear();
             refs.forEach(function (ref) { selected.add(ref); });
             changed();
         },
         // The job an action started: its log's event stream says when to ask how it ended. Without
-        // a stream, or when it closes early, the page asks again and again (`checkBulkLater`).
+        // a stream, when it closes early or after half a minute, the page asks again and again (`checkBulkLater`).
         followBulk: function (job) {
             clear();
             window.clearTimeout(bulkTimer);
@@ -199,6 +201,8 @@
             function ended() { if (source === started) checkBulk(); }
             started.addEventListener('stopped', ended);
             started.onerror = function () { if (started.readyState === 2) ended(); };
+            // A stream that never says so (it reconnects without end) is not waited for.
+            bulkTimer = window.setTimeout(ended, 30000);
         },
         checkBulkLater: function (wait) {
             if (!bulk || wait.job !== bulk.job) return;

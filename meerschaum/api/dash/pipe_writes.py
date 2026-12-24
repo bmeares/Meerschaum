@@ -19,6 +19,7 @@ Locks are enforced again by the core on every write, whoever writes.
 
 from __future__ import annotations
 
+import threading
 from copy import deepcopy
 
 import meerschaum as mrsm
@@ -147,8 +148,35 @@ def _check_references(viewer: Any, pipe: mrsm.Pipe, old: Dict[str, Any], new: Di
     return True, ''
 
 
-def save_parameters(pipe: mrsm.Pipe, parameters: Dict[str, Any], viewer: Any = None) -> SuccessTuple:
-    """Replace a pipe's parameters with `parameters` after the console's checks."""
+#: One lock for each group of pipes: saves of one pipe from this console take turns.
+_SAVE_LOCKS = [threading.RLock() for _ in range(64)]
+#: How often a patch is made again because another process saved the pipe meanwhile.
+PATCH_ATTEMPTS: int = 5
+CHANGED_MEANWHILE: str = "Another change to this pipe was saved at the same time. Try again."
+
+
+def _save_lock(pipe: mrsm.Pipe) -> Any:
+    keys = (str(pipe.instance_keys), str(pipe.connector_keys), str(pipe.metric_key), str(pipe.location_key))
+    return _SAVE_LOCKS[hash(keys) % len(_SAVE_LOCKS)]
+
+
+def save_parameters(
+    pipe: mrsm.Pipe,
+    parameters: Dict[str, Any],
+    viewer: Any = None,
+    base: Optional[Dict[str, Any]] = None,
+) -> SuccessTuple:
+    """
+    Replace a pipe's parameters with `parameters` after the console's checks. With `base`, the
+    parameters these were made from, nothing is saved once the pipe has others.
+    """
+    with _save_lock(pipe):
+        return _save_parameters(pipe, parameters, viewer, base)
+
+
+def _save_parameters(
+    pipe: mrsm.Pipe, parameters: Dict[str, Any], viewer: Any, base: Optional[Dict[str, Any]],
+) -> SuccessTuple:
     viewer = _viewer(viewer)
     if not isinstance(parameters, dict):
         return False, "The parameters must be a dictionary."
@@ -156,6 +184,8 @@ def save_parameters(pipe: mrsm.Pipe, parameters: Dict[str, Any], viewer: Any = N
         old = deepcopy(access.read_pipe_parameters(pipe, refresh=True))
     except Exception as e:
         return False, f"Could not read {pipe}: {e}"
+    if base is not None and old != base:
+        return False, CHANGED_MEANWHILE
     new = deepcopy(parameters)
     allowed, message = access.check_parameters_change(viewer, pipe, old, new)
     if not allowed:
@@ -180,20 +210,25 @@ def update_parameters(pipe: mrsm.Pipe, patch: Any, viewer: Any = None) -> Succes
     Merge `patch` into a pipe's parameters (one level deep for `fetch`) and save them. A function
     is given the pipe's current parameters and returns the patch (`None`: nothing to save).
     """
-    try:
-        parameters = deepcopy(access.read_pipe_parameters(pipe, refresh=True))
-    except Exception as e:
-        return False, f"Could not read {pipe}: {e}"
-    if callable(patch):
-        patch = patch(deepcopy(parameters))
-        if patch is None:
-            return True, "Nothing to change."
-    for key, value in (patch or {}).items():
-        if isinstance(value, dict) and isinstance(parameters.get(key), dict):
-            parameters[key] = {**parameters[key], **value}
-        else:
-            parameters[key] = value
-    return save_parameters(pipe, parameters, viewer=viewer)
+    with _save_lock(pipe):
+        for _ in range(PATCH_ATTEMPTS):
+            try:
+                base = deepcopy(access.read_pipe_parameters(pipe, refresh=True))
+            except Exception as e:
+                return False, f"Could not read {pipe}: {e}"
+            changes = patch(deepcopy(base)) if callable(patch) else patch
+            if callable(patch) and changes is None:
+                return True, "Nothing to change."
+            parameters = deepcopy(base)
+            for key, value in (changes or {}).items():
+                if isinstance(value, dict) and isinstance(parameters.get(key), dict):
+                    parameters[key] = {**parameters[key], **value}
+                else:
+                    parameters[key] = value
+            success, message = save_parameters(pipe, parameters, viewer=viewer, base=base)
+            if message != CHANGED_MEANWHILE:
+                break
+        return success, message
 
 
 def new_access(
