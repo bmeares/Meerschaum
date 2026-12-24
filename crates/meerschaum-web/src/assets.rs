@@ -13,6 +13,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use meerschaum_server::compression::{accepted_quality, not_modified};
 use std::io::Read;
 
 pub(crate) struct Asset {
@@ -32,43 +33,7 @@ pub(crate) fn lookup(name: &str) -> Option<&'static Asset> {
 
 /// Whether `Accept-Encoding` allows a gzip response (`gzip`/`x-gzip`, or `*`, with a non-zero q).
 pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
-    let (mut gzip, mut star): (Option<f32>, Option<f32>) = (None, None);
-    for value in headers
-        .get_all(header::ACCEPT_ENCODING)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-    {
-        for part in value.split(',') {
-            let mut pieces = part.split(';');
-            let coding = pieces.next().unwrap_or("").trim().to_ascii_lowercase();
-            let q = pieces
-                .find_map(|piece| {
-                    let piece = piece.trim();
-                    piece
-                        .strip_prefix("q=")
-                        .or_else(|| piece.strip_prefix("Q="))
-                        .and_then(|q| q.trim().parse::<f32>().ok())
-                })
-                .unwrap_or(1.0);
-            match coding.as_str() {
-                "gzip" | "x-gzip" => gzip = Some(q),
-                "*" => star = Some(q),
-                _ => {}
-            }
-        }
-    }
-    gzip.or(star).is_some_and(|q| q > 0.0)
-}
-
-/// Whether `If-None-Match` names `etag` (a list, `*`, and weak `W/` prefixes are all handled).
-fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
-    headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|candidate| candidate == "*" || candidate.trim_start_matches("W/") == etag)
+    accepted_quality(headers, "gzip").is_some_and(|q| q > 0.0)
 }
 
 pub(crate) fn inflate(asset: &Asset) -> Vec<u8> {

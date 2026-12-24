@@ -48,6 +48,8 @@ http-body-util = "0.1"
 bytes = "1"
 # Bounded inspection and atomic publication of target-specific plugin archives.
 flate2 = "1"
+# Response compression (`compression`), with flate2; Polars already builds it.
+zstd = { version = "0.13", default-features = false }
 tar = { version = "0.4", default-features = false }
 toml = { workspace = true }
 tempfile = "3"

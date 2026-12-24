@@ -50,6 +50,12 @@ limit, `routes::is_proxyable`, the console paths, the v5 error shape) is made on
 `routes::decoded_path`, the path percent-decoded once as uvicorn decodes it: the server's own
 routes match the path as sent, but the host serves `/%64ocs` as `/docs`.
 
+Responses are compressed in one place (`compression`, zstd or gzip by `Accept-Encoding`), by an explicit
+list of routes: files are named by a hash of their content and compressed once, pipe data and engine JSON
+are compressed per response for clients on other machines, and everything else (event streams, logs, logins,
+tokens, users, connectors, plugin routes, the console's callbacks) is never touched. A new route that can put
+a secret next to text its caller chose must stay off that list.
+
 HTTPS is native (`tls`): with a key and a certificate (`start api --keyfile/--certfile`,
 `api:server:ssl_keyfile` / `ssl_certfile`, 4.1's `api:uvicorn:ssl_*`) the listener terminates TLS
 with rustls (aws-lc-rs) and serves HTTP/2 or HTTP/1.1 by ALPN, with upgrades (websockets use
