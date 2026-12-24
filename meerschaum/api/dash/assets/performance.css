@@ -16,6 +16,8 @@
 /* The charts share a row and grow into it. */
 .performance-charts { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
 .performance-chart { flex: 1 1 380px; padding: 12px 8px 4px; }
+/* Reserved before the graph's own script loads, so the tables below never move. */
+.performance-chart-plot { height: 250px; }
 .performance-chart h3 { margin: 0 10px; font-size: var(--mrsm-text-md); }
 :is(#performance-detail-tabs, #performance-engine-tabs) { margin: 20px 0 14px; }
 

@@ -269,9 +269,10 @@ def build_charts(charts: tuple):
     """The mounted graphs of `CHARTS` or `ENGINE_CHARTS`; their figures come in `performance-live-data`."""
     from dash import html, dcc
     return html.Div([
-        html.Section([html.H3(title), dcc.Graph(
+        html.Section([html.H3(title), html.Div(dcc.Graph(
             id={'type': 'performance-graph', 'chart': key}, figure=_BLANK, responsive=True,
-            style={'height': '250px'}, config={'displayModeBar': False, 'scrollZoom': False})],
+            style={'height': '100%'}, config={'displayModeBar': False, 'scrollZoom': False}),
+            className='performance-chart-plot')],
             id='performance-' + key, className='mrsm-panel performance-chart')
         for key, title in charts
     ], className='performance-charts')
