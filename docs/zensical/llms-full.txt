@@ -14284,11 +14284,20 @@ Redesigns the web console, with a light theme, an Overview that opens with what 
 - **`register connector` accepts the first connector of a type.** An unknown type now lists the known ones.
 - **The shell warns when `instance KEYS` is not configured** before it falls back to the default instance.
 
+### Syncing
+
+- **In-place SQL syncs keep the declared types.** New rows are cast to the pipe's `dtypes`, `NUMERIC` columns keep their precision instead of becoming `DOUBLE`, and SQL Server keeps a table's indices when a column's type changes.
+- **Read commands use a pipe's registered parameters on Valkey instances.** `show rowcounts` and similar commands counted without the pipe's datetime column and dtypes.
+
 ### Performance
 
+- **Syncs with nothing new take about half the time.** An idle sync of 50 pipes takes 1.9 s on PostgreSQL (was 3.7 s) and 5.6 s on SQLite (was 10.7 s).
+- **Run history and pipe lists load faster.** With 2,000 pipes, `show runs` takes about 90 ms on PostgreSQL (was 320 ms), the Overview's run activity 27 ms (was 400 ms), and `get_pipes(as_list=True)` 0.3 s (was 1.1 s).
+- **The API and console send compressed responses.** Text files and large pipe data use zstd, brotli or gzip: 100,000 rows of JSON are 1.1 MB instead of 11 MB, and a first visit to the console downloads 1 MB instead of 3.2 MB. Browsers check static files again after an upgrade.
 - **Faster filters on lists of values.** Filtering 100,000 rows in memory by 250 values takes about 6 ms (was 170 to 450 ms), and by 20 values about 3 to 4 ms (was 18 to 47 ms). This affects Valkey pipes and `query_df`.
 - **Faster lookups of existing rows.** Building the request for the rows a sync may update takes 1 ms instead of 56 ms for 100,000 distinct object keys, and 8 ms instead of 19 ms for 100 distinct keys.
 - **Plans read each pipe's latest sync time once**, instead of once for every child.
+- **Schedules that can never fire are recognized quickly.** `jan & feb` took more than ten seconds to report no next run.
 
 ### Installation
 
