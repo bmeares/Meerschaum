@@ -953,6 +953,10 @@ fn merge_results(first: SyncResult, second: SyncResult) -> SyncResult {
     out
 }
 
+/// How long a scheduling pass keeps the attempts it chose, to record them in one write, while it
+/// resolves other nodes.
+const CHOSEN_WAIT: Duration = Duration::from_millis(50);
+
 /// An attempt a scheduling pass chose to start, with the worker slots it holds.
 struct Start {
     request: SyncRequest,
@@ -1249,7 +1253,14 @@ where
         let mut progressed = false;
         let mut starting: Vec<Start> = Vec::new();
         let mut started = false;
+        let mut chosen_at = tokio::time::Instant::now();
         for r in std::mem::take(&mut ready) {
+            // Nor do the chosen nodes wait long for nodes that turn out to have nothing to sync, or
+            // for those of a connector without a slot: one write for each `CHOSEN_WAIT` at most.
+            if !starting.is_empty() && chosen_at.elapsed() >= CHOSEN_WAIT {
+                let chosen = std::mem::take(&mut starting);
+                d.start(chosen, false, &running, &mut join).await;
+            }
             if d.early_running.contains(&r) {
                 // Its early pass must finish first (one sync of a pipe at a time).
                 deferred.push(r);
@@ -1315,6 +1326,9 @@ where
                 && planned.chunks.len() >= 2
             {
                 d.register_pipelined(&r).await;
+            }
+            if starting.is_empty() {
+                chosen_at = tokio::time::Instant::now();
             }
             starting.push(Start { request, permits });
         }
