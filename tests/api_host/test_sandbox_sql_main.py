@@ -20,7 +20,7 @@ def test_sql_main_is_the_sandbox_sqlite_file(sandbox):
 import json
 import meerschaum as mrsm
 from meerschaum.config import get_config
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:main')
 attributes = get_config('meerschaum', 'connectors', 'sql', 'main')
 registered = conn.register_user(User('sandbox-guard-%s', 'guard-password-1', instance=conn))

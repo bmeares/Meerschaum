@@ -12,7 +12,8 @@ import time
 import pytest
 
 from tests.console.conftest import PASSWORD, USERNAME, Server, Tab, mrsm_binary
-from tests.console.test_team_plugin_sync import _job_result, _shot
+from tests.console._shots import shot
+from tests.console.test_team_plugin_sync import _job_result
 from tests.console.test_webterm import _focus_terminal, _open_terminal, _wait_for_text
 
 pytestmark = pytest.mark.console
@@ -46,7 +47,7 @@ def credential_server():
 def _start(server):
     generated = server.python(f"""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 main = mrsm.get_connector('sql:w7console')
 for name in ({MANAGER!r}, {MEMBER!r}, {OTHER!r}):
     assert main.register_user(User(name, {PASSWORD!r}, attributes={{'role': 'operator'}}))[0]
@@ -189,8 +190,8 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
             'body').evaluate('(el, p) => getComputedStyle(el)[p]', prop)
     assert form.get_by_role('status').evaluate('el => getComputedStyle(el).color') != form.evaluate(
         'el => getComputedStyle(el).backgroundColor')
-    _shot(form, 'team-secret-saved')
-    _shot(page, 'team-secret-saved-page')
+    shot(form, 'team-secret-saved.png')
+    shot(page, 'team-secret-saved-page.png')
     form.get_by_role('button', name='Close').click()
     names = _cli(server, 'show')
     assert NAME.encode() in names and FIRST not in names
@@ -207,7 +208,8 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
         assert denied.status in (403, 404)
     read_only = server.python(f"""
 from meerschaum import get_connector
-from meerschaum.core import Token, User
+from meerschaum.core import Token
+from tests.quick_users import User
 conn = get_connector('sql:w7console')
 token = Token('credential-audit', user=User({MANAGER!r}, instance=conn), instance=conn,
               scopes=['users:read'])
@@ -310,7 +312,7 @@ print(token.get_api_key())
         assert set(conn.execute('SELECT digest FROM checks')) == {
             (hashlib.sha256(payload).hexdigest(),) for payload in (FIRST, FROM_FILE, ROTATED)
         }
-    _shot(page, 'team-secret-terminal')
+    shot(page, 'team-secret-terminal.png')
 
     # An unavailable catalog cannot authorize ciphertext destruction. Wait for the
     # actual published scope change, then restore this fixture's catalog and re-admit.

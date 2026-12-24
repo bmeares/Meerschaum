@@ -1,11 +1,11 @@
 """Window coverage and locally searchable, pageable Performance views at both widths."""
 
-import pathlib
 
 import re
 import pytest
 
 from tests.console.conftest import Tab
+from tests.console._shots import shot
 from tests.console.test_inspection_lineage_performance import INSPECTION_PASSWORD, inspection_server  # noqa: F401
 
 pytestmark = pytest.mark.console
@@ -92,9 +92,7 @@ def test_performance_complete_window_and_responsive_breakdowns(populated_perform
         page.wait_for_function("document.querySelector('#performance-pipes tbody')?.textContent.includes('rc23_perf_')")
         assert search.input_value() == 'rc23_perf_'
         assert first == section.locator('tbody tr').first.inner_text()
-        output = pathlib.Path.home() / '.cache/mrsm-5.0.0rc24/screenshots'
-        output.mkdir(parents=True, exist_ok=True)
-        section.screenshot(path=str(output / f'performance-pipes-{width}.png'))
+        shot(section, f'performance-pipes-{width}.png')
         # Recent history stays a distinct view, with adjustable page size and mobile cards.
         page.get_by_role('tab', name='Recent syncs', exact=True).click()
         page.locator('#performance-history-controls').wait_for(state='visible')
@@ -108,10 +106,6 @@ def test_performance_complete_window_and_responsive_breakdowns(populated_perform
         if width < 768:
             assert page.locator('#performance-history tbody tr').first.evaluate("el => getComputedStyle(el).display") == 'grid'
         assert not tab.errors, tab.errors
-        page.screenshot(path=str(output / f'performance-history-{width}.png'), full_page=True)
+        shot(page, f'performance-history-{width}.png', full_page=True)
     finally:
-        if context.pages:
-            output = pathlib.Path.home() / '.cache/mrsm-5.0.0rc24/screenshots'
-            output.mkdir(parents=True, exist_ok=True)
-            context.pages[0].screenshot(path=str(output / f'performance-last-state-{width}.png'), full_page=True)
         context.close()

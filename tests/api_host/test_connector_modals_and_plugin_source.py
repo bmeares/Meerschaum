@@ -21,7 +21,7 @@ from meerschaum.api.dash import dash_app, connector_listing, sessions, access
 from meerschaum.api.dash import viewer as viewer_model
 from meerschaum.api.dash.callbacks import connectors_page as callbacks
 from meerschaum.api.dash.pages import connectors
-from meerschaum.core import User
+from tests.quick_users import User
 admin = sign_in('modal-admin', user_type='admin')
 ops = sign_in('modal-ops', role='viewer', teams={'Ops':'member'})
 other = sign_in('modal-other', role='viewer', teams={'Sales':'member'})

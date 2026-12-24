@@ -186,7 +186,8 @@ import json
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.api.host import build_app
-from meerschaum.core import Token, User
+from meerschaum.core import Token
+from tests.quick_users import User
 from starlette.testclient import TestClient
 
 conn = get_api_connector()

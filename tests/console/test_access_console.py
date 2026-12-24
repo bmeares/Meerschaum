@@ -34,7 +34,7 @@ PASS = 'correct-horse-5'
 #: The users, teams, pipes and Pipeline of the access server.
 ACCESS_SETUP = '''
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.core.Pipeline._saved import save_pipeline, list_pipelines
 conn = mrsm.get_connector('sql:w7console')
 
@@ -455,7 +455,7 @@ def test_users_and_teams_emails_and_members(access_server, browser):
 def test_role_presets_custom_permissions_and_explicit_everyone_primary_team(access_server, browser):
     setup = access_server.python('''
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 user = User('w8-permissions', 'correct-horse-9', instance=conn,
             attributes={'role': 'editor', 'primary_team': 'Everyone'})
@@ -483,7 +483,7 @@ assert mrsm.Team('w8data', instance=conn).add_members('w8-permissions')[0]
         page.wait_for_selector('.modal.show', state='detached', timeout=15000)
         stored = access_server.python('''
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 attributes = conn.get_user_attributes(User('w8-permissions', instance=conn))
 assert attributes['role'] == 'custom', attributes

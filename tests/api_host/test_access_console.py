@@ -381,7 +381,7 @@ def test_users_and_teams_follow_the_email_rule_and_team_roles(sandbox):
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api.dash import users
 from meerschaum.api.dash.callbacks import users as cu
 for name, email in (('ac-member', 'member@example.com'), ('ac-other', 'other@example.com'),

@@ -3,7 +3,6 @@
 from contextlib import closing
 import json
 import os
-from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
@@ -13,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 from tests.console.conftest import PASSWORD, Server, Tab
+from tests.console._shots import shot
 from tests.console.test_webterm import _focus_terminal, _open_terminal, _wait_for_text
 
 pytestmark = pytest.mark.console
@@ -39,13 +39,6 @@ def fetch(pipe, **kwargs):
     Path(os.environ['MRSM_VENVS_DIR'], 'sibling-fetched').touch()
     return [{'id': 'ungranted'}]
 """
-
-
-def _shot(subject, name):
-    directory = os.environ.get('MRSM_TEST_CONSOLE_SHOTS')
-    if directory:
-        Path(directory).mkdir(parents=True, exist_ok=True)
-        subject.screenshot(path=str(Path(directory) / (name + '.png')))
 
 
 def _pipe_sync(tab, source):
@@ -97,7 +90,7 @@ def test_team_plugin_sync_from_detail_and_terminal(context, team_server):
     server = team_server
     team_setup = server.python(f"""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 main = mrsm.get_connector('sql:w7console')
 assert main.register_user(User({MEMBER!r}, {PASSWORD!r}, attributes={{'role': 'operator'}}))[0]
 settings = {{'isolated': True, 'plugins_write': True, 'plugins': [{SOURCE!r}, {HOST_PLUGIN!r}], 'instance': 'sql:gauges'}}
@@ -144,7 +137,7 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
         props = _job_result(server, job)
         assert (props['owner'], props['team'], props['team_scope']) == (MEMBER, TEAM, team_id)
         assert props['mrsm_team_execution'] is True
-        _shot(page.locator('#pipe-action-panel'), 'pipe-detail-sync')
+        shot(page.locator('#pipe-action-panel'), 'pipe-detail-sync.png')
         assert props['result'][0], page.inner_text('#pipe-action-output')
 
         def rows():
@@ -161,7 +154,7 @@ for source in ({SOURCE!r}, {SIBLING!r}, {HOST_PLUGIN!r}):
         both = rows()
         assert len(both) == 2 and len({r[0] for r in both}) == 2
         assert first[0] in both and all(r[1:] == ('metres', TEAM) for r in both)
-        _shot(page, 'team-terminal-sync')
+        shot(page, 'team-terminal-sync.png')
 
         denied = _pipe_sync(tab, SIBLING)
         props = _job_result(server, denied)
@@ -195,7 +188,7 @@ def test_first_sync_after_plugin_upload(context, team_server):
     server = team_server
     setup = server.python(f"""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 main = mrsm.get_connector('sql:w7console')
 for team, user in [('Gauges', 'gauge-manager'), ('Stations', 'station-manager')]:
     assert main.register_user(User(user, {PASSWORD!r}, attributes={{'role': 'operator'}}))[0]
@@ -254,7 +247,7 @@ assert conn.register_pipe(pipe)[0]
     assert props['team'] == TEAM and props['mrsm_team_execution'] is True
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute('SELECT id FROM gauge_sample').fetchall() == [(payload,)]
-    _shot(page.locator('#pipe-action-panel'), 'first-sync-after-upload')
+    shot(page.locator('#pipe-action-panel'), 'first-sync-after-upload.png')
 
     with context.browser.new_context() as rival:
         other = rival.new_page()

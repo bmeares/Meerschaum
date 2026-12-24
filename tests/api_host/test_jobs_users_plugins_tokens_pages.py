@@ -1,7 +1,3 @@
-#! /usr/bin/env python3
-# -*- coding: utf-8 -*-
-# vim:fenc=utf-8
-
 """
 The console's Jobs, Users, Plugins and Tokens pages: the New job form's command, job
 health in the one-word Status and the Last Run column, the grouped jobs table, the users' admin actions with the last-admin
@@ -421,7 +417,7 @@ page.engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 page.access.visible_pipeline = lambda *args, **kwargs: True
 page.list_pipelines = lambda *args: {'daily': {'name': 'daily', 'revision': 1}}
 from meerschaum.api import get_api_connector
-from meerschaum.core import User
+from tests.quick_users import User
 conn = get_api_connector()
 assert conn.register_user(User('c-sched-alice', 'correct-horse-7', instance=conn))[0]
 fake_viewers({'c-sched-alice': {'role': 'operator'}})
@@ -568,7 +564,7 @@ def test_users_admin_actions_and_the_last_admin(sandbox):
     out = extract_json(run_python(root, plugins, '''
 import json
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.core.User import verify_password
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import dash_app
@@ -765,7 +761,8 @@ def test_published_plugins_name_their_publisher_and_offer_edits_to_its_owner(own
     root, plugins = own_sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
-from meerschaum.core import User, Plugin
+from meerschaum.core import Plugin
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 import meerschaum.api.dash.plugins as dp
 import meerschaum.api.dash.users as du
@@ -892,7 +889,7 @@ import json
 from meerschaum.api.dash import dash_app, pages
 import meerschaum.api.dash.callbacks.tokens as ct
 import meerschaum.api.dash.tokens as tokens
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 
 def find(component, cid):

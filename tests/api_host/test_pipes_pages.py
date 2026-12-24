@@ -534,7 +534,7 @@ import os, json
 os.environ['MRSM_API_HOST_CONFIG'] = json.dumps({'mrsm_instance': 'sql:apihosttest', 'actions_non_admin': False})
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api.dash import access, sessions
 conn = get_api_connector()
 assert conn.register_user(User('secadmin', 'correct-horse-9', instance=conn, type='admin'))[0]

@@ -16,7 +16,7 @@ from tests.console.test_console import SETUP_PIPES, _errors
 pytestmark = pytest.mark.console
 
 VIEWER = SETUP_PIPES + """
-from meerschaum.core import User
+from tests.quick_users import User
 viewer = User('w7searcher', 'correct-horse-6', attributes={'role': 'viewer'}, instance=conn)
 if conn.get_user_id(viewer) is None:
     assert conn.register_user(viewer)[0]

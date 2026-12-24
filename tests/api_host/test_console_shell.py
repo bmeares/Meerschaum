@@ -287,7 +287,7 @@ def test_connectors_are_for_administrators_under_secure(sandbox):
     out = _out(run_python(root, plugins, ROUTE + '''
 import json
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.config import get_config
 from starlette.testclient import TestClient
 from meerschaum.api.host import build_app

@@ -127,7 +127,7 @@ def test_exec_sends_the_users_scopes_not_the_hosts(sandbox):
 import jwt
 from meerschaum.api._oauth2 import SECRET
 from meerschaum.api import get_api_connector
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api.dash import execute
 
 instance = get_api_connector()

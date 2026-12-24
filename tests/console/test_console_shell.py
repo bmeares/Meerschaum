@@ -269,7 +269,7 @@ def test_connectors_page_masks_secrets_and_tests_connections(server, context):
 def test_connectors_page_is_read_only_for_other_users(server, context):
     result = server.python("""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 user = User('carol', 'correct-horse-3', instance=conn)
 if conn.get_user_id(user) is None:
@@ -351,6 +351,7 @@ def test_overview_and_connectors_fit_a_phone(server, browser):
         context.close()
 
 
+@pytest.mark.smoke
 def test_shell_at_phone_width(server, browser):
     """390 px: no page scrolls sideways, the navigation opens behind the toggler, 44 px targets."""
     context = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True)
@@ -457,7 +458,7 @@ def test_account_menu_publish_dashboards_link(browser):
         try:
             setup = srv.python(f"""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 for uname in ('gf_mgr', 'gf_member', 'gf_other_mgr'):
     assert conn.register_user(User(uname, {PASSWORD!r}, attributes={{'role': 'editor'}}))[0]

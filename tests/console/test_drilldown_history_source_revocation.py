@@ -3,36 +3,19 @@
 from __future__ import annotations
 
 import json
-import pathlib
-import re
 import time
 from urllib.parse import urlencode
 
 import pytest
 
 from tests.console.conftest import Tab
+from tests.console._shots import shot
 from tests.console.test_inspection_lineage_performance import (  # noqa: F401
     INSPECTION_PASSWORD, inspection_server,
 )
 
 pytestmark = pytest.mark.console
 
-
-def artifacts():
-    path = pathlib.Path.home() / '.cache' / 'mrsm-rc17-console' / 'browser'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def wait_visible(page, locator, label):
-    """Keep an isolated browser failure reviewable without reducing its assertion."""
-    try:
-        locator.wait_for()
-    except Exception:
-        (artifacts() / f'{label}.html').write_text(page.content())
-        page.screenshot(path=str(artifacts() / f'{label}.png'), full_page=True)
-        print('Performance failure state:', page.inner_text('body')[-10000:])
-        raise
 
 
 def test_performance_drilldown_and_back_work_without_a_document_reload(inspection_server, browser):
@@ -60,12 +43,11 @@ def test_performance_drilldown_and_back_work_without_a_document_reload(inspectio
         # Query-only forged private selections must replace data with a generic refusal.
         hidden = 'sql:w7console|rc16|HIDDEN_RC16_METRIC|None'
         page.evaluate('url => window.mrsmNavigate(url)', '/dash/performance?' + urlencode({'pipe': hidden}))
-        wait_visible(page, page.get_by_text('Performance is not available for this selection.', exact=True),
-                     'performance-private-filter-failed')
+        page.get_by_text('Performance is not available for this selection.', exact=True).wait_for()
         assert page.locator('#performance-history').count() == 0
         assert page.locator('#performance-avg_duration_seconds').count() == 0
         assert not tab.errors, tab.errors
-        page.screenshot(path=str(artifacts() / 'performance-denied-390.png'))
+        shot(page, 'performance-denied-390.png')
     finally:
         context.close()
 
@@ -96,8 +78,7 @@ else: raise AssertionError('History did not reach the expected65 outcomes.')
                  '#performance-page')
         page = tab.page
         page.get_by_role('tab', name='Recent syncs', exact=True).click()
-        wait_visible(page, page.get_by_text('1–10 of 65 recent syncs', exact=True),
-                     'performance-initial-history-failed')
+        page.get_by_text('1–10 of 65 recent syncs', exact=True).wait_for()
         page.locator('#performance-history-page .page-item:nth-last-child(2) .page-link').click()
         page.get_by_text('11–20 of 65 recent syncs', exact=True).wait_for()
         assert page.locator('#performance-history tbody tr').count() == 10
@@ -111,7 +92,7 @@ else: raise AssertionError('History did not reach the expected65 outcomes.')
         assert targets and all(width >= 44 and height >= 44 for width, height in targets), targets
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         assert not tab.errors, tab.errors
-        page.screenshot(path=str(artifacts() / 'performance-history-375.png'), full_page=True)
+        shot(page, 'performance-history-375.png', full_page=True)
     finally:
         context.close()
 
@@ -179,7 +160,7 @@ def test_repository_source_is_literal_and_revocation_applies_to_the_next_file(in
 import io,pathlib,tarfile
 import meerschaum as mrsm
 from meerschaum.config import paths
-from meerschaum.core import User
+from tests.quick_users import User
 c=mrsm.get_connector('sql:w7console')
 assert c.register_user(User('review-source-reader', 'correct-horse-review-17',instance=c,
                                attributes={'role':'viewer'}))[0]
@@ -201,7 +182,7 @@ with tarfile.open(archive,'w:gz') as stream:
         assert page.evaluate('window.reviewExecuted === undefined')
         revoke = inspection_server.python('''
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 c=mrsm.get_connector('sql:w7console')
 assert c.set_user_attributes(User('review-source-reader',instance=c),{'role':'custom','scopes':[]})[0]
 ''')
@@ -211,6 +192,6 @@ assert c.set_user_attributes(User('review-source-reader',instance=c),{'role':'cu
         assert 'PRIVATE_AFTER_REVOKE' not in page.inner_text('body')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         assert not tab.errors, tab.errors
-        page.screenshot(path=str(artifacts() / 'source-revoked-375.png'))
+        shot(page, 'source-revoked-375.png')
     finally:
         context.close()

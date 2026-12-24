@@ -28,14 +28,11 @@ import time
 import pytest
 
 from tests.console.conftest import Tab, Server, USERNAME
+from tests.console._shots import shot
 
 pytestmark = pytest.mark.console
 
 HAS_TMUX = shutil.which('tmux') is not None
-SCREENSHOTS = pathlib.Path(
-    os.environ.get('MRSM_TEST_SCREENSHOTS', '')
-    or (pathlib.Path.home() / '.cache' / 'mrsm-console-tests' / 'screenshots')
-)
 
 #: What `meerschaum_jobs::Job::env` gives every job's process (the server runs in one).
 JOB_ENV = {
@@ -143,13 +140,6 @@ def _screen(frame) -> str:
     return '\n'.join(_rows(frame))
 
 
-def _shot(page, name: str) -> str:
-    SCREENSHOTS.mkdir(parents=True, exist_ok=True)
-    path = SCREENSHOTS / f'{name}.png'
-    page.screenshot(path=str(path))
-    return str(path)
-
-
 def _shell_state(frame):
     """The server's answer to the terminal's readiness query (`{idle, empty}` or `None`)."""
     return frame.evaluate(
@@ -226,7 +216,7 @@ def test_exec_types_into_the_idle_shell_of_a_job_hosted_api(job_server, context)
         timeout=60000,
     )
     _wait_idle(frame, timeout=60.0)
-    _shot(page, f'rc28-exec-accepted-{job_server.path}')
+    shot(page, f'webterm-exec-accepted-{job_server.path}.png')
     assert page.inner_text('#terminal-exec-status').strip() == ''
     assert tab.errors == [], tab.errors
     page.close()
@@ -242,7 +232,7 @@ def test_exec_never_types_over_a_partly_typed_line_or_a_running_command(job_serv
     ack = _exec(page)
     assert not ack['accepted'], ack
     assert 'unfinished input' in ack['message'], ack
-    _shot(page, f'rc28-exec-refused-partial-{job_server.path}')
+    shot(page, f'webterm-exec-refused-partial-{job_server.path}.png')
     ### The typed text is still there, untouched.
     assert 'echo half' in _screen(frame)
     assert EXEC_COMMAND not in _screen(frame).split('echo half', 1)[-1]
@@ -257,7 +247,7 @@ def test_exec_never_types_over_a_partly_typed_line_or_a_running_command(job_serv
     ack = _exec(page)
     assert not ack['accepted'], ack
     assert 'busy' in ack['message'], ack
-    _shot(page, f'rc28-exec-refused-busy-{job_server.path}')
+    shot(page, f'webterm-exec-refused-busy-{job_server.path}.png')
     _focus(frame)
     page.keyboard.press('Control+c')
     _wait_idle(frame, timeout=60.0)
@@ -282,9 +272,9 @@ def test_the_shell_draws_its_bottom_toolbar(job_server, context):
             timeout=20000,
         )
     except Exception:
-        _shot(page, f'rc28-toolbar-missing-{job_server.path}')
+        shot(page, f'webterm-toolbar-missing-{job_server.path}.png')
         raise AssertionError("no toolbar on the terminal's last rows:\n" + _screen(frame)) from None
-    _shot(page, f'rc28-toolbar-{job_server.path}')
+    shot(page, f'webterm-toolbar-{job_server.path}.png')
     page.close()
 
 
@@ -391,14 +381,14 @@ def test_tmux_windows_are_tabs_on_the_terminal(job_server, context):
         "() => document.querySelector('.xterm-rows').innerText.includes('sql:w7console | ')",
         timeout=20000,
     )
-    shot = _shot(page, 'rc28-tmux-two-windows')
+    shot(page, 'webterm-tmux-two-windows.png')
     ### A click on the first tab switches back to it.
     _click_cell(page, frame, 0, 2)
     deadline = time.time() + 15
     while time.time() < deadline and not _windows(job_server)[0][2]:
         time.sleep(0.25)
-    assert _windows(job_server)[0][2], (_windows(job_server), shot)
-    _shot(page, 'rc28-tmux-first-window')
+    assert _windows(job_server)[0][2], _windows(job_server)
+    shot(page, 'webterm-tmux-first-window.png')
     ### Exec types into the window on screen.
     _wait_idle(frame, timeout=60.0)
     ack = _exec(page)
@@ -417,6 +407,8 @@ def test_tmux_windows_are_tabs_on_the_terminal(job_server, context):
     assert prevented == [True, False], prevented
     ### `exit` in a window's shell closes that window; the session and the terminal stay.
     second = len(' 1 mrsm ') + 2
+    ### tmux ignores a second click on its tabs within 300 ms: it is a double click, whatever the tab.
+    page.wait_for_timeout(500)
     _click_cell(page, frame, 0, second)
     deadline = time.time() + 15
     while time.time() < deadline and not _windows(job_server)[1][2]:
@@ -432,6 +424,6 @@ def test_tmux_windows_are_tabs_on_the_terminal(job_server, context):
     assert _windows(job_server) == [('1', 'mrsm', True)], _windows(job_server)
     _wait_idle(frame, timeout=60.0)
     assert '[CLOSED]' not in _screen(frame)
-    _shot(page, 'rc28-tmux-window-closed')
+    shot(page, 'webterm-tmux-window-closed.png')
     assert tab.errors == [], tab.errors
     page.close()

@@ -581,14 +581,15 @@ def _evaluate_actions(expression, values):
 
 
 @pytest.mark.parametrize('shard', ['core', 'postgres'])
-@pytest.mark.parametrize('event,requested,enabled', [
-    ('pull_request', False, False),
-    ('workflow_dispatch', True, True),
-    ('workflow_dispatch', False, False),
-    ('schedule', False, True),
+@pytest.mark.parametrize('event,requested,selected,enabled', [
+    ('pull_request', False, 'false', False),
+    ('pull_request', False, 'true', True),
+    ('workflow_dispatch', True, 'false', True),
+    ('workflow_dispatch', False, '', False),
+    ('schedule', False, 'false', True),
 ])
-def test_console_is_required_for_full_release_and_nightly_only(
-    pytest_workflow, shard, event, requested, enabled,
+def test_console_runs_for_releases_nightly_and_the_pull_requests_that_touch_it(
+    pytest_workflow, shard, event, requested, selected, enabled,
 ):
     release_python = _load('release.yaml')['jobs']['python']
     assert release_python['with']['profile'] == 'release'
@@ -597,6 +598,7 @@ def test_console_is_required_for_full_release_and_nightly_only(
     expression = pytest_workflow['jobs']['tests']['env']['MRSM_TEST_CONSOLE']
     actual = _evaluate_actions(expression, {
         'matrix.shard': shard, 'github.event_name': event, 'inputs.run_console': requested,
+        'needs.changes.outputs.console': selected,
     })
     assert actual == ('1' if enabled and shard == 'core' else '0')
 

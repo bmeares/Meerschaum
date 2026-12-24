@@ -12,18 +12,15 @@ a selection left alone, a filter kept, a new job listed). Opt-in (`MRSM_TEST_CON
 
 from __future__ import annotations
 
-import os
-import pathlib
 import re
 import time
 
 import pytest
 
 from tests.console.conftest import Tab
+from tests.console._shots import shot
 
 pytestmark = pytest.mark.console
-
-SHOTS_ENV = 'MRSM_TEST_CONSOLE_SHOTS'
 
 LONG_COMMAND = [
     'show', 'pipes', '-c', 'sql:w28_source_with_a_rather_long_label_for_wrapping', 'plugin:w28_other',
@@ -45,13 +42,6 @@ JOBS = {
 ROW = '#jobs-table tr.job-row:has(.job-name-link:text-is("{}"))'
 STATUS_WORDS = {'Running', 'Stalled', 'Failing', 'Paused', 'Stopped', 'Failed'}
 LAST_RUN = re.compile(r'^([Jj]ust now|\d+ min ago|\d+ h ago|\d+ days? ago|Never)$')
-
-
-def _shot(page, name: str) -> None:
-    out = os.environ.get(SHOTS_ENV)
-    if out:
-        pathlib.Path(out).mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(pathlib.Path(out) / f'rc28-jobs-{name}.png'), full_page=True)
 
 
 def _cleanup(server, *names: str) -> None:
@@ -152,7 +142,7 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
         'w28-run-a': 'Running', 'w28-run-b': 'Running', 'w28-pause': 'Paused',
         'w28-once': 'Stopped', 'w28-fail': 'Failed',
     })
-    _shot(page, 'desktop')
+    shot(page, 'jobs-desktop.png', full_page=True)
 
     ### Groups: Failed, Running, Paused, then Stopped, each job under its own group's header.
     states, groups = _states(page), _groups(page)
@@ -218,7 +208,7 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     page.wait_for_selector('#jobs-table .dropdown-menu.show')
     items = page.locator('#jobs-table .dropdown-menu.show .dropdown-item').all_inner_texts()
     assert items == ['Pause', 'Restart', 'View logs', 'Download logs', 'Delete'], items
-    _shot(page, 'menu')
+    shot(page, 'jobs-menu.png', full_page=True)
     _assert_refresh_is_held(page, refreshes)
     assert page.locator('#jobs-table .dropdown-menu.show').count() == 1
 
@@ -230,7 +220,7 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     assert groups['paused']['y'] < states['w28-run-b']['y'] < groups['stopped']['y']
     assert page.evaluate("""() => [...document.querySelectorAll('#jobs-table tr.job-row')]
         .find(tr => tr.innerText.includes('w28-run-b'))._w28 === 1""")
-    _shot(page, 'moved')
+    shot(page, 'jobs-moved.png', full_page=True)
     page.locator(ROW.format('w28-run-b')).locator('button:text-is("Resume")').click()
     _wait_for_states(page, {'w28-run-b': 'Running'}, timeout=20000)
 
@@ -254,7 +244,7 @@ def test_jobs_table_on_a_phone(server, context, mixed_jobs):
     tab.login(path='/dash/jobs')
     page.wait_for_selector(ROW.format('w28-long'), timeout=30000)
     _wait_for_states(page, {'w28-run-a': 'Running', 'w28-pause': 'Paused'})
-    _shot(page, 'phone')
+    shot(page, 'jobs-phone.png', full_page=True)
     assert page.evaluate('document.documentElement.scrollWidth') <= 390
     ### Each job: its name and menu, its status, its last and next run, then its command (wrapped).
     geometry = page.evaluate("""() => {

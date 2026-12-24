@@ -14,7 +14,7 @@ os.environ['MRSM_PATCH'] = json.dumps({'meerschaum': {'connectors': {'rc16': {
 from meerschaum.config.environment import apply_environment_patches
 apply_environment_patches()
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.core.Pipeline._saved import save_pipeline
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import performance

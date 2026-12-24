@@ -46,11 +46,12 @@ tracked files (every tracked file for a dispatch or an unknown diff). Locally:
 
 The isolated-member token scenario runs on the MSSQL/Valkey lane using an owned Valkey,
 a separate API instance and a team data instance. Changes to token, team, instance and cache
-handling select that lane. The full console browser suite runs in the core lane on nightly and release candidates. The pinned
+handling select that lane. The console browser suite runs in the core lane on nightly runs, release
+candidates and pull requests that touch the console (its smoke journeys). The pinned
 Playwright package and Chromium must launch successfully; unavailable browser dependencies fail
 these required runs. Their native plugin fixture travels as a separate verified artifact from
 the existing CLI producer, tied to that CLI's bytes and current SDK. Consumers need no cached
-SDK or Rust compiler. Ordinary PRs retain the faster API-host coverage and skip fixture builds.
+SDK or Rust compiler. Other PRs retain the faster API-host coverage and skip fixture builds.
 
 ### Artifact reuse
 
@@ -85,6 +86,23 @@ of competing with it for the self-hosted runners, then applies the same proof. A
 cancelled or late candidate, or any API error, runs the ordinary checks. Only a candidate that
 exists when `changes` starts is waited for, so dispatch it right after the push. A PR whose merge
 tree differs from its head commit's tree cannot reuse that candidate and does not wait.
+
+### What a pull request leaves out
+
+A lane runs at one of three scopes (`--mrsm-scope`, `scripts/ci/pytest_shard.py`): `nightly` runs every
+test, `release` leaves out only tests marked `deferred(to='nightly')`, and `pull-request` also leaves out:
+
+- tests marked `deferred(to='release', reason=..., group=...)`, except those also marked `smoke`: the
+  console journeys beyond the smoke set, bulk replays of recorded v4 results, comparisons that start the
+  released v4.1.4, installs from PyPI and plugins compiled in a test;
+- the MySQL, MSSQL, Oracle and other repeats of tests marked `database_independent` (SQLite and PostGIS
+  run them);
+- the `api` and `timescaledb_ha` repeats of cases other flavors of the lane run.
+
+`scripts/ci/pull_request.py` maps changed paths to the groups that then run whole; a changed test file
+always does. A test about access, isolation, credentials or lost data cannot be deferred: collection
+fails (`is_protected`). The partition proof still covers every test. `collection.json` holds the reason
+beside each test left out, and the job summary counts them.
 
 ### Isolated backend lanes
 

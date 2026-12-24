@@ -9,6 +9,7 @@ from tests.console.test_console import SETUP_PIPES, _wait_text, _errors
 pytestmark = pytest.mark.console
 
 
+@pytest.mark.smoke
 def test_canvas_sync_is_followed_over_the_event_stream(server, tab):
     setup = server.python(SETUP_PIPES + "\nfrom meerschaum.core.Pipeline._saved import save_pipeline\n"
                           "save_pipeline('stream-test', ['sql:w7console|sql:w7console|w7parent|None'], 'sql:w7console')\n")

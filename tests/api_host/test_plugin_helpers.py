@@ -73,7 +73,8 @@ from meerschaum.api.host import build_app
 from meerschaum.api import get_api_connector, mount_static
 from meerschaum.api._oauth2 import manager
 from meerschaum.api.dash import sessions
-from meerschaum.core import User, Token
+from meerschaum.core import Token
+from tests.quick_users import User
 
 app = build_app()
 client = TestClient(app)

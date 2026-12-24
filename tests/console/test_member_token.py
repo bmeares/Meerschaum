@@ -58,7 +58,8 @@ assert pipe.sync([{'id': 7}])[0]
         instance.start()
         seed = instance.python("""
 import meerschaum as mrsm
-from meerschaum.core import User, Token
+from meerschaum.core import Token
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 assert mrsm.get_connector('valkey:session').test_connection()
 user = User('member', 'member-password', instance=conn, attributes={'role': 'viewer'})

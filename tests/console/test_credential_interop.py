@@ -28,7 +28,7 @@ def routes(app):
 '''
 
 
-@pytest.fixture
+@pytest.fixture(scope='module')
 def auth_server():
     server = Server('credential-interop', args=['--private'], native=False)
     config = json.loads(server.env['MRSM_CONFIG'])
@@ -67,7 +67,8 @@ os.environ['MRSM_API_HOST'] = '1'
 os.environ['MRSM_API_HOST_CONFIG'] = json.dumps({'mrsm_instance': 'sql:w7console'})
 import meerschaum as mrsm
 from meerschaum.api import manager
-from meerschaum.core import User, Token
+from meerschaum.core import Token
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 ''' + code)
     assert result.returncode == 0, result.stderr[-3000:]
@@ -93,29 +94,33 @@ def assert_user(server, token, username):
 
 def test_user_jwts_from_either_issuer_end_when_the_password_changes(auth_server):
     server = auth_server
-    rust_jwt = login(server)
+    python_json(server, '''
+assert conn.register_user(User('rekeyed', 'first-password', instance=conn, type='admin'))[0]
+print('INTEROP:true')
+''')
+    rust_jwt = login(server, 'rekeyed', 'first-password')
     issued = python_json(server, '''
 import jwt
 from datetime import datetime, timedelta, timezone
 from meerschaum.api._oauth2 import SECRET
-token = manager.create_access_token(data={'sub': 'alice'}, scopes=['*'])
-legacy = jwt.encode({'sub': 'alice', 'scopes': ['*'],
+token = manager.create_access_token(data={'sub': 'rekeyed'}, scopes=['*'])
+legacy = jwt.encode({'sub': 'rekeyed', 'scopes': ['*'],
     'exp': datetime.now(timezone.utc) + timedelta(hours=1)}, SECRET, 'HS256')
 print('INTEROP:' + json.dumps({'token': token, 'legacy': legacy}))
 ''')
     for token in (rust_jwt, issued['token']):
-        assert_user(server, token, USERNAME)
+        assert_user(server, token, 'rekeyed')
     for path in ('/users/me', '/credential-interop/who'):
         assert request(server, path, issued['legacy'])[0] == 401
 
     python_json(server, '''
-assert conn.edit_user(User('alice', 'replacement-password', instance=conn))[0]
+assert conn.edit_user(User('rekeyed', 'replacement-password', instance=conn))[0]
 print('INTEROP:true')
 ''')
     for token in (rust_jwt, issued['token']):
         for path in ('/users/me', '/credential-interop/who'):
             assert request(server, path, token)[0] == 401
-    assert_user(server, login(server, password='replacement-password'), USERNAME)
+    assert_user(server, login(server, 'rekeyed', 'replacement-password'), 'rekeyed')
 
 
 def test_uuid_username_and_token_jwts_keep_their_principal_and_current_scopes(auth_server):

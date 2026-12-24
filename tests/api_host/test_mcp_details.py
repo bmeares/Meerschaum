@@ -295,7 +295,7 @@ def test_agent_scopes_are_clamped_to_the_users_own(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, AS_VIEWER + WALK + '''
 import meerschaum.api.dash.tokens as tokens
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 conn = get_api_connector()
 conn.register_user(User('mcp-reader', 'correct-horse-1', attributes={'scopes': ['pipes:read', 'jobs:read', 'pipes:write']}, instance=conn))

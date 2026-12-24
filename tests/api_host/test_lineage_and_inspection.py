@@ -120,7 +120,8 @@ def test_plugin_source_is_bounded_read_only_and_freshly_authorized(sandbox):
 import io, os, pathlib, tarfile
 from meerschaum.api import get_api_connector
 from meerschaum.config import paths
-from meerschaum.core import Plugin, User
+from meerschaum.core import Plugin
+from tests.quick_users import User
 from meerschaum.api.dash._plugins import _fs, _lifecycle
 from meerschaum.api.dash._plugins._policy import rights_for_session
 admin = sign_in('rc16-source-admin', user_type='admin')

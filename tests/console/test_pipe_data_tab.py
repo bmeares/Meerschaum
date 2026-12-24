@@ -33,6 +33,7 @@ def _drawn(page) -> list:
     )
 
 
+@pytest.mark.smoke
 def test_the_data_tab_draws_filters_pages_and_keeps_its_view_in_the_url(server, tab):
     result = server.python(SETUP)
     assert result.returncode == 0, result.stderr[-2000:]

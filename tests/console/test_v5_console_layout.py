@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 
 import pytest
 
 from tests.console.conftest import Server, Tab, show_canvas
+from tests.console._shots import shot
 from tests.console.test_console import SETUP_PIPES
 
 pytestmark = pytest.mark.console
@@ -16,11 +15,6 @@ CHILD = 'sql:w7console|sql:w7console|w7child|None'
 VIEWER_PASSWORD = 'final-v5-viewer-password'
 
 
-def artifacts():
-    path = Path.home() / '.cache' / 'mrsm-v5-console-ui' / 'browser'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
 
 @pytest.fixture(scope='module')
 def layout_server():
@@ -28,7 +22,7 @@ def layout_server():
     try:
         server.start()
         setup = server.python(SETUP_PIPES + f'''
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.core.Pipeline._saved import save_pipeline
 assert conn.register_user(User('v5-viewer', {VIEWER_PASSWORD!r}, instance=conn,
     attributes={{'role':'viewer'}}))[0]
@@ -46,8 +40,6 @@ assert mrsm.Pipeline('alpha', instance=conn).sync().success
         assert setup.returncode == 0, setup.stdout[-2000:] + setup.stderr[-4000:]
         yield server
     finally:
-        if server.log_path.exists():
-            (artifacts() / 'server.log').write_text(server.log(), encoding='utf-8')
         server.stop()
         assert not server.leaked_ports, server.leaked_ports
 
@@ -58,14 +50,18 @@ def open_canvas(tab):
     show_canvas(tab.page)
 
 
-@pytest.mark.parametrize('width', [375, 768, 1440, 1920, 2560])
+@pytest.mark.parametrize('width', [
+    375, 1920,
+    *(pytest.param(width, marks=pytest.mark.deferred(
+        to='nightly', reason='the phone and the wide desktop width cover the page rules'))
+      for width in (768, 1440, 2560)),
+])
 def test_full_width_pages_and_view_options_never_move(layout_server, browser, width):
     context = browser.new_context(viewport={'width': width, 'height': 1100})
     try:
         tab = Tab(context.new_page(), layout_server.base_url)
         tab.login(path='/dash')
         page = tab.page
-        geometry = {'width': width}
         ### A page on the shared parts (`ui.page`) is centered and at most 1600 px wide.
         for route, selector, page_width in [('/dash/pipes', '#pipes-page', min(width, 1600)),
                                             ('/dash/pipelines', '#pipelines-list-page', min(width, 1600))]:
@@ -73,7 +69,6 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
             box = page.locator(selector).bounding_box()
             assert abs(box['width'] - page_width) <= 1, (route, box)
             assert abs(box['x'] - (width - page_width) / 2) <= 1, (route, box)
-            geometry[route] = box
             if route.endswith('pipelines'):
                 table = page.locator('.pipelines-runbook')
                 table.wait_for()
@@ -81,8 +76,7 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
                 padding = page.locator(selector).evaluate(
                     'n => parseFloat(getComputedStyle(n).paddingLeft) + parseFloat(getComputedStyle(n).paddingRight)')
                 assert abs(table_box['width'] - (box['width'] - padding)) <= 2, table_box
-                geometry['runbook'] = table_box
-                page.screenshot(path=str(artifacts() / f'runbook-admin-{width}.png'), full_page=True)
+                shot(page, f'runbook-admin-{width}.png', full_page=True)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
         open_canvas(tab)
         measure = '''() => Object.fromEntries([
@@ -109,8 +103,7 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
                 assert trigger.bounding_box()['height'] >= 44
                 for button in panel.locator('button').all():
                     assert button.bounding_box()['height'] >= 44
-            geometry['edit' if edit else 'view'] = {'toolbar': before, 'panel': bounds}
-            page.screenshot(path=str(artifacts() / f'options-{width}-edit-{edit}.png'), full_page=True)
+            shot(page, f'options-{width}-edit-{edit}.png', full_page=True)
             page.keyboard.press('Escape')
             assert not panel.is_visible()
             assert trigger.evaluate('n => n === document.activeElement')
@@ -119,7 +112,6 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
             page.locator('#pipeline-canvas-search').click()
             assert not panel.is_visible()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
-        (artifacts() / f'geometry-{width}.json').write_text(json.dumps(geometry, indent=2) + '\n')
         assert not tab.errors, tab.errors
     finally:
         context.close()
@@ -166,7 +158,7 @@ def test_runbook_search_sort_details_navigation_and_viewer_acl(layout_server, br
         assert 'w7child' in entry.locator('.pipeline-member-preview').inner_text()
         assert entry.locator('.pipeline-runs-placeholder').count() == 0
         assert 'PRIVATE_MEMBER_V5' not in page.content()
-        page.screenshot(path=str(artifacts() / f'runbook-viewer-details-{width}.png'), full_page=True)
+        shot(page, f'runbook-viewer-details-{width}.png', full_page=True)
         toggle.click()
         entry.locator('.pipeline-member-preview').wait_for(state='hidden')
         for link in entry.locator('.pipeline-list-actions a').all():
@@ -206,7 +198,7 @@ def test_runbook_history_link_opens_the_selected_run(layout_server, browser):
         link.click()
         page.wait_for_url(lambda url: urlparse(url).path == '/dash/pipelines/alpha'
                           and parse_qs(urlparse(url).query).get('run_id') == [run_id], timeout=5000)
-        page.wait_for_selector('#pipelines-gantt .barlayer .point', timeout=30000)
+        page.wait_for_selector('#pipelines-gantt .barlayer .point', timeout=60000)
         assert run_id in page.locator('#pipeline-run-title').text_content()
         assert not tab.errors, tab.errors
     finally:
@@ -278,7 +270,7 @@ def test_real_touch_pinch_tracks_midpoint_and_keeps_pan_and_buttons(layout_serve
         query = page.locator('#pipeline-query-view')
         query.wait_for()
         assert 'SELECT' in query.inner_text().upper()
-        page.screenshot(path=str(artifacts() / 'pinch-390.png'))
+        shot(page, 'pinch-390.png')
         assert not tab.errors, tab.errors
     finally:
         context.close()

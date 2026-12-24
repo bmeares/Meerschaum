@@ -1,6 +1,7 @@
 """Pipelines pages on a phone (dark dropdowns) and lazily loaded Runs that never flash the page."""
 import pytest
-from tests.console.test_console import SETUP_PIPES, _wait_text, _errors
+from tests.console._shots import shot
+from tests.console.test_console import SETUP_PIPES, _errors
 
 pytestmark = pytest.mark.console
 
@@ -50,7 +51,7 @@ def test_pipelines_dropdowns_are_dark_on_a_phone(server, browser):
         page.locator('#pipelines-find-pipe').tap()
         page.locator('.dash-dropdown-content').wait_for()
         _assert_dark(page, 'Find Pipe, open')
-        page.screenshot(path=str(_artifacts() / 'find-pipe-390.png'))
+        shot(page, 'find-pipe-390.png')
         page.keyboard.press('Escape')
         tab.goto('/dash/pipelines/phone-test', '#pipelines-page')
         page.wait_for_function("document.getElementById('pipelines-page')?.dataset.loaded === 'true'", timeout=60000)
@@ -64,7 +65,7 @@ def test_pipelines_dropdowns_are_dark_on_a_phone(server, browser):
         page.locator('#pipeline-output-tab').tap()
         page.locator('.dash-dropdown-content').wait_for()
         _assert_dark(page, 'Pipe output, open')
-        page.screenshot(path=str(_artifacts() / 'pipe-output-390.png'))
+        shot(page, 'pipe-output-390.png')
         page.keyboard.press('Escape')
         page.locator('#pipeline-output-close').tap()
         page.locator('#pipeline-view-runs').tap()
@@ -84,20 +85,16 @@ def test_pipelines_dropdowns_are_dark_on_a_phone(server, browser):
         context.close()
 
 
-def _artifacts():
-    from pathlib import Path
-    path = Path.home() / '.cache' / 'mrsm-rc15-review'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
-
-#: Tag nodes, then sample every frame whether they stay mounted, visible and in place.
+#: Tag nodes, then sample every frame whether they stay mounted, visible and in place. The place is
+#: the document's: scrolling to what is clicked moves every node in the viewport at once.
 WATCH = '''(selectors) => {
     window._mrsmWatch = {samples: 0, problems: []};
+    const top = node => node.getBoundingClientRect().top + window.scrollY;
     const watched = selectors.map(selector => {
         const node = document.querySelector(selector);
         node._mrsmTag = selector;
-        return {selector, node, top: node.getBoundingClientRect().top};
+        return {selector, node, top: top(node)};
     });
     const sample = () => {
         if (!window._mrsmWatch) return;
@@ -108,7 +105,7 @@ WATCH = '''(selectors) => {
             if (current !== item.node) window._mrsmWatch.problems.push(item.selector + ' replaced');
             else if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) < 1)
                 window._mrsmWatch.problems.push(item.selector + ' hidden');
-            else if (Math.abs(current.getBoundingClientRect().top - item.top) > 1)
+            else if (Math.abs(top(current) - item.top) > 1)
                 window._mrsmWatch.problems.push(item.selector + ' moved');
         }
         requestAnimationFrame(sample);

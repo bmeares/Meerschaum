@@ -80,7 +80,7 @@ import json, threading, http.server
 import jwt
 from meerschaum.api._oauth2 import SECRET
 from meerschaum.api.host import HOST_CONFIG_ENV
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 
 instance = get_api_connector()
@@ -310,7 +310,7 @@ out['sql_key'] = other.parameters['sql']
 out['none'] = get_pipe_query(mrsm.Pipe('sql:apihosttest', 'empty', instance=instance), warn=False)
 out['intro'] = 'v5' in get_shell_intro()
 
-from meerschaum.core import User
+from tests.quick_users import User
 instance.register_user(User('loginuser', 'correct-horse-1', instance=instance))
 out['good'] = authenticate_user('loginuser', 'correct-horse-1')
 out['bad'] = authenticate_user('loginuser', 'wrong-password')
@@ -343,7 +343,7 @@ session_store._get_session_data = counting
 
 ### Sessions name registered users (each is bound to its user's credential).
 from meerschaum.api import get_api_connector
-from meerschaum.core import User
+from tests.quick_users import User
 _conn = get_api_connector()
 for _name in ('ann', 'bob'):
     assert _conn.register_user(User(_name, 'console-password-1', instance=_conn))[0]

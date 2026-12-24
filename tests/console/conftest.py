@@ -196,17 +196,24 @@ def _console_diagnostics(request, monkeypatch):
 
 
 def pytest_collection_modifyitems(config, items):
-    if os.environ.get(ENABLE_ENV, '').lower() not in ('', '0', 'false'):
-        return
+    """
+    Skip the console suite unless it is enabled. On a pull request (`scripts/ci/pytest_shard.py`) only
+    its `smoke` journeys and its tests about access and credentials run.
+    """
+    from scripts.ci.pytest_shard import is_protected
+    here = pathlib.Path(__file__).parent
+    enabled = os.environ.get(ENABLE_ENV, '').lower() not in ('', '0', 'false')
     skip = pytest.mark.skip(
         reason=f"The console browser tests start servers; set {ENABLE_ENV}=1 to run them.",
     )
-    here = str(pathlib.Path(__file__).parent)
+    deferred = pytest.mark.deferred(to='release', reason="the console's smoke journeys cover a pull request")
     for item in items:
-        if (item.path.name == 'test_member_token.py'
-                and os.environ.get('MRSM_TEST_CONSOLE_CREDENTIALS') == '1'):
+        if here not in item.path.parents:
             continue
-        if str(item.fspath).startswith(here):
+        if not is_protected(item.nodeid):
+            item.add_marker(deferred)
+        if not enabled and not (item.path.name == 'test_member_token.py'
+                                and os.environ.get('MRSM_TEST_CONSOLE_CREDENTIALS') == '1'):
             item.add_marker(skip)
 
 
@@ -444,7 +451,7 @@ class Server:
                                 + (result.stdout + result.stderr)[-1500:])
         result = run_python(self.env, f"""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 success, msg = conn.register_user(User({USERNAME!r}, {PASSWORD!r}, instance=conn, type='admin'))
 assert success, msg
@@ -958,6 +965,14 @@ class Tab:
             "document.getElementById('action-dropdown').value === 'show'",
             timeout=30000,
         )
+
+    def click_until(self, button: str, shown, timeout: float = 30.0) -> None:
+        """Click a button that draws a list once, again until the locator `shown` is in it."""
+        deadline = time.monotonic() + timeout
+        while not shown.is_visible():
+            assert time.monotonic() < deadline, f'{button} never showed {shown}'
+            self.page.click(button)
+            self.page.wait_for_timeout(500)
 
     def goto_terminal(self) -> None:
         """Open the Terminal page (`/dash/terminal`) and wait for its action form."""

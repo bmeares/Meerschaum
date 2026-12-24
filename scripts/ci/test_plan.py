@@ -20,6 +20,7 @@ spec.loader.exec_module(changes)
 
 # One shared worker budget, weighted by the measured Oracle-heavy call time.
 LANES = {name: lane['workers'] for name, lane in runpy.run_path(str(Path(__file__).with_name('shards.py')))['SHARDS'].items()}
+pull_request = runpy.run_path(str(Path(__file__).with_name('pull_request.py')))
 BACKENDS = {
     'postgres': ('postgres', 'timescale', 'postgis', 'citus', 'cockroach'),
     'mysql': ('mysql', 'mariadb'),
@@ -100,6 +101,7 @@ def main() -> int:
         result = plan(files, full=full, requested=args.shards)
     except ValueError as exc:
         parser.exit(2, f'{exc}\n')
+    result.update(pull_request['selection'](args.event, files, result['full']))
     version = tomllib.loads((REPO / 'Cargo.toml').read_text())['workspace']['package']['version']
     convert = runpy.run_path(str(REPO / 'scripts/check_packaging.py'))['cargo_to_pep440']
     result.update(

@@ -42,7 +42,13 @@ What the test harnesses need that their errors do not tell you. The isolation ru
 - `tests/console` (Playwright, opt-in with `MRSM_TEST_CONSOLE=1`) starts real `mrsm start api`
   servers on random ports with the `w7_*` plugins; it needs `target/debug/mrsm`,
   `meerschaum[dash,sql,pandas]` and Chromium (`tests/console/build_native.sh` builds the native
-  page plugin). `tests/api_host` runs in process.
+  page plugin). `MRSM_TEST_CONSOLE_SHOTS=<directory>` saves the screenshots some tests take; without
+  it only a failing test leaves any. `tests/api_host` runs in process.
+- Register test users with `tests.quick_users.User`: its password hash takes 1,000 rounds instead of
+  1,000,000, about a second per registration and per login. Tests of password hashing itself use the
+  real class.
+- A pull request leaves some tests out: the markers `deferred`, `smoke` and `database_independent`
+  (`scripts/ci/pytest_shard.py`). A local run always runs everything it collects.
 - The release core shard requires both isolated-team browser cases in
   `test_team_plugin_sync.py` and `test_team_secrets.py`. Use Linux with enforced host Team
   execution, tmux, and Chromium. The credential fixture uses `sudo -n unshare --mount`

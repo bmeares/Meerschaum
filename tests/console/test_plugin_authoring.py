@@ -15,24 +15,19 @@ else's requests.
 from __future__ import annotations
 
 import json
-import os
-import pathlib
 import shutil
 
 import pytest
 
 from tests.console.conftest import Server, Tab
+from tests.console._shots import shot
 
 pytestmark = pytest.mark.console
 
 PASSWORD = 'correct-horse-rc28'
-SCREENSHOTS = pathlib.Path(
-    os.environ.get('MRSM_TEST_SCREENSHOTS', '')
-    or (pathlib.Path.home() / '.cache' / 'mrsm-console-tests' / 'screenshots')
-) / 'rc28-plugins'
 
 SETUP = '''
-from meerschaum.core import User
+from tests.quick_users import User
 import meerschaum as mrsm
 conn = mrsm.get_connector('sql:w7console')
 for name, role in (('rc28-operator', 'operator'), ('rc28-viewer', 'viewer')):
@@ -44,11 +39,6 @@ for name, role in (('rc28-operator', 'operator'), ('rc28-viewer', 'viewer')):
 
 #: What New plugin and editing refuse a non-administrator.
 REFUSAL = 'Only administrators and team plugin managers can create and edit plugins.'
-
-
-def screenshot(page, name: str) -> None:
-    SCREENSHOTS.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(SCREENSHOTS / f'{name}.png'), full_page=False)
 
 
 @pytest.fixture(scope='module')
@@ -160,7 +150,7 @@ def test_new_python_plugin_opens_in_the_editor_and_saves(plugins_server, browser
         box = new_button.bounding_box()
         assert box['width'] >= (44 if width < 768 else 40) - 0.5, box
         assert _no_horizontal_scroll(page)
-        screenshot(page, f'plugins-installed-{width}')
+        shot(page, f'plugins-installed-{width}.png')
 
         _open_new_plugin(tab, name)
         page.get_by_text(f'Single file ({name}.py)', exact=True).wait_for()
@@ -175,7 +165,7 @@ def test_new_python_plugin_opens_in_the_editor_and_saves(plugins_server, browser
         page.locator('#plugins-new-action').wait_for()
         page.fill('#plugins-new-action', 'sing song')
         page.fill('#plugins-new-dt', 'timestamp')
-        screenshot(page, f'plugins-new-python-{width}')
+        shot(page, f'plugins-new-python-{width}.png')
         page.click('#plugins-new-create')
         page.wait_for_url(f'**/dash/plugins/installed/{name}?*', timeout=30000)
         editor = _editor(page)
@@ -194,7 +184,7 @@ def test_new_python_plugin_opens_in_the_editor_and_saves(plugins_server, browser
         )
         assert _keyword_highlighted(page)
         page.locator('.plugin-source-workspace').scroll_into_view_if_needed()
-        screenshot(page, f'plugins-editor-python-{width}')
+        shot(page, f'plugins-editor-python-{width}.png')
 
         ### Typing never re-renders the editor or asks the server anything (the old editor
         ### was a Dash input re-highlighted by a callback, and it refreshed while typed in).
@@ -231,7 +221,7 @@ def test_new_python_plugin_opens_in_the_editor_and_saves(plugins_server, browser
         assert not [p for p in plugins_server.plugins.iterdir() if p.name.endswith('.mrsm-edit')]
         assert page.get_by_role('button', name='Edit').is_visible()
         page.locator('.plugin-source-workspace').scroll_into_view_if_needed()
-        screenshot(page, f'plugins-saved-python-{width}')
+        shot(page, f'plugins-saved-python-{width}.png')
         assert not tab.errors, tab.errors
     finally:
         context.close()
@@ -250,7 +240,7 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         package.wait_for()
         package.click()
         page.locator('#plugins-new-features label', has_text='New web console page').click()
-        screenshot(page, 'plugins-new-rust-1440')
+        shot(page, 'plugins-new-rust-1440.png')
         page.click('#plugins-new-create')
         page.wait_for_url(f'**/dash/plugins/installed/{name}?*', timeout=30000)
         editor = _editor(page)
@@ -266,7 +256,7 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         page.get_by_role('button', name='Cargo.toml', exact=True).click()
         page.wait_for_timeout(500)
         assert page.inner_text('.plugin-source-toolbar code') == 'src/lib.rs'
-        screenshot(page, 'plugins-editor-rust-1440')
+        shot(page, 'plugins-editor-rust-1440.png')
         ### Fullscreen gives the editor the rest of the screen.
         assert page.locator('[data-source-action=copy] + [data-source-action=fullscreen]').count() == 1
         page.get_by_role('button', name='Fullscreen', exact=True).click()
@@ -274,7 +264,7 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         assert _keyword_highlighted(page)
         box = page.locator('#plugin-source-editor .cm-editor').bounding_box()
         assert box['height'] > 0.6 * page.viewport_size['height'], box
-        screenshot(page, 'plugins-editor-rust-fullscreen-1440')
+        shot(page, 'plugins-editor-rust-fullscreen-1440.png')
         page.get_by_role('button', name='Exit fullscreen', exact=True).click()
         page.get_by_role('button', name='Cancel').click()
         page.locator('#plugin-source-code .source-token-keyword').first.wait_for(timeout=30000)
@@ -286,7 +276,7 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         ### The plugin's page names its language.
         details = page.inner_text('.plugin-detail-properties')
         assert 'Language' in details and 'Rust' in details
-        screenshot(page, 'plugins-rust-detail-1440')
+        shot(page, 'plugins-rust-detail-1440.png')
         assert not tab.errors, tab.errors
     finally:
         context.close()
@@ -321,7 +311,7 @@ def test_a_file_changed_on_disk_is_not_overwritten(plugins_server, browser, widt
         assert _editor_text(page) == 'VALUE = "browser"\n'
         assert _no_horizontal_scroll(page)
         page.locator('.plugin-source-workspace').scroll_into_view_if_needed()
-        screenshot(page, f'plugins-conflict-{width}')
+        shot(page, f'plugins-conflict-{width}.png')
         page.get_by_role('button', name='Cancel').click()
         page.wait_for_function(
             "document.getElementById('plugin-source-code')?.textContent.includes('disk')"
@@ -353,7 +343,7 @@ def test_vim_keybindings_save_with_colon_w_and_are_remembered(plugins_server, br
         page.keyboard.type('VIM = 31')
         page.keyboard.press('Escape')
         page.keyboard.type(':w')
-        screenshot(page, 'plugins-editor-vim-1440')
+        shot(page, 'plugins-editor-vim-1440.png')
         page.keyboard.press('Enter')
         page.locator('#plugin-source-save-alert').wait_for(timeout=30000)
         assert 'Saved rc31_vim.py.' in page.inner_text('#plugin-source-save-alert')
@@ -431,7 +421,7 @@ def test_non_administrators_cannot_create_or_edit_plugins(plugins_server, browse
         page.wait_for_timeout(1000)
         assert page.locator('#plugins-new-button').count() == 0
         assert page.get_by_role('button', name='New plugin').count() == 0
-        screenshot(page, f'plugins-{username}-{width}')
+        shot(page, f'plugins-{username}-{width}.png')
         tab.goto('/dash/plugins/installed/rc28_conflict', '#plugins-content-div')
         page.get_by_text('Installed source is available to administrators').wait_for()
         assert page.locator('.plugin-source-edit').count() == 0
