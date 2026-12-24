@@ -3,8 +3,9 @@
 # vim:fenc=utf-8
 
 """
-Browse visible connectors; administrators see masked settings and test connections
-in a modal. Build each request from the current viewer's permissions.
+The Connectors page: the connectors the viewer may see, grouped by type. Administrators also see
+where each one connects, test it in its row and open its masked settings. Every request is built
+from the current viewer's permissions.
 """
 
 from __future__ import annotations
@@ -18,25 +19,28 @@ from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash.components import build_pages_navbar, get_nav_state, alert_from_success_tuple
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.components import (
+    alert_from_success_tuple, build_icon, build_pages_navbar, get_nav_state,
+)
 
-#: The table's columns: `(field, header)`.
+#: The table's columns: `(field, header, who sees it)`: everyone, or a viewer who may see a
+#: connector's `details` or `test` it.
 COLUMNS = (
-    ('keys', 'Connector'),
-    ('source', 'Source'),
+    ('keys', 'Connector', None),
+    ('flavor', 'Flavor', 'details'),
+    ('host', 'Host', 'details'),
+    ('source', 'Source', None),
+    ('test', 'Connection', 'test'),
 )
 
 #: The connector types' group headings (any other type is shown as it is spelled) and icons.
 TYPE_LABELS = {'sql': 'SQL', 'api': 'API', 'valkey': 'Valkey', 'plugin': 'Plugin'}
-TYPE_ICONS = {'sql': 'fa-database', 'api': 'fa-server', 'valkey': 'fa-bolt', 'plugin': 'fa-puzzle-piece'}
+TYPE_ICONS = {'sql': 'database', 'api': 'server', 'valkey': 'bolt', 'plugin': 'puzzle'}
 
 
 def _text(value: Any) -> str:
     return '' if value is None else str(value)
-
-
-def _icon(name: str) -> Any:
-    return html.I(className=f'fa-solid {name}', **{'aria-hidden': 'true'})
 
 
 def connector_plugin(row: Dict[str, Any]) -> Optional[str]:
@@ -50,8 +54,8 @@ def connector_plugin(row: Dict[str, Any]) -> Optional[str]:
 def source_parts(row: Dict[str, Any]) -> List[Any]:
     """
     Where a connector comes from (`Config`, `Default`, `Environment MRSM_SQL_FOO`, `Runtime`) and a
-    View source link (an icon; the label is its accessible name and tooltip) to the plugin behind it. A plugin's connectors say nothing more: the plugin's
-    name is in their keys, or on its page.
+    View source link (an icon; the label is its accessible name and tooltip) to the plugin behind
+    it. A plugin's connectors say nothing more: the plugin's name is in their keys, or on its page.
     """
     parts = []
     if row.get('source') != 'Plugin':
@@ -62,7 +66,7 @@ def source_parts(row: Dict[str, Any]) -> List[Any]:
     plugin = connector_plugin(row)
     if plugin:
         parts.append(dcc.Link(
-            [_icon('fa-code'), html.Span('View source', className='visually-hidden')],
+            [build_icon('code'), html.Span('View source', className='visually-hidden')],
             href='/dash/plugins/installed/' + quote(plugin, safe=''),
             className='connectors-plugin',
             title='View source',
@@ -80,6 +84,24 @@ def _cell(field: str, row: Dict[str, Any]) -> Any:
         )
     if field == 'source':
         return source_parts(row)
+    if field == 'host' and row.get('host') and row.get('port'):
+        return f"{row['host']}:{row['port']}"
+    if field == 'test':
+        return [
+            html.Div(
+                id={'type': 'connector-test-result', 'index': row['keys']},
+                role='status',
+                className='connectors-test-result',
+            ),
+            dbc.Button(
+                'Test',
+                id={'type': 'connector-test-button', 'index': row['keys']},
+                n_clicks=0,
+                color='secondary',
+                size='sm',
+                class_name='connectors-test-button',
+            ),
+        ] if row.get('testable') else ''
     return _text(row.get(field, None))
 
 
@@ -95,16 +117,16 @@ def _search_text(row: Dict[str, Any]) -> str:
     ).lower()
 
 
-def _group_heading(typ: str, count: int) -> Any:
+def _group_heading(typ: str, count: int, columns: int) -> Any:
     return html.Tr(
         html.Th(
             [
-                _icon(TYPE_ICONS.get(typ, 'fa-plug')),
+                build_icon(TYPE_ICONS.get(typ, 'plug')),
                 html.Span(type_label(typ), className='connectors-group-name'),
                 ' ',
                 html.Span(str(count), className='connectors-group-count'),
             ],
-            colSpan=len(COLUMNS),
+            colSpan=columns,
             scope='rowgroup',
         ),
         className='connectors-group-heading',
@@ -113,22 +135,24 @@ def _group_heading(typ: str, count: int) -> Any:
 
 def build_table(rows: List[Dict[str, Any]], testable: bool, details: bool = True) -> Any:
     """
-    Show keys and source, one row group per connector type (in `list_connectors()`'s order:
-    `sql`, `api`, `valkey`, the other types, then `plugin`); connection details are fetched when a
-    modal opens.
+    One row group per connector type (in `list_connectors()`'s order: `sql`, `api`, `valkey`, the
+    other types, then `plugin`). Without `details` a row has only its keys and source; the
+    settings are read when a connector's dialog opens.
     """
     if not rows:
-        return html.P('No connectors', className='connectors-none')
+        return ui.empty_state('No connectors')
     if not details:
         rows = [
             {key: value for key, value in row.items()
-             if key in ('keys', 'type', 'source', 'source_detail', 'plugin')}
+             if key in ('keys', 'type', 'source', 'source_detail', 'plugin', 'testable')}
             for row in rows
         ]
+    seen = {None: True, 'details': details, 'test': testable}
+    columns = [(field, header) for field, header, who in COLUMNS if seen[who]]
     groups: Dict[str, List[Any]] = {}
     for row in rows:
         cells = []
-        for field, header in COLUMNS:
+        for field, header in columns:
             content = _cell(field, row)
             cells.append(html.Td(
                 ### One box per cell, so on a phone (a card per connector) its parts wrap beside
@@ -145,20 +169,23 @@ def build_table(rows: List[Dict[str, Any]], testable: bool, details: bool = True
             cells,
             **{'data-search': _search_text(row), 'data-keys': row['keys']},
         ))
-    headers = [html.Th(header, scope='col') for _, header in COLUMNS]
-    return dbc.Table(
-        [html.Thead(html.Tr(headers))] + [
-            html.Tbody(
-                [_group_heading(typ, len(body))] + body,
-                className='connectors-group',
-                **{'data-type': typ},
-            )
-            for typ, body in groups.items()
-        ],
-        id='connectors-table',
-        className='connectors-table',
-        hover=True,
-        size='sm',
+    headers = [
+        html.Th(header, scope='col', className=f'connectors-col-{field}') for field, header in columns
+    ]
+    return html.Div(
+        html.Table(
+            [html.Thead(html.Tr(headers))] + [
+                html.Tbody(
+                    [_group_heading(typ, len(body), len(columns))] + body,
+                    className='connectors-group',
+                    **{'data-type': typ},
+                )
+                for typ, body in groups.items()
+            ],
+            id='connectors-table',
+            className='mrsm-table connectors-table',
+        ),
+        className='mrsm-table-frame',
     )
 
 
@@ -166,8 +193,6 @@ def connector_modal():
     return dbc.Modal([
         dbc.ModalHeader(dbc.ModalTitle(id='connector-info-title')),
         dbc.ModalBody(id='connector-info-body'),
-        ### Test connection (administrators); hidden when the connector has no actions.
-        dbc.ModalFooter(id='connector-info-footer',children=[],style={'display':'none'}),
     ],id='connector-info-modal',is_open=False,size='lg',scrollable=True,
        class_name='connector-info-modal')
 
@@ -177,14 +202,11 @@ SUMMARY = (('flavor', 'Flavor'), ('host', 'Host'), ('port', 'Port'), ('database'
            ('schema', 'Schema'))
 
 
-def connector_info(row, details, testable):
+def connector_info(row, details):
     """
-    The modal's body and footer for a freshly authorized, secret-masked listing row: its source,
-    and with `details` the connection settings at once, each value shown once (the title holds the
-    keys). The header's X and a click outside close the modal; the footer only holds Test
-    connection.
+    The dialog's body for a freshly authorized, secret-masked listing row: its source, and with
+    `details` the connection settings, each value shown once (the title holds the keys).
     """
-    keys = row['keys']
     entries = [html.Dt('Source'), html.Dd(source_parts(row), className='connector-info-source')]
     shown = {}
     for field, label in SUMMARY:
@@ -195,13 +217,7 @@ def connector_info(row, details, testable):
     body = [html.Dl(entries, className='connector-info-summary')]
     if details:
         body.append(connector_inspection(row, shown))
-    footer = []
-    if testable and row.get('testable'):
-        footer += [html.Div(id={'type':'connector-test-result','index':keys},role='status',
-                            className='connectors-test-result'),
-                   dbc.Button('Test connection',id={'type':'connector-test-button','index':keys},
-                              n_clicks=0,color='primary',class_name='connectors-test-button')]
-    return body,footer
+    return body
 
 
 def connector_inspection(row, shown=None):
@@ -237,39 +253,29 @@ def route(pathname: Optional[str] = None, href: Optional[str] = None) -> List[An
     state = get_nav_state()
     session_id = state.get('session_id', None)
     viewer = resolve_viewer({'session-id': session_id} if session_id else {})
-    allowed = viewer.can_view_connectors
-    if not allowed:
-        table = html.Div(html.H5('The connectors are not available to your account'), className='console-empty')
+    if not viewer.can_view_connectors:
+        children = ui.empty_state('The connectors are not available to your account')
     else:
         try:
-            rows = list_connectors(viewer=viewer)
-            table = build_table(
-                rows,
-                viewer.can_test_connectors,
-                details=viewer.can_see_connector_details,
-            )
+            children = [
+                ui.filters(dbc.Input(
+                    id='connectors-filter',
+                    type='search',
+                    placeholder='Filter connectors',
+                    debounce=False,
+                    class_name='mrsm-search',
+                )),
+                build_table(
+                    list_connectors(viewer=viewer),
+                    viewer.can_test_connectors,
+                    details=viewer.can_see_connector_details,
+                ),
+            ]
         except Exception as e:
-            table = alert_from_success_tuple((False, f"Could not list the connectors: {mask_text(e)}"))
-    header = [html.H1('Connectors', className='connectors-title')]
-    if allowed:
-        header.append(dbc.Input(
-            id='connectors-filter',
-            type='search',
-            placeholder='Filter connectors',
-            size='sm',
-            debounce=False,
-            class_name='connectors-filter',
-        ))
+            children = alert_from_success_tuple((False, f"Could not list the connectors: {mask_text(e)}"))
     return [
         build_pages_navbar(),
-        html.Main(
-            [
-                html.Div(header, className='connectors-header'),
-                html.Div(table, id='connectors-table-div', className='connectors-table-wrap'),
-                html.Div(id='connectors-filter-dummy', hidden=True),
-                connector_modal(),
-            ],
-            id='connectors-page',
-            className='connectors-page',
-        ),
+        ui.page('Connectors', children, id='connectors-page'),
+        html.Div(id='connectors-filter-dummy', hidden=True),
+        connector_modal(),
     ]

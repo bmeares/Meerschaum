@@ -32,13 +32,11 @@ with patch.object(callbacks.dash, 'ctx', trigger), \\
     assert shown[0] and 'db.invalid' in str(shown[2]) and '5432' in str(shown[2])
     # The settings are shown at once; no Inspect or Close button (the X and the backdrop close).
     assert 'Supported keys' in str(shown[2]) and 'weather' in str(shown[2])
-    assert 'Test connection' in str(shown[3]) and shown[4] == {}
-    assert 'Inspect' not in str(shown[2:4]) and 'Close' not in str(shown[2:4])
+    assert 'Inspect' not in str(shown[2]) and 'Close' not in str(shown[2])
     assert 'modal-private-password' not in str(shown)
     for session in (ops, other, {'session-id':'forged','admin':True}, {}):
         result = callbacks.connector_info_click([1], session)
-        assert 'db.invalid' not in str(result) and 'Test connection' not in str(result)
-        assert 'Supported keys' not in str(result) and result[4] == {'display':'none'}
+        assert 'db.invalid' not in str(result) and 'Supported keys' not in str(result)
     # An open administrator page cannot retain settings after demotion.
     assert get_api_connector().edit_user(User('modal-admin', type='user', instance=get_api_connector()))[0]
     result = callbacks.connector_info_click([2], admin)
@@ -50,7 +48,7 @@ with patch.object(callbacks.dash, 'ctx', trigger), \\
 plugin_row = {'keys':'custom:local','type':'custom','source':'Plugin','plugin':'modal_source',
               'source_detail':None,'attributes':{},'fields':{}}
 assert '/dash/plugins/installed/modal_source' in str(connectors.build_table([plugin_row], False))
-assert '/dash/plugins/installed/modal_source' in str(connectors.connector_info(plugin_row, True, False))
+assert '/dash/plugins/installed/modal_source' in str(connectors.connector_info(plugin_row, True))
 # A plugin's connector links to it once ("View source"), without restating its name.
 data_plugin = {'keys':'plugin:modal_weather','type':'plugin','label':'modal_weather','source':'Plugin',
                'source_detail':'modal_weather','plugin':None,'attributes':{},'fields':{}}
@@ -64,7 +62,7 @@ def text(node):
 listed = text(connectors.build_table([data_plugin, plugin_row], False))
 assert listed.count('View source') == 2 and 'Plugin:' not in listed
 assert listed.count('modal_weather') == 1 and 'modal_source' not in listed, listed
-modal = connectors.connector_info(data_plugin, True, False)
+modal = connectors.connector_info(data_plugin, True)
 assert 'modal_weather' not in text(modal) and 'Settings' not in text(modal), text(modal)
 assert '/dash/plugins/installed/modal_weather' in str(modal)
 # One group per type, `sql` first; a summary value is not repeated in the other settings.
@@ -72,8 +70,8 @@ sql_row = {'keys':'sql:modal_reports','type':'sql','source':'Config','source_det
            'host':'db.invalid','database':'warehouse','attributes':{'host':'db.invalid',
            'database':'warehouse','username':'reader'},'fields':{}}
 table = connectors.build_table([sql_row, data_plugin], False)
-assert [group.to_plotly_json()['props']['data-type'] for group in table.children[1:]] == ['sql','plugin']
-modal = text(connectors.connector_info(sql_row, True, False))
+assert [group.to_plotly_json()['props']['data-type'] for group in table.children.children[1:]] == ['sql','plugin']
+modal = text(connectors.connector_info(sql_row, True))
 assert modal.count('db.invalid') == 1 and modal.count('warehouse') == 1 and 'reader' in modal, modal
 dash_app._setup_server()
 assert any('connector-info-modal.is_open' in key for key in dash_app.callback_map)

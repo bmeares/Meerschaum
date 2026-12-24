@@ -152,7 +152,8 @@ def test_connectors_page_masks_secrets_and_tests_connections(server, context):
     page = tab.page
     row = page.locator('#connectors-table tr[data-keys="sql:w7secret"]')
     assert 'Environment' in row.inner_text() and 'MRSM_SQL_W7SECRET' in row.inner_text()
-    assert '127.0.0.1' not in row.inner_text()
+    assert 'postgresql' in row.inner_text() and '127.0.0.1' in row.inner_text()
+    assert 'w7user' not in row.inner_text()
     row.get_by_role('button',name='sql:w7secret',exact=True).click()
     modal = page.locator('.connector-info-modal.show')
     modal.wait_for()
@@ -164,23 +165,20 @@ def test_connectors_page_masks_secrets_and_tests_connections(server, context):
     ### The mask reads as dots, not as `•` escapes.
     assert 'postgresql://w7user:••••••@127.0.0.1:1/w7' in modal.inner_text()
     assert '\\u2022' not in modal.inner_text()
-    ### An administrator tests it: the failure is shown, the password never is.
-    modal.locator('.connectors-test-button').click()
+    modal.get_by_role('button',name='Close',exact=True).last.click()
+    modal.wait_for(state='hidden')
+    ### An administrator tests it in its row: the failure stays there, the password never shows.
+    row.locator('.connectors-test-button').click()
     page.wait_for_function(
-        "document.querySelector('.connector-info-modal.show "
-        ".connectors-test-result').innerText.length > 0",
+        """document.querySelector('#connectors-table tr[data-keys="sql:w7secret"] """
+        """.connectors-test-result').innerText.length > 0""",
         timeout=60000,
     )
-    assert 'Connected' not in modal.locator('.connectors-test-result').inner_text()
-    modal.get_by_role('button',name='Close',exact=True).last.click()
-    modal.wait_for(state='hidden')
     local = page.locator('#connectors-table tr[data-keys="sql:w7console"]')
-    local.get_by_role('button',name='sql:w7console',exact=True).click()
-    modal.wait_for()
-    modal.locator('.connectors-test-button').click()
-    _wait_text(page, '.connector-info-modal.show .connectors-test-result', 'Connected')
-    modal.get_by_role('button',name='Close',exact=True).last.click()
-    modal.wait_for(state='hidden')
+    local.locator('.connectors-test-button').click()
+    _wait_text(page, '#connectors-table tr[data-keys="sql:w7console"] .connectors-test-result', 'Connected')
+    failure = row.locator('.connectors-test-result').inner_text()
+    assert failure and 'Connected' not in failure and CONNECTOR_SECRET not in failure
     ### The filter keeps the matching rows.
     page.fill('#connectors-filter', 'w7secret')
     page.wait_for_function(

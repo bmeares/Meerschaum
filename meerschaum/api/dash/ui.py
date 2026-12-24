@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html as _html
 
+import dash_bootstrap_components as dbc
 from meerschaum.utils.typing import Any, List, Optional
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
@@ -134,8 +135,9 @@ def field(label: str, control: Any, control_id: Any = None, **kwargs: Any) -> An
 def table(header: Optional[List[Any]], rows: List[Any], **kwargs: Any) -> Any:
     """
     A table in the console's frame. `header` is a list of labels (or `html.Th`, or nothing for a
-    table of facts), `rows` a list of `html.Tr`. With the class `mrsm-table-list` each row is a list on a phone (`cell`): the first
-    cell and the `mrsm-cell-actions` one share the first line. For more than about 50 rows, draw one `dcc.Markdown` instead (README.md).
+    table of facts), `rows` a list of `html.Tr`. With the class `mrsm-table-list` each row is a
+    list on a phone (`cell`): the first cell and the `mrsm-cell-actions` one share the first line.
+    For more than about 50 rows, draw one `dcc.Markdown` instead (README.md).
     """
     class_name = kwargs.pop('className', None)
     cells = [

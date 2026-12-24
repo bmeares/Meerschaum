@@ -1,27 +1,21 @@
-/* The Jobs page (`meerschaum/api/dash/jobs.py`): a wide page whose table groups the jobs by
-   state, running jobs first.
+/* Jobs (`meerschaum/api/dash/jobs.py`): the table of the jobs and runs, a job's page and card,
+   its logs (`job_logs.py`) and the New job form (`job_form.py`). */
 
-   The table is a CSS grid: its rows are subgrids of one set of columns, kept in name order in
-   the document and placed by their group's class (`order`), so the page's refresh moves a job
-   to another group by changing one class, without rebuilding the table (an open menu, a text
-   selection and the scroll position survive it). */
-
-.console-page.jobs-page {
-    max-width: 1840px;
-    padding-left: 24px;
-    padding-right: 24px;
-}
-
+/* ---- The table ----
+   A CSS grid: its rows are subgrids of one set of columns, kept in name order in the document
+   and placed by their group's class (`order`), so the page's refresh moves a job to another
+   group by changing one class, without rebuilding the table (an open menu, a text selection and
+   the scroll position survive it). */
+.jobs-table-frame { overflow: visible; }  /* A row's menu may leave the frame. */
 #jobs-table.jobs-grid {
     display: grid;
     grid-template-columns:
-        [name] fit-content(22rem)
+        [name] fit-content(24rem)
         [status] max-content
         [last-run] max-content
+        [next-run] max-content
         [command] minmax(0, 1fr)
-        [menu] 3rem;
-    width: 100%;
-    margin-bottom: 1rem;
+        [menu] max-content;
 }
 #jobs-table.jobs-grid > thead,
 #jobs-table.jobs-grid > tbody { display: contents; }
@@ -29,151 +23,149 @@
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: subgrid;
+    align-items: baseline;
 }
+#jobs-table.jobs-grid :is(th, td) { min-width: 0; border: 0; }
+#jobs-table tr.job-row { border-top: 1px solid var(--mrsm-border); }
 #jobs-table.jobs-grid > thead > tr { order: 0; }
-#jobs-table tr.jobs-group-running, #jobs-table tr.job-group-running { order: 1; }
-#jobs-table tr.jobs-group-paused, #jobs-table tr.job-group-paused { order: 2; }
-#jobs-table tr.jobs-group-stopped, #jobs-table tr.job-group-stopped { order: 3; }
-#jobs-table tr.jobs-group-empty,
-#jobs-table tr.job-row-gone { display: none; }
+#jobs-table tr:is(.jobs-group-running, .job-group-running) { order: 1; }
+#jobs-table tr:is(.jobs-group-paused, .job-group-paused) { order: 2; }
+#jobs-table tr:is(.jobs-group-stopped, .job-group-stopped) { order: 3; }
+#jobs-table tr:is(.jobs-group-archived, .job-group-archived) { order: 4; }
+#jobs-table tr:is(.jobs-group-empty, .job-row-gone) { display: none; }
 
-#jobs-table.jobs-grid th,
-#jobs-table.jobs-grid td {
-    min-width: 0;
-    padding: 0.55rem 0.75rem;
-}
-#jobs-table.jobs-grid > thead th {
-    color: var(--mrsm-muted);
-    font-size: var(--mrsm-text-sm);
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    white-space: nowrap;
-}
-
-/* A group: its name and count, with room above it. */
+/* A group: its name and count. */
+#jobs-table tr.jobs-group-row { background: var(--mrsm-surface-2); border-top: 1px solid var(--mrsm-border); }
 #jobs-table tr.jobs-group-row > th {
     grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding-top: 1.4rem;
-    padding-bottom: 0.45rem;
-    border-bottom: 1px solid var(--mrsm-border-strong);
-    font-size: var(--mrsm-text-md);
-    font-weight: 600;
-    color: var(--mrsm-text);
-}
-#jobs-table tr.jobs-group-row > th::before {
-    content: '';
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--mrsm-idle);
-}
-#jobs-table tr.jobs-group-running > th::before { background: var(--mrsm-ok); }
-#jobs-table tr.jobs-group-paused > th::before { background: var(--mrsm-paused); }
-.jobs-group-count {
-    min-width: 1.6rem;
-    padding: 0 0.45rem;
-    border-radius: var(--mrsm-radius-pill);
-    background: var(--mrsm-surface-2);
-    color: var(--mrsm-text);
-    font-size: var(--mrsm-text-sm);
-    font-variant-numeric: tabular-nums;
-    text-align: center;
-}
-
-#jobs-table tr.job-row:hover > td { background-color: var(--mrsm-surface-2); }
-#jobs-table td.job-row-name {
-    font-weight: 600;
-    overflow-wrap: anywhere;
-}
-#jobs-table td.job-row-name .job-name-link { color: var(--mrsm-text); }
-
-/* Status: one word with its state's dot (the Overview's colors). */
-.job-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    white-space: nowrap;
-    color: var(--mrsm-text);
-}
-.job-status::before {
-    content: '';
-    flex: 0 0 auto;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--mrsm-idle);
-}
-.job-status.job-state-running::before { background: var(--mrsm-ok); }
-.job-status.job-state-stalled::before { background: var(--mrsm-warn); }
-.job-status.job-state-failing::before,
-.job-status.job-state-failed::before { background: var(--mrsm-bad); }
-.job-status.job-state-paused::before { background: var(--mrsm-paused); }
-.job-status.job-state-stalled { color: var(--mrsm-warn); }
-.job-status.job-state-failing,
-.job-status.job-state-failed { color: var(--mrsm-bad); }
-
-#jobs-table td.job-row-last-run {
-    white-space: nowrap;
+    padding-block: 0.35rem;
     color: var(--mrsm-muted);
-    font-variant-numeric: tabular-nums;
+    font-size: var(--mrsm-text-sm);
+    font-weight: 700;
+}
+.jobs-group-count { margin-left: 0.6em; font-weight: 400; font-variant-numeric: tabular-nums; }
+
+#jobs-table td.job-row-name { font-weight: 700; overflow-wrap: anywhere; }
+#jobs-table td:is(.job-row-last-run, .job-row-next-run) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.job-result { margin-left: 0.4em; }
+.job-result-succeeded { color: var(--mrsm-ok); }
+.job-result-failed { color: var(--mrsm-bad); }
+
+/* Why a job fails: a line under its name, across the row. */
+#jobs-table td.job-row-error { grid-column: name / menu; padding-top: 0; }
+#jobs-table td.job-row-error:not(:has(.job-error:not(:empty))) { display: none; }
+.job-error {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    color: var(--mrsm-bad);
+    font-size: var(--mrsm-text-sm);
+    overflow-wrap: anywhere;
 }
 
-/* The command wraps (chained commands keep a line each) and is selectable: selecting it never
-   follows a link. (`console_pages.css` caps the cells of the older compact table.) */
-#jobs-table td.job-row-command { cursor: text; max-width: none; padding-top: calc(0.55rem + 2px); }
-#jobs-table td.job-row-command .job-command {
+/* A command wraps (chained commands keep a line each) and is selectable: selecting it never
+   follows a link. */
+.job-command {
     display: block;
-    white-space: pre-wrap;
-    overflow: visible;
-    text-overflow: clip;
-    overflow-wrap: anywhere;
     color: var(--mrsm-text);
-    font-size: var(--mrsm-text-sm);
-    line-height: 1.5;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    cursor: text;
     -webkit-user-select: text;
     user-select: text;
 }
+#jobs-table .job-row-command details { margin-top: 4px; font-size: var(--mrsm-text-sm); }
+#jobs-table .job-row-command summary { color: var(--mrsm-muted); }
+#jobs-table .job-row-command pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-#jobs-table td.job-row-menu-cell {
-    width: auto;
-    padding-top: 0.2rem;
-    padding-bottom: 0.2rem;
-    text-align: right;
+#jobs-table td.job-row-menu-cell { padding-block: 0.3rem; }
+.job-row-actions, .job-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.job-row-button { min-width: 5.2rem; }
+
+/* ---- A job's page and card ---- */
+.job-summary { display: grid; gap: 14px; }
+.job-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0; }
+.job-facts dt { color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-weight: 400; }
+.job-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.job-card { margin-bottom: 16px; }
+.job-card-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.job-title { margin-bottom: 0.5em; overflow-wrap: anywhere; }
+.job-card-command { margin-bottom: 0.75em; }
+.job-actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.job-actions .btn { width: 100%; }
+
+/* ---- Logs: the text is dark in both themes ---- */
+.job-logs { border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius); overflow: hidden; }
+.job-logs-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; background: var(--mrsm-surface); border-bottom: 1px solid var(--mrsm-border); }
+.job-logs-search-field { flex: 1 1 12rem; max-width: 22rem; }
+.job-logs-matches { min-width: 5.5rem; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-variant-numeric: tabular-nums; }
+.job-logs-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.job-logs-tools .mrsm-icon { margin-right: 0.4em; }
+.job-logs-tools .btn[aria-pressed="true"] { background-color: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+.job-logs-view {
+    height: 62vh;
+    min-height: 16rem;
+    margin: 0;
+    padding: 10px 12px;
+    overflow: auto;
+    color: var(--mrsm-term-text) !important;
+    background: var(--mrsm-term-bg);
+    font-size: var(--mrsm-text-sm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
 }
-#jobs-table .job-row-menu-toggle { min-width: 44px; min-height: 36px; }
+.job-logs-view.job-logs-nowrap { white-space: pre; overflow-wrap: normal; }
+::highlight(mrsm-log-match) { color: var(--mrsm-on-status); background-color: var(--mrsm-warn); }
+::highlight(mrsm-log-current) { color: var(--mrsm-on-primary); background-color: var(--mrsm-primary); }
+#job-logs-modal-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; overflow-wrap: anywhere; }
+#job-logs-modal-title .mrsm-status { font-size: var(--mrsm-text-md); font-weight: 400; }
 
-/* Phones: each job is a block (its name and menu, its status and last run, its command). */
+/* ---- The New job form ---- */
+.new-job-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.new-job-field { margin-bottom: 14px; }
+.new-job-field > :is(label, .form-label) { display: block; margin-bottom: 4px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); }
+.new-job-repeat .form-check-inline { margin-right: 1.25rem; }
+.new-job-runs { margin: 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+#new-job-schedule-next { min-height: 4.6em; }
+.new-job-problem { color: var(--mrsm-bad); overflow-wrap: anywhere; }
+.new-job-preview { min-height: 3.6em; color: var(--mrsm-term-text) !important; }
+.new-job-preview-invalid { color: var(--mrsm-muted) !important; background: var(--mrsm-surface-2); font-family: inherit; }
+
+/* ---- Phones: each job is a block ---- */
 @media (max-width: 767.98px) {
-    .console-page.jobs-page { padding-left: 16px; padding-right: 16px; }
-    #jobs-table.jobs-grid {
-        display: flex;
-        flex-direction: column;
-    }
+    #jobs-table.jobs-grid { display: flex; flex-direction: column; }
     #jobs-table.jobs-grid > thead { display: none; }
     #jobs-table.jobs-grid tr.job-row {
-        grid-template-columns: max-content minmax(0, 1fr) auto;
+        grid-template-columns: max-content max-content minmax(0, 1fr) auto;
         grid-template-areas:
-            "name name menu"
-            "status last-run menu"
-            "command command command";
-        column-gap: 12px;
-        border-bottom: var(--bs-border-width) solid var(--bs-border-color);
-        padding: 4px 0 10px;
+            "name name name menu"
+            "status last-run next-run next-run"
+            "error error error error"
+            "command command command command";
+        gap: 2px 14px;
+        padding: 8px 12px 12px;
     }
-    #jobs-table.jobs-grid tr.job-row > td {
-        border-bottom-width: 0;
-        padding: 0 4px;
-    }
+    #jobs-table.jobs-grid tr.job-row > td { padding: 0; }
     #jobs-table tr.job-row > td.job-row-name { grid-area: name; }
-    #jobs-table tr.job-row > td.job-row-status { grid-area: status; padding-bottom: 4px; }
-    #jobs-table tr.job-row > td.job-row-last-run { grid-area: last-run; padding-bottom: 4px; }
-    #jobs-table tr.job-row > td.job-row-command { grid-area: command; }
+    #jobs-table tr.job-row > td.job-row-status { grid-area: status; }
+    #jobs-table tr.job-row > td.job-row-last-run { grid-area: last-run; }
+    #jobs-table tr.job-row > td.job-row-next-run { grid-area: next-run; }
+    #jobs-table tr.job-row > td.job-row-error { grid-area: error; margin-top: 4px; }
+    #jobs-table tr.job-row > td.job-row-command { grid-area: command; margin-top: 4px; }
     #jobs-table tr.job-row > td.job-row-menu-cell { grid-area: menu; align-self: center; }
-    #jobs-table td.job-row-command .job-command { font-size: var(--mrsm-text-sm); }
-    #jobs-table .job-row-menu-toggle { min-height: 44px; }
-    #jobs-table tr.jobs-group-row > th { padding-top: 1.1rem; }
+    .job-row-menu-toggle, .job-logs-tools .btn { min-height: 44px; }
+    #jobs-new-button-div { flex: 1 1 auto; }
+    #jobs-new-button { width: 100%; }
+    .job-page-actions { width: 100%; }
+    .job-page-actions > .btn { flex: 1 1 auto; }
+    .job-logs-search-field { flex-basis: 100%; max-width: none; }
+    .job-logs-search { min-height: 44px; }
+    .job-logs-matches:empty { display: none; }
+    .job-logs-tools { margin-left: 0; }
+    .new-job-grid { grid-template-columns: minmax(0, 1fr); }
+    #new-job-modal :is(.btn, .form-control, .dash-dropdown, .form-check) { min-height: 44px; }
+    #new-job-modal .form-check { display: flex; align-items: center; gap: 0.5em; }
 }

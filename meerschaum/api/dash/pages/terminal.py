@@ -20,7 +20,7 @@ from meerschaum.api.dash.components import (
     download_logs,
     refresh_jobs_interval,
 )
-from meerschaum.api.dash.jobs import job_logs_modal
+from meerschaum.api.dash.job_logs import job_logs_modal
 from meerschaum.api.dash.keys import action_form
 
 #: The tabs above the output, by the ids which `update_content` (`callbacks/dashboard.py`) follows.

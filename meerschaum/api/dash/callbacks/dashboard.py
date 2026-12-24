@@ -776,36 +776,6 @@ dash_app.clientside_callback(
     State('mrsm-location', 'href'),
 )
 
-@dash_app.callback(
-    Output(component_id='connector-keys-input', component_property='value'),
-    Input(component_id='clear-connector-keys-input-button', component_property='n_clicks'),
-)
-def clear_connector_keys_input(val):
-    """
-    Reset the connector key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output(component_id='metric-keys-input', component_property='value'),
-    Input(component_id='clear-metric-keys-input-button', component_property='n_clicks'),
-)
-def clear_metric_keys_input(val):
-    """
-    Reset the metric key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output(component_id='location-keys-input', component_property='value'),
-    Input(component_id='clear-location-keys-input-button', component_property='n_clicks'),
-)
-def clear_location_keys_input(val):
-    """
-    Reset the connector key input box.
-    """
-    return ''
-
 dash_app.clientside_callback(
     """
     function(console_children, url){

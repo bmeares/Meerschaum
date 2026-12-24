@@ -2,43 +2,25 @@
 .mcp-details { min-width: 0; }
 .mcp-details-registered h3 { font-size: var(--mrsm-text-lg); font-weight: 700; }
 .mcp-details-registered { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--mrsm-border); }
-/* As on the Performance page: the dark theme leaves a select's text dark. */
-.mcp-details .form-select, .mcp-details .form-select option { color: var(--mrsm-text); background-color: var(--mrsm-surface); }
 .mcp-block { margin-top: 16px; min-width: 0; }
 .mcp-block-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.mcp-block-label { font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); color: var(--mrsm-muted); overflow-wrap: anywhere; min-width: 0; }
+.mcp-block-label { min-width: 0; color: var(--mrsm-muted); font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); overflow-wrap: anywhere; }
 /* Code scrolls inside its own box, never the page. */
 .mcp-code {
-    margin: 0;
-    padding: 10px 12px;
     max-width: 100%;
     max-height: 45vh;
+    margin: 0;
+    padding: 10px 12px;
     overflow: auto;
     white-space: pre;
-    background: var(--mrsm-surface);
-    color: var(--mrsm-text);
+    background: var(--mrsm-surface-2);
     border-radius: var(--mrsm-radius);
     font-size: var(--mrsm-text-sm);
 }
-.mcp-url { min-height: 38px; }
-.mcp-copy {
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 72px;
-    padding: 4px 12px;
-    border: 1px solid var(--mrsm-border-strong);
-    border-radius: var(--mrsm-radius);
-    color: var(--mrsm-text);
-    background: transparent;
-    font-size: var(--mrsm-text-sm);
-    cursor: pointer;
-    user-select: none;
-}
-.mcp-copy:hover, .mcp-copy:focus-visible { background: var(--mrsm-selected); border-color: var(--mrsm-accent); }
-@media (max-width: 576px) {
-    .mcp-copy { min-height: 44px; min-width: 88px; }
-    .mcp-details .form-select { min-height: 44px; }
-    .mcp-url { min-height: 44px; display: flex; align-items: center; }
+/* `dcc.Clipboard` is a `div`: `.btn` gives it a button's look. */
+.mcp-copy { flex: 0 0 auto; min-width: 72px; user-select: none; }
+@media (max-width: 767.98px) {
+    .mcp-details :is(.mcp-copy, .form-select) { min-height: 44px; }
+    .mcp-copy { display: inline-flex; align-items: center; justify-content: center; min-width: 88px; }
+    .mcp-url { min-height: 44px; }
 }

@@ -1,63 +1,101 @@
-/* The Plugins page: New plugin, the Language column and editing a plugin's files (loaded after
- * `console_pages.css`, which holds the source view's base styles). */
+/* Plugins (`meerschaum/api/dash/plugins.py`): the tables, a plugin's page, its source
+   (`plugin_sources.py`, `plugin_source.js`) and the New plugin dialog. */
 
-/* New plugin: a circled plus beside the page title. */
-.plugins-header-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.plugin-new-button {
-    display: inline-flex; align-items: center; justify-content: center;
-    min-width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 50%;
-    background: transparent; color: var(--mrsm-link); font-size: var(--mrsm-text-num); line-height: 1;
-}
-.plugin-new-button:hover { color: var(--mrsm-link); background: transparent; }
-.plugin-new-button:focus-visible { outline: 2px solid var(--mrsm-accent); outline-offset: 2px; color: var(--mrsm-link); }
+/* ---- The tables ---- */
+.plugins-table .plugin-name { font-weight: 700; }
+.plugins-table :is(.plugin-name, .plugin-publisher) { white-space: nowrap; }
+.plugin-summary { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.plugin-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.plugin-row-actions .btn-sm { min-width: 5.2rem; }
+.plugin-row-actions .dropdown-toggle { min-width: 36px; }
+.plugin-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.plugin-tags .mrsm-status { margin-right: 6px; }
+.plugin-language { display: inline-flex; align-items: center; gap: 0.5em; vertical-align: middle; }
+.plugin-language .mrsm-icon-python { color: var(--mrsm-link); }
+.plugin-language .mrsm-icon-rust { color: var(--mrsm-syn-number); }
+.plugins-pagination { justify-content: center; margin-top: 16px; }
 
-/* The languages' logos (Font Awesome brands). */
-.plugin-language { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
-.plugin-language i { font-size: var(--mrsm-text-lg); }
-.plugin-language-python i { color: var(--mrsm-link); }
-.plugin-language-rust i { color: var(--mrsm-syn-number); }
-.plugins-table .plugin-kind { text-align: left; }
-.plugin-mobile-meta { display: flex; align-items: center; gap: 2px; }
-.plugin-mobile-meta .plugin-language i { font-size: var(--mrsm-text-md); }
-.plugin-detail-language { display: inline-flex; align-items: center; gap: 8px; }
-.plugin-source-file-kind .plugin-language i { font-size: var(--mrsm-text-md); }
-.plugin-source-toolbar .plugin-source-toolbar-language i { font-size: var(--mrsm-text-md); }
-.plugin-source-toolbar .plugin-source-toolbar-language + code { margin-left: -4px; }
+/* ---- A plugin's page ---- */
+.plugin-detail { min-width: 0; }
+.plugin-detail-properties { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 24px; align-items: baseline; margin: 0; }
+.plugin-detail-properties dt { color: var(--mrsm-muted); font-weight: 400; }
+.plugin-detail-properties dd { margin: 0; overflow-wrap: anywhere; }
+.plugin-detail-description { margin-bottom: 16px; }
+.plugin-detail-description p { max-width: 78ch; margin-bottom: 8px; }
+.plugin-detail-description pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-description-editor { max-width: 78ch; margin-bottom: 16px; }
+.plugin-description-field { display: block; margin: 8px 0; }
+.plugin-description-alert:not(:empty) { margin-top: 8px; }
 
-/* The New plugin dialog. */
-.plugin-new-field { margin-bottom: 16px; }
-.plugin-new-label { display: block; margin-bottom: 6px; font-weight: 600; }
-.plugin-new-languages .form-check-label { display: inline-flex; align-items: center; }
-.plugin-new-language { display: inline-flex; align-items: center; gap: 8px; }
-.plugin-new-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
-.plugin-new-error { margin: 8px 0 0; overflow-wrap: anywhere; }
-.plugin-new-modal .modal-body { min-width: 0; }
-
-/* Edit, Save and Cancel in a file's toolbar. */
-.plugin-source-action { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
-.plugin-source-action i { font-size: var(--mrsm-text-sm); }
-.plugin-source-action.btn-outline-secondary { color: var(--mrsm-text); border-color: var(--mrsm-border-strong); }
-.plugin-source-action.btn-outline-secondary:hover, .plugin-source-action.btn-outline-secondary:focus-visible {
-    color: var(--mrsm-text); background: var(--mrsm-surface-2); border-color: var(--mrsm-accent);
-}
+/* ---- Source: the file tree and one file ---- */
+.plugin-source-browser { min-width: 0; }
 .plugin-source-alert:empty { display: none; }
-.plugin-source-alert .alert { margin: 0 0 8px; overflow-wrap: anywhere; }
+.plugin-source-alert .alert { margin: 0 0 8px; }
+.plugin-source-workspace {
+    display: grid;
+    grid-template-columns: minmax(11rem, 17rem) minmax(0, 1fr);
+    overflow: hidden;
+    background: var(--mrsm-surface);
+    border: 1px solid var(--mrsm-border);
+    border-radius: var(--mrsm-radius-lg);
+}
+.plugin-source-tree { max-height: 70vh; overflow: auto; padding: 8px 0; border-right: 1px solid var(--mrsm-border); background: var(--mrsm-sunken); }
+.plugin-source-tree-list { list-style: none; padding: 0; margin: 0; }
+.plugin-source-tree-list .plugin-source-tree-list { padding-left: 12px; }
+.plugin-source-folder { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; font-size: var(--mrsm-text-sm); overflow-wrap: anywhere; list-style: none; }
+.plugin-source-folder::-webkit-details-marker { display: none; }
+.plugin-source-folder .mrsm-icon { flex: 0 0 auto; color: var(--mrsm-syn-number); }
+.plugin-source-folder:is(:hover, :focus-visible), .plugin-source-file:is(:hover, :focus-visible) { background: var(--mrsm-surface-2); }
+/* `.mrsm-icon` (nav.css) sets `display`: the rules that hide an icon must be more specific. */
+.plugin-source-folder .mrsm-icon.plugin-source-folder-open, details[open] > .plugin-source-folder .mrsm-icon.plugin-source-folder-closed { display: none; }
+details[open] > .plugin-source-folder .mrsm-icon.plugin-source-folder-open { display: inline-block; }
+.plugin-source-file {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; min-height: 36px; padding: 6px 10px;
+    color: var(--mrsm-text); background: transparent; border: 0; text-align: left;
+    font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm);
+}
+.plugin-source-file.active { background: var(--mrsm-selected); box-shadow: inset 3px 0 var(--mrsm-accent); }
+.plugin-source-file-kind { flex: 0 0 2rem; display: inline-flex; align-items: center; color: var(--mrsm-muted); font-size: var(--mrsm-text-xs); }
+.plugin-source-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-source-content { min-width: 0; overflow: hidden; font-size: var(--mrsm-text-sm); }
+.plugin-source-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--mrsm-border); }
+.plugin-source-toolbar code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.plugin-source-toolbar .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; min-height: 32px; }
+.plugin-source-code pre { margin: 0; padding: 12px 16px 12px 0; max-height: 65vh; overflow: auto; font-size: var(--mrsm-text-sm); }
+.plugin-source-code pre code { display: block; color: inherit; background: transparent; counter-reset: source-line; }
+/* Line numbers are generated content: never selected or copied with the code. */
+.source-line { display: block; }
+.source-line::before {
+    counter-increment: source-line; content: counter(source-line);
+    display: inline-block; box-sizing: content-box; min-width: 3ch; padding: 0 12px 0 8px; margin-right: 12px;
+    border-right: 1px solid var(--mrsm-border); color: var(--mrsm-muted); text-align: right; user-select: none;
+}
+/* The editor's highlighting uses the same tokens (`scripts/console/editor/entry.mjs`). */
+.source-token-keyword, .source-token-operator { color: var(--mrsm-syn-keyword); }
+.source-token-string { color: var(--mrsm-syn-string); }
+.source-token-comment { color: var(--mrsm-muted); font-style: italic; }
+.source-token-number, .source-token-builtin { color: var(--mrsm-syn-number); }
+.source-token-function, .source-token-class, .source-token-decorator { color: var(--mrsm-syn-function); }
 
-/* The editor (CodeMirror, `codemirror.bundle.js`): the code view's colors and size. */
-.plugin-source-code.plugin-source-editor-code { display: flex; flex-direction: column; background: var(--mrsm-surface); }
+/* Copy and Fullscreen each show one of their two icons. */
+.plugin-source-browser .mrsm-icon.plugin-source-icon-exit, .plugin-source-browser .mrsm-icon.plugin-source-icon-copied,
+.plugin-source-browser.plugin-source-fullscreen .mrsm-icon.plugin-source-icon-enter,
+.plugin-source-browser .plugin-source-copy.copied .mrsm-icon.plugin-source-icon-copy { display: none; }
+.plugin-source-browser.plugin-source-fullscreen .mrsm-icon.plugin-source-icon-exit,
+.plugin-source-browser .plugin-source-copy.copied .mrsm-icon.plugin-source-icon-copied { display: inline-block; }
+
+/* ---- Editing (CodeMirror, `codemirror.bundle.js`) ---- */
+.plugin-source-code.plugin-source-editor-code { display: flex; flex-direction: column; }
 .plugin-source-editor-code:focus-within { box-shadow: inset 0 0 0 1px var(--mrsm-accent); }
 .plugin-source-editor { min-width: 0; min-height: 12rem; }
 .plugin-source-editor .cm-editor { min-height: 12rem; max-height: 65vh; }
-.plugin-source-editor[aria-busy="true"] { background: var(--mrsm-surface); }
-/* Vim: pressed while Vim keybindings are on; Vim's status line matches the editor. */
-.plugin-source-vim.active, .plugin-source-vim[aria-pressed="true"] { color: var(--mrsm-text); background: var(--mrsm-selected); border-color: var(--mrsm-accent); }
-.plugin-source-editor .cm-vim-panel { padding: 2px 12px; background: var(--mrsm-sunken); color: var(--mrsm-text);
-    font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); }
+.plugin-source-vim[aria-pressed="true"] { background: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+.plugin-source-editor .cm-vim-panel { padding: 2px 12px; font-family: var(--bs-font-monospace); font-size: var(--mrsm-text-sm); }
 .plugin-source-editor .cm-vim-panel input { background: transparent; color: var(--mrsm-text); border: 0; outline: none; }
 .plugin-source-editor .cm-fat-cursor { background: var(--mrsm-accent) !important; color: var(--mrsm-on-status) !important; }
 /* Without the editor's script: a plain text area with the same look. */
-.plugin-source-plain-editor,
-.dbc_dark .plugin-source-editor-code textarea.plugin-source-plain-editor {
+.plugin-source-editor-code textarea.plugin-source-plain-editor {
     display: block; width: 100%; min-height: 12rem; height: 65vh; margin: 0; padding: 12px 16px;
     border: 0; border-radius: 0; outline: none; resize: vertical;
     background-color: var(--mrsm-surface) !important; color: var(--mrsm-text) !important; caret-color: var(--mrsm-accent);
@@ -66,48 +104,67 @@
 }
 /* The tree keeps the edited file open until Save or Cancel. */
 .plugin-source-browser.plugin-source-editing .plugin-source-file:not(.active) { opacity: 0.55; cursor: not-allowed; }
-.plugin-source-fullscreen .plugin-source-editor-code { flex: 1 1 auto; min-height: 0; }
-.plugin-source-fullscreen .plugin-source-editor { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+
+/* ---- Fullscreen: the tree and the file, without the page ---- */
+body.plugin-source-noscroll { overflow: hidden; }
+.plugin-source-browser.plugin-source-fullscreen {
+    position: fixed; inset: 0; z-index: 1080; margin: 0; padding: 12px 16px 16px;
+    display: flex; flex-direction: column; background: var(--mrsm-bg);
+}
+.plugin-source-fullscreen .mrsm-section-header { display: none; }
+.plugin-source-fullscreen .plugin-source-workspace { flex: 1; min-height: 0; }
+.plugin-source-fullscreen .plugin-source-tree { max-height: none; }
+/* The file's cell holds `dcc.Loading`'s wrappers around `.plugin-source-content`: every box from the
+   cell down to the code fills the remaining height. */
+.plugin-source-fullscreen .plugin-source-workspace div:has(.plugin-source-content),
+.plugin-source-fullscreen :is(.plugin-source-content, .plugin-source-preview, .plugin-source-code, .plugin-source-editor) { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.plugin-source-fullscreen .plugin-source-code pre { max-height: none; flex: 1 1 auto; min-height: 0; }
 .plugin-source-fullscreen .plugin-source-editor .cm-editor { flex: 1 1 auto; max-height: none; height: 100%; }
-.plugin-source-fullscreen .plugin-source-plain-editor { flex: 1 1 auto; height: auto; }
-.plugin-source-fullscreen .plugin-source-header { display: none; }
+.plugin-source-fullscreen .plugin-source-editor-code textarea.plugin-source-plain-editor { flex: 1 1 auto; height: auto; }
 
-@media (max-width: 767.98px) {
-    .plugin-new-button { min-width: 44px; min-height: 44px; }
-    .plugin-new-features { grid-template-columns: minmax(0, 1fr); }
-    .plugin-new-modal .form-check { padding-top: 6px; padding-bottom: 6px; }
-    .plugin-new-modal .modal-footer .btn { min-height: 44px; }
-    .plugin-source-action { min-height: 44px; min-width: 44px; justify-content: center; }
-    .plugin-source-editor .cm-editor { max-height: 55vh; }
-    /* With Save and Cancel, the file's path takes the first row instead of wrapping by letter. */
-    .plugin-source-preview-editing .plugin-source-toolbar code { flex: 1 0 calc(100% - 3rem); }
-    .plugin-source-plain-editor { height: 55vh; }
-}
-
-/* New plugin: Start from a template or Upload files (one segmented control), and the files. */
-.plugin-new-mode { display: flex; flex-wrap: nowrap; width: 100%; margin: 0 0 16px; }
-.plugin-new-mode .form-check { flex: 1 1 0; min-width: 0; margin: 0; padding: 0; min-height: 0; }
-.plugin-new-mode .btn {
-    display: flex; align-items: center; justify-content: center; width: 100%; height: 100%;
-    min-height: 40px; padding: 6px 8px; border-radius: 0; line-height: 1.2;
-    color: var(--mrsm-text); border-color: var(--mrsm-border); background: transparent;
-}
+/* ---- New plugin ---- */
+.plugin-new-field { margin-bottom: 16px; }
+.plugin-new-label { display: block; margin-bottom: 6px; font-weight: 700; }
+.plugin-new-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
+.plugin-new-error { margin: 8px 0 0; }
+.plugin-new-modal .modal-body { min-width: 0; }
+/* Start from a template or Upload files: one segmented control. */
+.plugin-new-mode { display: flex; width: 100%; margin: 0 0 16px; }
+.plugin-new-mode .form-check { flex: 1 1 0; min-width: 0; min-height: 0; margin: 0; padding: 0; }
+.plugin-new-mode .btn { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 40px; padding: 6px 8px; border-radius: 0; line-height: 1.2; }
 .plugin-new-mode .form-check + .form-check .btn { margin-left: -1px; }
-.plugin-new-mode .form-check:first-child .btn { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
-.plugin-new-mode .form-check:last-child .btn { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
-.plugin-new-mode .btn:hover { background: var(--mrsm-surface-2); color: var(--mrsm-text); }
-.plugin-new-mode .btn.active, .plugin-new-mode .btn-check:checked + .btn { background: var(--mrsm-selected); border-color: var(--mrsm-accent); color: var(--mrsm-text); }
+.plugin-new-mode .form-check:first-child .btn { border-radius: var(--mrsm-radius) 0 0 var(--mrsm-radius); }
+.plugin-new-mode .form-check:last-child .btn { border-radius: 0 var(--mrsm-radius) var(--mrsm-radius) 0; }
 .plugin-new-mode .btn-check:focus-visible + .btn { outline: 2px solid var(--mrsm-accent); outline-offset: 1px; }
 .plugin-upload { display: block; width: 100%; cursor: pointer; }
 .plugin-upload-zone {
     display: flex; align-items: center; justify-content: center; gap: 10px;
-    min-height: 72px; padding: 12px; border: 1px dashed var(--mrsm-border-strong); border-radius: var(--mrsm-radius);
-    background: var(--mrsm-surface); color: var(--mrsm-text); text-align: center;
+    min-height: 72px; padding: 12px; text-align: center;
+    background: var(--mrsm-field); border: 1px dashed var(--mrsm-border-strong); border-radius: var(--mrsm-radius);
 }
-.plugin-upload:hover .plugin-upload-zone, .plugin-upload:focus-within .plugin-upload-zone,
-.plugin-upload-active .plugin-upload-zone { border-color: var(--mrsm-accent); background: var(--mrsm-surface); }
-.plugin-upload-zone i { color: var(--mrsm-link); }
+.plugin-upload:is(:hover, :focus-within, .plugin-upload-active) .plugin-upload-zone { border-color: var(--mrsm-accent); }
+.plugin-upload-zone .mrsm-icon { color: var(--mrsm-link); }
 .plugin-upload-chosen { min-width: 0; overflow-wrap: anywhere; }
+
 @media (max-width: 767.98px) {
-    .plugin-new-mode .btn { min-height: 44px; font-size: var(--mrsm-text-sm); }
+    #plugins-header-actions:not(:empty), #plugins-header-actions .btn { width: 100%; }
+    .plugins-table :is(.plugin-name, .plugin-publisher) { white-space: normal; }
+    .plugin-detail .mrsm-page-actions:has(> :only-child) { width: auto; margin-left: auto; }
+    .plugin-detail-properties { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .plugin-detail-properties dd { margin-bottom: 8px; }
+    .plugin-new-features { grid-template-columns: minmax(0, 1fr); }
+    .plugin-new-modal .form-check { padding-top: 6px; padding-bottom: 6px; }
+    .plugin-new-modal .btn { min-height: 44px; }
+    .plugin-new-mode .btn { font-size: var(--mrsm-text-sm); }
+    .plugin-source-workspace { grid-template-columns: minmax(0, 1fr); }
+    .plugin-source-tree { max-height: 200px; border-right: 0; border-bottom: 1px solid var(--mrsm-border); }
+    .plugin-source-file, .plugin-source-folder { min-height: 44px; }
+    .plugin-source-toolbar .btn { min-width: 44px; min-height: 44px; }
+    .plugin-source-editor .cm-editor { max-height: 55vh; }
+    .plugin-source-editor-code textarea.plugin-source-plain-editor { height: 55vh; }
+    /* With Save and Cancel, the file's path takes the first row instead of wrapping by letter. */
+    .plugin-source-preview-editing .plugin-source-toolbar code { flex: 1 0 calc(100% - 3rem); }
+    /* Fullscreen: the tree takes its content's height (at most 30vh, then scrolls); the file gets the rest. */
+    .plugin-source-fullscreen .plugin-source-workspace { grid-template-rows: auto minmax(0, 1fr); }
+    .plugin-source-fullscreen .plugin-source-tree { max-height: 30vh; }
 }

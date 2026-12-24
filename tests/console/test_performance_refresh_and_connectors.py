@@ -236,7 +236,7 @@ def test_connectors_are_grouped_by_type_and_name_a_plugin_once(rc28_server, brow
         assert link.get_attribute('href') == '/dash/plugins/installed/rc28_weather'
         ### The link is its icon; "View source" is only its accessible name and tooltip.
         assert link.get_attribute('title') == 'View source'
-        assert link.locator('.fa-code').is_visible()
+        assert link.locator('.mrsm-icon-code').is_visible()
         label_box = link.locator('.visually-hidden').bounding_box()
         assert label_box is None or label_box['width'] <= 1, label_box
 

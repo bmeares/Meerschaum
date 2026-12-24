@@ -24,77 +24,14 @@ from meerschaum.config import __doc__ as doc
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 dex = attempt_import('dash_extensions', lazy=False, check_update=CHECK_UPDATE)
-dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 _load_builtin_custom_connectors()
 
-go_button = dbc.Button('Exec', id='go-button', color='primary', disabled=True,
-                       style={'width': '100%', 'display': 'none'})
-test_button = dbc.Button('Test', id='test-button', color='danger', style={'display': 'none'})
-show_pipes_button = dbc.Button(
-    'Pipes',
-    id='get-pipes-button',
-    color='info',
-    style={'width': '100%'},
-)
-show_jobs_button = dbc.Button(
-    'Jobs',
-    id='get-jobs-button',
-    color='success',
-    style={'width': '100%'},
-)
-cancel_button = dbc.Button(
-    html.Span('>_', role='img', **{'aria-label': 'Terminal'}),
-    id='cancel-button',
-    color='dark',
-    style={'width': '100%', 'background-color': 'black', 'display': 'none'},
-)
-show_webterm_button = dbc.Button(
-    html.Span('>_', role='img', **{'aria-label': 'Terminal'}),
-    id='show-webterm-button',
-    color='dark',
-    title='Terminal',
-    style={'background-color': 'black'},
-)
-show_pipelines_button = dbc.Button('Pipelines', id='get-pipelines-button',
-                                    color='warning', style={'width': '100%'})
-### A grid sized by its card (`.console-actions` in `dash.css`): four columns, then two, then one,
-### so a label never wraps and the terminal button stays beside Exec. (Plugins, Users and Runs,
-### once under a "More" menu here, are pages of the top navigation.)
-bottom_buttons_content = dbc.Card(
-    dbc.CardBody(
-        html.Div(
-            [
-                dbc.ButtonGroup(
-                    [go_button, show_webterm_button],
-                    className='console-actions-exec',
-                ),
-                show_pipes_button,
-                show_jobs_button,
-                show_pipelines_button,
-            ],
-            className='console-actions',
-        ),
-        className='console-actions-card',
-    )
-)
 console_div = html.Div(
     id='console-div',
     children=[html.Pre(get_shell_intro(), id='console-pre')],
 )
 
 location = dcc.Location(id='mrsm-location', refresh=False)
-
-search_parameters_editor = dash_ace.DashAceEditor(
-    id='search-parameters-editor',
-    theme='monokai',
-    mode='json',
-    tabSize=2,
-    placeholder=(
-        'Additional search parameters. ' +
-        'Simple dictionary format or JSON accepted.'
-    ),
-    style={'height': 100},
-)
 
 download_dataframe = dcc.Download(id='download-dataframe-csv')
 download_logs = dcc.Download(id='download-logs')

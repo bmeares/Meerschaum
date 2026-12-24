@@ -62,10 +62,18 @@ function languageFor(path) {
     }
 }
 
-// The same colors as the reader's tokens (`.source-token-*` in `assets/console_pages.css`).
+// The console's design tokens (`assets/00_tokens.css`), so the editor follows the theme; the
+// highlighting is the reader's (`.source-token-*` in `assets/plugins.css`).
 const COLORS = {
-    keyword: '#d7a8ff', string: '#b4d99b', comment: '#9ba8b4', number: '#efbe86',
-    name: '#8cd3ef', text: '#dceaf6', muted: '#7d8b98', invalid: '#ff8a8a',
+    keyword: 'var(--mrsm-syn-keyword)', string: 'var(--mrsm-syn-string)', comment: 'var(--mrsm-muted)',
+    number: 'var(--mrsm-syn-number)', name: 'var(--mrsm-syn-function)', text: 'var(--mrsm-text)',
+    muted: 'var(--mrsm-muted)', invalid: 'var(--mrsm-bad)', surface: 'var(--mrsm-surface)',
+    raised: 'var(--mrsm-surface-2)', selected: 'var(--mrsm-selected)', field: 'var(--mrsm-field)',
+    accent: 'var(--mrsm-accent)', line: '1px solid var(--mrsm-border)',
+    fieldLine: '1px solid var(--mrsm-border-strong)',
+    // Drawn over the selection, which must show through.
+    activeLine: 'color-mix(in srgb, var(--mrsm-surface-2) 55%, transparent)',
+    match: 'color-mix(in srgb, var(--mrsm-warn) 35%, transparent)',
 };
 
 const highlight = HighlightStyle.define([
@@ -89,34 +97,34 @@ const highlight = HighlightStyle.define([
 ]);
 
 const theme = EditorView.theme({
-    '&': {color: COLORS.text, backgroundColor: '#17212b', fontSize: '0.8rem', height: '100%'},
+    '&': {color: COLORS.text, backgroundColor: COLORS.surface, fontSize: 'var(--mrsm-text-sm)', height: '100%'},
     '.cm-scroller': {
         fontFamily: 'SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
         lineHeight: '1.5', overflow: 'auto',
     },
-    '.cm-content': {caretColor: '#85caff', padding: '12px 0'},
-    '.cm-cursor, .cm-dropCursor': {borderLeftColor: '#85caff', borderLeftWidth: '2px'},
+    '.cm-content': {caretColor: COLORS.accent, padding: '12px 0'},
+    '.cm-cursor, .cm-dropCursor': {borderLeftColor: COLORS.accent, borderLeftWidth: '2px'},
     '&.cm-focused': {outline: 'none'},
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection':
-        {backgroundColor: '#24425f !important'},
-    '.cm-gutters': {backgroundColor: '#17212b', color: COLORS.muted, border: 'none',
-        borderRight: '1px solid #2b3946'},
+        {backgroundColor: 'var(--mrsm-selected) !important'},
+    '.cm-gutters': {backgroundColor: COLORS.surface, color: COLORS.muted, border: 'none',
+        borderRight: COLORS.line},
     '.cm-lineNumbers .cm-gutterElement': {padding: '0 12px 0 16px', minWidth: '3.5em'},
-    '.cm-activeLine': {backgroundColor: '#1d2a37'},
-    '.cm-activeLineGutter': {backgroundColor: '#1d2a37', color: COLORS.text},
-    '.cm-foldPlaceholder': {backgroundColor: '#24425f', border: 'none', color: COLORS.text},
+    '.cm-activeLine': {backgroundColor: COLORS.activeLine},
+    '.cm-activeLineGutter': {backgroundColor: COLORS.raised, color: COLORS.text},
+    '.cm-foldPlaceholder': {backgroundColor: COLORS.selected, border: 'none', color: COLORS.text},
     '.cm-matchingBracket, &.cm-focused .cm-matchingBracket':
-        {backgroundColor: '#2f4a63', outline: '1px solid #4f7192'},
-    '.cm-selectionMatch': {backgroundColor: '#2a3b4c'},
-    '.cm-searchMatch': {backgroundColor: '#5a4a1f', outline: '1px solid #8a6f2a'},
-    '.cm-searchMatch.cm-searchMatch-selected': {backgroundColor: '#24425f'},
-    '.cm-panels': {backgroundColor: '#131c25', color: COLORS.text},
-    '.cm-panels.cm-panels-bottom': {borderTop: '1px solid #47515c'},
-    '.cm-panel input, .cm-panel button': {fontSize: '0.85rem'},
-    '.cm-textfield': {backgroundColor: '#0f171f', color: COLORS.text, border: '1px solid #47515c'},
-    '.cm-button': {backgroundImage: 'none', backgroundColor: '#213449', color: COLORS.text,
-        border: '1px solid #47515c'},
-    '.cm-tooltip': {backgroundColor: '#131c25', color: COLORS.text, border: '1px solid #47515c'},
+        {backgroundColor: COLORS.selected, outline: COLORS.fieldLine},
+    '.cm-selectionMatch': {backgroundColor: COLORS.raised},
+    '.cm-searchMatch': {backgroundColor: COLORS.match, outline: '1px solid var(--mrsm-warn)'},
+    '.cm-searchMatch.cm-searchMatch-selected': {backgroundColor: COLORS.selected},
+    '.cm-panels': {backgroundColor: COLORS.raised, color: COLORS.text},
+    '.cm-panels.cm-panels-bottom': {borderTop: COLORS.line},
+    '.cm-panel input, .cm-panel button': {fontSize: 'var(--mrsm-text-sm)'},
+    '.cm-textfield': {backgroundColor: COLORS.field, color: COLORS.text, border: COLORS.fieldLine},
+    '.cm-button': {backgroundImage: 'none', backgroundColor: COLORS.surface, color: COLORS.text,
+        border: COLORS.fieldLine},
+    '.cm-tooltip': {backgroundColor: COLORS.surface, color: COLORS.text, border: COLORS.line},
 }, {dark: true});
 
 // Vim's `:w` (and `:write`) saves through the editor that runs it.

@@ -116,16 +116,16 @@ print('JSON:true')
 def test_expired_run_summary_exposes_identity_without_dead_log_links(sandbox):
     root, plugins = sandbox
     result = run_python(root, plugins, '''
-from meerschaum.api.dash.jobs import build_archived_run_card
-card = build_archived_run_card({'name': 'execute-completed', 'ended': '2026-10-20T12:00:00Z',
+from meerschaum.api.dash.jobs import build_archived_run_row, build_jobs_table
+row = build_archived_run_row({'name': 'execute-completed', 'ended': '2026-10-20T12:00:00Z',
     'metadata': {'sysargs': ['sync', 'pipelines', 'daily'], 'result': [True, 'Done'],
         'daemon': {'properties': {'mrsm_execution': {'run_id': 'execution-1',
             'pipeline': {'id': 'identity-1', 'name': 'daily', 'registry': 'sql:apihosttest', 'revision': 3}}}}}})
-text = str(card)
+text = str(build_jobs_table([], archived=[row]))
 assert 'execution-1' in text and 'identity-1' in text
-assert 'Output retention expired' in text and 'Execution details' in text
+assert 'Output expired' in text and 'Details' in text and 'Succeeded' in text
 assert '/dash/pipelines?' in text
-assert '/logs/' not in text and 'Follow logs' not in text and 'Download logs' not in text
+assert '/logs/' not in text and 'View logs' not in text and 'Download logs' not in text
 print('JSON:true')
 ''')
     assert result.returncode == 0, result.stderr

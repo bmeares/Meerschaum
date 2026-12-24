@@ -3,9 +3,10 @@
 # vim:fenc=utf-8
 
 """
-The console's Jobs page: the jobs table (a group per state, running jobs first, each job's
-single-word status, when it last ran and its command), the job cards (the Runs tab, one job's
-page, the Terminal page's Jobs button), the New job form and the command it builds.
+The console's Jobs page: the table of the jobs and of the runs (a group per state, running ones
+first, each with its status, its last and next run, its command and, when it fails, why), one
+job's page and the job cards (the Terminal page's Jobs button). The New job form is in
+`job_form.py`, the logs in `job_logs.py`.
 
 The page reads every job from one listing (`get_job_snapshots()`: `meerschaum._core`'s
 `jobs_get_summaries`, one batched `systemctl show` for the `systemd` jobs) instead of asking
@@ -15,7 +16,6 @@ each job for its status, health and times, which cost a few `systemctl` calls pe
 from __future__ import annotations
 
 import json
-import shlex
 import threading
 import time
 from datetime import datetime, timezone
@@ -28,17 +28,11 @@ from meerschaum.jobs import (
     get_executor_keys_from_context,
     Job,
 )
-from meerschaum.config import get_config
-from meerschaum.utils.misc import sorted_dict
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.components import build_icon
+from meerschaum.api.dash.job_logs import JOB_LOGS_REFRESH_MS, build_log_viewer, job_error
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(), import_dcc()
-
-STATUS_EMOJI: Dict[str, str] = {
-    'running': get_config('formatting', 'emoji', 'running'),
-    'paused': get_config('formatting', 'emoji', 'paused'),
-    'stopped': get_config('formatting', 'emoji', 'stopped'),
-    'dne': get_config('formatting', 'emoji', 'failure')
-}
 
 EXECUTOR_KEYS: str = get_executor_keys_from_context()
 
@@ -51,19 +45,6 @@ JOBS_FILTER_THRESHOLD: int = 8
 
 #: How often (ms) the Jobs page refreshes its jobs' statuses and Last Run times.
 JOBS_REFRESH_MS: int = 15000
-
-#: The action the New job form starts with.
-DEFAULT_JOB_ACTION: str = 'sync pipes'
-
-#: Flags the New job form sets itself (its Name and Repeat fields), refused in its Arguments.
-FORM_OWNED_FLAGS = frozenset({
-    '-d', '--daemon', '--name', '--job-name', '-s', '--schedule', '--cron', '--loop',
-    '--min-seconds', '--restart',
-})
-
-#: Flags that name the instance (the form adds the console's instance unless one is given).
-INSTANCE_FLAGS = frozenset({'-i', '-I', '--instance', '--mrsm-instance'})
-
 
 def is_automatic_job(job):
     """Explicit worker metadata takes precedence; support pre-rc6 execution workers."""
@@ -124,7 +105,7 @@ JOB_ACTION_PERMISSIONS: Dict[str, Tuple[str, ...]] = {
 def job_rights(viewer: Any = None) -> Dict[str, bool]:
     """
     What the viewer may do with the jobs they see: `start`, `pause`, `stop`, `restart`,
-    `delete`, `retain` (Keep as Job), `logs` and `create` (New job), from their permissions,
+    `delete`, `retain` (Keep as job), `logs` and `create` (New job), from their permissions,
     on a server that serves the `jobs` routes.
     """
     from meerschaum.api.dash.access import current_viewer
@@ -266,27 +247,48 @@ def invalidate_job_snapshots() -> None:
         _snapshot_cache.pop('jobs', None)
 
 
-def build_archived_run_card(record):
-    """Show retained execution identity after its output expires."""
+def build_archived_run_row(record: Dict[str, Any], now: Optional[datetime] = None) -> Any:
+    """
+    A run whose output has expired, as a row of the Runs table: its result, when it ended and its
+    command, with the identity the server retains (it has no logs and no actions).
+    """
     from urllib.parse import urlencode
     metadata = record.get('metadata', {})
     execution = metadata.get('daemon', {}).get('properties', {}).get('mrsm_execution', {})
     execution = execution if isinstance(execution, dict) else {}
     pipeline = execution.get('pipeline') or {}
-    pipeline_link = (html.A(pipeline.get('name', 'Pipeline'),
-        href='/dash/pipelines?' + urlencode({'pipeline': pipeline.get('name', ''),
-                                            'instance': pipeline.get('registry', '')}))
-                     if isinstance(pipeline, dict) and pipeline.get('name') else None)
-    return dbc.Card(dbc.CardBody([
-        html.H5(record['name']), pipeline_link,
-        html.P('Run: ' + str(execution.get('run_id', 'legacy'))),
-        html.P('Completed: ' + str(record.get('ended', ''))),
-        html.P('Output retention expired; execution summary retained.'),
-        html.Details([html.Summary('Execution details'),
-            html.Pre(json.dumps({'result': metadata.get('result'),
-                                 'sysargs': metadata.get('sysargs'),
-                                 'pipeline': pipeline}, indent=2))]),
-    ]))
+    result = metadata.get('result')
+    succeeded = bool(result[0]) if isinstance(result, (list, tuple)) and result else None
+    ended = record.get('ended', '')
+    pipeline_link = (
+        html.A(pipeline['name'], href='/dash/pipelines?' + urlencode({
+            'pipeline': pipeline['name'], 'instance': pipeline.get('registry', ''),
+        }))
+        if isinstance(pipeline, dict) and pipeline.get('name') else None
+    )
+    details = {'run': execution.get('run_id', 'legacy'), 'result': result, 'pipeline': pipeline}
+    return _table_row(
+        [
+            html.Span(record['name'], className='job-run-name'),
+            ui.status(
+                'none' if succeeded is None else ('succeeded' if succeeded else 'failed'),
+                'Unknown' if succeeded is None else None,
+            ),
+            html.Span(time_ago(ended, now=now), title=_stamp(ended), className='job-last-run'),
+            None,
+            html.Div([
+                html.Code(' '.join(str(arg) for arg in metadata.get('sysargs') or []), className='job-command'),
+                html.Details([
+                    html.Summary('Details'),
+                    pipeline_link,
+                    html.Pre(json.dumps(details, indent=2)),
+                ]),
+            ]),
+            None,
+            None,
+        ],
+        className='job-row job-group-archived',
+    )
 
 
 ########################################################################################
@@ -342,6 +344,26 @@ def time_ago(value: Any, now: Optional[datetime] = None) -> str:
         return f"{hours} h ago"
     days = int(seconds // 86400)
     return f"{days} day{'s' if days != 1 else ''} ago"
+
+
+def time_until(value: Any, now: Optional[datetime] = None) -> str:
+    """`now`, `in 5 min`, `in 3 h`, `in 1 day` (empty when unknown): `time_ago` for a time to come."""
+    ts = _parse_ts(value)
+    if ts is None:
+        return ''
+    seconds = (ts - (_parse_ts(now) or datetime.now(timezone.utc))).total_seconds()
+    if seconds < 5:
+        return 'now'
+    if seconds < 60:
+        return f"in {int(seconds)} s"
+    minutes = int(round(seconds / 60))
+    if minutes < 60:
+        return f"in {minutes} min"
+    hours = int(seconds // 3600)
+    if hours < 24:
+        return f"in {max(hours, 1)} h"
+    days = int(seconds // 86400)
+    return f"in {days} day{'s' if days != 1 else ''}"
 
 
 def _is_sync_job(job: Job) -> bool:
@@ -466,6 +488,47 @@ def job_last_run(
     return text, '\n'.join(lines)
 
 
+def job_next_run(
+    job: Optional[Job],
+    health: Optional[Dict[str, Any]] = None,
+    now: Optional[datetime] = None,
+) -> Tuple[str, str]:
+    """
+    Return `(text, title)` for a job's next run: when a running job that repeats (`--loop`, `-s`)
+    starts its next lap, empty while a lap runs and for a job that does not repeat.
+    """
+    if job is None or getattr(job, 'status', None) != 'running':
+        return '', ''
+    health = health if health is not None else job_health(job)
+    next_run = (health or {}).get('next_run')
+    return time_until(next_run, now=now), _stamp(next_run)
+
+
+def job_last_result(
+    job: Optional[Job],
+    health: Optional[Dict[str, Any]] = None,
+    state: Optional[str] = None,
+) -> str:
+    """
+    How a job's last run ended: `succeeded`, `failed` or `''` (it never ran, its first run is
+    still going, or it was stopped by hand before it finished).
+    """
+    if job is None:
+        return ''
+    health = health if health is not None else job_health(job)
+    state = state if state is not None else job_state(job, health)
+    if state in ('failing', 'failed'):
+        return 'failed'
+    if (health or {}).get('last_lap'):
+        return 'succeeded'
+    if job.status != 'stopped' or getattr(job, 'ended', None) is None:
+        return ''
+    try:
+        return 'succeeded' if job.result[0] else ''
+    except Exception:
+        return ''
+
+
 #: The states the Jobs page filters by (`/dash/jobs?status=stalled`, the Overview's Jobs tile).
 JOB_FILTER_STATES: Dict[str, str] = {
     'running': 'Running',
@@ -499,72 +562,43 @@ def job_group(job: Optional[Job]) -> str:
     return status if status in ('running', 'paused') else 'stopped'
 
 
-#: The status line's dot for each state of `job_status_summary` (the job cards): a running job
-#: that stalls or fails gets the Overview's colors for those states (amber, red), not its
-#: process's green.
-STATE_EMOJI: Dict[str, str] = {
-    'running': STATUS_EMOJI['running'],
-    'paused': STATUS_EMOJI['paused'],
-    'stopped': STATUS_EMOJI['stopped'],
-    'stalled': '🟠',
-    'failing': '🔴',
-    'failed': '🔴',
-    'dne': STATUS_EMOJI['dne'],
-}
-
-
-def build_status_children(job: Job) -> Any:
-    """
-    Return the status line of a job card: the dot and the word of its state.
-    """
+def build_status_children(job: Optional[Job]) -> Any:
+    """The state of a job card and of a job's page."""
     if job is None:
-        return STATUS_EMOJI['dne']
-
-    state, text = job_status_summary(job)
-    emoji = STATE_EMOJI.get(state, STATUS_EMOJI['stopped'])
-    ### `running-job`, `paused-job`, `stopped-job` color the plain states (`dash.css`); the
-    ### health states are colored by `job-state-*` (`console_pages.css`).
-    status_class = f"{state}-job " if state in ('running', 'paused', 'stopped') else ''
-    return html.P(
-        [html.Span(emoji, className='job-status-emoji', **{'aria-hidden': 'true'}), ' ', html.B(text)],
-        className=f"{status_class}job-status-line job-state-{state}",
-        title=text,
-    )
+        return ui.status('none', STATE_LABELS['dne'])
+    state, word = job_status_summary(job)
+    return ui.status(state, word, className=f'job-state-{state}')
 
 
 def build_row_status(job: Optional[Job], health: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
-    """`(word, className)` of a table row's Status (its dot is the class's, `jobs.css`)."""
+    """`(word, className)` of a table row's status (`ui.status`, which the refresh updates)."""
     state, word = job_status_summary(job, health)
-    return word, f"job-status job-state-{state}"
+    return word, f"mrsm-status mrsm-status-{ui.state_kind(state)} job-status job-state-{state}"
 
 
-########################################################################################
-# Cards and rows.
-########################################################################################
-
-def _job_title(job: Job, size: str = 'h5') -> Any:
-    heading = html.H5 if size == 'h5' else html.Span
-    return heading(
-        html.A(job.name, href=f"/dash/jobs/{job.name}", className='job-name-link console-name-link'),
-        className='card-title job-title',
+def build_row_result(result: str) -> Tuple[Any, str]:
+    """`(children, className)` of the mark beside a row's last run (`job_last_result`)."""
+    if not result:
+        return [], 'job-result'
+    return (
+        [build_icon('check' if result == 'succeeded' else 'x'),
+         html.Span(result.capitalize(), className='visually-hidden')],
+        f'job-result job-result-{result}',
     )
 
 
-def _job_command(job: Job) -> str:
-    """The job's command on one line (chains keep their `+` and `:`)."""
-    try:
-        return ' '.join(str(job.label).split())
-    except Exception:
-        return ''
-
+########################################################################################
+# Cards and the table.
+########################################################################################
 
 def actions_class_name(job: Optional[Job], variant: str = 'card') -> str:
     """
-    The class of a job's actions container: the variant (`card` buttons or a table `row` menu)
-    and the status they were built for (the refresh rebuilds them only when it changed).
+    The class of a job's actions container: the variant (`card` buttons, a table `row`'s button
+    and menu, or a job's `page` header) and the status they were built for (the refresh rebuilds
+    them only when it changed).
     """
     status = job.status if job is not None else 'dne'
-    base = 'job-row-actions' if variant == 'row' else 'job-card-actions'
+    base = {'row': 'job-row-actions', 'page': 'job-page-actions'}.get(variant, 'job-card-actions')
     return f"{base} job-actions-{status}"
 
 
@@ -579,9 +613,10 @@ def build_job_card(
     each one the viewer's permissions allow (`rights`, by default the request's: `job_rights`).
     """
     rights = (rights if rights is not None else job_rights()) if authenticated else {}
-    footer_children = html.Div(
+    footer_children = html.Dl(
         build_process_timestamps_children(job),
         id={'type': 'process-timestamps-div', 'index': job.name},
+        className='job-facts',
     )
     follow_logs_button = dbc.DropdownMenuItem(
         "Follow logs",
@@ -620,11 +655,14 @@ def build_job_card(
     ] if logs_menu_children else [])
 
     body_children = [
-        _job_title(job),
+        html.H5(
+            html.A(job.name, href=f"/dash/jobs/{job.name}", className='job-name-link console-name-link'),
+            className='card-title job-title',
+        ),
         html.Div(
             html.Code(
                 job.label,
-                className="card-text job-card-text",
+                className='job-command',
                 id={'type': 'job-label-p', 'index': job.name},
             ),
             className='job-card-command',
@@ -658,6 +696,16 @@ def row_class_name(job: Optional[Job], gone: bool = False) -> str:
     return f"job-row job-group-{job_group(job)}" + (' job-row-gone' if gone else '')
 
 
+def _table_row(cells: List[Any], **kwargs: Any) -> Any:
+    """A row of the jobs table: a cell for each column, then the one for its error line."""
+    names = ('name', 'status', 'last-run', 'next-run', 'command', 'menu-cell', 'error')
+    return html.Tr(
+        [html.Td(cell, className=f'job-row-{name}', role='cell') for name, cell in zip(names, cells)],
+        role='row',
+        **kwargs
+    )
+
+
 def build_job_row(
     job: Job,
     authenticated: bool = False,
@@ -665,117 +713,121 @@ def build_job_row(
     now: Optional[datetime] = None,
 ) -> Any:
     """
-    Return a row of the jobs table: the job's name, its single-word Status, its Last Run, its
-    command (wrapped, selectable) and a menu with its actions. The refresh updates the row in
-    place (`callbacks/jobs.py`): its group class, Status, Last Run and, when the job's status
-    changed, its menu.
+    Return a row of the jobs table: the job's name (its page, with its logs), its status, its
+    last run and how it ended, its next run, its command, the button and menu of its actions and,
+    when it fails, the error line of its logs (for a viewer who may read them). The refresh
+    updates the row in place (`callbacks/jobs.py`).
     """
     rights = (rights if rights is not None else job_rights()) if authenticated else {}
     health = job_health(job)
+    state = job_state(job, health)
     word, status_class = build_row_status(job, health)
     last_run, last_run_title = job_last_run(job, health, now=now)
+    next_run, next_run_title = job_next_run(job, health, now=now)
+    result, result_class = build_row_result(job_last_result(job, health, state))
     try:
         command = str(job.label).strip()
     except Exception:
         command = ''
-    return html.Tr(
+    cell_id = lambda kind: {'type': f'job-row-{kind}', 'index': job.name}
+    return _table_row(
         [
-            html.Td(
-                html.A(job.name, href=f"/dash/jobs/{job.name}", className='job-name-link console-name-link'),
-                className='job-row-name',
-                role='cell',
+            html.A(job.name, href=f"/dash/jobs/{job.name}", className='job-name-link console-name-link'),
+            html.Span(word, id=cell_id('status'), className=status_class),
+            [
+                html.Span(last_run, id=cell_id('last-run'), title=last_run_title, className='job-last-run'),
+                html.Span(result, id=cell_id('result'), className=result_class),
+            ],
+            html.Span(next_run, id=cell_id('next-run'), title=next_run_title, className='job-next-run'),
+            html.Code(command, className='job-command'),
+            html.Div(
+                build_job_row_actions(job, rights=rights) if authenticated else [],
+                id=cell_id('actions'),
+                className=actions_class_name(job, 'row'),
             ),
-            html.Td(
-                html.Span(word, id={'type': 'job-row-status', 'index': job.name}, className=status_class),
-                className='job-row-status',
-                role='cell',
-            ),
-            html.Td(
-                html.Span(
-                    last_run,
-                    id={'type': 'job-row-last-run', 'index': job.name},
-                    title=last_run_title,
-                    className='job-last-run',
-                ),
-                className='job-row-last-run',
-                role='cell',
-            ),
-            html.Td(html.Code(command, className='job-command'), className='job-row-command', role='cell'),
-            html.Td(
-                html.Div(
-                    build_job_row_menu(job, rights=rights) if authenticated else [],
-                    id={'type': 'job-row-actions', 'index': job.name},
-                    className=actions_class_name(job, 'row'),
-                ),
-                className='job-row-menu-cell',
-                role='cell',
+            html.Span(
+                job_error(job, state, health) if rights.get('logs') else '',
+                id=cell_id('error'),
+                className='job-error',
             ),
         ],
         id={'type': 'job-row', 'index': job.name},
         className=row_class_name(job),
-        role='row',
     )
 
 
-def build_jobs_table(jobs: List[Job], authenticated: bool = False, now: Optional[datetime] = None) -> Any:
+def build_jobs_table(
+    jobs: List[Job],
+    authenticated: bool = False,
+    now: Optional[datetime] = None,
+    archived: Optional[List[Any]] = None,
+    recent_first: bool = False,
+) -> Any:
     """
-    The Jobs tab's table: a header row per group (Running, Paused, Stopped, in that order, each
-    with its count; an empty group is hidden) and a row per job, by name. The rows stay in name
-    order in the document and `jobs.css` orders them by their group's class, so the refresh moves
-    a job to another group by changing its class, without rebuilding the table.
+    The table of the Jobs and Runs tabs: a header row per group (Running, Paused, Stopped, in
+    that order, each with its count; an empty group is hidden) and a row per job, by name
+    (`recent_first`: the last begun first). The rows stay in that order in the document and
+    `jobs.css` orders them by their group's class, so the refresh moves a job to another group by
+    changing its class, without rebuilding the table. `archived` are the rows of the runs whose
+    output has expired (`build_archived_run_row`), in a group of their own.
     """
     rights = job_rights() if authenticated else {}
     jobs = sorted(jobs, key=lambda job: job.name.lower())
+    if recent_first:
+        oldest = datetime.min.replace(tzinfo=timezone.utc)
+        jobs.sort(key=lambda job: _parse_ts(job.began) or oldest, reverse=True)
     counts = {group: 0 for group, _ in JOB_GROUPS}
     for job in jobs:
         counts[job_group(job)] += 1
-    group_rows = [
-        html.Tr(
+
+    def group_row(group: str, label: str, count: int, **kwargs: Any) -> Any:
+        count_id = {'id': {'type': 'jobs-group-count', 'index': group}} if kwargs else {}
+        return html.Tr(
             html.Th(
                 [
                     html.Span(label, className='jobs-group-label'),
-                    html.Span(
-                        str(counts[group]),
-                        id={'type': 'jobs-group-count', 'index': group},
-                        className='jobs-group-count',
-                    ),
+                    html.Span(str(count), className='jobs-group-count', **count_id),
                 ],
-                colSpan=5,
+                colSpan=6,
                 role='rowheader',
             ),
-            id={'type': 'jobs-group', 'index': group},
-            className=group_class_name(group, counts[group]),
+            className=group_class_name(group, count),
             role='row',
+            **kwargs
         )
+
+    group_rows = [
+        group_row(group, label, counts[group], id={'type': 'jobs-group', 'index': group})
         for group, label in JOB_GROUPS
     ]
-    return html.Table(
-        [
-            html.Thead(
-                html.Tr(
-                    [
-                        html.Th('Job', role='columnheader'),
-                        html.Th('Status', role='columnheader'),
-                        html.Th('Last Run', role='columnheader'),
-                        html.Th('Command', role='columnheader'),
-                        html.Th(html.Span('Actions', className='visually-hidden'), role='columnheader'),
-                    ],
-                    className='jobs-columns-row',
-                    role='row',
+    if archived:
+        group_rows.append(group_row('archived', 'Output expired', len(archived)))
+    header = [
+        html.Th(label, role='columnheader')
+        for label in (
+            'Run' if recent_first else 'Job', 'Status', 'Last run', 'Next run', 'Command',
+            html.Span('Actions', className='visually-hidden'),
+        )
+    ]
+    return html.Div(
+        html.Table(
+            [
+                html.Thead(html.Tr(header, className='jobs-columns-row', role='row'), role='rowgroup'),
+                html.Tbody(
+                    group_rows
+                    + [
+                        build_job_row(job, authenticated=authenticated, rights=rights, now=now)
+                        for job in jobs
+                    ]
+                    + list(archived or []),
+                    role='rowgroup',
                 ),
-                role='rowgroup',
-            ),
-            html.Tbody(
-                group_rows + [
-                    build_job_row(job, authenticated=authenticated, rights=rights, now=now)
-                    for job in jobs
-                ],
-                role='rowgroup',
-            ),
-        ],
-        className='table jobs-grid',
-        id='jobs-table',
-        role='table',
+            ],
+            className='mrsm-table jobs-grid',
+            id='jobs-table',
+            role='table',
+        ),
+        className='mrsm-table-frame jobs-table-frame',
     )
 
 
@@ -846,7 +898,7 @@ def build_manage_job_buttons(job: Job, rights: Optional[Dict[str, bool]] = None)
 
     buttons = []
     if is_automatic_job(job) and job.status == 'stopped' and rights.get('retain'):
-        buttons.append(dbc.Button('Keep as Job', size='sm', color='info',
+        buttons.append(dbc.Button('Keep as job', size='sm', color='info',
             id={'type': 'retain-run-button', 'index': job.name}, class_name='job-action-button'))
     for action, label, color in _job_action_specs(job, rights=rights):
         buttons.append(
@@ -861,48 +913,123 @@ def build_manage_job_buttons(job: Job, rights: Optional[Dict[str, bool]] = None)
     return buttons
 
 
-def build_job_row_menu(job: Job, rights: Optional[Dict[str, bool]] = None) -> Any:
+def _primary_action(specs: List[Tuple[str, str, str]]) -> Optional[Tuple[str, str, str]]:
+    """The one action a row or a page shows as a button: Start or Resume, else Stop."""
+    by_action = {spec[0]: spec for spec in specs}
+    return by_action.get('start') or by_action.get('stop')
+
+
+def _menu_items(groups: List[List[Any]]) -> List[Any]:
+    """The items of a `⋮` menu, with a line between its groups."""
+    items: List[Any] = []
+    for group in groups:
+        if group and items:
+            items.append(dbc.DropdownMenuItem(divider=True))
+        items += group
+    return items
+
+
+def build_job_row_actions(job: Optional[Job], rights: Optional[Dict[str, bool]] = None) -> List[Any]:
     """
-    The `⋮` menu of a row of the jobs table: the actions the viewer may use (handled by one
-    callback for the table, `callbacks/jobs.py::jobs_table_action`), the logs and Delete (which
-    asks first, in the page's one delete dialog).
+    The actions of a row of the jobs table the viewer may use: Start, Resume or Stop as a button,
+    the rest in its `⋮` menu (the logs, and Delete, which asks first in the page's one dialog).
+    One callback handles them for the whole table (`callbacks/jobs.py::jobs_table_action`).
     """
     if job is None:
         return []
     rights = rights if rights is not None else job_rights()
-    items = [
-        dbc.DropdownMenuItem(
-            label,
-            id={'type': 'job-row-action', 'action': action, 'index': job.name},
-        )
-        for action, label, _ in _job_action_specs(job, rights=rights)
+    specs = _job_action_specs(job, rights=rights)
+    primary = _primary_action(specs)
+    action_id = lambda action: {'type': 'job-row-action', 'action': action, 'index': job.name}
+    actions = [
+        dbc.DropdownMenuItem(label, id=action_id(action))
+        for action, label, _ in specs
+        if primary is None or action != primary[0]
     ]
-    if rights.get('logs'):
-        items += [
-            dbc.DropdownMenuItem(divider=True),
-            dbc.DropdownMenuItem('View logs', id={'type': 'job-view-logs-button', 'index': job.name}),
-            dbc.DropdownMenuItem('Download logs', id={'type': 'job-download-logs-button', 'index': job.name}),
-        ]
-    if rights.get('delete'):
-        items += [
-            dbc.DropdownMenuItem(divider=True),
-            dbc.DropdownMenuItem(
-                'Delete',
-                id={'type': 'job-row-action', 'action': 'delete', 'index': job.name},
-                class_name='text-danger',
-            ),
-        ]
-    items = items[1:] if items and getattr(items[0], 'divider', False) else items
-    if not items:
+    if is_automatic_job(job) and job.status == 'stopped' and rights.get('retain'):
+        actions.append(dbc.DropdownMenuItem('Keep as job', id=action_id('retain')))
+    logs = [
+        dbc.DropdownMenuItem('View logs', id={'type': 'job-view-logs-button', 'index': job.name}),
+        dbc.DropdownMenuItem('Download logs', id={'type': 'job-download-logs-button', 'index': job.name}),
+    ] if rights.get('logs') else []
+    delete = [
+        dbc.DropdownMenuItem('Delete', id=action_id('delete'), class_name='text-danger'),
+    ] if rights.get('delete') else []
+    items = _menu_items([actions, logs, delete])
+    return ([
+        dbc.Button(primary[1], id=action_id(primary[0]), size='sm', color='secondary', class_name='job-row-button'),
+    ] if primary else []) + ([ui.row_menu(items, 'More actions')] if items else [])
+
+
+def build_job_page_actions(job: Optional[Job], rights: Optional[Dict[str, bool]] = None) -> List[Any]:
+    """The actions in the header of a job's page: its `⋮` menu, then Start, Resume or Stop."""
+    if job is None:
         return []
-    return dbc.DropdownMenu(
-        items,
-        label='⋮',
-        toggle_class_name='job-row-menu-toggle',
-        color='link',
-        size='sm',
-        align_end=True,
-        class_name='job-row-menu',
+    rights = rights if rights is not None else job_rights()
+    specs = _job_action_specs(job, rights=rights)
+    primary = _primary_action(specs)
+    action_id = lambda action: {'type': 'manage-job-button', 'action': action, 'index': job.name}
+    actions = [
+        dbc.DropdownMenuItem(label, id=action_id(action))
+        for action, label, _ in specs
+        if primary is None or action != primary[0]
+    ]
+    if is_automatic_job(job) and job.status == 'stopped' and rights.get('retain'):
+        actions.append(dbc.DropdownMenuItem(
+            'Keep as job', id={'type': 'retain-run-button', 'index': job.name},
+        ))
+    delete = [dbc.DropdownMenuItem(
+        'Delete', id={'type': 'job-delete-button', 'index': job.name}, class_name='text-danger',
+    )] if rights.get('delete') else []
+    items = _menu_items([actions, delete])
+    return ([ui.row_menu(items, 'More actions')] if items else []) + ([
+        dbc.Button(primary[1], id=action_id(primary[0]), color='primary'),
+    ] if primary else [])
+
+
+def build_job_page(job: Job, rights: Dict[str, bool], logs: Optional[Dict[str, Any]] = None) -> Any:
+    """
+    One job's page (`/dash/jobs/{name}`): its state and actions, its runs, its command and its
+    logs (`logs`: what `callbacks/jobs.py` read for a viewer who may).
+    """
+    part_id = lambda kind: {'type': kind, 'index': job.name}
+    children = [
+        html.Div(id=part_id('manage-job-alert-div')),
+        html.Div(
+            [
+                html.Dl(
+                    build_process_timestamps_children(job),
+                    id=part_id('process-timestamps-div'),
+                    className='job-facts',
+                ),
+                html.Code(job.label, id=part_id('job-label-p'), className='job-command'),
+            ],
+            className='mrsm-panel job-summary',
+        ),
+        build_delete_job_modal(job),
+        dcc.Interval(id='refresh-jobs-interval', interval=JOBS_REFRESH_MS, n_intervals=0),
+    ]
+    if logs is not None:
+        children += [
+            ui.section('Logs', build_log_viewer('job-page-logs-view')),
+            dcc.Store(id='job-page-logs-meta', data={key: logs[key] for key in ('job', 'status', 'digest')}),
+            dcc.Store(id='job-page-logs-text', data={
+                'job': logs['job'], 'text': logs['text'], 'opened': time.time(),
+            }),
+            dcc.Interval(id='job-page-logs-interval', interval=JOB_LOGS_REFRESH_MS),
+            html.Div(id='job-page-logs-dummy', hidden=True),
+        ]
+    return ui.page(
+        job.name,
+        children,
+        back=(('Runs', '/dash/runs') if is_automatic_job(job) else ('Jobs', '/dash/jobs')),
+        meta=html.Div(build_status_children(job), id=part_id('manage-job-status-div')),
+        actions=html.Div(
+            build_job_page_actions(job, rights=rights),
+            id=part_id('manage-job-buttons-div'),
+            className=actions_class_name(job, 'page'),
+        ),
+        class_name='jobs-page',
     )
 
 
@@ -968,436 +1095,22 @@ def build_jobs_delete_modal() -> Any:
     ])
 
 
-def build_process_timestamps_children(job: Job) -> List[dbc.Row]:
+def build_process_timestamps_children(job: Optional[Job]) -> List[Any]:
     """
-    Return the children to the process timestamps in the footer of the job card: when it last
-    ran, then when it began, paused and ended.
+    The times of a job's card and page (a `dl`'s terms): when it last ran and runs next, then
+    when it began, paused and ended.
     """
     if job is None:
         return []
-
-    def row(key: str, value: str, title: str = '') -> Any:
-        return dbc.Row(
-            [
-                dbc.Col(
-                    html.P(key, style={'font-size': 'small'}, className='text-muted mb-0'),
-                    width=4,
-                ),
-                dbc.Col(
-                    html.P(
-                        value,
-                        style={'font-size': 'small', 'text-align': 'right'},
-                        className='text-muted mb-0',
-                        title=title or None,
-                    ),
-                    width=8,
-                ),
-            ],
-            justify='between',
-        )
-
-    children = []
-    last_run, last_run_title = job_last_run(job)
-    if last_run:
-        children.append(row('Last run', last_run, last_run_title))
-    for timestamp_key, timestamp in sorted_dict(
-        {
-            'began': job.began,
-            'paused': job.paused,
-            'ended': job.ended,
-        }
-    ).items():
-        if timestamp is None:
-            continue
-        children.append(row(timestamp_key.capitalize(), timestamp.strftime('%Y-%m-%d %H:%M UTC')))
-    return children
-
-
-def get_run_cards(state):
-    """Automatic execution workers and retained summaries in the Web Console."""
-    session_id = (state.get('session-store.data') or {}).get('session-id')
-    authenticated = may_manage_jobs(session_id) or job_rights().get('logs', False)
-    jobs = get_job_snapshots()
-    cards = [build_job_card(job, authenticated=authenticated, include_follow=False)
-             for job in jobs.values()
-             if is_automatic_job(job) and job_visible_to_session(job, session_id)]
-    if authenticated:
-        from meerschaum.api.dash.execute import execution_request
-        from meerschaum.api.dash.sessions import get_username_from_session
-        records = execution_request('/execute/runs', get_username_from_session(session_id)) or []
-        cards.extend(build_archived_run_card(record) for record in records)
-    return cards, []
-
-
-########################################################################################
-# The New job form.
-########################################################################################
-
-def job_action_options(omitted: Optional[frozenset] = None) -> List[Dict[str, str]]:
-    """
-    The actions the New job form offers: every action and subaction (`sync pipes`, `verify
-    pipes`, `show version`, a plugin's action, ...) the console does not omit, `sync pipes` first.
-    """
-    import textwrap
-    from meerschaum.actions import actions, get_subactions
-    if omitted is None:
-        from meerschaum.api.dash.execute import omit_actions
-        omitted = omit_actions()
-    options = []
-    for action_name, function in actions.items():
-        action = action_name.replace('_', ' ')
-        if action_name in omitted or action.split(' ')[0] in omitted:
-            continue
-        try:
-            subactions = get_subactions(action_name)
-        except Exception:
-            subactions = {}
-        if not subactions:
-            doc = textwrap.dedent(function.__doc__ or '').strip().split('\n')[0]
-            options.append({'label': action, 'value': action, 'title': doc})
-            continue
-        for sub_name, sub_function in subactions.items():
-            value = f"{action} {sub_name.replace('_', ' ')}"
-            doc = textwrap.dedent(sub_function.__doc__ or '').strip().split('\n')[0]
-            options.append({'label': value, 'value': value, 'title': doc})
-    seen = set()
-    unique = []
-    for option in sorted(options, key=lambda o: o['label']):
-        if option['value'] in seen:
-            continue
-        seen.add(option['value'])
-        unique.append(option)
-    first = [o for o in unique if o['value'] == DEFAULT_JOB_ACTION]
-    if not first:
-        first = [{'label': DEFAULT_JOB_ACTION, 'value': DEFAULT_JOB_ACTION}]
-    return first + [o for o in unique if o['value'] != DEFAULT_JOB_ACTION]
-
-
-def action_selects_pipes(action: Optional[str]) -> bool:
-    """Whether an action works on pipes (`sync pipes`, `verify pipes`, ...): the form asks which."""
-    words = str(action or '').split()
-    return len(words) >= 2 and words[1] in ('pipes', 'pipe')
-
-
-def action_selects_pipeline(action: Optional[str]) -> bool:
-    """Whether an action syncs a saved Pipeline (`sync pipelines`): the form asks which one."""
-    words = str(action or '').split()
-    return len(words) >= 2 and words[0] == 'sync' and words[1] in ('pipelines', 'pipeline')
-
-
-def pipes_keys_options(keys: Any) -> Tuple[Dict[str, List[str]], bool]:
-    """
-    Return `(options, with_parameters)`: the New job form's Connectors, Metrics, Locations and
-    Tags options from what `fetch_pipes_keys('registered', instance)` returns, a dict of pipe IDs
-    to key tuples or a list of them. Each tuple is `(connector_keys, metric_key, location_key)`,
-    optionally with the pipe's parameters (or its tags) as a fourth item; a pipe without a
-    location is `'None'`. Internal `mrsm` pipes are left out. `with_parameters` says whether the
-    tuples had that fourth item (without it the tags are not known from the keys).
-    """
-    items = list(keys.values()) if isinstance(keys, dict) else list(keys or [])
-    connectors, metrics, locations, tags = set(), set(), set(), set()
-    with_parameters = False
-    for item in items:
-        if not isinstance(item, (list, tuple)) or len(item) < 3:
-            continue
-        connector_keys, metric_key, location_key = item[0], item[1], item[2]
-        if str(connector_keys) == 'mrsm':
-            continue
-        connectors.add(str(connector_keys))
-        metrics.add(str(metric_key))
-        locations.add(str(location_key))
-        if len(item) < 4:
-            continue
-        with_parameters = True
-        extra = item[3]
-        if isinstance(extra, str):
-            try:
-                extra = json.loads(extra)
-            except ValueError:
-                extra = None
-        pipe_tags = extra.get('tags', None) if isinstance(extra, dict) else extra
-        if isinstance(pipe_tags, str):
-            pipe_tags = [pipe_tags]
-        if isinstance(pipe_tags, (list, tuple, set)):
-            tags.update(str(tag) for tag in pipe_tags if tag is not None and str(tag) != '')
-    key = lambda value: value.lower()
-    return {
-        'connector_keys': sorted(connectors, key=key),
-        'metric_keys': sorted(metrics, key=key),
-        'location_keys': sorted(locations, key=key),
-        'tags': sorted(tags, key=key),
-    }, with_parameters
-
-
-def build_new_job_sysargs(
-    action: Optional[str] = DEFAULT_JOB_ACTION,
-    connector_keys: Optional[List[str]] = None,
-    metric_keys: Optional[List[str]] = None,
-    location_keys: Optional[List[Optional[str]]] = None,
-    tags: Optional[List[str]] = None,
-    pipeline: Optional[str] = None,
-    arguments: Optional[str] = None,
-    repeat: Optional[str] = 'once',
-    schedule: Optional[str] = None,
-    min_seconds: Any = None,
-    restart: bool = False,
-    instance: Optional[str] = None,
-    omitted: Optional[frozenset] = None,
-) -> Tuple[Optional[List[str]], str]:
-    """
-    Return `(sysargs, message)`: the command the New job form describes (what `start job` runs),
-    or `(None, why)` when the form is not complete or not valid.
-
-    The selection applies to actions on pipes (`-c`, `-m`, `-l`, `-t`) and to `sync pipelines`
-    (the saved Pipeline's name); the console's instance is added (`-i`) for both unless the
-    arguments name one. `repeat` is `once` (optionally `--restart`), `schedule` (`-s <schedule>`)
-    or `loop` (`--loop`, optionally `--min-seconds`).
-    """
-    if omitted is None:
-        from meerschaum.api.dash.execute import omit_actions
-        omitted = omit_actions()
-    try:
-        words = shlex.split(str(action or '').strip())
-    except ValueError as e:
-        return None, f"Invalid action: {e}"
-    if not words:
-        return None, "Choose an action."
-    if words[0].startswith('-'):
-        return None, "Choose an action."
-    if words[0] in omitted:
-        return None, f"The action '{words[0]}' cannot run as a job from the console."
-
-    try:
-        extra = shlex.split(str(arguments or '').strip())
-    except ValueError as e:
-        return None, f"Invalid arguments: {e}"
-    for arg in extra:
-        flag = arg.split('=', 1)[0]
-        if flag in FORM_OWNED_FLAGS:
-            return None, f"Remove '{flag}' from the arguments: the form sets it."
-
-    sysargs: List[str] = list(words)
-    if action_selects_pipeline(action):
-        if not pipeline:
-            return None, "Choose a Pipeline."
-        sysargs = ['sync', 'pipelines', str(pipeline)]
-    elif action_selects_pipes(action):
-        for flag, values in (
-            ('-c', connector_keys),
-            ('-m', metric_keys),
-            ('-l', location_keys),
-            ('-t', tags),
-        ):
-            values = [
-                ('None' if value is None else str(value))
-                for value in (values or [])
-                if value is None or str(value).strip()
-            ]
-            if values:
-                sysargs += [flag] + values
-
-    sysargs += extra
-    if (
-        instance
-        and (action_selects_pipes(action) or action_selects_pipeline(action))
-        and not any(arg.split('=', 1)[0] in INSTANCE_FLAGS for arg in extra)
-    ):
-        sysargs += ['-i', str(instance)]
-
-    repeat = (repeat or 'once').lower()
-    if repeat == 'schedule':
-        schedule = str(schedule or '').strip()
-        if not schedule:
-            return None, 'Enter a schedule, for example "every 10 minutes".'
-        try:
-            from meerschaum.utils.schedule import parse_schedule
-            parse_schedule(schedule)
-        except Exception as e:
-            return None, f"Invalid schedule '{schedule}': {e}"
-        sysargs += ['-s', schedule]
-    elif repeat == 'loop':
-        sysargs.append('--loop')
-        if min_seconds not in (None, ''):
-            try:
-                seconds = float(min_seconds)
-            except (TypeError, ValueError):
-                return None, "The seconds between runs must be a number."
-            if seconds < 0:
-                return None, "The seconds between runs cannot be negative."
-            sysargs += ['--min-seconds', str(int(seconds)) if seconds.is_integer() else str(seconds)]
-    elif repeat == 'once':
-        if restart:
-            sysargs.append('--restart')
-    else:
-        return None, f"Unknown repeat option '{repeat}'."
-
-    return sysargs, ''
-
-
-def job_command_preview(sysargs: Optional[List[str]], name: Optional[str] = None) -> str:
-    """The terminal command that creates the same job: `mrsm <sysargs> --name <name> -d`."""
-    if not sysargs:
-        return ''
-    args = list(sysargs)
-    if name:
-        args += ['--name', str(name)]
-    args.append('-d')
-    return 'mrsm ' + shlex.join(args)
-
-
-def validate_new_job_name(name: Optional[str], existing: Optional[List[str]] = None) -> Tuple[bool, str]:
-    """Whether `name` may name a new job (allowed characters, not taken)."""
-    from meerschaum.jobs._Job import BANNED_CHARS
-    name = str(name or '').strip()
-    if not name:
-        return False, "Enter a name for the job."
-    for char in BANNED_CHARS:
-        if char in name:
-            return False, f"Job names cannot contain '{char}'."
-    if any(c.isspace() for c in name) or '/' in name or '\\' in name or name in ('.', '..'):
-        return False, "Job names cannot contain spaces or slashes."
-    if existing is not None and name in existing:
-        return False, f"A job named '{name}' already exists."
-    return True, ''
-
-
-def build_new_job_modal() -> dbc.Modal:
-    """The New job form (filled each time it opens, see `callbacks/jobs.py`)."""
-    field = lambda label, control, field_id=None, **kw: html.Div(
-        [dbc.Label(label, html_for=field_id) if field_id else dbc.Label(label), control],
-        className='new-job-field',
-        **kw,
-    )
-    return dbc.Modal(
-        [
-            dbc.ModalHeader(dbc.ModalTitle('New job')),
-            dbc.ModalBody([
-                html.Div(id='new-job-alert-div'),
-                field(
-                    'Action',
-                    dcc.Dropdown(
-                        id='new-job-action',
-                        options=[{'label': DEFAULT_JOB_ACTION, 'value': DEFAULT_JOB_ACTION}],
-                        value=DEFAULT_JOB_ACTION,
-                        clearable=False,
-                        searchable=True,
-                        className='dbc_dark new-job-dropdown',
-                    ),
-                    'new-job-action',
-                ),
-                html.Div(
-                    [
-                        html.Div([
-                            field('Connectors', dcc.Dropdown(
-                                id='new-job-connector-keys', multi=True, placeholder='All',
-                                className='dbc_dark new-job-dropdown',
-                            ), 'new-job-connector-keys'),
-                            field('Metrics', dcc.Dropdown(
-                                id='new-job-metric-keys', multi=True, placeholder='All',
-                                className='dbc_dark new-job-dropdown',
-                            ), 'new-job-metric-keys'),
-                            field('Locations', dcc.Dropdown(
-                                id='new-job-location-keys', multi=True, placeholder='All',
-                                className='dbc_dark new-job-dropdown',
-                            ), 'new-job-location-keys'),
-                            field('Tags', dcc.Dropdown(
-                                id='new-job-tags', multi=True, placeholder='Any',
-                                className='dbc_dark new-job-dropdown',
-                            ), 'new-job-tags'),
-                        ], className='new-job-keys'),
-                    ],
-                    id='new-job-pipes-div',
-                ),
-                html.Div(
-                    field('Pipeline', dcc.Dropdown(
-                        id='new-job-pipeline', placeholder='Choose a Pipeline',
-                        className='dbc_dark new-job-dropdown',
-                    ), 'new-job-pipeline'),
-                    id='new-job-pipeline-div',
-                    hidden=True,
-                ),
-                field('Arguments', dbc.Input(
-                    id='new-job-arguments', placeholder='--workers 4', autoComplete='off',
-                    debounce=True,
-                ), 'new-job-arguments'),
-                field('Repeat', dbc.RadioItems(
-                    id='new-job-repeat',
-                    options=[
-                        {'label': 'Once', 'value': 'once'},
-                        {'label': 'On a schedule', 'value': 'schedule'},
-                        {'label': 'Continuously', 'value': 'loop'},
-                    ],
-                    value='schedule',
-                    inline=True,
-                    class_name='new-job-repeat',
-                ), 'new-job-repeat'),
-                html.Div(
-                    field('Schedule', dbc.Input(
-                        id='new-job-schedule',
-                        placeholder='every 10 minutes · daily starting 00:00 · 0 * * * *',
-                        autoComplete='off',
-                        debounce=True,
-                    ), 'new-job-schedule'),
-                    id='new-job-schedule-div',
-                ),
-                html.Div(
-                    field('Seconds between runs', dbc.Input(
-                        id='new-job-min-seconds', type='number', min=0, placeholder='60',
-                        debounce=True,
-                    ), 'new-job-min-seconds'),
-                    id='new-job-loop-div',
-                    hidden=True,
-                ),
-                html.Div(
-                    dbc.Switch(id='new-job-restart', label='Restart if it stops', value=False),
-                    id='new-job-restart-div',
-                    hidden=True,
-                    className='new-job-field',
-                ),
-                field('Name', dbc.Input(
-                    id='new-job-name', autoComplete='off', debounce=True,
-                ), 'new-job-name'),
-                field('Command', html.Pre(id='new-job-preview', className='new-job-preview')),
-            ]),
-            dbc.ModalFooter([
-                dbc.Button('Cancel', id='new-job-cancel-button', color='secondary'),
-                dbc.Button('Create job', id='new-job-create-button', color='primary', disabled=True),
-            ]),
-        ],
-        id='new-job-modal',
-        is_open=False,
-        size='lg',
-        fullscreen='sm-down',
-        scrollable=True,
-    )
-
-
-#: How often (ms) the logs modal re-reads a running job's logs.
-JOB_LOGS_REFRESH_MS: int = 1500
-
-def build_job_logs_modal() -> Any:
-    """
-    The logs modal ("Logs" > "View" on a job card, "View output" of a plugin action): the job's
-    logs rendered with their ANSI colors, opened at the bottom and following new lines while the
-    job runs (see `callbacks/jobs.py`). One per page that shows job logs.
-    """
-    return html.Div([
-        dbc.Modal(
-            [
-                dbc.ModalHeader(dbc.ModalTitle(id='job-logs-modal-title')),
-                dbc.ModalBody(html.Pre(id='job-logs-view', className='job-logs-view')),
-            ],
-            id='job-logs-modal',
-            size='xl',
-            is_open=False,
-            fullscreen='sm-down',
-        ),
-        dcc.Store(id='job-logs-meta', data=None),
-        dcc.Store(id='job-logs-text', data=None),
-        dcc.Interval(id='job-logs-interval', interval=JOB_LOGS_REFRESH_MS, disabled=True),
-        html.Div(id='job-logs-dummy', hidden=True),
-    ])
-
-
-#: The logs modal of the Jobs and web terminal pages.
-job_logs_modal = build_job_logs_modal()
+    facts = [
+        ('Last run', *job_last_run(job)),
+        ('Next run', *job_next_run(job)),
+    ] + [
+        (label, _stamp(value), '')
+        for label, value in (('Began', job.began), ('Paused', job.paused), ('Ended', job.ended))
+    ]
+    return [
+        html.Div([html.Dt(label), html.Dd(value, title=title or None)])
+        for label, value, title in facts
+        if value
+    ]

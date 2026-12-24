@@ -23,8 +23,9 @@
   color: var(--mrsm-text);
   font-size: var(--mrsm-text-md);
 }
-:where(:root[data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)) { color: var(--mrsm-link); }
-:where(:root[data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):hover { color: var(--mrsm-link); text-decoration: underline; }
+/* As specific as two elements: more than Bootstrap's `a`, less than any class. */
+html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)) { color: var(--mrsm-link); text-decoration: none; }
+html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):hover { color: var(--mrsm-link); text-decoration: underline; }
 :where(:root[data-mrsm-console]) :where(h1, .h1) { font-size: var(--mrsm-text-xl); font-weight: 700; }
 :where(:root[data-mrsm-console]) :where(h2, .h2, h3, .h3, h4, .h4) { font-size: var(--mrsm-text-lg); font-weight: 700; }
 :where(:root[data-mrsm-console]) :where(h5, .h5, h6, .h6) { font-size: var(--mrsm-text-md); font-weight: 700; }
@@ -99,7 +100,8 @@
 :where(:root[data-mrsm-console]) .dropdown-item:is(.disabled, :disabled) { color: var(--mrsm-muted); }
 :where(:root[data-mrsm-console]) .dropdown-item.text-danger:hover { background-color: var(--mrsm-bad-tint); }
 :where(:root[data-mrsm-console]) .dropdown-divider { border-color: var(--mrsm-border); }
-:where(:root[data-mrsm-console]) .btn-close { filter: none; }
+/* Each theme's Bootstrap draws the cross in its own color. */
+:where(:root[data-mrsm-console]) .btn-close { filter: none; opacity: 0.75; }
 /* The light theme draws it black in dialogs only. */
 :where(:root[data-mrsm-theme="light"]) :is(.alert, .offcanvas) .btn-close { filter: invert(1); }
 
@@ -130,6 +132,7 @@
 :where(:root[data-mrsm-console]) .page-item.disabled .page-link { color: var(--mrsm-muted); background-color: transparent; border-color: var(--mrsm-border); }
 
 /* Tabs: a line under the current one, everywhere. */
+:where(:root[data-mrsm-console]) .mrsm-page .nav-tabs { margin-bottom: 16px; }
 :where(:root[data-mrsm-console]) .nav-tabs { flex-wrap: nowrap; gap: 4px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--mrsm-border); }
 :where(:root[data-mrsm-console]) .nav-tabs .nav-link { padding: 0.6rem 0.9rem; color: var(--mrsm-muted); background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; white-space: nowrap; cursor: pointer; }
 :where(:root[data-mrsm-console]) .nav-tabs .nav-link:is(:hover, :focus) { color: var(--mrsm-text); border-color: transparent transparent var(--mrsm-border-strong); }

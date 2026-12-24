@@ -145,12 +145,17 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     assert groups['paused']['y'] < states['w28-pause']['y'] < groups['stopped']['y']
     assert groups['stopped']['y'] < states['w28-once']['y'] and groups['stopped']['y'] < states['w28-fail']['y']
     assert states['w28-run-b']['group'] == 'job-group-running'
-    ### Status is one word; Last Run is a column of its own.
+    ### Status is one word; the last and the next run are columns of their own.
     headers = page.locator('#jobs-table thead th').all_inner_texts()
-    assert [h.strip().lower() for h in headers[:4]] == ['job', 'status', 'last run', 'command'], headers
+    assert [h.strip().lower() for h in headers[:5]] == ['job', 'status', 'last run', 'next run', 'command'], headers
     for name, state in states.items():
         assert state['status'] in STATUS_WORDS, (name, state)
         assert LAST_RUN.match(state['last']), (name, state)
+    ### How each last run ended, and why the failed one failed.
+    result = lambda name: page.locator(ROW.format(name)).locator('.job-result').inner_text().strip()
+    assert (result('w28-once'), result('w28-fail')) == ('Succeeded', 'Failed')
+    assert 'w28undefined' in page.locator(ROW.format('w28-fail')).locator('.job-error').inner_text()
+    assert page.locator(ROW.format('w28-once')).locator('.job-row-error').is_hidden()
 
     ### The long command wraps, whole, and its text is selectable without following a link.
     code = page.locator(ROW.format('w28-long')).locator('.job-command')
@@ -189,17 +194,19 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     page.evaluate("document.scrollingElement.scrollTop = 0")
 
     ### An open menu stays open (the refresh waits for it).
+    ### The one button in a running job's row is Stop; the rest is in its menu.
+    assert page.locator(ROW.format('w28-run-b')).locator('.job-row-button').inner_text() == 'Stop'
     page.locator(ROW.format('w28-run-b')).locator('.job-row-menu-toggle').click()
     page.wait_for_selector('#jobs-table .dropdown-menu.show')
     items = page.locator('#jobs-table .dropdown-menu.show .dropdown-item').all_inner_texts()
-    assert items == ['Pause', 'Stop', 'Restart', 'View logs', 'Download logs', 'Delete'], items
+    assert items == ['Pause', 'Restart', 'View logs', 'Download logs', 'Delete'], items
     _shot(page, 'menu')
     before = time.time()
     page.wait_for_timeout(16500)
     assert page.locator('#jobs-table .dropdown-menu.show').count() == 1
     assert not [t for t in refreshes.done if t > before], refreshes.done
 
-    ### Pause from the menu: the row moves to Paused in place, and back with Resume.
+    ### Pause from the menu: the row moves to Paused in place, and back with its Resume button.
     page.click('#jobs-table .dropdown-menu.show .dropdown-item:text-is("Pause")')
     _wait_for_states(page, {'w28-run-b': 'Paused'}, timeout=20000)
     states, groups = _states(page), _groups(page)
@@ -208,8 +215,7 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     assert page.evaluate("""() => [...document.querySelectorAll('#jobs-table tr.job-row')]
         .find(tr => tr.innerText.includes('w28-run-b'))._w28 === 1""")
     _shot(page, 'moved')
-    page.locator(ROW.format('w28-run-b')).locator('.job-row-menu-toggle').click()
-    page.click('#jobs-table .dropdown-menu.show .dropdown-item:text-is("Resume")')
+    page.locator(ROW.format('w28-run-b')).locator('button:text-is("Resume")').click()
     _wait_for_states(page, {'w28-run-b': 'Running'}, timeout=20000)
 
     ### The filter is kept, and a job that appears is listed by the next refresh (here the first
@@ -246,4 +252,55 @@ def test_jobs_table_on_a_phone(server, context, mixed_jobs):
     assert geometry['command'][1] >= geometry['status'][1] + geometry['status'][3] - 1, geometry
     assert geometry['command'][0] + geometry['command'][2] <= 390, geometry
     assert geometry['menu'][2] >= 44 and geometry['menu'][3] >= 44, geometry
+    assert tab.errors == [], tab.errors
+
+
+def test_a_jobs_page_shows_its_logs(server, context, mixed_jobs):
+    """One click from a job's name: its state, its times and its logs, which search and copy."""
+    context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    page = context.new_page()
+    page.set_viewport_size({'width': 1280, 'height': 800})
+    tab = Tab(page, server.base_url)
+    tab.login(path='/dash/jobs')
+    page.locator(ROW.format('w28-fail')).locator('.job-name-link').click()
+    page.wait_for_url('**/dash/jobs/w28-fail')
+    view = '#job-page-logs-view'
+    page.wait_for_function(
+        f"document.querySelector('{view}')?.textContent.includes('w28undefined')", timeout=30000)
+    assert page.inner_text('h1') == 'w28-fail'
+    assert page.locator('.mrsm-page-meta .mrsm-status').inner_text() == 'Failed'
+    ### Follow is on until the reader searches; each Enter goes to the match before.
+    follow, wrap = page.locator('[data-log-action=follow]'), page.locator('[data-log-action=wrap]')
+    assert follow.get_attribute('aria-pressed') == 'true'
+    page.fill('.job-logs-search', 'W28UNDEFINED')
+    matches = page.locator('.job-logs-matches')
+    count = int(matches.inner_text().split(' of ')[1])
+    assert matches.inner_text() == f'{count} of {count}'
+    page.press('.job-logs-search', 'Enter')
+    assert matches.inner_text() == f'{(count - 1) or count} of {count}'
+    assert follow.get_attribute('aria-pressed') == 'false'
+    page.fill('.job-logs-search', 'no such text')
+    assert matches.inner_text() == 'No matches'
+    ### Wrap is remembered, Copy and Download take the text on the page.
+    wrap.click()
+    assert page.evaluate(f"getComputedStyle(document.querySelector('{view}')).whiteSpace") == 'pre'
+    page.click('[data-log-action=copy]')
+    page.wait_for_selector('[data-log-action=copy]:has-text("Copied")')
+    assert page.evaluate('navigator.clipboard.readText()') == page.locator(view).evaluate('v => v.textContent')
+    with page.expect_download() as download:
+        page.click('[data-log-action=download]')
+    assert download.value.suggested_filename == 'w28-fail.log'
+    wrap.click()
+    ### The logs keep the terminal's dark background in the light theme.
+    background = f"getComputedStyle(document.querySelector('{view}')).backgroundColor"
+    colors = set()
+    for theme in ('dark', 'light'):
+        page.evaluate(f"document.documentElement.setAttribute('data-mrsm-theme', '{theme}')")
+        colors.add(page.evaluate(background))
+    assert len(colors) == 1, colors
+    page.locator('.job-page-actions .job-row-menu-toggle').click()
+    assert page.locator('.dropdown-menu.show .dropdown-item').all_inner_texts() == ['Delete']
+    page.keyboard.press('Escape')
+    page.click('.mrsm-back')
+    page.wait_for_selector('#jobs-table')
     assert tab.errors == [], tab.errors
