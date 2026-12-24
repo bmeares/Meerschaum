@@ -55,12 +55,12 @@
   --mrsm-term-text: #dfe6ec;
 
   /* Charts, in order. */
-  --mrsm-chart-1: #58a9ee;
-  --mrsm-chart-2: #f2a33a;
-  --mrsm-chart-3: #5ccd90;
-  --mrsm-chart-4: #c3a5f7;
-  --mrsm-chart-5: #ff8078;
-  --mrsm-chart-6: #4fc8c8;
+  --mrsm-chart-1: #3f93dd;
+  --mrsm-chart-2: #2fae74;
+  --mrsm-chart-3: #9a78e0;
+  --mrsm-chart-4: #db6394;
+  --mrsm-chart-5: #cf8126;
+  --mrsm-chart-6: #12a0b8;
   --mrsm-chart-grid: rgb(157 171 184 / 16%);
 
   /* Type: six sizes. `num` is a headline number. */
@@ -117,10 +117,10 @@
   --mrsm-syn-number: #935010;
   --mrsm-syn-function: #0b6580;
   --mrsm-chart-1: #1c72ba;
-  --mrsm-chart-2: #c56f05;
-  --mrsm-chart-3: #1f8a57;
-  --mrsm-chart-4: #7a51c4;
-  --mrsm-chart-5: #c93a31;
-  --mrsm-chart-6: #0f8080;
+  --mrsm-chart-2: #0c9a63;
+  --mrsm-chart-3: #6f48c0;
+  --mrsm-chart-4: #c2377f;
+  --mrsm-chart-5: #d2700a;
+  --mrsm-chart-6: #0086a8;
   --mrsm-chart-grid: rgb(86 100 113 / 18%);
 }

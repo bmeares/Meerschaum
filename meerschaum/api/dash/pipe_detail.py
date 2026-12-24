@@ -492,7 +492,7 @@ def last_sync(status: Optional[Dict[str, Any]], has_data: bool, can_sync: bool =
         facts.append(html.Span(SYNC_SOURCES.get(str(status['source']), str(status['source']))))
     head = [ui.status('failed' if failed else 'synced', label), html.Div(facts, className='pipe-last-sync-facts')]
     if failed and can_sync:
-        head.append(html.Button('Sync', type='button', id='pipe-status-sync', className='btn btn-sm btn-secondary'))
+        head.append(html.Button('Retry', type='button', id='pipe-status-sync', className='btn btn-sm btn-secondary'))
     children = [html.Div(head, className='pipe-last-sync-head')]
     if failed and message:
         children.append(html.Pre(message, className='pipe-last-sync-error', tabIndex=0))

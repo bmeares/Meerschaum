@@ -425,7 +425,7 @@ def indices_rows(pipe: mrsm.Pipe) -> List[Any]:
             html.Td(key),
             html.Td(html.Code(column or ', '.join(str(name) for name in index_columns))),
             html.Td(html.Code(index_names.get(key, None) or '')),
-            html.Td('Yes' if column else 'No'),
+            html.Td('Yes' if (column or key == 'unique') else 'No'),
         ]))
     return rows
 

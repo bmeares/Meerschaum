@@ -85,6 +85,23 @@ def hidden_tables(viewer: Any, instance: Any) -> HiddenTables:
     return HiddenTables(list(dict.fromkeys(names)), limit)
 
 
+def check_pipe_targets(viewer: Any, pipe: Any, parameters: Dict[str, Any]) -> Optional[str]:
+    """The refusal of a pipe's configured, default or physical table for this viewer, or `None`."""
+    if viewer.no_auth or viewer.is_admin:
+        return None
+    import meerschaum as mrsm
+    candidate = mrsm.Pipe(
+        pipe.connector_keys, pipe.metric_key, pipe.location_key,
+        instance=pipe.instance_connector, parameters=parameters, temporary=True,
+    )
+    hidden = hidden_tables(viewer, pipe.instance_connector)
+    for target in pipe_metadata(candidate)['targets']:
+        refusal = check_target(target, hidden)
+        if refusal:
+            return refusal
+    return None
+
+
 def check_parameters(
     viewer: Any, pipe: Any, parameters: Dict[str, Any], *, check_definitions: bool = True,
 ) -> Optional[str]:

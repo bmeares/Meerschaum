@@ -702,9 +702,14 @@ def resolve_visible_pipe(
         return pipe, None
     try:
         parameters = read_pipe_parameters(pipe, refresh=True)
+        if not can_see_pipe(viewer, parameters, instance=instance):
+            return None, None
+        ### Two names may share one table: as on the API, the table must be the viewer's to see.
+        from meerschaum.api.dash.sql_guard import check_pipe_targets
+        refusal = check_pipe_targets(viewer, pipe, parameters)
     except Exception as e:
         return None, e
-    return (pipe if can_see_pipe(viewer, parameters, instance=instance) else None), None
+    return (pipe if refusal is None else None), None
 
 
 def visible_pipe_from_meta(meta: Any, viewer: Optional[Viewer] = None) -> Optional[mrsm.Pipe]:
