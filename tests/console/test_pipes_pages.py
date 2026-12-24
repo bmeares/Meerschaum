@@ -97,7 +97,9 @@ def test_table_lists_searches_filters_sorts_and_opens_a_pipe(server, tab):
     rows = _pipe(server, 'w7parent')['rows']
     assert rows >= 2
     assert parent_row.locator('.pipes-col-rows').inner_text().strip() == f"{rows:,}"
-    assert parent_row.locator('.pipes-col-sync-time').inner_text().startswith('2026-')
+    ### The sync time is relative, with the full time in its title.
+    sync_time = parent_row.locator('.pipes-col-sync-time')
+    assert sync_time.get_attribute('title').startswith('2026-') and sync_time.inner_text().strip()
     assert 'pipes' in tab.page.inner_text('#pipes-summary')
 
     ### Search matches keys, targets and tags.
@@ -137,6 +139,78 @@ def test_table_lists_searches_filters_sorts_and_opens_a_pipe(server, tab):
     tab.page.wait_for_selector('#pipe-detail-title', timeout=30000)
     assert tab.page.url.split('?')[0].endswith('/dash/pipes/sql%3Aw7console/w7parent')
     assert "Pipe('sql:w7console', 'w7parent')" in tab.page.inner_text('#pipe-detail-title')
+    assert _errors(tab) == [], _errors(tab)
+
+
+def test_selected_pipes_are_tagged_and_synced_together(server, tab):
+    """
+    Checkboxes, Shift for a range and Select all; the selection survives sorting and is dropped
+    when the filters change; Add tag and Sync act on all of it at once, Sync as one job.
+    """
+    ### Two pipes of its own to sync: the other tests list `w7table_*` as never synced.
+    result = server.python(MORE_PIPES + """
+for name in ('w7sync_a', 'w7sync_b'):
+    pipe = mrsm.Pipe('sql:w7console', name, instance='sql:w7console', parameters={
+        'columns': {'datetime': 'dt', 'id': 'id'}, 'sql': "SELECT * FROM w7_raw",
+    })
+    if pipe.get_id() is None:
+        assert pipe.register()[0]
+""")
+    assert result.returncode == 0, result.stderr[-2000:]
+    tab.login()
+    tab.goto('/dash/pipes?tags=w7tables', 'tr.pipes-table-row')
+    page = tab.page
+    _stats_loaded(page)
+    boxes = page.locator('#pipes-table .pipes-select')
+    count = lambda text: page.wait_for_function(
+        "text => document.getElementById('pipes-selected-count').textContent === text", arg=text, timeout=30000,
+    )
+    assert not page.is_visible('#pipes-bulk-bar')
+    boxes.nth(2).click()
+    boxes.nth(5).click(modifiers=['Shift'])
+    count('4 pipes selected')
+    ### A checkbox never opens its pipe.
+    assert page.url.split('?')[0].endswith('/dash/pipes')
+    page.click('#pipes-sort-pipe')
+    page.wait_for_function("document.getElementById('pipes-header-pipe').getAttribute('aria-sort') === 'descending'")
+    page.wait_for_function("document.querySelectorAll('#pipes-table .pipes-select:checked').length === 4")
+    page.click('#pipes-select-matching')
+    count('12 pipes selected')
+
+    ### Other filters, another selection.
+    page.fill('#pipes-search', 'w7table_0')
+    page.wait_for_function("document.querySelectorAll('tr.pipes-table-row').length === 10", timeout=30000)
+    page.locator('#pipes-bulk-bar').wait_for(state='hidden')
+    page.fill('#pipes-search', 'w7table_00')
+    page.wait_for_function("document.querySelectorAll('tr.pipes-table-row').length === 1", timeout=30000)
+    page.locator('#pipes-table .pipes-select-page').click()
+    count('1 pipe selected')
+    page.click('#pipes-bulk-tag')
+    page.locator('#pipes-tag-input').wait_for(state='visible')
+    page.fill('#pipes-tag-input', 'w7bulk')
+    page.click('#pipes-tag-confirm')
+    page.wait_for_selector('#pipes-bulk-alert .alert-success', timeout=30000)
+    assert 'w7bulk' in _pipe(server, 'w7table_00')['parameters']['tags']
+    assert 'w7bulk' not in _pipe(server, 'w7table_01')['parameters']['tags']
+
+    ### An active filter is taken back with one click.
+    page.fill('#pipes-search', 'w7sync_')
+    page.wait_for_function("document.querySelectorAll('tr.pipes-table-row').length === 0", timeout=30000)
+    page.locator('.pipes-active-filter', has_text='w7tables').click()
+    page.wait_for_function("document.querySelectorAll('tr.pipes-table-row').length === 2", timeout=30000)
+    assert 'tags=' not in page.url
+    boxes.nth(0).click()
+    boxes.nth(1).click()
+    count('2 pipes selected')
+    page.click('#pipes-bulk-sync')
+    page.wait_for_selector('#pipes-bulk-alert a[href^="/dash/jobs/"]', timeout=60000)
+    page.wait_for_function(
+        "!document.querySelector('#pipes-bulk-alert .mrsm-status-run')", timeout=120000,
+    )
+    assert 'Synced 2 pipes' in page.inner_text('#pipes-bulk-alert')
+    ### One job for both.
+    assert page.locator('#pipes-bulk-alert a[href^="/dash/jobs/"]').count() == 1
+    assert _pipe(server, 'w7sync_a')['rows'] and _pipe(server, 'w7sync_b')['rows']
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -278,11 +352,11 @@ def test_new_pipe_preview_fills_the_pickers_and_register_creates_the_pipe(server
         tab.page.fill('#new-pipe-connector', 'sql:w7console')
         tab.page.fill('#new-pipe-metric', metric)
         tab.page.click('#new-pipe-register')
-        _wait_text(tab.page, '#new-pipe-alert', 'already registered')
+        _wait_text(tab.page, '#new-pipe-metric-error', 'already registered')
         ### Missing keys are named.
         tab.page.fill('#new-pipe-metric', '')
         tab.page.click('#new-pipe-register')
-        _wait_text(tab.page, '#new-pipe-alert', 'Enter the metric')
+        _wait_text(tab.page, '#new-pipe-metric-error', 'Enter the metric')
         assert _errors(tab) == [], _errors(tab)
     finally:
         server.python(f"import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console').delete()\n")
@@ -325,7 +399,7 @@ def test_pipes_pages_fit_a_phone(server, browser):
         tab = Tab(context.new_page(), server.base_url)
         tab.login()
         measure = """() => {
-            const small = [...document.querySelectorAll('.pipes-page button, .pipes-page a.btn, .pipes-page input:not([type=checkbox]):not([type=radio]), .pipes-page select, #pipe-detail-tabs .nav-link')]
+            const small = [...document.querySelectorAll(':is(.pipes-page, .mrsm-page) :is(button, a.btn, input:not([type=checkbox], [type=radio], [aria-hidden=true]), select), #pipe-detail-tabs .nav-link')]
                 .filter(el => el.offsetParent !== null)
                 .filter(el => el.getBoundingClientRect().height < 43.5)
                 .map(el => (el.id || el.className || el.tagName) + ':' + Math.round(el.getBoundingClientRect().height));

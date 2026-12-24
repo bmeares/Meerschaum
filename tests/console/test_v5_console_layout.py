@@ -65,11 +65,13 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
         tab.login(path='/dash')
         page = tab.page
         geometry = {'width': width}
-        for route, selector in [('/dash/pipes', '#pipes-page'),
-                                ('/dash/pipelines', '#pipelines-list-page')]:
+        ### A page on the shared parts (`ui.page`) is centered and at most 1600 px wide.
+        for route, selector, page_width in [('/dash/pipes', '#pipes-page', min(width, 1600)),
+                                            ('/dash/pipelines', '#pipelines-list-page', width)]:
             tab.goto(route, selector)
             box = page.locator(selector).bounding_box()
-            assert abs(box['width'] - width) <= 1, (route, box)
+            assert abs(box['width'] - page_width) <= 1, (route, box)
+            assert abs(box['x'] - (width - page_width) / 2) <= 1, (route, box)
             geometry[route] = box
             if route.endswith('pipelines'):
                 table = page.locator('.pipelines-runbook')

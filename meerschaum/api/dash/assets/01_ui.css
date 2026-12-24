@@ -226,7 +226,7 @@
   :root { --mrsm-gutter: 14px; }
   .mrsm-page { padding-top: 14px; }
   .mrsm-page-actions { width: 100%; margin-left: 0; }
-  .mrsm-page-actions > .btn { flex: 1 1 auto; }
+  .mrsm-page-actions > .btn { display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: center; }
   .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link), .mrsm-theme-choice button { min-height: 44px; }
   .mrsm-filters > .mrsm-search { max-width: none; }
 }

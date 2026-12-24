@@ -62,10 +62,13 @@ def table_layout(
     viewer=None,
     instance_blocked=False,
 ):
-    """The Pipes table: the header with New pipe, the filters, the table and its pages."""
-    from meerschaum.api.dash.pipes_table import (
-        build_table_layout, SORT_COLUMNS, STATUS_FILTERS, SCOPE_FILTERS,
-    )
+    """
+    The Pipes table: the header with New pipe, the filters, the table and its pages, and the
+    actions on the selected pipes for a viewer who may change pipes.
+    """
+    from meerschaum.api.dash import ui
+    from meerschaum.api.dash.pipes_table import SORT_COLUMNS, STATUS_FILTERS, SCOPE_FILTERS
+    from meerschaum.api.dash.pipes_table_html import build_table_layout
     ### My teams is offered to a viewer in a team other than Everyone.
     scope_options = [
         {'label': label, 'value': value}
@@ -75,108 +78,190 @@ def table_layout(
     scope = filters.get('scope', '') or 'all'
     if scope not in {option['value'] for option in scope_options}:
         scope = 'all'
-    dropdown = lambda id, placeholder: html.Div(
-        dcc.Dropdown(id=id, options=[], value=[], placeholder=placeholder, multi=True, searchable=True),
-        className='dbc_dark pipes-filter',
-    )
-    sort_options = []
-    for column, label in SORT_COLUMNS:
-        sort_options += [
-            {'label': f"{label} ↑", 'value': f"{column}:asc"},
-            {'label': f"{label} ↓", 'value': f"{column}:desc"},
-        ]
-    header_actions = [
-        dbc.Button('Refresh', id='pipes-refresh-button', n_clicks=0, size='sm', color='secondary'),
-    ]
+    may_change = bool(viewer is not None and viewer.can_read_pipes and viewer.can('pipes:write'))
+
+    def store(id, data=None):
+        return dcc.Store(id=id, data=data)
+
+    def dropdown(id, placeholder):
+        return html.Div(
+            dcc.Dropdown(id=id, options=[], value=[], placeholder=placeholder, multi=True, searchable=True),
+            className='dbc_dark pipes-filter',
+        )
+
+    def label(id, text):
+        """A field's name for screen readers (Bootstrap's components take no `aria-label`)."""
+        return html.Label(text, htmlFor=id, className='visually-hidden')
+
+    actions = [dbc.Button('Refresh', id='pipes-refresh-button', n_clicks=0, size='sm', color='secondary')]
     if allowed_new:
-        header_actions.append(dbc.Button('New pipe', id='pipes-new-button', href='/dash/pipes/new',
-                                         size='sm', color='primary'))
-    alerts = [dbc.Alert(problem, color='danger', id='pipes-instance-alert')] if problem else []
+        actions.append(dbc.Button('New pipe', id='pipes-new-button', href='/dash/pipes/new',
+                                  size='sm', color='primary'))
+    page = ui.page(
+        'Pipes',
+        [
+            dbc.Alert(problem, color='danger', id='pipes-instance-alert') if problem else None,
+            html.Div(id='pipes-alert'),
+            html.Div(id='pipes-bulk-alert', **{'aria-live': 'polite'}),
+            ui.filters(
+                label('pipes-search', 'Search pipes'),
+                dbc.Input(
+                    id='pipes-search',
+                    type='search',
+                    value=filters.get('q', '') or '',
+                    placeholder='Search pipes',
+                    debounce=150,
+                    class_name='mrsm-search',
+                    autocomplete='off',
+                ),
+                dropdown('pipes-connector-keys-dropdown', 'Connector'),
+                dropdown('pipes-metric-keys-dropdown', 'Metric'),
+                dropdown('pipes-location-keys-dropdown', 'Location'),
+                dropdown('pipes-tags-dropdown', 'Tags'),
+                label('pipes-status-select', 'Status'),
+                dbc.Select(
+                    id='pipes-status-select',
+                    options=[{'label': text, 'value': value} for value, text in STATUS_FILTERS],
+                    value=filters.get('status', '') or 'any',
+                    class_name='custom-select',
+                ),
+                dbc.RadioItems(
+                    id='pipes-scope-select',
+                    options=scope_options,
+                    value=scope,
+                    inline=True,
+                    class_name='pipes-scope btn-group',
+                    input_class_name='btn-check',
+                    label_class_name='btn btn-outline-secondary',
+                    label_checked_class_name='active',
+                ),
+                label('pipes-sort-select', 'Sort'),
+                dbc.Select(
+                    id='pipes-sort-select',
+                    options=[
+                        {'label': f"{text} {arrow}", 'value': f"{column}:{direction}"}
+                        for column, text in SORT_COLUMNS for arrow, direction in (('↑', 'asc'), ('↓', 'desc'))
+                    ],
+                    value='pipe:asc',
+                    class_name='custom-select pipes-sort-select',
+                ),
+            ),
+            html.Div(
+                [
+                    html.Div(id='pipes-active-filters', className='pipes-active-filters'),
+                    dbc.Button('Clear all', id='pipes-clear-all-button', n_clicks=0, size='sm', color='link'),
+                ],
+                id='pipes-active-filters-row',
+                className='pipes-active-filters',
+                hidden=True,
+            ),
+            build_table_layout(selectable=may_change),
+            html.Div(
+                dbc.Pagination(id='pipes-pagination', max_value=1, active_page=1,
+                               fully_expanded=False, previous_next=True, size='sm'),
+                id='pipes-pagination-div',
+                className='pipes-pagination',
+                hidden=True,
+            ),
+            *(_bulk_actions() if may_change else []),
+        ],
+        actions=actions,
+        meta=[
+            html.Span(id='pipes-summary', **{'aria-live': 'polite'}),
+            *([dbc.Badge(instance_keys, color='secondary', className='pipes-instance-badge')]
+              if instance_keys != global_instance else []),
+        ],
+        id='pipes-page',
+        class_name='pipes-table-page',
+        **{'data-instance': instance_keys},
+    )
     return [
         dcc.Location(id='pipes-location', refresh=False),
-        dcc.Store(id='pipes-rows-store', data=None),
-        dcc.Store(id='pipes-stats-store', data={}),
-        dcc.Store(id='pipes-sort-store', data={'column': 'pipe', 'ascending': True}),
+        ### Which rows the page shows; the rows and their statistics stay on the server.
+        store('pipes-rows-store'),
+        store('pipes-stats-store'),
+        store('pipes-sort-store', {'column': 'pipe', 'ascending': True}),
         ### A header's sort button (`assets/pipes.js`); the table's latest render and the
         ### statistics it asked for (`callbacks/pipes.py`).
-        dcc.Store(id='pipes-sort-click', data=None),
-        dcc.Store(id='pipes-render-done', data=None),
-        dcc.Store(id='pipes-stats-request', data=None),
+        store('pipes-sort-click'),
+        store('pipes-render-done'),
+        store('pipes-stats-request'),
         html.Div(id='pipes-stats-dummy', hidden=True),
-        dcc.Store(id='pipes-page-meta', data={
+        store('pipes-page-meta', {
             'instance': instance_keys,
             'global': global_instance,
             'filters': filters,
             'instance_blocked': bool(instance_blocked),
         }),
         html.Div(id='pipes-search-url', hidden=True),
-        html.Main(
-            alerts + [
+        ### The selection, the job an action started, and what makes the table read again
+        ### (`callbacks/pipes_bulk.py`).
+        *[store(f'pipes-{name}') for name in (
+            'selection', 'select-refs', 'bulk-job', 'bulk-finished', 'tags-changed', 'tag-mode',
+        )],
+        html.Div(id='pipes-bulk-dummy', hidden=True),
+        page,
+    ]
+
+
+def _bulk_actions():
+    """The bar of the selected pipes (shown by `assets/pipes.js` while there are any) and the tag dialog."""
+    from meerschaum.api.dash.components import build_icon
+    return [
+        html.Div(
+            [
+                html.Span(id='pipes-selected-count', className='pipes-bulk-count', role='status'),
+                dbc.Button('Select all', id='pipes-select-matching', size='sm', color='link', n_clicks=0),
                 html.Div(
                     [
-                        html.H3('Pipes'),
-                        html.Span(id='pipes-summary', className='pipes-summary'),
-                        (dbc.Badge(instance_keys, color='secondary', className='pipes-instance-badge')
-                         if instance_keys != global_instance else html.Span()),
-                        html.Div(header_actions, className='pipes-header-actions'),
+                        dbc.Button(label, id=f'pipes-bulk-{name}', size='sm', color='secondary', n_clicks=0)
+                        for name, label in (
+                            ('sync', 'Sync'), ('verify', 'Verify'), ('tag', 'Add tag'), ('untag', 'Remove tag'),
+                        )
                     ],
-                    className='pipes-header',
+                    className='pipes-bulk-actions',
                 ),
-                html.Div(id='pipes-alert'),
-                html.Div(
-                    [
-                        dbc.Input(
-                            id='pipes-search',
-                            type='search',
-                            value=filters.get('q', '') or '',
-                            placeholder='Search pipes',
-                            debounce=250,
-                            class_name='pipes-search',
-                            autocomplete='off',
-                        ),
-                        dropdown('pipes-connector-keys-dropdown', 'Connectors'),
-                        dropdown('pipes-metric-keys-dropdown', 'Metrics'),
-                        dropdown('pipes-location-keys-dropdown', 'Locations'),
-                        dropdown('pipes-tags-dropdown', 'Tags'),
-                        dbc.RadioItems(
-                            id='pipes-scope-select',
-                            options=scope_options,
-                            value=scope,
-                            inline=True,
-                            class_name='pipes-scope btn-group',
-                            input_class_name='btn-check',
-                            label_class_name='btn btn-sm btn-outline-secondary',
-                            label_checked_class_name='active',
-                        ),
-                        dbc.Select(
-                            id='pipes-status-select',
-                            options=[{'label': label, 'value': value} for value, label in STATUS_FILTERS],
-                            value=filters.get('status', '') or 'any',
-                            class_name='dbc_dark custom-select pipes-status-select',
-                        ),
-                        dbc.Select(
-                            id='pipes-sort-select',
-                            options=sort_options,
-                            value='pipe:asc',
-                            class_name='dbc_dark custom-select pipes-sort-select',
-                        ),
-                        dbc.Button('Clear all', id='pipes-clear-all-button', n_clicks=0, size='sm',
-                                   color='link', className='pipes-clear-all'),
-                    ],
-                    className='pipes-filters',
-                ),
-                build_table_layout(),
-                html.Div(
-                    dbc.Pagination(id='pipes-pagination', max_value=1, active_page=1,
-                                   fully_expanded=False, previous_next=True, size='sm'),
-                    id='pipes-pagination-div',
-                    className='pipes-pagination',
-                    hidden=True,
-                ),
+                html.Button(build_icon('x'), id='pipes-clear-selection', type='button',
+                            className='btn btn-sm btn-link pipes-bulk-clear', title='Clear selection',
+                            **{'aria-label': 'Clear selection'}),
             ],
-            id='pipes-page',
-            className='pipes-page pipes-table-page',
-            **{'data-instance': instance_keys},
+            id='pipes-bulk-bar',
+            className='pipes-bulk-bar',
+            role='region',
+            hidden=True,
+            **{'aria-label': 'Selected pipes'},
+        ),
+        dbc.Modal(
+            [
+                dbc.ModalHeader(dbc.ModalTitle('Add a tag', id='pipes-tag-title')),
+                dbc.ModalBody([
+                    html.Div(
+                        [
+                            dbc.Label('Tag', html_for='pipes-tag-input'),
+                            dbc.Input(id='pipes-tag-input', type='text', value='', autocomplete='off',
+                                      list='pipes-tag-options', maxlength=128),
+                            html.Datalist([], id='pipes-tag-options'),
+                        ],
+                        id='pipes-tag-add-field',
+                    ),
+                    html.Div(
+                        [
+                            dbc.Label('Tag', html_for='pipes-tag-select'),
+                            dbc.Select(id='pipes-tag-select', options=[], class_name='custom-select'),
+                        ],
+                        id='pipes-tag-remove-field',
+                        hidden=True,
+                    ),
+                    html.Div(id='pipes-tag-error', className='pipes-field-error', role='alert'),
+                ]),
+                dbc.ModalFooter([
+                    dbc.Button('Cancel', id='pipes-tag-cancel', color='secondary', n_clicks=0),
+                    dbc.Button('Add tag', id='pipes-tag-confirm', color='primary', n_clicks=0),
+                ]),
+            ],
+            id='pipes-tag-modal',
+            is_open=False,
+            autofocus=True,
         ),
     ]
 

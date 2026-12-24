@@ -17,6 +17,8 @@ import meerschaum.api.dash.callbacks.tokens
 import meerschaum.api.dash.callbacks.jobs
 import meerschaum.api.dash.callbacks.register
 import meerschaum.api.dash.callbacks.pipes
+import meerschaum.api.dash.callbacks.pipes_bulk
+import meerschaum.api.dash.callbacks.quick_search
 import meerschaum.api.dash.callbacks.pipeline_flush
 import meerschaum.api.dash.callbacks.pipelines
 import meerschaum.api.dash.callbacks.pipeline_management

@@ -1,9 +1,5 @@
-/* The Pipes pages (`/dash/pipes`, a pipe's page and New pipe).
+/* The Pipes pages (the table's own script is `pipes_table.js`).
  *
- * - A row of the Pipes table opens its pipe's page (the Pipe link in its first cell does the
- *   same for the keyboard; Ctrl/Cmd-click opens a new tab).
- * - The table is HTML (one `dcc.Markdown`, see `pipes_table.py`): a header's sort button sets
- *   `pipes-sort-click`, which the sort callback reads.
  * - Choosing another global instance on a Pipes page shows that instance's table (the reload of
  *   `global_instance.js` would otherwise keep a deep link's `?instance=`).
  * - `window.mrsmPipes.follow(store)` streams an action's output (`/logs/<job>/stream`, the
@@ -12,28 +8,6 @@
  */
 (function () {
     'use strict';
-
-    document.addEventListener('click', function (event) {
-        var target = event.target;
-        if (!target || !target.closest) return;
-        var sortButton = target.closest('#pipes-table button[data-sort]');
-        if (sortButton) {
-            setProps('pipes-sort-click', {data: {column: sortButton.getAttribute('data-sort'), at: Date.now()}});
-            return;
-        }
-        var row = target.closest('tr.pipes-table-row[data-href]');
-        if (!row) return;
-        if (target.closest('a, button, input, select, textarea, summary, label')) return;
-        var selection = window.getSelection ? String(window.getSelection()) : '';
-        if (selection) return;
-        var href = row.getAttribute('data-href');
-        if (event.metaKey || event.ctrlKey) {
-            window.open(href, '_blank', 'noopener');
-            return;
-        }
-        if (window.mrsmNavigate) window.mrsmNavigate(href);
-        else window.location.assign(href);
-    });
 
     // Capture on `window` runs before `global_instance.js` (on `document`), which reloads the page.
     window.addEventListener('change', function (event) {
@@ -122,11 +96,11 @@
         };
     }
 
-    window.mrsmPipes = {
+    window.mrsmPipes = Object.assign(window.mrsmPipes || {}, {
         follow: follow,
         close: function () {
             close();
             current.key = null;
         },
-    };
+    });
 })();

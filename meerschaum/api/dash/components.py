@@ -104,7 +104,8 @@ def build_icon(name: str, class_name: str = '') -> Any:
     """
     An icon drawn in the text's color (a CSS mask over an inline SVG, see `assets/nav.css`), so it
     renders with any font: `refresh`, `fullscreen`, `fullscreen-exit`, `user`, `plus`, `terminal`,
-    `check`, `x`, `lock`, `trash`, `arrow-up`, `copy`, `folder`, `folder-open`, `python`, `rust`.
+    `check`, `x`, `lock`, `trash`, `arrow-up`, `copy`, `folder`, `folder-open`, `python`, `rust`,
+    `search`.
     It is hidden from screen readers: label its button with `title` and `aria-label`.
     """
     return html.Span(
@@ -817,6 +818,12 @@ def build_pages_navbar(
         links.append(pages_menu)
 
     right = []
+    if state['signed_in']:
+        ### Everything else about it is built when it is first opened (`assets/quick_search.js`).
+        right.append(html.Button(
+            [build_icon('search'), html.Span('Search')],
+            id='console-nav-search', type='button', title='Search (Ctrl+K)',
+        ))
     team_select = build_pages_team_select(state)
     if team_select is not None:
         right.append(team_select)

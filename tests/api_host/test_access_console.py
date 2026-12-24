@@ -97,7 +97,9 @@ for who, session in SESSIONS.items():
     trigger('pipes-location.search', '?connector_keys=ac%3Asrc')
     meta = {'instance': INSTANCE, 'global': INSTANCE}
     store, _ = callbacks.load_pipes_rows('?connector_keys=ac%3Asrc', 0, '/dash/pipes', meta, session, None)
-    out['rows'][who] = sorted(row['mk'] for row in store['rows'])
+    ### The rows stay on the server: the browser gets the filters, never the pipes.
+    assert 'rows' not in store and 'ac_every' not in json.dumps(store)
+    out['rows'][who] = sorted(row['mk'] for row in pipes_table.store_rows(store, viewer)[1])
     out['team_column'][who] = store['teams']
     options = pipes_table.filter_options(conn, viewer=viewer)
     out['options'][who] = sorted(options['metric_keys'])
@@ -342,7 +344,7 @@ def register(who, mk, team, visibility='team', connector='ac:src'):
                                        SESSIONS[who], team, visibility)
 
 result = register('member', 'ac_new_member', 'data', 'private')
-out['registered'] = [result[0], result[4]]
+out['registered'] = [result[0], result[-2]]
 out['access'] = mrsm.Pipe('ac:src', 'ac_new_member', instance=conn).get_parameters(apply_symlinks=False, refresh=True).get('access')
 refused = register('member', 'ac_new_refused', 'ops')
 out['refused'] = str(refused[0])
