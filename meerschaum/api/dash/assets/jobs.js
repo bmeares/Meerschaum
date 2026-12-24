@@ -197,3 +197,16 @@
         if (view) search(view, event.target.value, event.shiftKey ? 1 : -1);
     });
 })();
+
+/* The New job form: a value once no key was pressed for `pause` ms, so its command is asked for
+ * once per pause (`callbacks/jobs.py`). */
+(function () {
+    'use strict';
+    let turn = 0;
+    window.mrsmNewJobTyped = (pause) => {
+        const mine = ++turn;
+        return new Promise((resolve) => setTimeout(
+            () => resolve(mine === turn ? mine : window.dash_clientside.no_update), pause,
+        ));
+    };
+})();

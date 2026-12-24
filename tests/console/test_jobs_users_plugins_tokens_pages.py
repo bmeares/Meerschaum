@@ -92,6 +92,13 @@ def test_new_job_uses_what_was_typed_just_before_create(server, tab):
         tab.page.click('#new-job-modal label:text-is("Once")')
         _wait_text(tab.page, '#new-job-preview', 'sync pipes')
         tab.page.wait_for_selector('#new-job-create-button:enabled', timeout=15000)
+        ### The command is asked for once per pause, not once per key.
+        previews = []
+        tab.page.on('request', lambda request: previews.append(request.url)
+                    if '"output":"..new-job-preview.' in (request.post_data or '') else None)
+        tab.page.locator('#new-job-arguments').press_sequentially('--workers 4', delay=20)
+        _wait_text(tab.page, '#new-job-preview', '--workers 4')
+        assert 1 <= len(previews) <= 3, previews
         ### One script, so no pause of the test driver comes between typing and the click.
         tab.page.evaluate(
             """(values) => {
