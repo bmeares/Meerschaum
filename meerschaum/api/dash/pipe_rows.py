@@ -4,7 +4,8 @@
 
 """
 The rows of a pipe page's Data tab (`pipe_data.py`): one page of them as a table. A page is
-read through `pipe.get_data()`, checked and capped as the chart's rows are.
+read through `pipe.get_data()`, checked and capped as the chart's rows are, and so is the CSV
+of all of them.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional
 from meerschaum.api.dash import ui
 from meerschaum.api.dash.pipe_data import (
-    ROW_CAP, DEFAULT_COLUMNS, _EPOCH, _axis_bound, _chosen, _number, axis_number, check_params, read_facts, resolve_range
+    ROW_CAP, DEFAULT_COLUMNS, MAX_COLUMNS, _EPOCH, _axis_bound, _chosen, _number, axis_number, check_params,
+    read_facts, resolve_range,
 )
 
 #: The most values one read asks for (a wide pipe sorts fewer rows).
@@ -33,16 +35,15 @@ def _sort_value(value: Any, kind: str) -> Any:
     return str(value).lower()
 
 
-def read_table(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
+def _read(pipe: mrsm.Pipe, query: Dict[str, Any], rows: Optional[int] = None) -> Dict[str, Any]:
     """
-    One page of rows for a table query (`columns`, `sort`, `page`, `range`, `begin`, `end`,
-    `params`): `{docs, columns, facts, page, start, more, total, capped, sort}`. Newest first;
-    another column sorts the newest rows, up to the cap. Raises `ValueError` as `read_chart()`.
+    The rows a table query matches, in its order: `{docs, columns, facts, total, capped, cap,
+    sort, kept}`. Never more than `cap` (the row and cell caps); `capped` when that left some out.
+    A page asks for the first `rows` of them and draws at most `MAX_COLUMNS` columns.
     """
-    query = query if isinstance(query, dict) else {}
     facts = read_facts(pipe)
     names = list(facts['columns'])
-    columns = _chosen(facts, query.get('columns'), names, 'a column') or names[:DEFAULT_COLUMNS]
+    columns = _chosen(facts, query.get('columns'), names, 'a column', most=(MAX_COLUMNS if rows else None)) or names[:DEFAULT_COLUMNS]
     params = check_params(facts, query.get('params'))
     begin, end = resolve_range(pipe, facts, query, params)
     axis = facts['datetime']
@@ -59,14 +60,7 @@ def read_table(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
     reversed_window = in_order and not descending and query.get('range') == 'newest'
     read_columns = list(dict.fromkeys([*columns, *([column] if column else [])]))
     cap = min(ROW_CAP, CELL_CAP // max(len(read_columns), 1))
-    try:
-        page = max(1, int(query.get('page') or 1))
-    except (TypeError, ValueError, OverflowError):
-        page = 1
-    page = min(page, -(-cap // PAGE_SIZE))
-    start = (page - 1) * PAGE_SIZE
-    ### There is no offset: a page reads the rows before it too, so never past the cap.
-    limit = min(cap, start + PAGE_SIZE) + 1 if in_order and not reversed_window else cap + 1
+    limit = min(cap, rows or cap) + 1 if in_order and not reversed_window else cap + 1
     docs = pipe.get_data(
         select_columns=read_columns,
         begin=_axis_bound(begin, facts),
@@ -76,38 +70,75 @@ def read_table(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
         limit=limit,
         as_docs=True,
     ) or []
-    capped, total = False, None
+    read = len(docs)
+    docs = docs[:cap]
     if reversed_window:
-        capped = len(docs) > cap
-        docs = docs[:cap][::-1]
-        total = len(docs)
-        more = total > start + PAGE_SIZE
-    elif in_order:
-        more = len(docs) > start + PAGE_SIZE
-        capped = len(docs) > cap
-        more = more and not capped
-        total = len(docs) if len(docs) < limit else None
-        docs = docs[:cap]
-    else:
-        capped = len(docs) > cap
-        docs = docs[:cap]
+        docs = docs[::-1]
+    elif not in_order:
         kind = facts['columns'][column]
         empty = [doc for doc in docs if doc.get(column) is None or _sort_value(doc[column], kind) is None]
         full = [doc for doc in docs if doc.get(column) is not None and _sort_value(doc[column], kind) is not None]
         full.sort(key=lambda doc: _sort_value(doc[column], kind), reverse=descending)
         docs = full + empty
-        total = len(docs)
-        more = total > start + PAGE_SIZE
     return {
-        'docs': docs[start:start + PAGE_SIZE],
+        'docs': docs,
         'columns': columns,
         'facts': facts,
+        'total': len(docs) if read < limit or reversed_window or not in_order else None,
+        'capped': read > cap,
+        'cap': cap,
+        'sort': (column, descending),
+        ### Which end of the range the rows that fit are from.
+        'kept': '' if not axis else ('oldest' if in_order and not descending and not reversed_window else 'newest'),
+    }
+
+
+def read_table(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    One page of rows for a table query (`columns`, `sort`, `page`, `range`, `begin`, `end`,
+    `params`): `{docs, columns, facts, page, start, more, total, capped, sort}`. Newest first;
+    another column sorts the newest rows, up to the cap. Raises `ValueError` as `read_chart()`.
+    """
+    query = query if isinstance(query, dict) else {}
+    try:
+        page = max(1, int(query.get('page') or 1))
+    except (TypeError, ValueError, OverflowError):
+        page = 1
+    ### There is no offset: a page reads the rows before it too, so never past the cap.
+    table = _read(pipe, query, rows=(page * PAGE_SIZE))
+    page = min(page, -(-table['cap'] // PAGE_SIZE))
+    start = (page - 1) * PAGE_SIZE
+    docs = table['docs']
+    return {
+        **table,
+        'docs': docs[start:start + PAGE_SIZE],
         'page': page,
         'start': start,
-        'more': more,
-        'total': total,
-        'capped': capped,
-        'sort': (column, descending),
+        'more': len(docs) > start + PAGE_SIZE,
+    }
+
+
+def read_csv(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Every row a table query matches, as the CSV of the table shown: its columns in their order,
+    its filters, range and sort. `{content, filename, rows, notice}`; `notice` says which rows
+    the caps left out. Raises `ValueError` as `read_table()`.
+    """
+    from meerschaum.api.dash._table_format import docs_to_csv
+    query = query if isinstance(query, dict) else {}
+    table = _read(pipe, query)
+    docs, notice = table['docs'], ''
+    if table['capped']:
+        rows = f"the {table['kept']} {len(docs):,}" if table['kept'] else f'{len(docs):,}'
+        exact = count_rows(pipe, query, table['facts'])
+        notice = f'The CSV has only {rows}' + (
+            f' of {exact:,} rows.' if exact is not None and exact > len(docs) else ' rows.'
+        )
+    return {
+        'content': docs_to_csv(docs, columns=table['columns']),
+        'filename': f'{pipe.target}.csv',
+        'rows': len(docs),
+        'notice': notice,
     }
 
 

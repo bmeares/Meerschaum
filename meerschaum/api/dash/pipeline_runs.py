@@ -4,7 +4,9 @@ why it failed, and its figures; and the state a Pipeline's page opens with.
 """
 from __future__ import annotations
 
-from urllib.parse import urlencode
+import json
+from datetime import datetime, timezone
+from urllib.parse import quote, urlencode
 
 from meerschaum.utils.typing import Any, Dict, List, Optional
 from meerschaum.utils.packages import import_html, import_dcc
@@ -176,3 +178,147 @@ def figure_slot(graph_id: str, figure: Dict[str, Any], **kwargs: Any) -> Any:
         html.Div(id=f'{graph_id}-slot', className='pipeline-figure',
                  style={'height': f"{figure['layout']['height']}px"}),
     ], className=class_name, **kwargs)
+
+
+def scroll_table(header, rows, label: str, class_name: str = '', **kwargs) -> Any:
+    """A `ui.table()` whose frame scrolls, reachable and named for the keyboard."""
+    frame = ui.table(header, rows, **kwargs)
+    frame.className += f' pipeline-table-scroll {class_name}'.rstrip()
+    frame.tabIndex, frame.role = 0, 'region'
+    setattr(frame, 'aria-label', label)
+    return frame
+
+
+def pipeline_of(run: Dict[str, Any]) -> Optional[str]:
+    """The name of the Pipeline a run synced, or `None` for a sync of pipes."""
+    selection = (run.get('run') or {}).get('selection')
+    if isinstance(selection, str):
+        try:
+            selection = json.loads(selection)
+        except ValueError:
+            selection = None
+    if isinstance(selection, dict):
+        for snapshot in selection.get('pipeline_definitions') or []:
+            if isinstance(snapshot, dict) and snapshot.get('name'):
+                return str(snapshot['name'])
+    return None
+
+
+def build_runs_table(runs: List[Dict[str, Any]], table_id='pipelines-runs-table', registry=None, pipeline=None,
+                     selected=None, show_pipelines=False) -> Any:
+    """
+    The runs table: each run's ID opens it under the table (`data-run-id`) or, from a card, on its
+    Pipeline's page. `selected` marks the run shown; `show_pipelines` names the Pipeline of each.
+    """
+    if not runs:
+        return html.P('No runs match', className='pipeline-note')
+    link_to_pipeline = table_id.startswith(('pipeline-card-history-', 'pipeline-row-history-'))
+    rows = []
+    for run in runs:
+        record = run['run']
+        run_id = record['run_id']
+        instance = {'instance': registry} if registry else {}
+        page = lambda name: '/dash/pipelines/' + quote(name or '', safe='') + '?' + urlencode({'run_id': run_id, **instance})
+        href = page(pipeline) if link_to_pipeline else '?' + urlencode({'tab': 'runs', 'run_id': run_id, **instance})
+        name = pipeline_of(run) if show_pipelines else None
+        rows.append(html.Tr([
+            html.Td(html.A(run_id, href=href, className='pipeline-run-link', title=run_id,
+                           **({} if link_to_pipeline else {'data-run-id': run_id}))),
+            ui.cell('Status', ui.status(run.get('status'))),
+            ui.cell('Started', time_ago(record.get('started'))),
+            ui.cell('Duration', duration_text(run.get('duration_seconds')), className='mrsm-num'),
+            ui.cell('Pipes', _engine.counts_label(run.get('counts'))),
+            *([ui.cell('Pipeline', dcc.Link(name, href=page(name))) if name else html.Td()] if show_pipelines else []),
+        ], **({'aria-current': 'true'} if run_id == selected else {})))
+    return scroll_table(
+        ['Run', 'Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Pipes',
+         *(['Pipeline'] if show_pipelines else [])],
+        rows, 'Runs', 'pipeline-runs-scroll', id=table_id, className='mrsm-table-list',
+    )
+
+
+def build_nodes_table(detail: Dict[str, Any]) -> Any:
+    """The pipes of a run: state, duration, what changed, and why one did not sync."""
+    nodes = {node.get('pipe_ref'): node for node in detail.get('nodes') or []}
+    reasons = node_reasons(detail)
+    rows = []
+    for bar in detail.get('bars') or []:
+        ref, node = bar['pipe_ref'], nodes.get(bar['pipe_ref'], {})
+        start, end = _engine._parse_ts(bar.get('actual_start')), _engine._parse_ts(bar.get('actual_end'))
+        rows.append(html.Tr([
+            html.Td(pipe_link(ref, target='_blank', rel='noopener noreferrer')),
+            ui.cell('Status', ui.status('running' if start and not end else bar.get('status'))),
+            ui.cell('Started', time_ago(bar.get('actual_start')) or '—'),
+            ui.cell('Duration', duration_text((end - start).total_seconds() if start and end else None),
+                    className='mrsm-num'),
+            ui.cell('Changes', changes_text(node)),
+            ui.cell('Message', reasons.get(ref, ''), className='pipeline-stage-message') if reasons.get(ref) else html.Td(),
+        ]))
+    return scroll_table(
+        ['Pipe', 'Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Changes', 'Message'],
+        rows, 'Execution stages table', 'pipeline-stages-scroll', id='pipelines-nodes-table', className='mrsm-table-list')
+
+
+def build_gantt_children(detail: Optional[Dict[str, Any]]) -> List[Any]:
+    """The chosen run: its state, its timeline and the table of its pipes."""
+    if not detail:
+        return [html.P('No run selected', className='pipeline-note')]
+    run = (detail.get('summary') or {}).get('run') or {}
+    tab = lambda label, view, selected: html.Li(html.Button(
+        label, role='tab', className='nav-link' + (' active' if selected else ''),
+        **{'data-run-view': view, 'aria-selected': str(selected).lower()}), className='nav-item', role='presentation')
+    return [ui.section(
+        html.Span(['Run ', html.Code(run.get('run_id', ''))], id='pipeline-run-title'),
+        [html.P('This run synced nothing', className='pipeline-note')] if not detail.get('bars') else [html.Div([
+            html.Ul([tab('Timeline', 'timeline', True), tab('Table', 'table', False)], className='nav nav-tabs',
+                    role='tablist', **{'aria-label': 'Execution view'}),
+            figure_slot('pipelines-gantt', _engine.gantt_figure(detail), className='pipeline-timeline-scroll',
+                        tabIndex=0, role='tabpanel', **{'aria-label': 'Execution timeline'}),
+            build_nodes_table(detail),
+        ], className='pipeline-run-detail', **{'data-run-view': 'timeline'})],
+        actions=[html.Span(run_progress(detail), id='pipeline-run-status', role='status')],
+    )]
+
+
+def run_progress(detail: Dict[str, Any]) -> Any:
+    """The state of a run with how many of its pipes are done, or how long it took."""
+    summary = detail.get('summary') or {}
+    state, bars = summary.get('status', ''), detail.get('bars') or []
+    if state == 'running':
+        done = sum(value for key, value in (summary.get('counts') or {}).items() if key not in ('pending', 'running'))
+        return ui.status(state, f'Running · {done} of {len(bars)} pipes done')
+    took = duration_text(summary.get('duration_seconds'))
+    return ui.status(state, ui.state_label(state) + (f' in {took}' if took != '—' else ''))
+
+
+def build_runs_overview(runs):
+    """The runs over time; selecting a bar shows that run."""
+    return figure_slot('pipeline-runs-overview', runs_overview_figure(runs), className='pipeline-runs-overview')
+
+
+def runs_overview_figure(runs):
+    """A figure of the observed intervals of `runs`, in tokens."""
+    bars = []
+    for summary in runs:
+        record = summary['run']
+        start = _engine._parse_ts(record.get('started'))
+        if start is None:
+            continue
+        end = _engine._parse_ts(record.get('finished')) or (datetime.now(timezone.utc) if start.tzinfo else datetime.now())
+        bars.append((record['run_id'], start.isoformat(), max(1, (end-start).total_seconds()*1000), summary.get('status', '')))
+    return {
+        'data': [{
+            'type': 'bar', 'orientation': 'h', 'y': ['Runs'] * len(bars),
+            'base': [bar[1] for bar in bars], 'x': [bar[2] for bar in bars],
+            'customdata': [bar[0] for bar in bars],
+            'marker': {'color': [_engine.state_color(bar[3]) for bar in bars]},
+            'text': [ui.state_label(bar[3]) for bar in bars], 'textposition': 'none',
+            'hovertemplate': '%{customdata}<br>%{text}<br>Started %{base}<br>%{x:.0f} ms<extra></extra>',
+        }],
+        'layout': {
+            'dragmode': False, 'height': 110, 'barmode': 'overlay', 'bargap': .3,
+            'margin': {'l': 0, 'r': 0, 't': 8, 'b': 28},
+            'xaxis': {'type': 'date', 'fixedrange': True},
+            'yaxis': {'fixedrange': True, 'visible': False},
+        },
+    }

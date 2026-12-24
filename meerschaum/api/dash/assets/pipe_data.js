@@ -10,6 +10,9 @@
     const KEYS = ['y', 'split', 'agg', 'chart', 'range', 'begin', 'end', 'params', 'columns', 'sort', 'page'];
     /* What the chart last drew, and the one change of the range control that only names it. */
     let drawn = null, naming = false;
+    /* The ranges chosen by dragging over the chart, the last one on top: `from` is the range before. */
+    let zooms = [];
+    let scopeNow = {};
 
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const byId = (id) => document.getElementById(id);
@@ -34,11 +37,16 @@
         /* A tab just opened has drawn nothing yet. */
         if (!tableNow) { drawn = null; naming = false; }
         const custom = range === 'custom';
+        scopeNow = {range: range, begin: begin, end: end};
+        /* Choosing another range (or pipe) ends the zoom. */
+        const top = zooms[zooms.length - 1];
+        if (top && !(custom && top.pipe === pipeRef() && text(top.begin) === text(begin) && text(top.end) === text(end))) zooms = [];
+        const zoomOut = {display: zooms.length ? null : 'none'};
         if (custom && !begin && !end && drawn) {
             /* Custom starts from the range on screen. */
             setProps('pipe-data-begin', {value: drawn.begin});
             setProps('pipe-data-end', {value: drawn.end});
-            return [no, no, false, no];
+            return [no, no, false, no, no];
         }
         const scope = {range: range || null, begin: custom ? begin || null : null, end: custom ? end || null : null, params: params || {}};
         const order = {...scope, columns: columns || [], sort: sort || ''};
@@ -59,9 +67,39 @@
         writeUrl(view);
         if (naming) {
             naming = false;
-            return [no, same(table, tableNow) ? no : table, !custom, view];
+            return [no, same(table, tableNow) ? no : table, !custom, view, zoomOut];
         }
-        return [same(chart, chartNow) ? no : chart, same(table, tableNow) ? no : table, !custom, view];
+        return [same(chart, chartNow) ? no : chart, same(table, tableNow) ? no : table, !custom, view, zoomOut];
+    }
+
+    const text = (value) => String(value ?? '');
+    const pipeRef = () => { const page = byId('pipe-detail-page'); return page ? page.dataset.ref : ''; };
+
+    /* An end of the axis dragged over, as Begin or End holds it: whole seconds (or integers), outwards. */
+    function bound(value, up) {
+        const round = up ? Math.ceil : Math.floor;
+        if (typeof value === 'number') return round(value);
+        const iso = value.replace(' ', 'T');
+        const time = round(Date.parse((iso.length > 10 ? iso : iso + 'T00:00') + 'Z') / 1000) * 1000;
+        if (!Number.isFinite(time)) return null;
+        const whole = new Date(time).toISOString().slice(0, 19);
+        /* As the browser writes a time without seconds. */
+        return whole.endsWith(':00') ? whole.slice(0, 16) : whole;
+    }
+
+    /* Only a drag names both ends of the axis: a redraw or a resize of the chart does not. */
+    function zoom(relayout) {
+        const no = window.dash_clientside.no_update, none = [no, no, no];
+        if (window.dash_clientside.callback_context.triggered_id === 'pipe-data-zoom-out') {
+            const last = zooms.pop();
+            return last ? [last.from.range, text(last.from.begin), text(last.from.end)] : none;
+        }
+        const from = relayout && relayout['xaxis.range[0]'], to = relayout && relayout['xaxis.range[1]'];
+        if (from === undefined || from === null || to === undefined || to === null) return none;
+        const begin = bound(from, false), end = bound(to, true);
+        if (begin === null || end === null || begin >= end) return none;
+        zooms.push({pipe: pipeRef(), from: scopeNow, begin: begin, end: end});
+        return ['custom', begin, end];
     }
 
     /* The columns in the URL: none for a pipe that opens with all of them (`DEFAULT_COLUMNS` in
@@ -110,7 +148,7 @@
         if (!result) return [no, no, no];
         if (!result.figure) {
             const blank = window.mrsmTheme.figure({data: [], layout: {
-                xaxis: {visible: false}, yaxis: {visible: false},
+                dragmode: false, xaxis: {visible: false}, yaxis: {visible: false},
                 annotations: result.failed ? [] : [{text: 'No rows', showarrow: false, xref: 'paper', yref: 'paper', x: 0.5, y: 0.5}],
             }});
             return [blank, '', '1'];
@@ -133,7 +171,11 @@
         if (!select) return;
         if (select.value === 'custom') {
             const begin = byId('pipe-data-begin');
-            if (begin && begin.value !== drawn.begin) { naming = true; setProps('pipe-data-begin', {value: drawn.begin}); }
+            if (begin && begin.value !== drawn.begin) {
+                naming = true;
+                if (zooms.length) zooms[zooms.length - 1].begin = drawn.begin;
+                setProps('pipe-data-begin', {value: drawn.begin});
+            }
         } else if (select.value !== 'newest') {
             naming = true;
             const options = Array.from(select.options).map((option) => ({label: option.label, value: option.value}));
@@ -149,7 +191,49 @@
         return Math.max(1, (tableNow.page || 1) + (id === 'pipe-data-next' ? 1 : -1));
     }
 
-    window.dash_clientside.mrsmPipeData = {keys: KEYS, collect: collect, chips: chips, paint: paint, turn: turn};
+    /* ---- The Runs tab: the run shown under the table ---- */
+    const urlRun = () => new URL(window.location.href).searchParams.get('run_id');
+
+    function writeRun(run) {
+        const url = new URL(window.location.href);
+        if (run) url.searchParams.set('run_id', run); else url.searchParams.delete('run_id');
+        if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.href);
+    }
+
+    function openedRun() { return urlRun() || window.dash_clientside.no_update; }
+
+    function markRun(run) {
+        for (const link of document.querySelectorAll('#pipe-runs-table a[data-run-id]')) {
+            const row = link.closest('tr');
+            if (link.dataset.runId === run) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
+        }
+        if (run) writeRun(run);
+        return run || '';
+    }
+
+    function showRun(children) {
+        if (children) window.requestAnimationFrame(() => {
+            const detail = byId('pipe-run-detail');
+            /* A long list of runs leaves it below the screen. */
+            if (detail && detail.getBoundingClientRect().top > window.innerHeight - 160) detail.scrollIntoView({block: 'start'});
+        });
+        return 'true';
+    }
+
+    function leaveRuns(tab) {
+        if (tab && tab !== 'runs') writeRun(null);
+        return window.dash_clientside.no_update;
+    }
+
+    window.dash_clientside.mrsmPipeData = {
+        keys: KEYS, collect: collect, zoom: zoom, chips: chips, paint: paint, turn: turn,
+        openedRun: openedRun, markRun: markRun, showRun: showRun, leaveRuns: leaveRuns,
+    };
+
+    /* A finger over the chart scrolls the page: Plotly would take the touch for a drag. */
+    document.addEventListener('touchstart', (event) => {
+        if (event.target && event.target.closest && event.target.closest('#pipe-data-graph')) event.stopPropagation();
+    }, {capture: true, passive: true});
 
     /* ---- The Filter menu, the chips and the sort buttons ---- */
     const params = () => {
@@ -191,6 +275,13 @@
     document.addEventListener('click', (event) => {
         const target = event.target;
         if (!target || !target.closest) return;
+        const run = target.closest('#pipe-runs-table a[data-run-id]');
+        if (run) {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            setProps('pipe-run-selected', {data: run.dataset.runId});
+            return;
+        }
         const sort = target.closest('#pipe-data-table button[data-sort]');
         if (sort) {
             const now = sort.closest('th').getAttribute('aria-sort');

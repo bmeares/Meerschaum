@@ -255,9 +255,12 @@
   #pipeline-canvas { height: 60vh; }
   #pipeline-output-dock:not(.pipeline-output-empty) { position: fixed; z-index: 1100; right: 0; bottom: 0; left: 0; border-radius: var(--mrsm-radius-lg) var(--mrsm-radius-lg) 0 0; }
   .pipeline-node-output-icon { padding: 14px; margin: -8px; }
-  .pipeline-stages-scroll td:first-child, .pipeline-stages-scroll th:first-child { min-width: 190px; max-width: 190px; }
-  .pipeline-run-link { max-width: 190px; }
+  /* Runs and their pipes are lists (`mrsm-table-list`). */
+  .pipeline-table-scroll.mrsm-table-frame:has(.mrsm-table-list) { max-height: 60vh; }
+  .pipeline-table-scroll .mrsm-table-list, .pipeline-stages-scroll .mrsm-table-list td:first-child { min-width: 0; }
+  .pipeline-table-scroll .mrsm-table-list td, .pipeline-run-link { white-space: normal; }
+  .pipeline-run-link { max-width: none; padding: 8px 0; overflow-wrap: anywhere; }
   .pipeline-log-stage { width: 100%; }
-  #pipeline-runs-panel .mrsm-section-actions { width: 100%; margin-left: 0; }
+  :is(#pipeline-runs-panel, #pipe-run-detail) .mrsm-section-actions { width: 100%; margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .pipeline-row-toggle .mrsm-icon { transition: none; } }

@@ -8,6 +8,7 @@ A pipe page's Data tab, Lineage and Definition, in process on the sandbox's SQLi
 - a chart and a page of rows answer only a viewer who may see the (registered) pipe;
 - a filter, column or sort the pipe does not have is refused, never ignored, and a value is never SQL;
 - no read passes the row cap, and a range it cuts is reported as the range drawn;
+- Download CSV holds every row of the view shown, checked and capped as it is, and says what a cap cut;
 - Lineage names only the pipes the viewer may see and is bounded; Definition hides when empty.
 
 `tests/console/test_pipe_data_tab.py` drives the tab in Chromium.
@@ -191,9 +192,12 @@ def answers(pipe, session):
     meta, out = pipe_detail.meta_of(pipe), []
     for read, query in ((callbacks.load_pipe_data_chart, {'y': ['value'], 'range': 'all'}),
                         (callbacks.load_pipe_data_table, {'range': 'all'}),
-                        (callbacks.load_pipe_data_table, {'params': {'nope': 1}})):
+                        (callbacks.load_pipe_data_table, {'params': {'nope': 1}}),
+                        (lambda *args: callbacks.download_pipe_data(1, *args), {'range': 'all'}),
+                        (lambda *args: callbacks.download_pipe_data(1, *args), {'params': {'nope': 1}}),
+                        (callbacks.load_pipe_run, 'no-such-run')):
         try:
-            out.append('paid' in str(read(query, meta, session)) or 'figure' in str(read(query, meta, session)))
+            out.append(any(text in str(read(query, meta, session)) for text in ('paid', 'figure', 'not available')))
         except PreventUpdate:
             out.append(None)
     return out
@@ -214,14 +218,90 @@ print('JSON:' + json.dumps({
 }, default=str))
 '''))
     assert out['private'] == {
-        'admin': [True, True, False], 'member': [True, True, False],
-        'other': [None] * 3, 'no_pipes': [None] * 3, 'nobody': [None] * 3,
+        'admin': [True, True, False, True, False, True], 'member': [True, True, False, True, False, True],
+        'other': [None] * 6, 'no_pipes': [None] * 6, 'nobody': [None] * 6,
     }
-    assert set(map(tuple, out['alias'].values())) == {(None, None, None)}
+    assert set(map(tuple, out['alias'].values())) == {(None,) * 6}
     assert out['elsewhere'] == 'PreventUpdate'
     assert out['definition']['member'] == {'display': 'none'}
     assert out['definition']['other'] is None and out['definition']['nobody'] is None
     assert out['tab'] == {'member': [True, True], 'other': [False, False]}
+
+
+def test_the_csv_is_every_row_of_the_view_and_says_what_a_cap_cut(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SEED + '''
+import csv, io
+from meerschaum.api.dash import pipe_data, pipe_rows
+pipe = make('csv', 600)
+def read(**query):
+    result = pipe_rows.read_csv(pipe, query)
+    rows = list(csv.reader(io.StringIO(result['content'])))
+    return rows[0], rows[1:], result
+out = {}
+header, rows, result = read(columns=['value', 'status'], params={'status': 'paid'}, sort='value', page=3)
+out['view'] = [header, len(rows), rows[0], rows[-1], result['notice'], result['filename'], result['rows']]
+header, rows, result = read()
+out['all'] = [header, len(rows), result['notice']]
+header, rows, _ = read(range='custom', begin='2026-01-02T00:00', end='2026-01-03T00:00', columns=['ts'])
+out['range'] = [len(rows), min(rows)[0][:10], max(rows)[0][:10]]
+_, rows, _ = read(params={'status': "x' OR '1'='1"})
+out['none'] = rows
+out['refused'] = [refused(pipe_rows.read_csv, pipe, query) for query in (
+    {'params': {'nope': 1}}, {'columns': ['value', 'nope']}, {'sort': '-nope'},
+    {'range': 'custom', 'begin': "2026' OR 1=1"},
+)]
+wide = mrsm.Pipe('pdt', 'wide_csv', instance=conn)
+assert wide.sync([{f'c{i:02}': i for i in range(pipe_data.MAX_COLUMNS + 5)}])[0]
+names = [f'c{i:02}' for i in range(pipe_data.MAX_COLUMNS + 5)]
+out['wide'] = [len(next(csv.reader(io.StringIO(pipe_rows.read_csv(wide, {'columns': names})['content'])))),
+               len(pipe_rows.read_table(wide, {'columns': names})['columns'])]
+pipe_data.ROW_CAP = pipe_rows.ROW_CAP = 100
+out['cut'] = []
+for query in ({}, {'sort': 'ts'}, {'params': {'status': 'paid'}, 'sort': '-value'}):
+    _, rows, result = read(columns=['value'], **query)
+    out['cut'].append([len(rows), rows[0][0], result['notice']])
+### Many columns leave fewer rows, and that is said as well.
+pipe_rows.CELL_CAP = 80
+_, rows, result = read(columns=['ts', 'value', 'status', 'device'])
+out['cells'] = [len(rows), result['notice']]
+print('JSON:' + json.dumps(out, default=str))
+'''))
+    assert out['view'] == [['value', 'status'], 200, ['0', 'paid'], ['597', 'paid'], '', 'pdt_csv.csv', 200]
+    assert sorted(out['all'][0]) == ['device', 'status', 'ts', 'value'] and out['all'][1:] == [600, '']
+    assert out['range'][0] in (84, 85) and out['range'][1] == '2026-01-02'
+    assert out['none'] == []
+    assert all(out['refused']) and 'PreventUpdate' not in out['refused'], out['refused']
+    assert out['wide'] == [65, 60]
+    assert out['cut'] == [
+        [100, '599', 'The CSV has only the newest 100 of 600 rows.'],
+        [100, '0', 'The CSV has only the oldest 100 of 600 rows.'],
+        [100, '597', 'The CSV has only the newest 100 of 200 rows.'],
+    ]
+    assert out['cells'] == [20, 'The CSV has only the newest 20 of 600 rows.']
+
+
+def test_a_drag_can_zoom_only_along_a_time_axis(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SEED + '''
+from meerschaum.api.dash import pipe_data
+pipe = make('zoomed', 60)
+steps = mrsm.Pipe('pdt', 'steps', instance=conn, columns={'datetime': 'n'}, dtypes={'n': 'int'})
+assert steps.sync([{'n': i, 'value': float(i)} for i in range(200)])[0]
+out = {}
+for name, chosen in {'time': pipe, 'integer': steps}.items():
+    layout = pipe_data.read_chart(chosen, {'y': ['value'], 'range': 'all', 'width': 800})['figure']['layout']
+    out[name] = [layout['dragmode'], bool(layout['xaxis'].get('fixedrange')), layout['yaxis'].get('fixedrange')]
+part = pipe_data.read_chart(steps, {'y': ['value'], 'range': 'custom', 'begin': '20', 'end': '40', 'width': 800})
+out['rows'] = [part['rows'], part['from'], part['to']]
+### A bar covers the bucket it counts.
+bars = pipe_data.read_chart(pipe, {'y': [], 'chart': 'bar', 'range': 'all', 'width': 400})['figure']['data'][0]
+out['bars'] = [len(bars['x']), len(bars['width']), min(bars['width']) > 0]
+print('JSON:' + json.dumps(out, default=str))
+'''))
+    assert out['time'] == out['integer'] == ['zoom', False, True]
+    assert out['rows'][0] in (20, 21) and str(out['rows'][1]) == '20'
+    assert out['bars'][0] == out['bars'][1] and out['bars'][2]
 
 
 def test_cells_are_escaped_formatted_and_bounded(sandbox):
@@ -321,6 +401,83 @@ print('JSON:' + json.dumps({
     assert 'nowhere' in out['stray'] and 'Not registered' in out['stray']
     ### The editor of a pipe with only children opens on them.
     assert out['tabs'] == ['children', 'parents']
+
+
+def test_lineage_shows_a_newer_run_that_did_not_sync_the_pipe(sandbox):
+    """A child held back by its failed parent is `Upstream failed`, as on the Pipeline's page."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SEED + '''
+from meerschaum.api.dash import engine, pipe_lineage
+from meerschaum.api.dash.pipes_table import get_sync_statuses
+parent, child = make('up', 5), make('down', 5, parents=["Pipe('pdt', 'up')"])
+P, C = pipe_lineage._ref(parent), pipe_lineage._ref(child)
+at = lambda hour: f'2026-01-02T{hour:02}:00:00Z'
+stage = lambda ref, hour, status='upstream_failed', reason=None: {
+    'pipe_ref': ref, 'run_started': at(hour), 'status': status,
+    'reason': reason or "not synced because its parent Pipe('pdt', 'up') failed"}
+synced = lambda hour, attempt=None: {'last_success': at(hour), 'last_attempt': at(attempt or hour)}
+cases = {
+    'newer': ([stage(C, 5)], {C: synced(3), P: synced(2, 5)}),
+    'older': ([stage(C, 5)], {C: synced(6), P: synced(2, 5)}),
+    'parent_recovered': ([stage(C, 5)], {C: synced(3), P: synced(6)}),
+    ### A parent on another instance is named with it; one by the same keys here is not it.
+    'elsewhere': ([stage(C, 5, reason="its parent Pipe('pdt', 'up', instance='sql:x') failed")],
+                  {C: synced(3), P: synced(6)}),
+    'elsewhere_recovered': ([stage(C, 5, reason="its parent Pipe('pdt', 'up', instance='sql:x') failed")],
+                            {C: synced(3), 'sql:x|pdt|up|None': synced(6)}),
+    'never_synced': ([stage(C, 5)], {P: synced(2, 5)}),
+    'newest_of_two': ([stage(C, 4, 'failed', 'old'), stage(C, 5)], {C: synced(3), P: synced(2, 5)}),
+    'no_start': ([{**stage(C, 5), 'run_started': None}], {C: synced(3)}),
+}
+out = {name: {ref.split('|')[2]: found['status'] for ref, found in pipe_lineage._unsynced(*case).items()}
+       for name, case in cases.items()}
+### One read of the runs for the whole graph, of the pipes it draws only.
+reads = []
+def health(instance, **kwargs):
+    reads.append(sorted(ref.split('|')[2] for ref in kwargs['visible_refs']))
+    later = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+    return {'nodes': [{**stage(C, 5), 'run_started': later}]}
+engine.get_engine_health = health
+html = pipe_lineage.lineage_html(child, pipe_lineage.read_lineage(child))
+out['html'], out['reads'] = html, reads
+def broken(*args, **kwargs):
+    raise RuntimeError('no history')
+engine.get_engine_health = broken
+out['without'] = pipe_lineage.lineage_html(child, pipe_lineage.read_lineage(child))
+print('JSON:' + json.dumps(out, default=str))
+'''))
+    held = {'down': 'upstream_failed'}
+    assert out['newer'] == out['never_synced'] == out['newest_of_two'] == out['elsewhere'] == held
+    assert out['older'] == out['parent_recovered'] == out['elsewhere_recovered'] == out['no_start'] == {}
+    assert out['html'].count('Upstream failed') == 1 and out['html'].count('Synced') == 1
+    assert out['reads'] == [['down', 'up']]
+    assert 'Upstream failed' not in out['without'] and out['without'].count('Synced') == 2
+
+
+def test_every_run_opens_the_same_way_and_the_tables_are_lists_on_a_phone(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SEED + '''
+from meerschaum.api.dash import pipe_detail, pipeline_runs
+from meerschaum.api.dash.pages import pipes as pages
+def run(run_id, **record):
+    return {'run': {'run_id': run_id, 'started': '2026-01-02T00:00:00Z', 'finished': '2026-01-02T00:00:09Z', **record},
+            'status': 'succeeded', 'counts': {'succeeded': 1}, 'duration_seconds': 9}
+runs = [run('saved-1', saved_pipeline='nightly'), run('plain-2')]
+table = pipeline_runs.build_runs_table(runs, 'pipe-runs-table', 'sql:x', None, None, show_pipelines=True)
+nodes = list(pages._walk(table))
+links = [node for node in nodes if 'pipeline-run-link' in str(getattr(node, 'className', ''))]
+pipe = make('phone', 3)
+tables = [str(table), str(pipe_detail.overview_tab(pipe))]
+print('JSON:' + json.dumps({
+    'hrefs': [link.href for link in links],
+    'runs': [link.to_plotly_json()['props']['data-run-id'] for link in links],
+    'lists': [text.count('mrsm-table-list') for text in tables],
+}))
+'''))
+    assert out['runs'] == ['saved-1', 'plain-2']
+    assert all(f'run_id={run}' in href and 'tab=runs' in href for run, href in zip(out['runs'], out['hrefs']))
+    ### The Overview's are Columns and Indices.
+    assert out['lists'] == [1, 2]
 
 
 def test_definition_names_the_source_and_overview_leads_with_a_failure(sandbox):

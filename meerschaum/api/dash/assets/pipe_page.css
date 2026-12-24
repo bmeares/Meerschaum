@@ -11,6 +11,7 @@
 .pipes-lock-badge { font-size: var(--mrsm-text-md); }
 .pipes-detail-content { min-height: 200px; padding: 18px 0; }
 .pipes-detail-content .mrsm-section:first-child { margin-top: 0; }
+#pipe-run-detail > .mrsm-section { margin-top: 28px; }
 .pipes-editing .nav-tabs .nav-link.active { border-bottom-color: var(--mrsm-warn); }
 .pipes-detail-page .mrsm-table a, .pipes-detail-page .pipe-fact a { color: var(--mrsm-link); text-decoration: none; }
 .pipes-detail-page :is(.mrsm-table, .pipe-fact) a:hover { text-decoration: underline; }
@@ -87,7 +88,7 @@
 .pipe-data-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pipe-data-wide { flex: 0 1 260px; min-width: 160px; }
 .pipe-data-wide .dash-dropdown { width: 100%; min-height: 34px; font-size: var(--mrsm-text-sm); border-radius: var(--mrsm-radius); }
-.pipe-data-kind { margin-left: auto; }
+.pipe-data-chart-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .pipe-data-kind .form-check { margin: 0; padding: 0; }
 .pipe-data-kind .form-check + .form-check .btn { margin-left: -1px; }
 .pipe-data-kind .form-check:first-child .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
@@ -102,7 +103,7 @@
 
 .pipe-data-frame { max-height: 70vh; overflow: auto; }
 .pipe-data-rows { font-size: var(--mrsm-text-sm); }
-.pipe-data-rows :is(th, td), #pipe-runs-table td { white-space: nowrap; }
+.pipe-data-rows :is(th, td) { white-space: nowrap; }
 .pipe-data-rows td { vertical-align: top; }
 .pipe-data-rows thead th { position: sticky; z-index: 1; top: 0; background: var(--mrsm-surface); }
 .pipe-data-sort { display: inline-flex; align-items: center; vertical-align: middle; padding: 0; color: inherit; font-weight: 700; background: none; border: 0; }

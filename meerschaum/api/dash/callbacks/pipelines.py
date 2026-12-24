@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from urllib.parse import parse_qs, urlencode, quote
+from urllib.parse import parse_qs, urlencode
 
 import dash
 from dash.dependencies import Input, Output, State, ALL
@@ -39,6 +39,10 @@ def _visible_ref(ref, session) -> bool:
 from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui
 from meerschaum.api.dash.callbacks import pipeline_flush as _flush
 from meerschaum.api.dash.pipeline_canvas import GROUP_THRESHOLD, build_pipeline_canvas
+from meerschaum.api.dash.pipeline_runs import (
+    build_gantt_children, build_nodes_table, build_runs_overview, build_runs_table, run_progress,
+    runs_overview_figure, scroll_table,
+)
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 _flush.register_callbacks(dash_app)
@@ -77,15 +81,6 @@ def _filters_from_search(search: Optional[str]) -> Dict[str, str]:
     if filters['status'] == 'any':
         filters['status'] = ''
     return filters
-
-
-def scroll_table(header, rows, label: str, class_name: str = '', **kwargs) -> Any:
-    """A `ui.table()` whose frame scrolls, reachable and named for the keyboard."""
-    frame = ui.table(header, rows, **kwargs)
-    frame.className += f' pipeline-table-scroll {class_name}'.rstrip()
-    frame.tabIndex, frame.role = 0, 'region'
-    setattr(frame, 'aria-label', label)
-    return frame
 
 
 def build_plan_table(graph: Dict[str, Any], viewer: Any = None) -> Any:
@@ -378,88 +373,6 @@ def build_data_range(bounds, backtrack=None):
         ]))
     return html.Div([html.Div('Data range:'), html.Table(html.Tbody(rows))],
                     className='pipeline-data-range')
-
-
-def build_runs_table(runs: List[Dict[str, Any]], table_id='pipelines-runs-table', registry=None, pipeline=None,
-                     selected=None) -> Any:
-    """
-    The runs table: each run's ID links to its timeline. `selected` marks the run shown under it.
-    """
-    if not runs:
-        return html.P('No runs match', className='pipeline-note')
-    link_to_pipeline = table_id.startswith(('pipeline-card-history-', 'pipeline-row-history-'))
-    rows = []
-    for run in runs:
-        record = run['run']
-        run_id = record['run_id']
-        href = '/dash/pipelines/' + quote(pipeline or '', safe='') + '?' + urlencode(
-            {'run_id': run_id, **({'instance': registry} if registry else {})})
-        rows.append(html.Tr([
-            html.Td(html.A(run_id, href=href if link_to_pipeline else '#', className='pipeline-run-link', title=run_id,
-                           **({} if link_to_pipeline else {'data-run-id': run_id}))),
-            html.Td(ui.status(run.get('status'))),
-            html.Td(_runs.time_ago(record.get('started'))),
-            html.Td(_runs.duration_text(run.get('duration_seconds')), className='mrsm-num'),
-            html.Td(_engine.counts_label(run.get('counts'))),
-        ], **({'aria-current': 'true'} if run_id == selected else {})))
-    return scroll_table(
-        ['Run', 'Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Pipes'],
-        rows, 'Pipeline runs table', 'pipeline-runs-scroll', id=table_id,
-    )
-
-
-def build_nodes_table(detail: Dict[str, Any]) -> Any:
-    """The pipes of a run: state, duration, what changed, and why one did not sync."""
-    nodes = {node.get('pipe_ref'): node for node in detail.get('nodes') or []}
-    reasons = _runs.node_reasons(detail)
-    rows = []
-    for bar in detail.get('bars') or []:
-        ref, node = bar['pipe_ref'], nodes.get(bar['pipe_ref'], {})
-        start, end = _engine._parse_ts(bar.get('actual_start')), _engine._parse_ts(bar.get('actual_end'))
-        rows.append(html.Tr([
-            html.Td(_runs.pipe_link(ref, target='_blank', rel='noopener noreferrer')),
-            html.Td(ui.status('running' if start and not end else bar.get('status'))),
-            html.Td(_runs.time_ago(bar.get('actual_start')) or '—'),
-            html.Td(_runs.duration_text((end - start).total_seconds() if start and end else None),
-                    className='mrsm-num'),
-            html.Td(_runs.changes_text(node)),
-            html.Td(reasons.get(ref, ''), className='pipeline-stage-message'),
-        ]))
-    return scroll_table(
-        ['Pipe', 'Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Changes', 'Message'],
-        rows, 'Execution stages table', 'pipeline-stages-scroll', id='pipelines-nodes-table')
-
-
-def build_gantt_children(detail: Optional[Dict[str, Any]]) -> List[Any]:
-    """The chosen run: its state, its timeline and the table of its pipes."""
-    if not detail:
-        return [html.P('No run selected', className='pipeline-note')]
-    run = (detail.get('summary') or {}).get('run') or {}
-    tab = lambda label, view, selected: html.Li(html.Button(
-        label, role='tab', className='nav-link' + (' active' if selected else ''),
-        **{'data-run-view': view, 'aria-selected': str(selected).lower()}), className='nav-item', role='presentation')
-    return [ui.section(
-        html.Span(['Run ', html.Code(run.get('run_id', ''))], id='pipeline-run-title'),
-        [html.P('This run synced nothing', className='pipeline-note')] if not detail.get('bars') else [html.Div([
-            html.Ul([tab('Timeline', 'timeline', True), tab('Table', 'table', False)], className='nav nav-tabs',
-                    role='tablist', **{'aria-label': 'Execution view'}),
-            _runs.figure_slot('pipelines-gantt', _engine.gantt_figure(detail), className='pipeline-timeline-scroll',
-                              tabIndex=0, role='tabpanel', **{'aria-label': 'Execution timeline'}),
-            build_nodes_table(detail),
-        ], className='pipeline-run-detail', **{'data-run-view': 'timeline'})],
-        actions=[html.Span(run_progress(detail), id='pipeline-run-status', role='status')],
-    )]
-
-
-def run_progress(detail: Dict[str, Any]) -> Any:
-    """The state of a run with how many of its pipes are done, or how long it took."""
-    summary = detail.get('summary') or {}
-    state, bars = summary.get('status', ''), detail.get('bars') or []
-    if state == 'running':
-        done = sum(value for key, value in (summary.get('counts') or {}).items() if key not in ('pending', 'running'))
-        return ui.status(state, f'Running · {done} of {len(bars)} pipes done')
-    took = _runs.duration_text(summary.get('duration_seconds'))
-    return ui.status(state, ui.state_label(state) + (f' in {took}' if took != '—' else ''))
 
 
 @dash_app.callback(
@@ -1046,39 +959,6 @@ def cancel_node_execution(clicks, pipeline_clicks, live_run, runs, selected, ses
     except Exception as exc:
         return alert_from_success_tuple((False, str(exc)))
 
-
-def build_runs_overview(runs):
-    """The runs over time; selecting a bar shows that run."""
-    return _runs.figure_slot('pipeline-runs-overview', runs_overview_figure(runs), className='pipeline-runs-overview')
-
-
-def runs_overview_figure(runs):
-    """A figure of the observed intervals of `runs`, in tokens."""
-    from datetime import datetime, timezone
-    bars = []
-    for summary in runs:
-        record = summary['run']
-        start = _engine._parse_ts(record.get('started'))
-        if start is None:
-            continue
-        end = _engine._parse_ts(record.get('finished')) or (datetime.now(timezone.utc) if start.tzinfo else datetime.now())
-        bars.append((record['run_id'], start.isoformat(), max(1, (end-start).total_seconds()*1000), summary.get('status', '')))
-    return {
-        'data': [{
-            'type': 'bar', 'orientation': 'h', 'y': ['Runs'] * len(bars),
-            'base': [bar[1] for bar in bars], 'x': [bar[2] for bar in bars],
-            'customdata': [bar[0] for bar in bars],
-            'marker': {'color': [_engine.state_color(bar[3]) for bar in bars]},
-            'text': [ui.state_label(bar[3]) for bar in bars], 'textposition': 'none',
-            'hovertemplate': '%{customdata}<br>%{text}<br>Started %{base}<br>%{x:.0f} ms<extra></extra>',
-        }],
-        'layout': {
-            'dragmode': False, 'height': 110, 'barmode': 'overlay', 'bargap': .3,
-            'margin': {'l': 0, 'r': 0, 't': 8, 'b': 28},
-            'xaxis': {'type': 'date', 'fixedrange': True},
-            'yaxis': {'fixedrange': True, 'visible': False},
-        },
-    }
 
 for _graph_id in ('pipelines-gantt', 'pipeline-runs-overview'):
     dash_app.clientside_callback(

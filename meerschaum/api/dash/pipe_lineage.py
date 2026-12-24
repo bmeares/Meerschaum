@@ -4,13 +4,16 @@
 
 """
 The graph of a pipe's Lineage tab: every pipe upstream of it to the left, every pipe downstream
-to the right, each with the state of its last sync. Bounded (`MAX_NODES`, the nearest first) and
+to the right, each with the state of its last sync, or of a newer run that did not sync it (as a
+Pipeline's page shows it). Bounded (`MAX_NODES`, the nearest first) and
 drawn as one block of escaped HTML with an SVG of its edges (`assets/pipe_page.css`); on a
 phone the same nodes are an indented list.
 """
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import meerschaum as mrsm
@@ -19,6 +22,9 @@ from meerschaum.api.dash import pipes_table, pipes_table_html, ui
 
 #: The most pipes drawn, this one included; the rest are counted.
 MAX_NODES: int = 60
+#: How far back, and through how many recorded stages, the runs that did not sync a pipe are looked for.
+RUNS_WINDOW: timedelta = timedelta(days=7)
+RUNS_LIMIT: int = 5_000
 
 #: The drawing's grid, in pixels (`pipe_page.css` sizes the nodes to match).
 NODE_WIDTH, NODE_HEIGHT = 250, 84
@@ -117,21 +123,74 @@ def read_lineage(
     }
 
 
-def _states(refs: List[str]) -> Dict[str, Dict[str, Any]]:
-    """The recorded last sync of each pipe, read once per instance."""
-    from meerschaum.api.dash.engine import get_instance
-    out: Dict[str, Dict[str, Any]] = {}
+def _states(refs: List[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """
+    `(statuses, unsynced)`: the recorded last sync of each pipe, and the stage of the pipes whose
+    newest run did not sync them (`_unsynced`). Two reads per instance, however many pipes.
+    """
+    from meerschaum.api.dash.engine import get_engine_health, get_instance
+    statuses: Dict[str, Dict[str, Any]] = {}
+    stages: List[Dict[str, Any]] = []
     for keys in {ref.split('|', 1)[0] for ref in refs}:
         try:
-            out.update(pipes_table.get_sync_statuses(get_instance(keys, strict=True)))
+            instance = get_instance(keys, strict=True)
+            statuses.update(pipes_table.get_sync_statuses(instance))
         except Exception:
             ### An instance that cannot be read has no states to show.
             continue
-    return out
+        try:
+            stages += get_engine_health(
+                instance, since=(datetime.now(timezone.utc) - RUNS_WINDOW), buckets=1,
+                visible_refs=refs, limit=RUNS_LIMIT,
+            ).get('nodes') or []
+        except Exception:
+            ### An instance without run history shows the last syncs alone.
+            continue
+    return statuses, _unsynced(stages, statuses)
 
 
-def _state(status: Optional[Dict[str, Any]]) -> Tuple[str, str]:
-    """`(state, label)` of a node (`ui.status`)."""
+def _unsynced(
+    stages: List[Dict[str, Any]],
+    statuses: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """
+    The pipes of `stages` (the engine's failed and unrun ones) whose newest run started after their
+    last sync, by `pipe_ref`: what that run says of them is newer. A pipe held back by its parent
+    is not any more once that parent synced.
+    """
+    from meerschaum.api.dash.overview import parse_timestamp
+    newest: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
+    for stage in stages:
+        ref, started = str(stage.get('pipe_ref') or ''), parse_timestamp(stage.get('run_started'))
+        if started is not None and (ref not in newest or started > newest[ref][0]):
+            newest[ref] = (started, stage)
+    since = lambda ref, key: parse_timestamp((statuses.get(ref) or {}).get(key))
+    waiting = {
+        ref: (started, stage) for ref, (started, stage) in newest.items()
+        if since(ref, 'last_attempt') is None or started > since(ref, 'last_attempt')
+    }
+    held = {ref for ref, (_, stage) in waiting.items() if stage.get('status') == 'upstream_failed'}
+    ### The engine names the parent by its keys as they are, with its instance if that is another one.
+    labels = {}
+    for ref in statuses if held else ():
+        instance_keys, *keys = pipes_table.split_ref(ref)
+        labels[instance_keys, ', '.join(f"'{key}'" for key in keys if key)] = ref
+
+    def parent_synced(ref: str) -> bool:
+        started, stage = waiting[ref]
+        match = re.search(r"Pipe\((.*?)(?:, instance='([^']*)')?\) failed", str(stage.get('reason') or ''))
+        parent = labels.get((match.group(2) or ref.split('|', 1)[0], match.group(1))) if match else None
+        synced = since(parent, 'last_success') if parent else None
+        return synced is not None and synced > started
+
+    return {ref: stage for ref, (_, stage) in waiting.items() if ref not in held or not parent_synced(ref)}
+
+
+def _state(status: Optional[Dict[str, Any]], stage: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """`(state, label)` of a node (`ui.status`): of `stage`, a run newer than the last sync, if any."""
+    if stage:
+        when = pipes_table.time_ago(stage.get('run_started'))
+        return stage['status'], ui.state_label(stage['status']) + (f' · {when}' if when else '')
     if not status:
         return 'none', 'No sync recorded'
     text, _, kind = pipes_table.status_cell({'status': status})
@@ -197,7 +256,7 @@ def lineage_html(pipe: mrsm.Pipe, lineage: Dict[str, Any]) -> str:
     esc, this = ui.esc, _ref(pipe)
     nodes, edges = lineage['nodes'], lineage['edges']
     size = _positions(nodes, edges)
-    states = _states([node['ref'] for node in nodes if node['kind'] == 'pipe'])
+    statuses, unsynced = _states([node['ref'] for node in nodes if node['kind'] == 'pipe'])
     left = min(node['layer'] for node in nodes)
     items = []
     for node in sorted(nodes, key=lambda node: (node['layer'], node['y'])):
@@ -219,7 +278,10 @@ def lineage_html(pipe: mrsm.Pipe, lineage: Dict[str, Any]) -> str:
         title = pipes_table_html.pipe_title_html(connector, metric, location)
         if instance != str(pipe.instance_keys):
             title += f'<span className="pipe-lineage-instance">{esc(instance)}</span>'
-        state, label = _state(states.get(node['ref'])) if node['kind'] == 'pipe' else ('none', 'Not registered')
+        state, label = (
+            _state(statuses.get(node['ref']), unsynced.get(node['ref'])) if node['kind'] == 'pipe'
+            else ('none', 'Not registered')
+        )
         content = f'<span className="pipe-lineage-title">{title}</span>{ui.status_html(state, label)}'
         if node['ref'] == this:
             body = f'<span aria-current="page">{content}</span>'
