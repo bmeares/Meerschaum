@@ -626,7 +626,7 @@ mod tests {
         assert_ne!(shortened(&old), shortened(&other));
         let recorded = [old.clone(), other.clone(), live];
         let kept = |flavor| names_not_in_use(vec![old.clone(), other.clone()], &recorded, flavor);
-        assert_eq!(kept(Flavor::Oracle), [other.clone()]);
+        assert_eq!(kept(Flavor::Oracle), std::slice::from_ref(&other));
         assert_eq!(kept(Flavor::Postgresql), [old.clone(), other.clone()]);
     }
 
