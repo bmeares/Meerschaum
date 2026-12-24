@@ -1118,3 +1118,38 @@ async fn record_finished_run_falls_back_to_header_when_nodes_write_fails() {
         record.run.message
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn nodes_that_finish_together_share_one_progress_write() {
+    let records = (0..8).map(|i| rec(&format!("p{i}"), "{}")).collect();
+    let h = Harness::new(records, MemoryStateData::default());
+    let options = ExecutorOptions {
+        workers: 4,
+        ..ExecutorOptions::default()
+    };
+    let (_, record) = h.run(Selection::filter(Default::default()), options).await;
+    assert!(record.run.success.unwrap());
+
+    let writes = h.state.run_writes.lock().unwrap();
+    let headers: Vec<bool> = writes.iter().map(|(header, _)| *header).collect();
+    // The plan, one for each node that starts (the first of the second four also records the
+    // first four as finished), one for the second four finishing and one for the finished run.
+    assert_eq!(headers.len(), 1 + 8 + 1 + 1);
+    assert!(headers[0] && headers[10]);
+    assert!(!headers[1..10].contains(&true));
+    for node in &record.nodes {
+        let recorded: Vec<(u32, bool)> = writes
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter(|row| row.pipe_ref == node.pipe_ref)
+            .map(|row| (row.attempts, row.finished.is_some()))
+            .collect();
+        // Each node is recorded as planned, started and finished, in that order.
+        assert_eq!(
+            recorded,
+            [(0, false), (1, false), (1, true), (1, true)],
+            "{}",
+            node.pipe_ref
+        );
+    }
+}

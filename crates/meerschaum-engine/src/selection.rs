@@ -189,6 +189,11 @@ impl Selection {
         }
     }
 
+    /// Whether no pipe can match (an explicit, empty list of targets).
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.targets, Targets::Refs(refs) if refs.is_empty())
+    }
+
     /// Instances needed to resolve references declared by reachable nodes. Discovery is
     /// bounded by the selected traversal; unrelated registered nodes do not open connections.
     pub fn referenced_instances(&self, graph: &Graph) -> BTreeSet<String> {

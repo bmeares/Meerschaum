@@ -237,8 +237,13 @@ config:
     // Populate `mrsm_pipes`, destination tables, and `mrsm_engine_state`.
     let up_dry = sb.run(&["compose", "up", "--dry"]);
     assert!(up_dry.status.success(), "{}", combined(&up_dry));
-    let sync = sb.run(&["sync", "pipes", "-t", "preflight_cycle_demo", "--parents"]);
-    assert!(sync.status.success(), "{}", combined(&sync));
+    // The first `compose up` registers beta's query with its `{{ Pipe() }}` reference resolved to
+    // a table, so nothing makes beta wait for alpha: sync alpha by itself first.
+    for selection in [&["-m", "alpha"][..], &["--parents"]] {
+        let sync = ["sync", "pipes", "-t", "preflight_cycle_demo"];
+        let sync = sb.run(&[&sync[..], selection].concat());
+        assert!(sync.status.success(), "{}", combined(&sync));
+    }
 
     let before = snapshot_populated_db(&sb);
     assert_eq!(before.alpha_rows.len(), 2);

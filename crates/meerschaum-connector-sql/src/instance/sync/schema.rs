@@ -467,7 +467,7 @@ impl SqlConnector {
             return Ok(false);
         }
         let input = self.build_alter_columns_input(df, new_special_cols, state);
-        let (altered, new_dtypes) = self.execute_alter_columns(&sp, &input).await?;
+        let (altered, new_dtypes) = Box::pin(self.execute_alter_columns(&sp, &input)).await?;
         self.persist_numeric_dtypes(pipe, &input, new_dtypes).await;
         Ok(altered)
     }

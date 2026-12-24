@@ -126,7 +126,8 @@ fn reachable_connector_keys(
 /// once (`fetch_pipes_keys`) into the graph, and the targets plus the pipes within the
 /// selection's traversal depths contribute their sources and instances. A pipe that is not
 /// related to the selection never has its connector built, so an unreachable or private
-/// connector of some other pipe is never contacted.
+/// connector of some other pipe is never contacted. An empty selection (the readers of the run
+/// history) reaches nothing, so no pipes are read.
 pub fn registry_with(
     config_ref: &meerschaum_core::config::Config,
     session: &Session,
@@ -149,15 +150,17 @@ pub fn registry_with(
         && config_ref
             .get(&["system", "experimental", "inplace_sync"])
             .is_none_or(|v| v.truthy());
-    let engine_defaults = EngineConfig::from_config(config_ref, Some(&config_ref.paths().root_dir));
+    let mut config = EngineConfig::from_config(config_ref, Some(&config_ref.paths().root_dir));
     let graph_options = meerschaum_engine::GraphOptions {
-        defaults: engine_defaults.defaults.clone(),
-        implicit_edges: engine_defaults.implicit_edges,
-        default_backtrack_minutes: engine_defaults.default_backtrack_minutes as f64,
+        defaults: config.defaults.clone(),
+        implicit_edges: config.implicit_edges,
+        default_backtrack_minutes: config.default_backtrack_minutes as f64,
     };
     let mut visited = BTreeSet::new();
     let mut pending = selection.target_instances();
-    pending.insert(inst.keys());
+    if !selection.is_empty() {
+        pending.insert(inst.keys());
+    }
     let mut records = Vec::new();
     let graph = loop {
         for keys in std::mem::take(&mut pending) {
@@ -175,7 +178,7 @@ pub fn registry_with(
                 session
                     .block_on(meerschaum_engine::engine::fetch_records(
                         &one,
-                        &engine_defaults.defaults,
+                        &config.defaults,
                         &keys,
                         &PipesKeysQuery::default(),
                     ))
@@ -192,8 +195,7 @@ pub fn registry_with(
             break graph;
         }
     };
-    let mut wanted =
-        reachable_connector_keys(&graph, &records, &selection, &engine_defaults.defaults);
+    let mut wanted = reachable_connector_keys(&graph, &records, &selection, &config.defaults);
     wanted.extend(overrides.keys().cloned());
     wanted.extend(visited);
     wanted.insert(inst.keys());
@@ -236,7 +238,6 @@ pub fn registry_with(
             pipe.target(None).map_err(|e| e.to_string())
         }
     });
-    let mut config = EngineConfig::from_config(config_ref, Some(&config_ref.paths().root_dir));
     config.home_instance = inst.keys();
     let python = meerschaum_engine::python::PythonRegistry::new(
         Arc::new(native),
@@ -415,6 +416,53 @@ mod tests {
             .unwrap();
         assert_eq!(jittered.first(now), Some(first));
         assert!(JobsCadence.timer("daily tz Nowhere/Land", now).is_err());
+    }
+
+    /// The readers of the run history build a registry for no pipes: they must not read every
+    /// registered pipe of the instance.
+    #[test]
+    fn an_empty_selection_reads_no_pipes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut options = meerschaum_core::config::ConfigOptions::with_env(vec![
+            ("MRSM_ROOT_DIR".into(), root.path().display().to_string()),
+            ("MRSM_PLUGINS_DIR".into(), root.path().display().to_string()),
+        ]);
+        options.allow_writes = false;
+        let config = meerschaum_core::config::Config::new(options).unwrap();
+        let session = Session::new();
+        let uri = format!("sqlite:///{}", root.path().join("empty.db").display());
+        let sql = Arc::new(
+            session
+                .block_on(meerschaum_connector_sql::SqlConnector::from_uri(
+                    "empty", &uri,
+                ))
+                .unwrap(),
+        );
+        let instance = Instance::Sql(sql.clone());
+        sql.enable_query_log();
+        let pipes_reads = |selection: Selection| {
+            registry_with(
+                &config,
+                &session,
+                &instance,
+                RegistryOptions {
+                    selection,
+                    inplace: false,
+                    overrides: HashMap::from([("sql:empty".to_string(), instance.clone())]),
+                },
+            )
+            .unwrap();
+            sql.take_query_log()
+                .iter()
+                .filter(|query| query.contains("mrsm_pipes"))
+                .count()
+        };
+        let pipe = Pipe::builder("sql:empty", "some")
+            .instance("sql:empty")
+            .build()
+            .unwrap();
+        assert_eq!(pipes_reads(Selection::refs([])), 0);
+        assert!(pipes_reads(Selection::refs([PipeRef::from_pipe(&pipe)])) > 0);
     }
 
     #[tokio::test]

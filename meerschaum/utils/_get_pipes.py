@@ -230,6 +230,8 @@ def get_pipes(
     connector_schema = getattr(connector, 'schema', None)
     connector_is_sql = getattr(connector, 'type', None) == 'sql'
     connector_flavor = getattr(connector, 'flavor', None)
+    ### The same for every pipe: inspecting the signature costs more than building one.
+    pipe_kwargs = filter_keywords(Pipe, **kw)
     for pipe_id, keys_tuple in result_items:
         ck, mk, lk = keys_tuple[0], keys_tuple[1], keys_tuple[2]
         pipe_tags_or_parameters = keys_tuple[3] if len(keys_tuple) == 4 else None
@@ -256,7 +258,7 @@ def get_pipes(
             parameters = pipe_parameters,
             tags = pipe_tags,
             debug = debug,
-            **filter_keywords(Pipe, **kw)
+            **pipe_kwargs
         )
         pipe.__dict__['_tags'] = pipe_tags
         if pipe_id is not None:

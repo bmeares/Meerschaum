@@ -1192,7 +1192,12 @@ impl ConfigState {
         }
 
         // Check whether the keys are in the default configuration.
-        let patched_default = if opts.substitute {
+        // The v5-only ones hold no symlinks, so their lookups (dozens per command) skip
+        // substituting the whole default configuration.
+        let v5_only = is_v5_only_default(&key_refs);
+        let patched_default = if v5_only {
+            ConfigMap::new()
+        } else if opts.substitute {
             let defaults = self.defaults.clone();
             match self.search_and_substitute_lossless(&defaults) {
                 Ok(m) => m,
@@ -1204,10 +1209,14 @@ impl ConfigState {
         } else {
             self.defaults.clone()
         };
-        let in_default = patched_default
-            .get(key_refs[0])
-            .and_then(|v| v.get_path(&key_refs[1..]))
-            .cloned();
+        let in_default = if v5_only {
+            &self.defaults
+        } else {
+            &patched_default
+        }
+        .get(key_refs[0])
+        .and_then(|v| v.get_path(&key_refs[1..]))
+        .cloned();
         let Some(default_value) = in_default else {
             if opts.warn {
                 let tuple = Value::List(keys.iter().map(|k| Value::Str(k.clone())).collect());
@@ -1229,7 +1238,7 @@ impl ConfigState {
         // answer with the default and leave the loaded config alone, or an upgraded v4 root
         // would get defaults filled into keys that are present (e.g. `start_period` and a
         // deliberately removed `retries` in `stack.yaml`'s compose section; PARITY.md W17K1-006).
-        if is_v5_only_default(&key_refs) {
+        if v5_only {
             return (true, default_value);
         }
 

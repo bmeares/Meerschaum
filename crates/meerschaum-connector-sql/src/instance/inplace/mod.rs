@@ -401,9 +401,11 @@ impl SqlConnector {
             // Every exit awaits cleanup. Returning a boxed future also keeps its state
             // out of each of those await sites in this large state machine's poll method.
             Box::pin(async move {
-                if !tables.is_empty() {
+                if ready_to_drop {
+                    self.stage_temp_tables_for_drop(&tables);
+                } else if !tables.is_empty() {
                     let (ok, msg) = self
-                        .log_temporary_tables_creation(&tables, ready_to_drop, !pipe.temporary)
+                        .log_temporary_tables_creation(&tables, false, !pipe.temporary)
                         .await;
                     if !ok {
                         tracing::warn!("{msg}");
@@ -843,6 +845,22 @@ impl SqlConnector {
                 }
                 clean_up(staged_tables, false).await;
                 return SuccessTuple::fail($msg);
+            }};
+        }
+        // Commit the merge, together with the drops of its staged tables where the flavor can.
+        macro_rules! commit {
+            () => {{
+                let dropped = match self.drop_staged(&mut tx, &staged_tables).await {
+                    Ok(dropped) => dropped,
+                    Err(e) => fail!(e),
+                };
+                if let Some(t) = tx.take()
+                    && let Err(e) = t.commit().await
+                {
+                    clean_up(staged_tables, false).await;
+                    return SuccessTuple::fail(e.to_string());
+                }
+                clean_up(if dropped { Vec::new() } else { staged_tables }, true).await;
             }};
         }
         // Hand `observer` the rows about to be written (inside the transaction).
@@ -1291,13 +1309,7 @@ impl SqlConnector {
                 }
             };
             let skipped = staged.map_or(0, |n| (n - inserted.max(0)).max(0) as usize);
-            if let Some(t) = tx.take()
-                && let Err(e) = t.commit().await
-            {
-                clean_up(staged_tables, false).await;
-                return SuccessTuple::fail(e.to_string());
-            }
-            clean_up(staged_tables, true).await;
+            commit!();
             let result = super::sync::replace_result(
                 deleted.max(0) as u64,
                 inserted.max(0) as u64,
@@ -1317,13 +1329,7 @@ impl SqlConnector {
             if let Err(e) = session_execute(self, &mut tx, &insert_query, flavor).await {
                 fail!(e);
             }
-            if let Some(t) = tx.take()
-                && let Err(e) = t.commit().await
-            {
-                clean_up(staged_tables, false).await;
-                return SuccessTuple::fail(e.to_string());
-            }
-            clean_up(staged_tables, true).await;
+            commit!();
             return SuccessTuple::ok(format!("Inserted {new_count}, updated 0 rows."));
         }
 
@@ -1898,12 +1904,7 @@ impl SqlConnector {
                 Err(e) => fail!(e),
             }
         }
-        if let Some(t) = tx.take()
-            && let Err(e) = t.commit().await
-        {
-            clean_up(staged_tables, false).await;
-            return SuccessTuple::fail(e.to_string());
-        }
+        commit!();
         let msg = if !upsert {
             format!(
                 "Inserted {}, updated {} rows.",
@@ -1917,7 +1918,6 @@ impl SqlConnector {
                 if update_count != 1 { "s" } else { "" }
             )
         };
-        clean_up(staged_tables, true).await;
         SuccessTuple::ok(msg)
     }
 }

@@ -499,6 +499,7 @@ impl SqlConnector {
         Box::pin(self.write_admitted_frame(pipe, sp0, df, opts, internal, window)).await
     }
 
+    /// Its larger calls are boxed: a server calls it with much of the thread's stack in use.
     async fn write_admitted_frame(
         &self,
         pipe: &mut Pipe,
@@ -521,7 +522,7 @@ impl SqlConnector {
                 {
                     // A captured empty batch still needs a receipt for an actual,
                     // guarded native commit, including when the table is absent.
-                    let state = self.pipe_state(&sp0).await;
+                    let state = Box::pin(self.pipe_state(&sp0)).await;
                     self.exec_window_batch(window_guard::WindowBatch {
                         pipe: &sp0,
                         state: &state,
@@ -551,7 +552,7 @@ impl SqlConnector {
                     "The Main-admitted window requires its original registered target; registration cannot be recreated by a data batch.",
                 ));
             }
-            let reg = self.register_pipe(pipe).await;
+            let reg = Box::pin(self.register_pipe(pipe)).await;
             // A concurrent first sync of the same pipe may have registered it in between.
             if !reg.success && self.get_pipe_id(pipe).await?.is_none() {
                 return Ok(reg.into());
@@ -622,7 +623,7 @@ impl SqlConnector {
         let initializing_internal = internal_table && cached.is_none();
         let mut state = match cached {
             Some(state) => state,
-            None => self.pipe_state(&sp0).await,
+            None => Box::pin(self.pipe_state(&sp0)).await,
         };
         if let Some(window) = &window
             && !state.exists
@@ -639,7 +640,7 @@ impl SqlConnector {
             ));
         }
         if precise_history && state.exists && !precision_ready {
-            self.upgrade_history_datetime_precision(&sp0).await?;
+            Box::pin(self.upgrade_history_datetime_precision(&sp0)).await?;
         }
         let exists = state.exists;
         let is_new = !exists;
@@ -661,7 +662,7 @@ impl SqlConnector {
             } else if !add_cols_queries.is_empty() {
                 let added = self.exec_queries_all(&add_cols_queries, false, true).await;
                 let before = state.cols_types;
-                state = self.pipe_state(&sp0).await;
+                state = Box::pin(self.pipe_state(&sp0)).await;
                 if flavor == Flavor::Sqlite && !special_conversions.is_empty() {
                     retain_special_conversions(
                         &mut special_conversions,
@@ -715,12 +716,17 @@ impl SqlConnector {
                 }
                 false
             } else {
-                self.apply_alter_columns_with_state(pipe, &df, Some(&special_conversions), &state)
-                    .await
-                    .map_err(be)?
+                Box::pin(self.apply_alter_columns_with_state(
+                    pipe,
+                    &df,
+                    Some(&special_conversions),
+                    &state,
+                ))
+                .await
+                .map_err(be)?
             };
             if altered {
-                state = self.pipe_state(&self.sql_pipe(pipe)?).await;
+                state = Box::pin(self.pipe_state(&self.sql_pipe(pipe)?)).await;
             }
         }
         let sp = self.sql_pipe(pipe)?;
@@ -801,7 +807,7 @@ impl SqlConnector {
             }
             (inside, None)
         } else if check_existing {
-            let (u, up, d) = self.filter_existing_frame(&sp, &state, df).await?;
+            let (u, up, d) = Box::pin(self.filter_existing_frame(&sp, &state, df)).await?;
             if upsert {
                 (d.clear(), Some(d))
             } else {
@@ -835,7 +841,7 @@ impl SqlConnector {
             patch.insert("autoincrement".into(), Value::Bool(true));
             pipe.update_parameters(patch);
             if !pipe.temporary {
-                let res = self.edit_pipe(pipe, false).await;
+                let res = Box::pin(self.edit_pipe(pipe, false)).await;
                 // Under a `parameters` lock the sync goes on without recording it.
                 if !res.success && !meerschaum_connector::locks::refused_by_lock(&res) {
                     return Ok(res.into());
@@ -905,7 +911,7 @@ impl SqlConnector {
         if self.should_partition(&sp) {
             for part_df in [Some(&unseen_df), update_df.as_ref()].into_iter().flatten() {
                 if part_df.height() > 0 {
-                    let res = self.create_missing_partitions(&sp, part_df).await;
+                    let res = Box::pin(self.create_missing_partitions(&sp, part_df)).await;
                     if !res.success {
                         return Ok(res.into());
                     }
@@ -934,7 +940,7 @@ impl SqlConnector {
                 .await?;
             if extended_schema {
                 self.forget_catalog_table(&sp.target);
-                state = self.pipe_state(&sp).await;
+                state = Box::pin(self.pipe_state(&sp)).await;
             }
             replaced_rows = deleted.unwrap_or(0);
             window_update_count = Some(updated);
@@ -971,7 +977,7 @@ impl SqlConnector {
             !(initializing_internal && !is_new) || Box::pin(self.upgrade_engine_ledger(&sp)).await;
         if (is_new || initializing_internal) && !internal.skip_check_indices {
             let cols_types = internal.columns_types.clone();
-            if !self.create_indices_sp(&sp, None, None, cols_types).await {
+            if !Box::pin(self.create_indices_sp(&sp, None, None, cols_types)).await {
                 if internal_table {
                     return Ok(SyncResult::new(
                         false,
@@ -982,7 +988,7 @@ impl SqlConnector {
             }
         }
         if initializing_internal && flavor.is_timescaledb() && dt_col.is_some() {
-            self.upgrade_engine_hypertable_policy(&sp).await?;
+            Box::pin(self.upgrade_engine_hypertable_policy(&sp)).await?;
         }
         if initializing_internal && !is_new {
             Box::pin(self.compact_engine_ledger_once(&sp)).await;
@@ -1005,9 +1011,8 @@ impl SqlConnector {
         if window.is_none()
             && let Some(update) = update_df.as_ref().filter(|u| u.height() > 0)
         {
-            let (ok, m, written) = self
-                .apply_update(&sp, &state, update, upsert, autoincrement)
-                .await?;
+            let (ok, m, written) =
+                Box::pin(self.apply_update(&sp, &state, update, upsert, autoincrement)).await?;
             update_count = written;
             if !ok {
                 success = false;
@@ -1026,7 +1031,7 @@ impl SqlConnector {
         let unseen_count = unseen_df.height() as u64;
         if replace {
             if window.is_none() && !internal.skip_temporary_tables_check && !cache_internal {
-                let (ok, m) = self.drop_old_temporary_tables(false).await;
+                let (ok, m) = Box::pin(self.drop_old_temporary_tables(false)).await;
                 if !ok {
                     tracing::warn!("{m}");
                 }
@@ -1060,7 +1065,7 @@ impl SqlConnector {
             )
         };
         if window.is_none() && !internal.skip_temporary_tables_check && !cache_internal {
-            let (ok, m) = self.drop_old_temporary_tables(false).await;
+            let (ok, m) = Box::pin(self.drop_old_temporary_tables(false)).await;
             if !ok {
                 tracing::warn!("{m}");
             }
@@ -1087,7 +1092,7 @@ impl SqlConnector {
         // retries on the next write.
         if (internal_table || precise_history) && ledger_upgraded {
             if is_new {
-                state = self.pipe_state(&sp).await;
+                state = Box::pin(self.pipe_state(&sp)).await;
             }
             self.catalog()
                 .put_internal_ready(&sp.target, schema.as_deref(), &state);

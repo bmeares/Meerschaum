@@ -16,6 +16,35 @@ use super::super::{SqlConnector, frame_docs, kv_int, kv_str};
 use super::session_execute;
 
 impl SqlConnector {
+    /// Drop the staged tables in the sync's own transaction (`true`), so they cost no commit of
+    /// their own, or leave them to the clean-up after it (`false`): where DDL would commit the
+    /// transaction. An error may have aborted the transaction, which must not be committed.
+    pub(super) async fn drop_staged(
+        &self,
+        tx: &mut Option<SqlTransaction>,
+        tables: &[String],
+    ) -> Result<bool, String> {
+        let names: Vec<String> = tables
+            .iter()
+            .map(|table| sql_item_name(table, self.flavor, self.internal_schema()))
+            .collect();
+        let queries = match self.flavor.driver_family() {
+            DriverFamily::Postgres if !names.is_empty() => {
+                vec![format!("DROP TABLE IF EXISTS {}", names.join(", "))]
+            }
+            DriverFamily::Sqlite => names
+                .iter()
+                .map(|name| format!("DROP TABLE IF EXISTS {name}"))
+                .collect(),
+            _ => return Ok(false),
+        };
+        for query in &queries {
+            self.log(query);
+            session_execute(self, tx, query, self.flavor).await?;
+        }
+        Ok(true)
+    }
+
     /// The `NUMERIC` columns declared as `float` (PostgreSQL family): `CREATE TABLE ... AS` made
     /// them so because the definition yields `NUMERIC`. They hold every `float`, and rewriting
     /// them would lose digits (and fail on compressed chunks).
