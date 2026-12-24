@@ -430,6 +430,8 @@ some['old_run'] = counted('admin', {'data': good(5), 'every': good(500)})
 ### The latest run that names a pipe says what became of it.
 ran((20, dict(every='upstream_failed')), (50, dict(every='skipped', ops='skipped')))
 some['two_runs'] = counted('admin', {'data': good(5), 'every': good(500)})
+ran((20, dict(every='flush_pending')), (50, dict(every='skipped', ops='skipped')))
+some['pending'] = counted('admin', {'data': good(5), 'every': good(500)})
 ### Records that cannot be read say nothing: the job's own result is not every pipe's.
 def unreadable(instance):
     raise RuntimeError('down')
@@ -459,7 +461,7 @@ print('JSON:' + json.dumps({
     assert out['another'] == 'prevented'
     assert out['some'] == {
         'all': [0, 0, 3], 'one': [1, 1, 3], 'before': [0, 2, 3], 'hidden': [1, 2, 3], 'unreadable': [0, 1, 1],
-        'stages': [1, 0, 3], 'old_run': [0, 2, 3], 'two_runs': [1, 0, 3],
+        'stages': [1, 0, 3], 'old_run': [0, 2, 3], 'two_runs': [1, 0, 3], 'pending': [0, 1, 3],
     }
     assert out['unread'] == ['warning', True, False, True]
 

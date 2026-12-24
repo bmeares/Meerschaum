@@ -95,9 +95,10 @@ def unsynced_stages(instance: Any, refs: Iterable[str], since: float, viewer: An
             if not left or started is None or started.timestamp() < since:
                 break
             for node in (_engine.get_run_detail(instance, run['run_id'], viewer=viewer) or {}).get('nodes') or []:
-                if node['pipe_ref'] in left and node.get('status') in ('skipped', 'upstream_failed'):
-                    found[node['pipe_ref']] = node['status']
+                if node['pipe_ref'] in left:
                     left.discard(node['pipe_ref'])
+                    if node.get('status') in ('skipped', 'upstream_failed'):
+                        found[node['pipe_ref']] = node['status']
     except Exception:
         pass
     return found
