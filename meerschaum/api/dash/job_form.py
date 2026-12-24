@@ -30,9 +30,6 @@ FORM_OWNED_FLAGS = frozenset({
     '--min-seconds', '--restart',
 })
 
-#: How long (ms) after the last key a text field of the form updates the command.
-NEW_JOB_DEBOUNCE_MS: int = 300
-
 #: Flags that name the instance (the form adds the console's instance unless one is given).
 INSTANCE_FLAGS = frozenset({'-i', '-I', '--instance', '--mrsm-instance'})
 
@@ -355,8 +352,11 @@ def _dropdown(field_id: str, **kwargs: Any) -> Any:
 
 
 def _text_input(field_id: str, **kwargs: Any) -> Any:
-    """A field that updates the command as it is typed (after a short pause)."""
-    return dbc.Input(id=field_id, autoComplete='off', debounce=NEW_JOB_DEBOUNCE_MS, **kwargs)
+    """
+    A field that updates the command as it is typed. It takes every key at once (no `debounce`):
+    after a pause, Create would send what the field held before the last keys.
+    """
+    return dbc.Input(id=field_id, autoComplete='off', **kwargs)
 
 
 def _field(label: str, control: Any, field_id: str, *below: Any) -> Any:
