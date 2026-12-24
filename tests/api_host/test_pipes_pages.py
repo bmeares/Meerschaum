@@ -126,15 +126,23 @@ out['failing'] = [row['mk'] for row in pt.filter_status(rows, stats, 'failing')]
 out['cells'] = [pt.status_cell(stats[ref])[0] for ref in sorted(fake)]
 out['failing_title'] = pt.status_cell(stats[pt.make_ref(str(instance), 'tbl', 'gamma', None)])[1]
 ### Pages of the table.
-many = [dict(rows[0], ref=f'x|tbl|m{i:03d}|None', mk=f'm{i:03d}', search=f'm{i:03d}') for i in range(250)]
+many = [dict(rows[0], ref=f'x|tbl|m{i:03d}|None', mk=f'm{i:03d}', search=f'm{i:03d}', order=('tbl', f'm{i:03d}', '', 'x'))
+        for i in range(250)]
 page, page_number, num_pages, matching = pt.visible_rows(many, {}, page=3)
 out['pages'] = [len(page), page_number, num_pages, matching, page[0]['mk']]
 out['summary'] = pt.summary_text(matching, 250, page_number, num_pages)
-### Only the page on screen needs its statistics, unless a slow column sorts.
-out['needed_page'] = len(pt.rows_needing_stats(many, {}, page=1))
-out['needed_sort'] = len(pt.rows_needing_stats(many, {}, column='rows'))
-out['needed_status'] = len(pt.rows_needing_stats(many, {}, status='failing'))
-out['needed_any'] = len(pt.rows_needing_stats(many, {}, status='any'))
+### Only the page on screen needs its statistics, unless a slow column sorts or the pipes never
+### synced are listed. The recorded syncs (`status`) are one read, known before the others.
+def needed(known=None, **kwargs):
+    found, candidates = pt.rows_needing_stats(many, known or {}, **kwargs)
+    return [len(found), candidates]
+failing = {row['ref']: {'status': {'success': False, 'consecutive_failures': 1}} for row in many[:7]}
+out['needed_page'] = needed(page=1)
+out['needed_sort'] = needed(column='rows')
+out['needed_failing'] = needed(failing, status='failing')
+out['needed_never'] = needed(failing, status='never')
+out['needed_any'] = needed(status='any')
+out['needed_done'] = needed({row['ref']: {'rows': 1} for row in many}, column='rows')
 ### Rows: exact with separators, estimates abbreviated.
 out['rows_text'] = [pt.rows_text({'rows': 1234567, 'estimated': False}), pt.rows_text({'rows': 1234567, 'estimated': True}),
                     pt.rows_text({'rows': 350000, 'estimated': True}), pt.rows_text(None), pt.rows_text({'rows': None})]
@@ -173,8 +181,9 @@ print('JSON:' + json.dumps(out))
     assert 'boom' in out['failing_title']
     assert out['pages'] == [50, 3, 3, 250, 'm200']
     assert out['summary'] == '201–250 of 250 pipes'
-    assert out['needed_page'] == 100 and out['needed_sort'] == 250 and out['needed_status'] == 250
-    assert out['needed_any'] == 100
+    assert out['needed_page'] == [100, 0] and out['needed_sort'] == [250, 250]
+    assert out['needed_failing'] == [7, 0] and out['needed_never'] == [243, 243]
+    assert out['needed_any'] == [100, 0] and out['needed_done'] == [0, 0]
     assert out['rows_text'] == ['1,234,567', '~1.2M', '~350K', '…', '—']
     assert out['estimated'] == [[5_000_000, True], [5_000_000, False], [99_999, False]]
     assert out['no_estimate_kwarg'] == [5_000_000, False]
@@ -711,7 +720,9 @@ out['box'] = next(node for node in pages._walk(layout) if getattr(node, 'id', No
 as_viewer()
 trigger('pipes-location.search', '?connector_keys=srch')
 store, _ = callbacks.load_pipes_rows('?connector_keys=srch', 0, '/dash/pipes', meta, {}, None)
-out['loaded'] = [row['mk'] for row in store['rows']]
+from meerschaum.api.dash import access
+viewer = access.resolve_viewer({})
+out['loaded'] = [row['mk'] for row in pt.store_rows(store, viewer)[1]]
 reloads = {}
 for name, url in (
     ('search', '?connector_keys=srch&q=store_2'),
@@ -725,7 +736,8 @@ for name, url in (
     except PreventUpdate:
         reloads[name] = False
 trigger('pipes-refresh-button.n_clicks', 1)
-reloads['refresh'] = bool(callbacks.load_pipes_rows('?connector_keys=srch', 1, '/dash/pipes', meta, {}, store)[0]['rows'])
+refreshed = callbacks.load_pipes_rows('?connector_keys=srch', 1, '/dash/pipes', meta, {}, store)[0]
+reloads['refresh'] = len(pt.store_rows(refreshed, viewer)[1]) == 2
 out['reloads'] = reloads
 print('JSON:' + json.dumps(out))
 '''))
@@ -791,7 +803,8 @@ class Parser(HTMLParser):
     def handle_data(self, data):
         self.texts.setdefault(self.stack[-1] if self.stack else '', []).append(data)
 
-table = pt.render_table_html(rows, stats, global_instance='sql:other', sort={'column': 'rows', 'ascending': False})
+from meerschaum.api.dash import pipes_table_html as pth
+table = pth.render_table_html(rows, stats, global_instance='sql:other', sort={'column': 'rows', 'ascending': False})
 parser = Parser()
 parser.feed(table)
 parser.close()
@@ -806,48 +819,43 @@ out = {
     'raw_specials': [char for char in '{}\\n' if char in table],
     'refs': sorted(attrs['data-ref'] for attrs in trs) == sorted(row['ref'] for row in rows),
     'hrefs': sorted(attrs['href'] for attrs in links) == sorted(row['href'] for row in rows),
-    'link_titles': sorted(attrs['title'] for attrs in links) == sorted(row['label'] for row in rows),
-    'link_class': sorted({attrs.get('classname') for attrs in links}),
-    'label_in_text': tricky['label'] in cell_text,
+    'label_in_text': tricky['label'] in cell_text and all(row['label'] in cell_text for row in rows),
     'tags': [tag in cell_text for tag in ('t"1', '{t2}')],
     'headers': headers,
     'buttons': buttons,
     'instance_badge': 'pipes-instance-badge' in table,
-    'empty': 'No pipes yet.' in pt.render_table_html([], {}, empty_text='No pipes yet.'),
-    'loading': 'spinner-border' in pt.render_table_html(rows, stats, loading=True),
+    'empty': 'No pipes yet.' in pth.render_table_html([], {}, empty_text='No pipes yet.'),
+    'loading': 'spinner-border' in pth.render_table_html(rows, stats, loading=True),
 }
 ### Each render hands the statistics callback its generation and page; it fills what is missing.
 meta = {'instance': str(instance), 'global': str(instance)}
-store = {'instance': str(instance), 'rows': rows, 'generation': 0}
-context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': 'pipes-rows-store.data', 'value': store}]}))
-table, summary, num_pages, page, hidden, rendered = callbacks.render_pipes_table(
-    store, None, '', 'any', {'column': 'pipe', 'ascending': True}, 1, None, meta,
-)
-out['first_render'] = [table.count('>…<'), summary, num_pages, page, hidden, rendered['generation'], rendered['page']]
+pt.clear_cache()
+context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': 'pipes-location.search', 'value': '?connector_keys=html'}]}))
 pipes_table_session = {'session-id': '00000000-0000-4000-8000-0000000b5f02'}
 as_viewer()
-if True:
-    filled = callbacks.fill_pipes_stats(rendered, store, None, '', 'any', None, pipes_table_session)
-    out['filled'] = sorted(filled['stats']) == sorted(row['ref'] for row in rows)
-    try:
-        callbacks.fill_pipes_stats(rendered, store, None, '', 'any', filled, pipes_table_session)
-        out['again'] = 'filled'
-    except PreventUpdate:
-        out['again'] = 'prevented'
-    try:
-        callbacks.fill_pipes_stats(dict(rendered, generation=7), store, None, '', 'any', None, pipes_table_session)
-        out['stale'] = 'filled'
-    except PreventUpdate:
-        out['stale'] = 'prevented'
+store, _ = callbacks.load_pipes_rows('?connector_keys=html', 0, '/dash/pipes', meta, pipes_table_session, None)
+### The browser holds the filters, not the pipes.
+out['store_has_pipes'] = 'plain' in json.dumps(store)
+order = {'column': 'pipe', 'ascending': True}
+context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': 'pipes-rows-store.data', 'value': store}]}))
+table, summary, num_pages, page, hidden, rendered = callbacks.render_pipes_table(
+    store, None, '', 'any', order, 1, None, meta, pipes_table_session,
+)
+out['first_render'] = [table.count('>…<'), summary, num_pages, page, hidden, rendered['complete'], rendered['page'], rendered['matching']]
+filled = callbacks.fill_pipes_stats(rendered, store, order, '', 'any', pipes_table_session)
+out['filled'] = sorted(filled) == ['at']
+try:
+    callbacks.fill_pipes_stats(rendered, store, order, '', 'any', pipes_table_session)
+    out['again'] = 'filled'
+except PreventUpdate:
+    out['again'] = 'prevented'
 context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': 'pipes-stats-store.data', 'value': filled}]}))
-out['second_render'] = callbacks.render_pipes_table(
-    store, filled, '', 'any', {'column': 'pipe', 'ascending': True}, 1, None, meta,
-)[0].count('>…<')
+second = callbacks.render_pipes_table(store, filled, '', 'any', order, 1, None, meta, pipes_table_session)
+out['second_render'] = [second[0].count('>…<'), second[-1]['complete']]
 print('JSON:' + json.dumps(out))
 '''))
     assert out['balanced'] is True and out['raw_specials'] == []
-    assert out['refs'] and out['hrefs'] and out['link_titles'] and out['label_in_text']
-    assert out['link_class'] == ['pipes-table-link']
+    assert out['refs'] and out['hrefs'] and out['label_in_text']
     assert out['tags'] == [True, True]
     assert out['headers'] == {
         'pipes-header-pipe': 'none', 'pipes-header-rows': 'descending',
@@ -859,6 +867,7 @@ print('JSON:' + json.dumps(out))
     }
     assert out['instance_badge'] is True and out['empty'] is True and out['loading'] is True
     ### Two rows, three slow cells each, before the statistics.
-    assert out['first_render'] == [6, '2 pipes', 1, 1, True, 0, 1]
-    assert out['filled'] is True and out['again'] == 'prevented' and out['stale'] == 'prevented'
-    assert out['second_render'] == 0
+    assert out['store_has_pipes'] is False
+    assert out['first_render'] == [6, '2 pipes', 1, 1, True, False, 1, 2]
+    assert out['filled'] is True and out['again'] == 'prevented'
+    assert out['second_render'] == [0, True]

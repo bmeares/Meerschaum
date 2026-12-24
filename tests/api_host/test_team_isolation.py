@@ -539,7 +539,7 @@ try:
         finally:
             context_value.reset(cb_token)
         out['cb_store_instance'] = store['instance']
-        out['cb_rows'] = store['rows']
+        out['cb_rows'] = pipes_cb.pipes_table.store_rows(store, access.resolve_viewer(session))[1]
         out['cb_alert'] = cb_alert
 
     ### 2. API allows multiple instances, but the browser still holds a stale `sql:main` cookie.

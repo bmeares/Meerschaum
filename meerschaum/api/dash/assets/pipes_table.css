@@ -1,0 +1,91 @@
+/* The Pipes table (`/dash/pipes`), on the shared parts of `01_ui.css`. */
+
+/* The filters stay on one line: the key filters shrink first. */
+.pipes-filter { flex: 1 1 116px; min-width: 104px; max-width: 200px; }
+/* Dash's invisible keyboard target otherwise keeps the browser's intrinsic input width. */
+.pipes-filter .dash-dropdown-focus-target { width: 100%; max-width: 100%; box-sizing: border-box; }
+.pipes-table-page .mrsm-filters > .custom-select { width: auto; }
+.pipes-table-page .pipes-sort-select { display: none; }
+/* Whose pipes: one segmented control (each choice a radio styled as a button). */
+.pipes-scope { display: inline-flex; flex-wrap: nowrap; margin: 0; }
+.pipes-scope .form-check { margin: 0; padding: 0; min-height: 0; }
+.pipes-scope .btn { border-radius: 0; white-space: nowrap; }
+.pipes-scope .form-check + .form-check .btn { margin-left: -1px; }
+.pipes-scope .form-check:first-child .btn { border-top-left-radius: var(--mrsm-radius); border-bottom-left-radius: var(--mrsm-radius); }
+.pipes-scope .form-check:last-child .btn { border-top-right-radius: var(--mrsm-radius); border-bottom-right-radius: var(--mrsm-radius); }
+.pipes-scope .btn-check:focus-visible + .btn { outline: 2px solid var(--mrsm-accent); outline-offset: 1px; }
+
+/* A button per active filter, which takes it back. */
+.pipes-active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#pipes-active-filters-row { margin: -4px 0 12px; }
+#pipes-active-filters-row[hidden] { display: none; }
+.pipes-active-filter { background: var(--mrsm-selected); border-color: var(--mrsm-accent); overflow-wrap: anywhere; }
+.pipes-active-filter::after { content: '×'; margin-left: 0.5em; color: var(--mrsm-muted); }
+.pipes-active-filter:hover::after { color: var(--mrsm-text); }
+
+/* The table. */
+.pipes-table-row { cursor: pointer; }
+.pipes-table-row.pipes-row-selected { background: var(--mrsm-selected); }
+#pipes-table a { color: var(--mrsm-text); text-decoration: none; }
+#pipes-table td:not(.pipes-col-pipe) a:hover { text-decoration: underline; }
+.pipes-col-pipe { min-width: 240px; }
+.pipes-col-pipe .badge { margin-left: 8px; }
+/* Wide enough for their values, so the columns stay when these load. */
+.pipes-col-status { min-width: 160px; white-space: nowrap; }
+.pipes-col-rows { min-width: 96px; white-space: nowrap; }
+.pipes-col-sync-time { min-width: 126px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pipes-col-team { white-space: nowrap; }
+.pipes-lock { margin-left: 8px; color: var(--mrsm-warn); }
+.pipes-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.pipes-job { display: flex; width: fit-content; }
+.pipes-table .pipes-col-select { width: 1%; padding-right: 0; cursor: default; }
+.pipes-col-select .form-check-input { display: block; margin: 0; cursor: pointer; }
+.pipes-col-select .form-check-input:not(:checked, :indeterminate) { background-color: var(--mrsm-field); border: 1px solid var(--mrsm-border-strong); }
+.pipes-sort-button { padding: 0; color: inherit; font-weight: 700; white-space: nowrap; background: none; border: 0; }
+.pipes-sort-button:hover { color: var(--mrsm-text); }
+.pipes-sort-button::after { content: ''; display: inline-block; width: 1em; color: var(--mrsm-link); }
+.pipes-sort-asc::after { content: ' ↑'; }
+.pipes-sort-desc::after { content: ' ↓'; }
+.pipes-table .pipes-empty-row { height: 240px; color: var(--mrsm-muted); text-align: center; background: var(--mrsm-surface); cursor: default; }
+.pipes-empty-row .spinner-border { margin: 0 8px; vertical-align: middle; }
+.pipes-pagination { display: flex; justify-content: center; margin: 12px 0; }
+.pipes-pagination[hidden] { display: none; }
+
+/* The selected pipes: a bar over the end of the table. */
+.pipes-bulk-bar { position: sticky; bottom: 12px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: fit-content; max-width: 100%; margin: 12px auto 0; padding: 8px 8px 8px 16px; background: var(--mrsm-surface); border: 1px solid var(--mrsm-accent); border-radius: var(--mrsm-radius-lg); box-shadow: 0 8px 24px var(--mrsm-shadow); }
+.pipes-bulk-bar[hidden], .pipes-bulk-bar [hidden] { display: none; }
+.pipes-bulk-count { font-weight: 700; font-variant-numeric: tabular-nums; }
+.pipes-bulk-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pipes-bulk-message { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.pipes-field-error { margin-top: 6px; color: var(--mrsm-bad); font-size: var(--mrsm-text-sm); }
+.pipes-field-error:empty { display: none; }
+
+/* Phones: each row is a card, sorted by a select. */
+@media (max-width: 767.98px) {
+  .pipes-table-page .mrsm-filters { display: grid; grid-template-columns: 1fr 1fr; }
+  .pipes-table-page .mrsm-filters > .mrsm-search, .pipes-table-page .pipes-scope { grid-column: 1 / -1; }
+  .pipes-table-page .mrsm-filters > .custom-select { display: block; width: 100%; }
+  .pipes-filter { max-width: none; }
+  .pipes-filter .dash-dropdown, .pipes-active-filter, .pipes-col-pipe a { min-height: 44px; }
+  .pipes-table-page .pipes-scope { order: 1; }
+  .pipes-scope .form-check { flex: 1 1 0; }
+  .pipes-scope .btn { display: flex; align-items: center; justify-content: center; }
+  .pipes-table-page .mrsm-table-frame { overflow: visible; background: none; border: 0; }
+  .pipes-table, .pipes-table tbody { display: block; }
+  .pipes-table thead { display: none; }
+  .pipes-table .pipes-empty-row { display: block; height: auto; padding: 48px 0; }
+  .pipes-table .pipes-table-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; margin-bottom: 10px; padding: 6px 14px 12px; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
+  .pipes-table .pipes-table-row.pipes-row-selected { background: var(--mrsm-selected); }
+  .pipes-table .pipes-table-row > td { min-width: 0; padding: 0; text-align: left; white-space: normal; border: 0; }
+  .pipes-table .pipes-table-row > td:empty { display: none; }
+  .pipes-table-row > td[data-label]::before { content: attr(data-label) ' '; color: var(--mrsm-muted); }
+  .pipes-table .pipes-table-row > .pipes-col-select { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: 0 -16px 0 -14px; }
+  .pipes-table .pipes-table-row > .pipes-col-pipe { flex: 1 1 calc(100% - 60px); }
+  .pipes-table .pipes-table-row > .pipes-col-tags::before { content: none; }
+  .pipes-table .pipes-table-row > :is(.pipes-col-tags, .pipes-col-jobs) { flex: 1 1 100%; margin-top: 4px; }
+  .pipes-col-pipe a { display: inline-flex; align-items: center; }
+  .pipes-job { display: inline-flex; min-height: 32px; margin-right: 12px; }
+  .pipes-bulk-bar { justify-content: space-between; width: 100%; }
+  .pipes-bulk-actions { order: 3; width: 100%; }
+  .pipes-bulk-actions > .btn { flex: 1 1 40%; }
+}

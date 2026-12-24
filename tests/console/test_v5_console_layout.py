@@ -66,14 +66,13 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
         tab.login(path='/dash')
         page = tab.page
         geometry = {'width': width}
-        for route, selector in [('/dash/pipes', '#pipes-page'),
-                                ('/dash/pipelines', '#pipelines-list-page')]:
+        ### A page on the shared parts (`ui.page`) is centered and at most 1600 px wide.
+        for route, selector, page_width in [('/dash/pipes', '#pipes-page', min(width, 1600)),
+                                            ('/dash/pipelines', '#pipelines-list-page', min(width, 1600))]:
             tab.goto(route, selector)
             box = page.locator(selector).bounding_box()
-            ### A page on the shared parts is full width up to their maximum.
-            shared = page.locator(selector).evaluate("n => n.classList.contains('mrsm-page')")
-            assert shared or not route.endswith('pipelines')
-            assert abs(box['width'] - (min(width, 1600) if shared else width)) <= 1, (route, box)
+            assert abs(box['width'] - page_width) <= 1, (route, box)
+            assert abs(box['x'] - (width - page_width) / 2) <= 1, (route, box)
             geometry[route] = box
             if route.endswith('pipelines'):
                 table = page.locator('.pipelines-runbook')

@@ -1,16 +1,5 @@
 /* The console's Users & Teams, Tokens and login pages (Jobs, Connectors and Plugins have their
    own files). */
-.console-page { padding-top: 16px; padding-bottom: 32px; }
-.console-page-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-.console-page-header h3 { margin: 0; }
-.console-page-header .console-page-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
-.console-empty { text-align: center; padding: 3em 1em; }
-.console-empty h4, .console-empty h5 { margin-bottom: 1em; }
-.console-search { max-width: 420px; margin-bottom: 16px; }
-.console-table-scroll { width: 100%; max-width: 100%; overflow-x: auto; }
-.console-table th { font-weight: 600; white-space: nowrap; }
-.console-table td, .console-table th { vertical-align: middle; }
-.console-table code { color: var(--mrsm-text); }
 
 /* A job's, a user's or a plugin's name, linking to its page. */
 .console-name-link { color: inherit; text-decoration: none; }
@@ -72,7 +61,6 @@
 @media (max-width: 767px) {
     #users-add-button-div:not([hidden]) { display: flex; flex: 1 1 auto; }
     #users-add-button-div > .btn { flex: 1 1 auto; }
-    .console-page { padding-left: 16px; padding-right: 16px; }
     .users-page .btn, .tokens-page .btn, .users-page .dropdown-toggle, .users-page .dropdown-item,
     .users-modal .btn, .tokens-modal .btn { min-height: 44px; }
     .users-page .form-control, .users-modal .form-control, .tokens-modal .form-control { min-height: 44px; }
@@ -88,12 +76,8 @@
     }
     /* Names are links with a 44 px tap area. */
     .console-name-link { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
-    .console-page-header .console-page-actions .btn { flex: 1 1 auto; }
-    .console-page-header .console-page-actions { margin-left: 0; width: 100%; }
-    .console-search { max-width: none; }
     .job-row-menu-toggle { min-width: 44px; min-height: 44px; }
     .dropdown-item { display: flex; align-items: center; min-height: 44px; }
-    .console-table td { padding-top: 0.6rem; padding-bottom: 0.6rem; }
 }
 
 /* Dash's date picker (a token's Expiration) in the console's colors. */
@@ -107,10 +91,6 @@
 }
 :root[data-mrsm-console] .dash-datepicker { border-radius: var(--mrsm-radius); }
 :root[data-mrsm-console] .dash-datepicker-content input { color: var(--mrsm-text); background: transparent; }
-
-/* A row menu opened inside a scrolling table is not clipped by it: the wrapper scrolls only for
-   width, and a short table (one or two teams) left no room below the row for its menu. */
-.console-table-scroll:has(.dropdown-menu.show) { overflow: visible; }
 
 /* Team settings (New team, Settings). */
 .team-setting-switch { margin: .5rem 0; }

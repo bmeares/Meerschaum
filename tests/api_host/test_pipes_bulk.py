@@ -1,0 +1,238 @@
+#! /usr/bin/env python3
+# -*- coding: utf-8 -*-
+# vim:fenc=utf-8
+
+"""
+The Pipes table's actions on the selected pipes (`meerschaum.api.dash.pipes_bulk`). The selection
+comes from the browser, so the server checks every pipe again: those the viewer may not change are
+refused and named, the others run as one job whose command reaches no other pipe.
+"""
+
+import itertools
+import random
+
+from tests.api_host._helpers import run_python, extract_json
+from tests.api_host.test_access_console import SEED
+
+BULK_SEED = SEED + '''
+from unittest import mock
+from meerschaum.api.dash import execute, pipes_bulk
+from meerschaum.api.dash.callbacks import pipes_bulk as callbacks
+
+### Everyone sees this one; only its team's managers change it.
+assert PIPES['shared'].set_access(edit='owner')[0]
+access.forget()
+REFS = {name: pipes_table.make_ref(INSTANCE, 'ac:src', pipe.metric_key, None) for name, pipe in PIPES.items()}
+GONE = pipes_table.make_ref(INSTANCE, 'ac:src', 'ac_gone', None)
+STARTED = []
+
+def run_action(sysargs, username, **kwargs):
+    STARTED.append([list(sysargs), username])
+    return {'success': True, 'job': 'execute-x', 'stream': '/logs/execute-x/stream'}
+
+execute.run_action = run_action
+
+def names(refused):
+    return sorted(label.split("'")[3] for label, _ in refused)
+'''
+
+
+def test_only_the_pipes_the_viewer_may_change_run_and_as_one_job(sandbox):
+    """
+    A member of `data` selects every pipe there is: those of another team are refused by name (one
+    they may see but not change, and one they may not see, which reads as missing), and the
+    others run as one job of theirs.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+out = {}
+refs = [*REFS.values(), GONE]
+for who in SESSIONS:
+    STARTED.clear()
+    result = pipes_bulk.run(access.resolve_viewer(SESSIONS[who]), SESSIONS[who]['session-id'], conn, refs, 'sync')
+    out[who] = {'started': list(STARTED), 'refused': names(result['refused']), 'count': result['count'],
+                'success': result['success']}
+    if who == 'member':
+        out['reasons'] = {label.split("'")[3]: reason for label, reason in result['refused']}
+### Only Sync and Verify: nothing else can be asked for.
+STARTED.clear()
+out['delete'] = pipes_bulk.run(access.SYSTEM, None, conn, refs, 'delete')['success']
+out['too_many'] = pipes_bulk.run(access.SYSTEM, None, conn, [GONE] * (pipes_bulk.MAX_SELECTED + 1), 'sync')['message']
+out['nothing_started'] = list(STARTED)
+print('JSON:' + json.dumps(out))
+'''))
+    member = out['member']
+    assert member['refused'] == ['ac_gone', 'ac_ops', 'ac_shared'] and member['count'] == 3
+    assert member['success'] is True and len(member['started']) == 1
+    sysargs, username = member['started'][0]
+    assert username == 'ac-member'
+    assert sysargs == [
+        'sync', 'pipes', '-c', 'ac:src', '-m', 'ac_data', 'ac_every', 'ac_secret', '-l', 'None',
+        '-i', 'sql:apihosttest',
+    ]
+    ### A pipe they may not see is not told apart from one that does not exist.
+    assert out['reasons']['ac_ops'] == out['reasons']['ac_gone'] != out['reasons']['ac_shared']
+    ### Another team's member gets theirs, never `data`'s.
+    assert out['other']['refused'] == ['ac_data', 'ac_gone', 'ac_secret', 'ac_shared']
+    ### No right to change pipes: everything is refused and nothing starts.
+    assert out['viewer'] == {
+        'started': [], 'count': 0, 'success': False,
+        'refused': ['ac_data', 'ac_every', 'ac_gone', 'ac_ops', 'ac_secret', 'ac_shared'],
+    }
+    assert out['admin']['refused'] == ['ac_gone'] and len(out['admin']['started']) == 1
+    assert out['delete'] is False and 'at most' in out['too_many'] and out['nothing_started'] == []
+
+
+def test_the_callbacks_check_the_viewer_and_the_acting_team(sandbox):
+    """
+    The callbacks do nothing for a viewer without `pipes:write` or without a session, whatever
+    the browser sends; an administrator acting as a team changes only what that team may; a
+    selection of another instance is ignored.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+out = {}
+store = {'instance': INSTANCE, 'filters': {}, 'rows_key': [INSTANCE, [], [], [], []]}
+selection = {'refs': list(REFS.values())}
+
+def attempt(function, *args):
+    try:
+        return function(*args)
+    except PreventUpdate:
+        return 'prevented'
+
+for who, session in {**SESSIONS, 'nobody': {}}.items():
+    if who not in ('viewer', 'nobody'):
+        continue
+    before = conn.get_pipe_attributes(PIPES['every'])['parameters']
+    trigger('pipes-bulk-sync.n_clicks')
+    calls = [attempt(callbacks.run_on_selected_pipes, 1, None, selection, store, session)]
+    trigger('pipes-select-matching.n_clicks')
+    calls.append(attempt(callbacks.select_matching_pipes, 1, store, '', 'any', None, session))
+    for button in ('pipes-bulk-tag', 'pipes-bulk-untag'):
+        trigger(button + '.n_clicks')
+        calls.append(attempt(callbacks.open_tag_dialog, 1, 1, selection, store, session))
+    trigger('pipes-tag-confirm.n_clicks')
+    calls.append(attempt(callbacks.change_selected_tags, 1, None, 'add', 'x', None, selection, store, session))
+    out[who] = [calls, conn.get_pipe_attributes(PIPES['every'])['parameters'] == before]
+out['nothing_started'] = list(STARTED)
+
+with components.console_nav_context('/dash/pipes', SESSIONS['admin']['session-id'], acting_team='data'):
+    trigger('pipes-bulk-sync.n_clicks')
+    viewer = access.resolve_viewer(SESSIONS['admin'])
+    result = pipes_bulk.run(viewer, SESSIONS['admin']['session-id'], conn, list(REFS.values()), 'sync')
+    out['acting'] = [viewer.acting_team, names(result['refused']), STARTED[-1][0][5:-4]]
+    trigger('pipes-select-matching.n_clicks')
+    out['acting_matching'] = [
+        ref.split('|')[2] for ref in callbacks.select_matching_pipes(1, store, 'ac_', 'any', None, SESSIONS['admin'])['refs']
+    ]
+
+STARTED.clear()
+trigger('pipes-bulk-sync.n_clicks')
+other_instance = {'refs': [ref.replace(INSTANCE, 'sql:elsewhere') for ref in REFS.values()] + [None, 3, 'x']}
+callbacks.run_on_selected_pipes(1, None, other_instance, store, SESSIONS['admin'])
+out['elsewhere'] = list(STARTED)
+### The viewer's page has neither checkboxes nor the bar.
+from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.pages import pipes as pages
+from meerschaum.api.dash.sessions import SESSION_COOKIE_NAME
+for who in ('viewer', 'member'):
+    cookie = {'Cookie': f"{SESSION_COOKIE_NAME}={SESSIONS[who]['session-id']}"}
+    with dash_app.server.test_request_context('/dash/pipes', headers=cookie):
+        layout = pages.layout('/dash/pipes', 'http://localhost/dash/pipes')
+    found = {getattr(node, 'id', None) for node in pages._walk(layout) if isinstance(getattr(node, 'id', None), str)}
+    out['bar_' + who] = {'pipes-bulk-sync', 'pipes-bulk-tag'} <= found
+print('JSON:' + json.dumps(out, default=str))
+'''))
+    assert out['viewer'] == [['prevented'] * 5, True]
+    assert out['nobody'] == [['prevented'] * 5, True]
+    assert out['nothing_started'] == [] and out['elsewhere'] == []
+    team, refused, selected = out['acting']
+    assert team == 'data' and 'ac_ops' in refused and 'ac_shared' in refused
+    assert 'ac_data' in selected and 'ac_ops' not in selected and 'ac_shared' not in selected
+    assert 'ac_data' in out['acting_matching'] and 'ac_ops' not in out['acting_matching']
+    assert out['bar_member'] is True and out['bar_viewer'] is False
+
+
+def test_tags_change_only_on_the_pipes_the_viewer_may_edit(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+out = {}
+member = access.resolve_viewer(SESSIONS['member'])
+def tags():
+    return {name: mrsm.Pipe('ac:src', pipe.metric_key, instance=conn).get_parameters(refresh=True).get('tags') or []
+            for name, pipe in PIPES.items()}
+refs = list(REFS.values())
+added = pipes_bulk.change_tag(member, conn, refs, 'nightly')
+out['added'] = [added['success'], added['count'], names(added['refused']), tags()]
+again = pipes_bulk.change_tag(member, conn, [REFS['data']], 'nightly')
+out['again'] = [again['success'], again['count']]
+out['offered'] = pipes_bulk.removable_tags(member, conn, refs)
+out['offered_other'] = pipes_bulk.removable_tags(access.resolve_viewer(SESSIONS['other']), conn, refs)
+removed = pipes_bulk.change_tag(member, conn, refs, 'nightly', remove=True)
+out['removed'] = [removed['count'], tags()]
+out['problems'] = [bool(pipes_bulk.change_tag(member, conn, refs, tag)['message']) for tag in ('', '_x', 'a,b', '-c', 'x' * 200, 'a\\nb')]
+out['unchanged'] = tags()
+print('JSON:' + json.dumps(out))
+'''))
+    mine = {'every': ['nightly'], 'data': ['nightly'], 'secret': ['nightly'], 'ops': [], 'shared': []}
+    assert out['added'] == [True, 3, ['ac_ops', 'ac_shared'], mine]
+    assert out['again'] == [True, 0]
+    assert out['offered'] == [['nightly', 3]]
+    ### Another team's tags are not shown either.
+    assert out['offered_other'] == [['nightly', 1]]
+    assert out['removed'] == [3, {name: [] for name in mine}]
+    assert out['problems'] == [True] * 6
+    assert out['unchanged'] == {name: [] for name in mine}
+
+
+def test_the_listing_cache_never_serves_another_viewers_pipes(sandbox):
+    """The rows of one page load are shared by its callbacks, but only for the same rights."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+SESSIONS['late'] = sign_in('ac-late', teams={'data': 'member'})
+def listed(who, **kwargs):
+    return sorted(row['mk'] for row in pipes_table.listing(conn, access.resolve_viewer(SESSIONS[who]), max_age=600)
+                  if row['ck'] == 'ac:src')
+out = {who: listed(who) for who in ('admin', 'member', 'other', 'late')}
+with components.console_nav_context('/dash/pipes', SESSIONS['admin']['session-id'], acting_team='data'):
+    out['acting'] = listed('admin')
+### A change of rights is seen at once.
+assert mrsm.Team('ops', instance=conn).add_members('ac-late', role='member')[0]
+access.forget()
+out['promoted'] = listed('late')
+print('JSON:' + json.dumps(out))
+'''))
+    assert out['admin'] == ['ac_data', 'ac_every', 'ac_ops', 'ac_secret', 'ac_shared']
+    assert out['member'] == ['ac_data', 'ac_every', 'ac_secret', 'ac_shared']
+    assert out['other'] == ['ac_every', 'ac_ops', 'ac_shared']
+    assert 'ac_ops' not in out['acting'] and 'ac_data' in out['acting']
+    ### The private pipe of another member stays hidden.
+    assert out['late'] == ['ac_data', 'ac_every', 'ac_shared']
+    assert out['promoted'] == ['ac_data', 'ac_every', 'ac_ops', 'ac_shared']
+
+
+def test_a_command_reaches_exactly_the_selected_pipes(sandbox):
+    """`partition()` never reaches a registered pipe that is not selected (random registries)."""
+    root, plugins = sandbox
+    rng = random.Random(53)
+    cases = []
+    for _ in range(150):
+        keys = [list(key) for key in itertools.product('ab', 'mnop', ['None', 'x', 'y'])]
+        registered = rng.sample(keys, rng.randint(1, len(keys)))
+        cases.append([rng.sample(registered, rng.randint(1, len(registered))), registered])
+    out = extract_json(run_python(root, plugins, f'CASES = {cases!r}\n' + '''
+import json
+from meerschaum.api.dash import pipes_bulk
+wrong = 0
+for selected, registered in CASES:
+    selected, registered = [{tuple(key) for key in keys} for keys in (selected, registered)]
+    reached = [key for cks, mks, lks in pipes_bulk.partition(selected, registered)
+               for key in registered if key[0] in cks and key[1] in mks and key[2] in lks]
+    wrong += sorted(reached) != sorted(selected)
+chain, _ = pipes_bulk.build_sysargs('verify', 'sql:x', [('a', 'm', 'None'), ('b', 'n', 'x')],
+                                    [('a', 'm', 'None'), ('b', 'n', 'x'), ('a', 'n', 'x')])
+print('JSON:' + json.dumps({'wrong': wrong, 'chain': chain}))
+'''))
+    assert out['wrong'] == 0
+    assert out['chain'].count('+') == 1 and out['chain'][:2] == ['verify', 'pipes']

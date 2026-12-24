@@ -69,7 +69,7 @@ def page_header(
     row = [html.H1(title, className='mrsm-page-title', **({'id': title_id} if title_id else {}))]
     if meta is not None:
         row.append(html.Div(meta, className='mrsm-page-meta'))
-    if actions:
+    if _listed(actions):
         row.append(html.Div(_listed(actions), className='mrsm-page-actions'))
     header = html.Header(row, className='mrsm-page-header')
     if back is None:
@@ -104,7 +104,7 @@ def page(
 def section(title: Any, children: Any, actions: Any = None, **kwargs: Any) -> Any:
     """A titled part of a page, with its own actions on the right."""
     header = [html.H2(title, className='mrsm-section-title')]
-    if actions:
+    if _listed(actions):
         header.append(html.Div(_listed(actions), className='mrsm-section-actions'))
     class_name = kwargs.pop('className', None)
     return html.Section(
@@ -175,7 +175,7 @@ def row_menu(items: List[Any], label: str = 'Actions', **kwargs: Any) -> Any:
 def empty_state(title: Any, actions: Any = None, **kwargs: Any) -> Any:
     """What a page or a table shows when it has nothing: a short title and what to do next."""
     children = [html.P(title, className='mrsm-empty-title')]
-    if actions:
+    if _listed(actions):
         children.append(html.Div(_listed(actions), className='mrsm-empty-actions'))
     class_name = kwargs.pop('className', None)
     return html.Div(children, className=_join('mrsm-empty', class_name), **kwargs)

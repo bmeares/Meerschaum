@@ -4,7 +4,8 @@
    a page's own rules still win. */
 
 /* ---- Bootstrap on the console's pages ---- */
-:where(:root[data-mrsm-console]) {
+/* As specific as Bootstrap's own `:root` rules, which come first. */
+:root:where([data-mrsm-console]) {
   --bs-body-bg: var(--mrsm-bg);
   --bs-body-color: var(--mrsm-text);
   --bs-dark: var(--mrsm-surface);

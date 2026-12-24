@@ -17,7 +17,6 @@ import uuid
 from dash.dependencies import Input, Output, State, ALL, MATCH
 from dash.exceptions import PreventUpdate
 
-import meerschaum as mrsm
 from meerschaum.utils.typing import List, Optional, Any, Tuple
 from meerschaum.api import endpoints, no_auth, CHECK_UPDATE, route_group_is_allowed
 from meerschaum.api.dash import dash_app, debug
@@ -48,6 +47,7 @@ from meerschaum.api.dash.components import (
 )
 from meerschaum.api.dash.execute import omit_actions
 from meerschaum.api.dash import pages
+from meerschaum.api.dash.callbacks import quick_search as _quick_search
 from meerschaum.utils.typing import Dict, Union
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
 from meerschaum.utils.misc import filter_keywords, string_to_dict
@@ -58,6 +58,7 @@ from meerschaum.api.dash._support import set_pipe_query, get_pipe_query
 dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dcc, html = import_dcc(check_update=CHECK_UPDATE), import_html(check_update=CHECK_UPDATE)
+_quick_search.register_route(dash_app)
 dex = attempt_import('dash_extensions', lazy=False, check_update=CHECK_UPDATE)
 
 keys_state = (
