@@ -5,7 +5,8 @@ from tests.api_host._helpers import extract_json, run_python
 REGISTER = '''
 import http.server, json, threading, uuid
 import meerschaum as mrsm
-from meerschaum.core import Token, User
+from meerschaum.core import Token
+from tests.quick_users import User
 
 bodies = []
 

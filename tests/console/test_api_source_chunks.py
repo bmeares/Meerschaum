@@ -18,8 +18,8 @@ METRIC = 'limited-readings'
 TIES = 'unsplittable-readings'
 
 
-@pytest.fixture
-def capped_server():
+@pytest.fixture(scope='module')
+def source_server():
     server = Server('api-source-chunks', native=False, args=['--private', '--no-dash'],
                     config={'api': {'data': {'max_response_row_limit': 3}}})
     config = json.loads(server.env['MRSM_CONFIG'])
@@ -28,8 +28,6 @@ def capped_server():
         'password': PASSWORD, 'max_response_row_limit': 3,
     }}}
     server.env['MRSM_CONFIG'] = json.dumps(config)
-    for label in ('dest', 'filtered'):
-        server.env['MRSM_SQL_' + label.upper()] = f'sqlite:///{server.root / (label + ".db")}'
     try:
         server.start()
         python_json(server, f'''
@@ -49,6 +47,16 @@ print('API_CHUNKS:' + json.dumps(True))
         yield server
     finally:
         server.stop()
+
+
+@pytest.fixture
+def capped_server(source_server, monkeypatch, tmp_path):
+    """The running source server, with empty destination databases for this test's commands."""
+    env = dict(source_server.env)
+    for label in ('dest', 'filtered'):
+        env['MRSM_SQL_' + label.upper()] = f'sqlite:///{tmp_path / (label + ".db")}'
+    monkeypatch.setattr(source_server, 'env', env)
+    return source_server
 
 
 def python_json(server, code):

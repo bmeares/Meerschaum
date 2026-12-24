@@ -29,6 +29,9 @@ BACKENDS = {
     'oracle': ('oracle',),
 }
 
+# What a pull request leaves out of its lanes.
+pull_request = runpy.run_path(str(Path(__file__).with_name('pull_request.py')))
+
 
 def plan(files: list[str], *, full: bool = False, requested: str = '', passed: list[str] = ()) -> dict:
     """Keep ordinary PRs on core/Postgres plus affected drivers; unknown inputs fail closed.
@@ -116,6 +119,7 @@ def main() -> int:
     result['isolated_gate'] = result['isolated_gate'] and args.profile != 'release'
     version = tomllib.loads((REPO / 'Cargo.toml').read_text())['workspace']['package']['version']
     convert = runpy.run_path(str(REPO / 'scripts/check_packaging.py'))['cargo_to_pep440']
+    result.update(pull_request['selection'](args.event, files, result['full']))
     result.update(
         wheel_artifact='wheels-ubuntu-latest' if args.profile == 'release' else 'pytest-wheel',
         binary_artifact=f'mrsm-{convert(version)}-x86_64-unknown-linux-gnu' if args.profile == 'release' else 'pytest-binary',

@@ -162,7 +162,7 @@ out['bogus_cookie'] = fire('cba-private-out', click('cba-private-btn'), cookies=
 CBA_SESSION = '00000000-0000-4000-8000-0000000cba01'
 ### A session names a registered user (it is bound to the user's credential).
 from meerschaum.api import get_api_connector as _get_instance
-from meerschaum.core import User as _User
+from tests.quick_users import User as _User
 _instance = _get_instance()
 assert _instance.register_user(_User('alice', 'alice-password-9', instance=_instance))[0]
 sessions.set_session(CBA_SESSION, {'username': 'alice'})
@@ -242,7 +242,7 @@ def test_login_page_works_without_a_session(sandbox):
     root, plugins = sandbox
     write_plugin(plugins, 'cbauth', PLUGIN)
     out = _out(run_python(root, plugins, PRELUDE + '''
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash.callbacks.login import safe_next_path
 
@@ -344,7 +344,7 @@ def test_session_ids_that_are_not_uuids_are_no_session(sandbox):
     root, plugins = sandbox
     write_plugin(plugins, 'cbauth', PLUGIN)
     out = _out(run_python(root, plugins, PRELUDE + '''
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 conn = get_api_connector()
 conn.register_user(User('cba-wild-admin', 'cba-password-3', type='admin', instance=conn))
@@ -422,7 +422,7 @@ def test_dash_mcp_needs_a_session_or_a_token(sandbox):
     root, plugins = sandbox
     write_plugin(plugins, 'cbauth', PLUGIN)
     code = PRELUDE + '''
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 from meerschaum.api._oauth2 import manager
 from datetime import timedelta
@@ -462,7 +462,7 @@ def test_a_page_from_an_older_console_is_asked_to_reload(sandbox):
 import io, contextlib
 CBA_SESSION = '00000000-0000-4000-8000-0000000cba02'
 from meerschaum.api import get_api_connector as _get_instance
-from meerschaum.core import User as _User
+from tests.quick_users import User as _User
 _instance = _get_instance()
 _instance.register_user(_User('bob', 'bob-password-9', instance=_instance))
 sessions.set_session(CBA_SESSION, {'username': 'bob'})

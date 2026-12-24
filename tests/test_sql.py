@@ -272,6 +272,7 @@ def test_find_top_level_select_index_skips_comments_and_strings():
 
 
 @pytest.mark.parametrize('flavor', [f for f in get_flavors() if f in ('postgis', 'timescaledb_ha')])
+@pytest.mark.smoke
 def test_postgis_existing_row_updates_z(flavor, record_property):
     conn = conns[flavor]
     record_property('revision', os.environ.get('GITHUB_SHA', 'working-tree'))

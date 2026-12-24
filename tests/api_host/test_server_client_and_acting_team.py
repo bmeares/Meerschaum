@@ -299,7 +299,7 @@ def test_session_rights_do_not_depend_on_which_module_was_imported_first(sandbox
     out = extract_json(run_python(root, plugins, f'''
 import json, sys, uuid
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 FIRST = {first!r}
 if FIRST == 'access':

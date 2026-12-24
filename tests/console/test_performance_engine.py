@@ -7,11 +7,11 @@ place. Opt-in (`MRSM_TEST_CONSOLE=1`); see `tests/console/conftest.py`.
 
 from __future__ import annotations
 
-import pathlib
 
 import pytest
 
 from tests.console.conftest import Server, Tab
+from tests.console._shots import shot
 from tests.console.test_performance_refresh_and_connectors import SCROLL_TO_BOTTOM
 
 pytestmark = pytest.mark.console
@@ -47,11 +47,6 @@ _core.flush_sync_statuses(timeout=10.0)
 '''
 
 
-def artifacts() -> pathlib.Path:
-    path = pathlib.Path.home() / '.cache' / 'mrsm-performance-engine-ui' / 'screenshots'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
 
 @pytest.fixture(scope='module')
 def engine_server():
@@ -71,7 +66,7 @@ def _stats(page) -> dict:
             .map(stat => [stat.querySelector('dt').textContent, stat.querySelector('dd').textContent]))""")
 
 
-@pytest.mark.parametrize('width', [1440, 390])
+@pytest.mark.parametrize('width', [pytest.param(1440, marks=pytest.mark.smoke), 390])
 def test_engine_section_shows_runs_freshness_backlog_and_nodes(engine_server, browser, width):
     context = browser.new_context(viewport={'width': width, 'height': 900}, has_touch=width < 768)
     try:
@@ -107,8 +102,7 @@ def test_engine_section_shows_runs_freshness_backlog_and_nodes(engine_server, br
                 return getComputedStyle(cell.parentElement).display === 'grid'
                     && getComputedStyle(document.querySelector('#performance-engine thead')).position === 'absolute';
             }""")
-        page.locator('#performance-engine').screenshot(
-            path=str(artifacts() / f'performance-engine-freshness-{width}.png'))
+        shot(page.locator('#performance-engine'), f'performance-engine-freshness-{width}.png')
 
         ### Backlog: the child behind its parent.
         page.get_by_role('tab', name='Backlog', exact=True).click()
@@ -117,8 +111,7 @@ def test_engine_section_shows_runs_freshness_backlog_and_nodes(engine_server, br
         assert backlog.count() == 1
         text = backlog.first.inner_text()
         assert "'clean'" in text and "'raw'" in text, text
-        page.locator('#performance-engine').screenshot(
-            path=str(artifacts() / f'performance-engine-backlog-{width}.png'))
+        shot(page.locator('#performance-engine'), f'performance-engine-backlog-{width}.png')
 
         ### Nodes: the failed node with the planner's reason.
         page.get_by_role('tab', name='Nodes', exact=True).click()
@@ -127,8 +120,7 @@ def test_engine_section_shows_runs_freshness_backlog_and_nodes(engine_server, br
         assert nodes.count() == 1
         text = nodes.first.inner_text()
         assert "'broken'" in text and 'Failed' in text and 'no parents in this run' in text, text
-        page.locator('#performance-engine').screenshot(
-            path=str(artifacts() / f'performance-engine-nodes-{width}.png'))
+        shot(page.locator('#performance-engine'), f'performance-engine-nodes-{width}.png')
 
         ### Runs: the saved Pipeline's run links to it on the Pipeline's page.
         page.get_by_role('tab', name='Runs', exact=True).click()
@@ -138,7 +130,7 @@ def test_engine_section_shows_runs_freshness_backlog_and_nodes(engine_server, br
         link = section.locator('[id*="engine-recent"] a[href^="/dash/pipelines/engine-demo?run_id=engine-demo-"]')
         assert link.count() == 1
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
-        page.screenshot(path=str(artifacts() / f'performance-engine-page-{width}.png'), full_page=True)
+        shot(page, f'performance-engine-page-{width}.png', full_page=True)
 
         ### Refresh updates the section in place: the tab, the charts and the scroll stay.
         mounted = ['#performance-engine-tabs', '#performance-engine-runs .js-plotly-plot',

@@ -1,7 +1,3 @@
-#! /usr/bin/env python3
-# -*- coding: utf-8 -*-
-# vim:fenc=utf-8
-
 """
 Playwright tests of the web console against a real `mrsm start api` (design §14 "Console tests",
 D21): the Plotly Dash console of v4 on the Python API host behind the Rust server. Opt-in
@@ -13,7 +9,7 @@ import time
 
 import pytest
 
-from tests.console.conftest import USERNAME, PASSWORD, Tab, http
+from tests.console.conftest import USERNAME, PASSWORD, Tab
 
 pytestmark = pytest.mark.console
 
@@ -77,6 +73,7 @@ def test_login_round_trip(server, context):
     tab.goto('/dash/pipes', '#username-input')
 
 
+@pytest.mark.smoke
 def test_every_console_page_renders_without_errors(server, tab):
     tab.login()
     for path in CORE_PAGES:
@@ -287,6 +284,7 @@ for mk in ('w7rel_a', 'w7rel_b'):
         )
 
 
+@pytest.mark.smoke
 def test_exec_runs_once_in_existing_terminal(webterm_server, context):
     from tests.console.test_webterm import _open_terminal, _rows, _wait_for_text
     server = webterm_server
@@ -459,7 +457,7 @@ def test_an_operator_sees_the_action_catalog_when_exec_is_unavailable(server, ta
 
     result = server.python("""
 import meerschaum as mrsm
-from meerschaum.core import User
+from tests.quick_users import User
 conn = mrsm.get_connector('sql:w7console')
 success, msg = conn.register_user(User('bobby', 'correct-horse-2', instance=conn, attributes={'role': 'operator'}))
 assert success, msg
@@ -593,9 +591,9 @@ def test_follow_logs_streams_a_running_job(server, tab):
     assert started.returncode == 0, started.stdout + started.stderr
     try:
         tab.login()
-        tab.page.click('#get-jobs-button')
-        tab.page.wait_for_selector('.card-title:has-text("w7loop")')
         card = tab.page.locator('.card:has(.card-title:has-text("w7loop"))').first
+        ### The console lists the jobs at most every two seconds, and the CLI started this one.
+        tab.click_until('#get-jobs-button', card)
         card.locator('.dropdown-toggle:has-text("Logs")').click()
         tab.page.click('.dropdown-menu.show .dropdown-item:text-is("Follow logs")')
         tab.page.wait_for_selector('#exec-div', state='visible')
@@ -699,6 +697,7 @@ def _rendered_figure(frame, selector: str = '#w7-figure'):
     return frame.eval_on_selector(selector, 'el => ({data: el.data, layout: el.layout})')
 
 
+@pytest.mark.smoke
 def test_native_page_renders_the_same_figure(server, tab):
     if not server.native_built:
         from tests._binary import skip_or_fail
@@ -822,6 +821,7 @@ def test_maps_load_maplibre_on_demand_and_render(server, tab):
     assert _errors(tab) == [], _errors(tab)
 
 
+@pytest.mark.smoke
 def test_plugin_dash_page_fires_a_callback_on_the_core_app(server, tab):
     tab.login()
     tab.goto('/dash/w7-dash', '#w7-dash-title')

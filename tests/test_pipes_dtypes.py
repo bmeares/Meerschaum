@@ -1,7 +1,3 @@
-#! /usr/bin/env python
-# -*- coding: utf-8 -*-
-# vim:fenc=utf-8
-
 import pytest
 import warnings
 from datetime import datetime, timezone, date
@@ -45,6 +41,7 @@ def test_sync_change_columns_dtypes(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.smoke
 def test_dtype_enforcement(flavor: str):
     """
     Test that incoming rows are enforced to the correct data type.
@@ -955,6 +952,7 @@ def test_mixed_timezone_aware_and_naive(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_parse_date_bounds(flavor: str):
     """
     Test that datetime bounds are parsed correctly.
@@ -1370,6 +1368,7 @@ def test_date_inferred(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_json_index_column_is_rejected(flavor: str):
     """
     A `json` column cannot be an index column: its values are dictionaries or

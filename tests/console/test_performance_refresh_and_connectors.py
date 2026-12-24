@@ -7,11 +7,11 @@ Opt-in (`MRSM_TEST_CONSOLE=1`); see `tests/console/conftest.py`.
 from __future__ import annotations
 
 import json
-import pathlib
 
 import pytest
 
 from tests.console.conftest import Server, Tab
+from tests.console._shots import shot
 from tests.console.test_console_shell import SMALL_TARGETS
 
 pytestmark = pytest.mark.console
@@ -31,11 +31,6 @@ for index in range(%(start)d, %(stop)d):
 _core.flush_sync_statuses(timeout=10.0)
 '''
 
-
-def artifacts() -> pathlib.Path:
-    path = pathlib.Path.home() / '.cache' / 'mrsm-rc28-ui' / 'screenshots'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 @pytest.fixture(scope='module')
@@ -160,7 +155,7 @@ def test_performance_refresh_keeps_scroll_tab_and_components(rc28_server, browse
         unchanged('Pipes')
         assert page.evaluate("parseInt(document.querySelector('#performance-pipes .page-item.active').textContent)") == 2
         assert pipes.locator('tbody tr').count() == rows
-        page.screenshot(path=str(artifacts() / f'performance-pipes-after-refresh-{width}.png'))
+        shot(page, f'performance-pipes-after-refresh-{width}.png')
 
         ### Recent syncs on its second page of 25: Refresh keeps it (clicked without scrolling up).
         page.get_by_role('tab', name='Recent syncs', exact=True).click()
@@ -182,7 +177,7 @@ def test_performance_refresh_keeps_scroll_tab_and_components(rc28_server, browse
         unchanged('Recent syncs')
         assert page.inner_text('#performance-history-range').startswith('26')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
-        page.screenshot(path=str(artifacts() / f'performance-history-after-refresh-{width}.png'))
+        shot(page, f'performance-history-after-refresh-{width}.png')
 
         ### A new selection still rebuilds the views for it.
         page.select_option('#performance-window', '7d')
@@ -250,7 +245,7 @@ def test_connectors_are_grouped_by_type_and_name_a_plugin_once(rc28_server, brow
         assert modal.get_by_role('link', name='View source').count() == 1
         assert 'Connection settings' not in text and '{}' not in text, text
         page.wait_for_function(SETTLED)
-        page.screenshot(path=str(artifacts() / f'connector-plugin-modal-{width}.png'))
+        shot(page, f'connector-plugin-modal-{width}.png')
         modal.locator('.modal-header .btn-close').click()
         page.locator('.connector-info-modal').wait_for(state='detached')
 
@@ -267,7 +262,7 @@ def test_connectors_are_grouped_by_type_and_name_a_plugin_once(rc28_server, brow
         if width < 768:
             assert page.evaluate(SMALL_TARGETS, '.connector-info-modal.show') == []
         page.wait_for_function(SETTLED)
-        page.screenshot(path=str(artifacts() / f'connector-sql-modal-{width}.png'))
+        shot(page, f'connector-sql-modal-{width}.png')
         modal.locator('.modal-header .btn-close').click()
         page.locator('.connector-info-modal').wait_for(state='detached')
         page.wait_for_function(SETTLED)
@@ -276,7 +271,7 @@ def test_connectors_are_grouped_by_type_and_name_a_plugin_once(rc28_server, brow
         if width < 768:
             assert page.evaluate(SMALL_TARGETS, '#connectors-page') == []
             assert row.evaluate('e => getComputedStyle(e).display') == 'block'
-        page.screenshot(path=str(artifacts() / f'connectors-{width}.png'), full_page=True)
+        shot(page, f'connectors-{width}.png', full_page=True)
 
         ### The filter hides the groups without a match.
         page.fill('#connectors-filter', 'rc28_tides')

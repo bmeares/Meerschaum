@@ -374,7 +374,9 @@ CHUNK_CASES = [
 ]
 
 
-@pytest.mark.parametrize('case', range(len(CHUNK_CASES)))
+@pytest.mark.parametrize('case', [
+    pytest.param(case, marks=() if case < 4 else oracle.replay) for case in range(len(CHUNK_CASES))
+])
 def test_get_chunk_bounds_matches_python_on_datetime_axis(case, tmp_path):
     conn = _sqlite(tmp_path)
     pipe = _make_pipe(conn, 'chunks', columns={'datetime': 'dt'})

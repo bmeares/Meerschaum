@@ -226,7 +226,8 @@ sys.meta_path.insert(0, _BlockDash())
 
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
-from meerschaum.core import Plugin, User
+from meerschaum.core import Plugin
+from tests.quick_users import User
 from meerschaum.api.dash import access
 from meerschaum.api.dash._plugins._lifecycle import (
     create_new_plugin,

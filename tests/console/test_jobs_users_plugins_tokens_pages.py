@@ -119,6 +119,7 @@ def test_new_job_uses_what_was_typed_just_before_create(server, tab):
         _cleanup_jobs(server, name)
 
 
+@pytest.mark.smoke
 def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
     name = 'w7-new-job'
     setup = server.python(SETUP_PIPES)
@@ -310,7 +311,7 @@ def pages_server():
         instance.start()
         registered = instance.python(
             "import meerschaum as mrsm\n"
-            "from meerschaum.core import User\n"
+            "from tests.quick_users import User\n"
             "conn = mrsm.get_connector('sql:w7console')\n"
             "for name, email in (('w7-bob', 'bob@example.com'), ('w7-carol', None)):\n"
             "    print(conn.register_user(User(name, 'correct-horse-2', email=email, instance=conn)))\n"
@@ -460,6 +461,7 @@ def _row_menu(page, name: str, item: str, table: str = 'repository-plugins-table
     row.locator('.dropdown-menu.show .dropdown-item', has_text=item).click()
 
 
+@pytest.mark.smoke
 def test_plugins_installed_tab_uninstall_and_install(pages_server, context):
     server = pages_server
     _publish(server, 'w7_pyfig')
@@ -537,7 +539,8 @@ def test_owners_delete_their_plugins(pages_server, context):
     server = pages_server
     registered = server.python(
         "import meerschaum as mrsm\n"
-        "from meerschaum.core import User, Plugin\n"
+        "from meerschaum.core import Plugin\n"
+        "from tests.quick_users import User\n"
         "conn = mrsm.get_connector('sql:w7console')\n"
         f"for owner, name in (('{USERNAME}', 'w7_mine'), ('{USERNAME}', 'w7_mine_too'), ('w7-bob', 'w7_bobs')):\n"
         "    plugin = Plugin(name, version='1.0.0')\n"
@@ -705,7 +708,8 @@ def test_token_menu_closes_when_edit_opens_on_a_phone(server, context):
     ### dialogs close, which would replace an open menu).
     registered = server.python(
         "import meerschaum as mrsm\n"
-        "from meerschaum.core import Token, User\n"
+        "from meerschaum.core import Token\n"
+        "from tests.quick_users import User\n"
         "conn = mrsm.get_connector('sql:w7console')\n"
         f"user = User({USERNAME!r}, instance=conn)\n"
         "token = Token(label='w7-phone-token', user=user, scopes=['pipes:read'], instance=conn)\n"

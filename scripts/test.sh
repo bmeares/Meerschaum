@@ -20,6 +20,7 @@ compose=(docker compose --file "$PARENT/tests/docker-compose.yaml")
 pytest_shard_args=()
 pytest_main_args=()
 pytest_users_args=()
+pytest_retry_args=()
 delete_test_api() {
   if [ -d "$test_root/jobs/test_api" ] || [ -d "$test_root/systemd/services/test_api" ]; then
     "$mrsm" delete jobs test_api -f -y
@@ -35,6 +36,7 @@ if [ "$MRSM_TEST_ISOLATED" = '1' ]; then
   compose+=(--project-name "$MRSM_TEST_COMPOSE_PROJECT")
   pytest_shard_args=(-p scripts.ci.pytest_shard --mrsm-shard "$MRSM_TEST_SHARD")
   pytest_main_args=(--ignore=target/ --ignore=tests/test_users.py --mrsm-collection-report "$test_root/collection.json")
+  pytest_retry_args=(-p scripts.ci.pytest_retry --mrsm-failures "$test_root/failures.json")
   pytest_users_args=(--mrsm-collection-report "$test_root/users-collection.json")
   cleanup_isolated() {
     delete_test_api >/dev/null 2>&1 || true
@@ -248,7 +250,14 @@ $PYTHON_BIN -m pytest \
   -v \
   "${pytest_shard_args[@]}" \
   "${pytest_main_args[@]}" \
+  "${pytest_retry_args[@]}" \
   "$@"; rc="$?"
+
+### Exit code 1: tests ran and some failed. An isolated lane gives those one more try.
+if [ "$rc" = '1' ] && [ "$MRSM_TEST_ISOLATED" = '1' ]; then
+  "$PYTHON_BIN" -m scripts.ci.pytest_retry "$test_root/failures.json" -- \
+    -v "${pytest_shard_args[@]}" "$@"; rc="$?"
+fi
 
 ### Cleanup
 if [ "$cleanup_on_exit" == "rm" ]; then

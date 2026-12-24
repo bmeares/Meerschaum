@@ -51,11 +51,12 @@ tracked files (every tracked file for a dispatch or an unknown diff). Locally:
 
 The isolated-member token scenario runs on the MSSQL/Valkey lane using an owned Valkey,
 a separate API instance and a team data instance. Changes to token, team, instance and cache
-handling select that lane. The full console browser suite runs in the core lane on nightly and release candidates. The pinned
+handling select that lane. The console browser suite runs in the core lane on nightly runs, release
+candidates and pull requests that touch the console (its smoke journeys). The pinned
 Playwright package and Chromium must launch successfully; unavailable browser dependencies fail
 these required runs. Their native plugin fixture travels as a separate verified artifact from
 the existing CLI producer, tied to that CLI's bytes and current SDK. Consumers need no cached
-SDK or Rust compiler. Ordinary PRs retain the faster API-host coverage and skip fixture builds.
+SDK or Rust compiler. Other PRs retain the faster API-host coverage and skip fixture builds.
 
 ### Release checks that also run on PRs
 
@@ -118,6 +119,31 @@ row, runs the ordinary checks; the log says why a candidate was not reused. Push
 `release/*` branches look for a first candidate for 45 seconds, so dispatch it right after the push.
 A PR whose merge tree differs from its head commit's tree cannot reuse that candidate and does not wait.
 
+### What a pull request leaves out
+
+A lane runs at one of three scopes (`--mrsm-scope`, `scripts/ci/pytest_shard.py`): `nightly` runs every
+test, `release` leaves out only tests marked `deferred(to='nightly')`, and `pull-request` also leaves out:
+
+- tests marked `deferred(to='release', reason=..., group=...)`, except those also marked `smoke`: the
+  console journeys beyond the smoke set, bulk replays of recorded v4 results, comparisons that start the
+  released v4.1.4, installs from PyPI and plugins compiled in a test;
+- the MySQL, MSSQL, Oracle and other repeats of tests marked `database_independent` (SQLite and PostGIS
+  run them);
+- the `api` and `timescaledb_ha` repeats of cases other flavors of the lane run.
+
+`scripts/ci/pull_request.py` maps changed paths to the groups that then run whole; a changed test file
+always does. A test about access, isolation, credentials or lost data cannot be deferred: collection
+fails (`is_protected`). The partition proof still covers every test. `collection.json` holds the reason
+beside each test left out, and the job summary counts them.
+
+### One retry
+
+After a lane's run with failed tests, `scripts/ci/pytest_retry.py` runs those tests once more in a new
+process while the services are still up. A test that passes only then is a warning and an entry under
+"Flaky Python tests" in the job summary; `results.xml` keeps it as a `flakyFailure`. There is no retry on
+a nightly run, after a crash or a collection error, for more than ten failures, or when a test that
+cannot be deferred failed.
+
 ### Isolated backend lanes
 
 Each lane owns a scratch root, Compose project, volumes, loopback-mapped database ports and API
@@ -126,17 +152,19 @@ including after cancellation. Existing shared test services and production servi
 All unparameterized tests run once; parameterized cases are assigned by backend. A collection
 proof rejects missing, repeated, unknown or conflicting cases before the full run.
 
-| Lane | Workers | xdist scheduler | Measured release run |
-|---|---:|---|---:|
-| Core / SQLite / API-host / console browsers | 4 | `loadfile` | 20.9 min with `load` |
-| Oracle | 8 | `load` | 7.7 min |
-| MSSQL / Valkey | 1 | `load` | 5.7 min |
-| PostgreSQL family and API | 2 | `load` | 3.0 min |
-| MySQL / MariaDB | 1 | `load` | 1.9 min |
+| Lane | Workers | xdist scheduler |
+|---|---:|---|
+| Core / SQLite / API-host / console browsers | 8 | `loadfile` |
+| Oracle | 4 | `load` |
+| MSSQL / Valkey | 2 | `load` |
+| PostgreSQL family and API | 4 | `load` |
+| MySQL / MariaDB | 2 | `load` |
 
-The combined budget is 16 workers. Oracle gets more slots because it dominated recorded call
-time; MySQL and Valkey retain smaller budgets. `scripts/ci/shards.py` is the shared source of
-truth. Test evidence artifacts retain per-lane collection reports, the union proof and ownership.
+Each runner is limited to 16 processors, so no lane gets more than eight workers. Oracle Database
+Express uses at most two processors itself. `scripts/ci/shards.py` is the shared source of truth.
+Tests of a lane share its servers: a test names its own pipes, tables, schemas and Valkey keys, and
+never counts what the whole server did.
+Test evidence artifacts retain per-lane collection reports, the union proof and ownership.
 Rust tests retain their own shared-fixture lock and a bounded nextest budget.
 
 Lanes are listed longest first and the matrix runs at most three at once (`max-parallel: 3`, one

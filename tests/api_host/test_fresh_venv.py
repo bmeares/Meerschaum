@@ -44,10 +44,10 @@ import pytest
 from tests._binary import skip_or_fail
 from tests.api_host._helpers import REPO
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == 'win32',
-    reason="The host listens on a Unix socket.",
-)
+pytestmark = [
+    pytest.mark.skipif(sys.platform == 'win32', reason="The host listens on a Unix socket."),
+    pytest.mark.deferred(to='release', group='fresh-venv', reason='installs packages from PyPI'),
+]
 
 PLUGIN = '''
 __version__ = '1.0.0'
@@ -327,6 +327,7 @@ def _assert_probe(probe: dict) -> None:
     assert ' 101 ' in probe['websocket'], probe['websocket']
 
 
+@pytest.mark.smoke
 def test_api_extra_lists_what_the_host_imports():
     """`fastapi-login`, `python-jose` and `aiofiles` are in no extra; `PyJWT` is in `api`."""
     requirements = ' '.join(_api_requirements()).lower()

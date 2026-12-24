@@ -152,7 +152,7 @@ SIGN_IN = '''
 def sign_in(username, user_type=None, role=None, permissions=None, teams=None, session_id=None):
     import uuid as _uuid
     import meerschaum as _mrsm
-    from meerschaum.core import User as _User
+    from tests.quick_users import User as _User
     from meerschaum.api import get_api_connector as _api_connector
     from meerschaum.api.dash import sessions as _sessions, access as _access
     _conn = _api_connector()

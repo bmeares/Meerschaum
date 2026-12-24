@@ -33,7 +33,9 @@ EAGER_NAMES = (
 LAZY_PREFIX = "import sys\nsys._meerschaum_cli = True\n"
 
 
-def _run(code: str, tmp_path: pathlib.Path, lazy: bool = False) -> subprocess.CompletedProcess:
+def _run(
+    code: str, tmp_path: pathlib.Path, lazy: bool = False, args: tuple = (),
+) -> subprocess.CompletedProcess:
     if lazy:
         code = LAZY_PREFIX + code
     (tmp_path / 'root').mkdir(exist_ok=True)
@@ -47,7 +49,7 @@ def _run(code: str, tmp_path: pathlib.Path, lazy: bool = False) -> subprocess.Co
     }
     env.pop('MRSM_BIN', None)
     return subprocess.run(
-        [sys.executable, '-c', code], capture_output=True, text=True, env=env, timeout=120,
+        [sys.executable, '-c', code, *args], capture_output=True, text=True, env=env, timeout=120,
         cwd=str(tmp_path),
     )
 
@@ -153,32 +155,48 @@ FIRST = (
 )
 
 
-@pytest.mark.parametrize('lazy', [False, True])
-@pytest.mark.parametrize('module', FIRST)
-def test_a_submodule_imported_first_then_the_facade(module, lazy, tmp_path):
-    result = _run(
-        f"import importlib, meerschaum as mrsm\n"
-        f"importlib.import_module({module!r})\n"
-        "assert mrsm.Pipe and mrsm.get_config and mrsm.entry and mrsm.Job\n"
-        "print('ok')\n",
-        tmp_path,
-        lazy=lazy,
-    )
-    assert result.returncode == 0, result.stderr[-2000:]
+### One process imports the package (and the façade, for the second order), then forks a child per
+### module: every child starts from exactly that state, without paying for it again.
+IMPORT_ORDERS = r'''
+import importlib, json, os, sys, traceback
+import meerschaum as mrsm
+
+order, modules = sys.argv[1], sys.argv[2:]
+if order == 'facade first':
+    assert mrsm.Pipe
+failed = {}
+for module in modules:
+    reader, writer = os.pipe()
+    child = os.fork()
+    if child == 0:
+        os.close(reader)
+        try:
+            importlib.import_module(module)
+            if order == 'submodule first':
+                assert mrsm.Pipe and mrsm.get_config and mrsm.entry and mrsm.Job
+        except BaseException:
+            os.write(writer, traceback.format_exc()[-2000:].encode())
+            sys.exit(1)
+        sys.exit(0)
+    os.close(writer)
+    with os.fdopen(reader) as stream:
+        error = stream.read()
+    status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    if status or error:
+        failed[module] = error or f'exit status {status}'
+print(json.dumps({'checked': len(modules), 'failed': failed}))
+'''
 
 
 @pytest.mark.parametrize('lazy', [False, True])
-@pytest.mark.parametrize('module', FIRST)
-def test_the_facade_first_then_a_submodule(module, lazy, tmp_path):
-    result = _run(
-        f"import importlib, meerschaum as mrsm\n"
-        "assert mrsm.Pipe\n"
-        f"importlib.import_module({module!r})\n"
-        "print('ok')\n",
-        tmp_path,
-        lazy=lazy,
-    )
+@pytest.mark.parametrize('order', ['submodule first', 'facade first'])
+def test_every_import_order_of_the_submodules_and_the_facade(order, lazy, tmp_path):
+    """A failure names each module that did not import, with its traceback."""
+    result = _run(IMPORT_ORDERS, tmp_path, lazy=lazy, args=(order, *FIRST))
     assert result.returncode == 0, result.stderr[-2000:]
+    outcome = json.loads(result.stdout.strip().splitlines()[-1])
+    assert not outcome['failed'], '\n'.join(f'{k}: {v}' for k, v in outcome['failed'].items())
+    assert outcome['checked'] == len(FIRST)
 
 
 THREADED = r'''

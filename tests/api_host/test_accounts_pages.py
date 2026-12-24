@@ -149,7 +149,7 @@ import plotly.utils
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api.dash import tokens
 from meerschaum.api.dash.callbacks import tokens as callbacks
 conn = get_api_connector()

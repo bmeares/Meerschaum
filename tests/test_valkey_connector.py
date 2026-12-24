@@ -13,6 +13,7 @@ package for them). The commands run against the disposable container on port 639
 
 from __future__ import annotations
 
+from tests import _oracle as oracle
 from tests._ports import service_port
 
 import os
@@ -23,6 +24,7 @@ import socket
 import pathlib
 import subprocess
 import tempfile
+import threading
 from datetime import datetime, timezone
 
 import pytest
@@ -96,6 +98,7 @@ def _require_reference_valkey_client() -> None:
 # No server
 
 
+@oracle.beside_v4('valkey')
 def test_keys_and_uris_match_v4():
     ref = json.loads(_v4(
         "import json\n"
@@ -179,27 +182,34 @@ def test_the_connector_can_be_copied_and_pickled():
 # The container
 
 
+def _read_reply(stream) -> bytes:
+    """One complete RESP2 reply, as sent (a read that stops short raises)."""
+    line = stream.readline()
+    if not line.endswith(b'\r\n'):
+        raise ConnectionError(f'Valkey closed the connection mid-reply: {line!r}')
+    kind = line[:1]
+    if kind == b'$' and int(line[1:]) >= 0:
+        size = int(line[1:]) + 2
+        body = stream.read(size)
+        if len(body) != size:
+            raise ConnectionError('Valkey closed the connection mid-reply.')
+        return line + body
+    if kind == b'*':
+        return line + b''.join(_read_reply(stream) for _ in range(int(line[1:])))
+    return line
+
+
 def _resp(*args) -> list:
-    """A command over a raw RESP socket (no `valkey` package)."""
+    """The lines of a command's raw reply over a RESP socket (no `valkey` package)."""
     payload = f'*{len(args)}\r\n'.encode()
     for arg in args:
         data = str(arg).encode()
         payload += b'$' + str(len(data)).encode() + b'\r\n' + data + b'\r\n'
     with socket.create_connection(('localhost', PORT), timeout=10) as sock:
         sock.sendall(payload)
-        sock.settimeout(2)
-        buf = b''
-        try:
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-                if buf.endswith(b'\r\n') and (buf[:1] != b'*' or buf.count(b'\r\n') > 1):
-                    break
-        except socket.timeout:
-            pass
-    return buf.decode(errors='replace').split('\r\n')
+        with sock.makefile('rb') as stream:
+            reply = _read_reply(stream)
+    return reply.decode(errors='replace').split('\r\n')
 
 
 def _keys(pattern: str) -> list:
@@ -682,6 +692,7 @@ def run(port, tag):
 '''
 
 
+@oracle.beside_v4('valkey')
 def test_every_call_matches_the_v4_connector(conn):
     _require_reference_valkey_client()
     tag = uuid.uuid4().hex[:6]
@@ -705,31 +716,60 @@ def test_every_call_matches_the_v4_connector(conn):
     assert not differences, json.dumps(differences, indent=1, default=str)
 
 
+class _CountingProxy:
+    """A loopback forwarder to the Valkey port which counts the connections made through it."""
+
+    def __init__(self):
+        self.connections = 0
+        self._listener = socket.create_server(('127.0.0.1', 0))
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self._listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            server = socket.create_connection(('localhost', PORT))
+            for source, sink in ((client, server), (server, client)):
+                threading.Thread(target=self._forward, args=(source, sink), daemon=True).start()
+
+    @staticmethod
+    def _forward(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def close(self):
+        self._listener.close()
+
+
 def test_native_calls_reuse_the_connectors_connection(conn):
-    """A pipe read through the native flow does not open a connection per call."""
-    pipe = _pipe(conn)
+    """
+    A pipe read through the native flow does not open a connection per call. Only this
+    connector's connections count: other tests may be using the same server.
+    """
+    proxy = _CountingProxy()
+    pipe = _pipe(_valkey('w16s_proxied', host='127.0.0.1', port=proxy.port))
     try:
-        assert conn.register_pipe(pipe)[0]
-        assert conn.sync_pipe(pipe, _docs(3))[0]
+        assert pipe.register()[0]
+        assert pipe.sync(_docs(3))[0]
         pipe.get_rowcount()
-
-        def connections() -> int:
-            for line in _resp('INFO', 'stats'):
-                if line.startswith('total_connections_received:'):
-                    return int(line.split(':')[1])
-            raise AssertionError("INFO stats has no connection counter")
-
-        before = connections()
+        before = proxy.connections
+        assert before >= 1
         for _ in range(5):
             assert pipe.get_rowcount() == 3
             pipe.get_sync_time()
             pipe.exists()
-        after = connections()
-        # `INFO` opens one connection itself (the first `connections()` call is counted by
-        # the second).
-        assert after - before == 1, (before, after)
+        assert proxy.connections == before
     finally:
-        conn.delete_pipe(pipe)
+        pipe.delete()
+        proxy.close()
 
 
 PIPE_BATTERY = r"""
@@ -776,6 +816,7 @@ def run(port, tag):
 """
 
 
+@oracle.beside_v4('valkey')
 def test_pipe_get_data_dtypes_match_the_v4_connector(conn):
     _require_reference_valkey_client()
     tag = uuid.uuid4().hex[:6]

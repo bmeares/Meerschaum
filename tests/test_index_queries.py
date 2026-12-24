@@ -4,6 +4,7 @@ index): `SQLConnector.get_create_index_queries` and `get_drop_index_queries` (bu
 against a real table.
 """
 
+import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -28,10 +29,8 @@ def upsert_pipe():
         parameters={'null_indices': False},
         dtypes={'dt': 'datetime', 'id': 'string'},
     )
-    pipe = mrsm.Pipe('w16idx', 'upsert_rows', **kwargs)
-    pipe.delete()
-    pipe.drop()
-    pipe = mrsm.Pipe('w16idx', 'upsert_rows', **kwargs)
+    ### Its own table: another xdist worker may run the other test of this file.
+    pipe = mrsm.Pipe('w16idx', 'upsert_' + uuid.uuid4().hex[:8], **kwargs)
     success, msg = pipe.sync([{'dt': datetime(2024, 1, 1, tzinfo=timezone.utc), 'id': 'a'}])
     assert success, msg
     yield pipe

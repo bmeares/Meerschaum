@@ -23,7 +23,8 @@ from fastapi import HTTPException
 from meerschaum.api import ScopedAuth
 from meerschaum.api._oauth2 import SECRET
 from meerschaum.api import get_api_connector
-from meerschaum.core import Token, User
+from meerschaum.core import Token
+from tests.quick_users import User
 
 instance = get_api_connector()
 assert instance.register_user(User('bob', 'bob-password-1', type='admin', instance=instance))[0]

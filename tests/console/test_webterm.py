@@ -272,6 +272,7 @@ def test_terminal_requires_a_logged_in_administrator(term_server, context):
     anonymous.goto('/dash/webterm', '#username-input')
 
 
+@pytest.mark.smoke
 def test_show_version_in_the_console_terminal(term_server, context):
     """Log in, open `/dash/webterm`, type `show version` and read the version out of the xterm rows."""
     base = term_server.base_url

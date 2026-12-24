@@ -313,14 +313,16 @@ def test_only_required_console_core_fetches_the_fixture(shard, required):
         })) is (shard == 'core' and required == '1' and downloads)
 
 
-@pytest.mark.parametrize('event,requested,expected', [
-    ('pull_request', False, False), ('push', False, False),
-    ('schedule', False, True), ('workflow_dispatch', True, True),
+@pytest.mark.parametrize('event,requested,selected,expected', [
+    ('pull_request', False, 'false', False), ('push', False, '', False),
+    ('pull_request', False, 'true', True),
+    ('schedule', False, 'false', True), ('workflow_dispatch', True, 'false', True),
 ])
-def test_debug_producer_has_no_fixture_cost_without_console(event, requested, expected):
+def test_debug_producer_has_no_fixture_cost_without_console(event, requested, selected, expected):
     workflow = yaml.safe_load((REPO / '.github/workflows/pytest.yaml').read_text())
     flag = _evaluate_actions(workflow['jobs']['artifacts']['env']['MRSM_TEST_CONSOLE'], {
         'inputs.run_console': requested, 'github.event_name': event,
+        'needs.changes.outputs.console': selected,
     })
     assert flag == ('1' if expected else '0')
     script = (REPO / 'scripts/ci/build_pytest.sh').read_text()

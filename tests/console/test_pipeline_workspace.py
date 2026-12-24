@@ -1,5 +1,6 @@
 """Exercise the Pipelines pages (list, detail, New pipeline, explorer) in the actual Dash renderer."""
 import pytest
+from tests.console._shots import shot
 from tests.console.test_console import SETUP_PIPES, _wait_text, _errors
 
 pytestmark = pytest.mark.console
@@ -19,109 +20,95 @@ def _open(tab, name, query=''):
     tab.page.wait_for_function("document.getElementById('pipelines-page')?.dataset.loaded === 'true'", timeout=60000)
 
 
-def _artifacts(name):
-    from pathlib import Path
-    path = Path.home() / '.cache' / name
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
-
+@pytest.mark.smoke
 def test_list_opens_a_read_only_pipeline_then_edit_mode_saves(server, tab):
     setup = server.python(_save('workspace-test', [CHILD], parents=True))
     assert setup.returncode == 0, setup.stderr[-3000:]
     tab.login()
     page = tab.page
-    try:
-        tab.goto('/dash/pipelines', '#pipelines-list')
-        card = page.locator('.pipeline-list-entry').filter(has_text='workspace-test')
-        card.wait_for(timeout=60000)
-        ### One member that follows its parents, before any run counted them.
-        assert '1 Pipe + parents' in card.inner_text() and 'Never run' in card.inner_text()
-        card.locator('.pipeline-list-name a').click()
-        page.wait_for_function("location.pathname === '/dash/pipelines/workspace-test'")
-        page.wait_for_selector('.pipeline-stage', timeout=60000)
-        ### What feeds a small Pipeline is shown, and collapses into one card; no edit controls.
-        page.wait_for_selector(f'.pipeline-stage[data-ref="{PARENT}"][data-role=upstream]')
-        page.locator('.pipeline-view-options > summary').click()
-        page.get_by_role('button', name='Collapse upstream', exact=True).click()
-        page.locator('.pipeline-placeholder', has_text='+1 upstream').wait_for()
-        assert page.locator(f'.pipeline-stage[data-ref="{PARENT}"]').count() == 0
-        assert not page.locator('#pipeline-add-node').is_visible()
-        assert not page.locator('#pipeline-draft-save').is_visible()
-        page.locator('.pipeline-placeholder').click()
-        page.wait_for_selector(f'.pipeline-stage[data-ref="{PARENT}"]')
-        ### Fullscreen keeps the canvas tools; Escape restores the view.
-        page.locator('#pipeline-fullscreen').click()
-        page.wait_for_function("document.fullscreenElement?.id === 'pipeline-workspace' || document.querySelector('#pipeline-workspace.pipeline-fullscreen')")
-        assert page.locator('#pipeline-canvas').bounding_box()['height'] >= 300
-        page.keyboard.press('Escape')
-        page.wait_for_function('!document.fullscreenElement')
-        ### Dragging the canvas never selects text; a node opens the inspector drawer.
-        canvas = page.locator('#pipeline-canvas')
-        box = canvas.bounding_box()
-        page.mouse.move(box['x'] + 20, box['y'] + 300)
-        page.mouse.down()
-        page.mouse.move(box['x'] + 80, box['y'] + 330, steps=8)
-        page.mouse.up()
-        assert page.evaluate('String(window.getSelection())') == ''
-        page.locator(f'.pipeline-stage[data-ref="{CHILD}"]').click()
-        page.wait_for_selector('#pipeline-resolve-symlinks')
-        page.wait_for_function("!document.getElementById('pipeline-inspector').hasAttribute('aria-busy')")
-        assert page.locator('.pipeline-open-pipe', has_text='Open Pipe').count() == 1
-        drawer = page.locator('#pipeline-inspector').bounding_box()
-        assert drawer['x'] + drawer['width'] >= box['x'] + box['width'] - 2
-        page.locator('#pipeline-inspector-close').click()
-        ### The node menu has a keyboard alternative and no membership edits outside Edit mode.
-        page.locator(f'.pipeline-stage[data-ref="{CHILD}"]').click(button='right')
-        assert page.locator('.pipeline-context-menu button', has_text='Sync with all parents').count() == 1
-        assert page.locator('.pipeline-context-menu button', has_text='Remove from Pipeline').count() == 0
-        page.keyboard.press('Escape')
-        ### Edit: Draft badge, Add Pipe (the stepper's member panel), unsaved count, Save.
-        page.locator('#pipeline-edit-toggle').click()
-        page.wait_for_function("document.getElementById('pipelines-page').dataset.edit === 'true'")
-        assert page.locator('#pipeline-draft-badge').is_visible()
-        page.locator('#pipeline-add-node').click()
-        page.wait_for_function("document.getElementById('pipeline-draft-editor').open")
-        _wait_text(page, '#pipeline-draft-editor', 'w7child')
-        page.locator('#pipeline-draft-members').click()
-        option = page.locator('[role=option], .Select-option, .dash-dropdown-option').filter(has_text='w7parent').last
-        option.wait_for(state='visible')
-        option.click()
-        _wait_text(page, '#pipeline-draft-notice', '1 unsaved change')
-        page.keyboard.press('Escape')
-        page.keyboard.press('Escape')
-        canvas_shows = ("(args) => document.querySelector(`.pipeline-stage[data-ref=\"${args[0]}\"]`)?.dataset.role === args[1]"
-                        " && document.getElementById('pipeline-canvas-world')?.dataset.mounted === 'true'")
-        page.locator('#pipeline-draft-undo').click()
-        page.wait_for_function("document.getElementById('pipelines-page').dataset.dirty === 'false'")
-        page.wait_for_function(canvas_shows, arg=[PARENT, 'upstream'], timeout=30000)
-        page.locator('#pipeline-draft-redo').click()
-        _wait_text(page, '#pipeline-draft-notice', '1 unsaved change')
-        ### The canvas has re-rendered the redone draft (the parent is a member again) and wired it up.
-        page.wait_for_function(canvas_shows, arg=[PARENT, 'explicit'], timeout=30000)
-        ### Dragging a node moves it (the shared layout, saved with Save).
-        node = page.locator(f'.pipeline-stage[data-ref="{CHILD}"]').first
-        original_left = node.evaluate('(node) => node.style.left')
-        nbox = node.bounding_box()
-        page.mouse.move(nbox['x'] + nbox['width'] / 2, nbox['y'] + nbox['height'] / 2)
-        page.mouse.down()
-        page.mouse.move(nbox['x'] + nbox['width'] / 2 + 55, nbox['y'] + nbox['height'] / 2 + 25, steps=8)
-        page.mouse.up()
-        assert node.evaluate('(node) => node.style.left') != original_left
-        page.locator('#pipeline-draft-save').click()
-        _wait_text(page, '#pipeline-manage-alert', "Saved Pipeline('workspace-test')")
-        page.wait_for_function("document.getElementById('pipelines-page').dataset.edit === 'false'")
-        saved = server.python("from meerschaum.core.Pipeline._saved import list_pipelines; d=list_pipelines('sql:w7console')['workspace-test']; assert len(d['targets']) == 2 and d['layout'], d")
-        assert saved.returncode == 0, saved.stderr[-2000:]
-        assert _errors(tab) == [], _errors(tab)
-    except Exception:
-        artifacts = _artifacts('mrsm-rc6-review')
-        (artifacts / 'pipeline-failure.log').write_text(server.log() + '\n' + '\n'.join(tab.errors))
-        try:
-            page.screenshot(path=str(artifacts / 'pipeline-failure.png'), full_page=True, timeout=5000)
-        except Exception:
-            pass
-        raise
+    tab.goto('/dash/pipelines', '#pipelines-list')
+    card = page.locator('.pipeline-list-entry').filter(has_text='workspace-test')
+    card.wait_for(timeout=60000)
+    ### One member that follows its parents, before any run counted them.
+    assert '1 Pipe + parents' in card.inner_text() and 'Never run' in card.inner_text()
+    card.locator('.pipeline-list-name a').click()
+    page.wait_for_function("location.pathname === '/dash/pipelines/workspace-test'")
+    page.wait_for_selector('.pipeline-stage', timeout=60000)
+    ### What feeds a small Pipeline is shown, and collapses into one card; no edit controls.
+    page.wait_for_selector(f'.pipeline-stage[data-ref="{PARENT}"][data-role=upstream]')
+    page.locator('.pipeline-view-options > summary').click()
+    page.get_by_role('button', name='Collapse upstream', exact=True).click()
+    page.locator('.pipeline-placeholder', has_text='+1 upstream').wait_for()
+    assert page.locator(f'.pipeline-stage[data-ref="{PARENT}"]').count() == 0
+    assert not page.locator('#pipeline-add-node').is_visible()
+    assert not page.locator('#pipeline-draft-save').is_visible()
+    page.locator('.pipeline-placeholder').click()
+    page.wait_for_selector(f'.pipeline-stage[data-ref="{PARENT}"]')
+    ### Fullscreen keeps the canvas tools; Escape restores the view.
+    page.locator('#pipeline-fullscreen').click()
+    page.wait_for_function("document.fullscreenElement?.id === 'pipeline-workspace' || document.querySelector('#pipeline-workspace.pipeline-fullscreen')")
+    assert page.locator('#pipeline-canvas').bounding_box()['height'] >= 300
+    page.keyboard.press('Escape')
+    page.wait_for_function('!document.fullscreenElement')
+    ### Dragging the canvas never selects text; a node opens the inspector drawer.
+    canvas = page.locator('#pipeline-canvas')
+    box = canvas.bounding_box()
+    page.mouse.move(box['x'] + 20, box['y'] + 300)
+    page.mouse.down()
+    page.mouse.move(box['x'] + 80, box['y'] + 330, steps=8)
+    page.mouse.up()
+    assert page.evaluate('String(window.getSelection())') == ''
+    page.locator(f'.pipeline-stage[data-ref="{CHILD}"]').click()
+    page.wait_for_selector('#pipeline-resolve-symlinks')
+    page.wait_for_function("!document.getElementById('pipeline-inspector').hasAttribute('aria-busy')")
+    assert page.locator('.pipeline-open-pipe', has_text='Open Pipe').count() == 1
+    drawer = page.locator('#pipeline-inspector').bounding_box()
+    assert drawer['x'] + drawer['width'] >= box['x'] + box['width'] - 2
+    page.locator('#pipeline-inspector-close').click()
+    ### The node menu has a keyboard alternative and no membership edits outside Edit mode.
+    page.locator(f'.pipeline-stage[data-ref="{CHILD}"]').click(button='right')
+    assert page.locator('.pipeline-context-menu button', has_text='Sync with all parents').count() == 1
+    assert page.locator('.pipeline-context-menu button', has_text='Remove from Pipeline').count() == 0
+    page.keyboard.press('Escape')
+    ### Edit: Draft badge, Add Pipe (the stepper's member panel), unsaved count, Save.
+    page.locator('#pipeline-edit-toggle').click()
+    page.wait_for_function("document.getElementById('pipelines-page').dataset.edit === 'true'")
+    assert page.locator('#pipeline-draft-badge').is_visible()
+    page.locator('#pipeline-add-node').click()
+    page.wait_for_function("document.getElementById('pipeline-draft-editor').open")
+    _wait_text(page, '#pipeline-draft-editor', 'w7child')
+    page.locator('#pipeline-draft-members').click()
+    option = page.locator('[role=option], .Select-option, .dash-dropdown-option').filter(has_text='w7parent').last
+    option.wait_for(state='visible')
+    option.click()
+    _wait_text(page, '#pipeline-draft-notice', '1 unsaved change')
+    page.keyboard.press('Escape')
+    page.keyboard.press('Escape')
+    canvas_shows = ("(args) => document.querySelector(`.pipeline-stage[data-ref=\"${args[0]}\"]`)?.dataset.role === args[1]"
+                    " && document.getElementById('pipeline-canvas-world')?.dataset.mounted === 'true'")
+    page.locator('#pipeline-draft-undo').click()
+    page.wait_for_function("document.getElementById('pipelines-page').dataset.dirty === 'false'")
+    page.wait_for_function(canvas_shows, arg=[PARENT, 'upstream'], timeout=30000)
+    page.locator('#pipeline-draft-redo').click()
+    _wait_text(page, '#pipeline-draft-notice', '1 unsaved change')
+    ### The canvas has re-rendered the redone draft (the parent is a member again) and wired it up.
+    page.wait_for_function(canvas_shows, arg=[PARENT, 'explicit'], timeout=30000)
+    ### Dragging a node moves it (the shared layout, saved with Save).
+    node = page.locator(f'.pipeline-stage[data-ref="{CHILD}"]').first
+    original_left = node.evaluate('(node) => node.style.left')
+    nbox = node.bounding_box()
+    page.mouse.move(nbox['x'] + nbox['width'] / 2, nbox['y'] + nbox['height'] / 2)
+    page.mouse.down()
+    page.mouse.move(nbox['x'] + nbox['width'] / 2 + 55, nbox['y'] + nbox['height'] / 2 + 25, steps=8)
+    page.mouse.up()
+    assert node.evaluate('(node) => node.style.left') != original_left
+    page.locator('#pipeline-draft-save').click()
+    _wait_text(page, '#pipeline-manage-alert', "Saved Pipeline('workspace-test')")
+    page.wait_for_function("document.getElementById('pipelines-page').dataset.edit === 'false'")
+    saved = server.python("from meerschaum.core.Pipeline._saved import list_pipelines; d=list_pipelines('sql:w7console')['workspace-test']; assert len(d['targets']) == 2 and d['layout'], d")
+    assert saved.returncode == 0, saved.stderr[-2000:]
+    assert _errors(tab) == [], _errors(tab)
 
 
 def test_edit_mode_edges_drafts_and_leaving(server, tab):
@@ -176,7 +163,6 @@ def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width
     _open(tab, 'fit-test')
     show_canvas(page)
     page.wait_for_selector('.pipeline-stage', timeout=60000)
-    artifacts = _artifacts('mrsm-pipeline-mobile-review')
     assert page.locator('#pipeline-workspace-panel').is_visible()
     assert not page.locator('#pipeline-runs-panel').is_visible()
     for control in ('#pipeline-run-now', '#pipeline-plan-open', '#pipeline-edit-toggle', '#pipeline-manage-menu'):
@@ -191,7 +177,7 @@ def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width
                 && box.top >= canvas.top - 1 && box.bottom <= canvas.bottom + 1;
         });
     }''')
-    page.screenshot(path=str(artifacts / f'workspace-{width}.png'), full_page=True)
+    shot(page, f'workspace-{width}.png', full_page=True)
     page.locator('.pipeline-stage').first.click()
     page.wait_for_selector('#pipeline-resolve-symlinks')
     page.wait_for_function("!document.getElementById('pipeline-inspector').hasAttribute('aria-busy')")
@@ -203,7 +189,7 @@ def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width
     else:
         assert inspector['width'] <= 440
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-    page.screenshot(path=str(artifacts / f'pipe-details-{width}.png'), full_page=True)
+    shot(page, f'pipe-details-{width}.png', full_page=True)
     page.locator('#pipeline-inspector-close').click()
     page.locator('#pipeline-plan-open').click()
     page.wait_for_selector('#pipeline-plan-body table', timeout=60000)
@@ -222,7 +208,7 @@ def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     assert page.locator('#pipeline-runs-panel').get_by_role('button', name=re.compile('download', re.I)).count() == 0
     assert page.locator('#pipelines-gantt .modebar').count() == 0
-    page.screenshot(path=str(artifacts / f'runs-{width}.png'), full_page=True)
+    shot(page, f'runs-{width}.png', full_page=True)
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -470,7 +456,7 @@ def test_stepper_explorer_copy_and_legacy_links(server, tab):
     assert page.locator('#pipeline-new-apply-tags').is_checked()
     unsaved = server.python("from meerschaum.core.Pipeline._saved import list_pipelines; assert 'stepped' not in list_pipelines('sql:w7console')")
     assert unsaved.returncode == 0, unsaved.stderr[-2000:]
-    page.screenshot(path=str(_artifacts('mrsm-rc14-review') / 'new-review.png'), full_page=True)
+    shot(page, 'new-review.png', full_page=True)
     page.locator('#pipeline-new-create').click()
     page.wait_for_function("location.pathname === '/dash/pipelines/stepped'", timeout=60000)
     page.wait_for_selector('.pipeline-stage', timeout=60000)

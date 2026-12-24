@@ -72,7 +72,7 @@ def secure_server():
     try:
         instance.start()
         result = instance.python(SETUP_PIPES + """
-from meerschaum.core import User
+from tests.quick_users import User
 assert conn.register_user(User('w7user', 'correct-horse-3', instance=conn))[0]
 """)
         assert result.returncode == 0, result.stderr[-2000:]
@@ -83,6 +83,7 @@ assert conn.register_user(User('w7user', 'correct-horse-3', instance=conn))[0]
     instance.stop()
 
 
+@pytest.mark.smoke
 def test_table_lists_searches_filters_sorts_and_opens_a_pipe(server, tab):
     result = server.python(MORE_PIPES)
     assert result.returncode == 0, result.stderr[-2000:]
@@ -246,6 +247,7 @@ def test_a_pipes_tabs_render(server, tab):
     assert _errors(tab) == [], _errors(tab)
 
 
+@pytest.mark.smoke
 def test_sync_streams_its_output_and_destructive_actions_confirm(server, tab):
     result = server.python(SETUP_PIPES)
     assert result.returncode == 0, result.stderr[-2000:]
@@ -313,6 +315,7 @@ def test_actions_are_absent_for_a_user_who_may_not_run_them(secure_server, conte
     admin.page.context.close()
 
 
+@pytest.mark.smoke
 def test_new_pipe_preview_fills_the_pickers_and_register_creates_the_pipe(server, tab):
     result = server.python(SETUP_PIPES)
     assert result.returncode == 0, result.stderr[-2000:]
@@ -396,6 +399,7 @@ def test_register_and_sync_follows_the_first_sync(server, tab):
         server.python(f"import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console').delete()\n")
 
 
+@pytest.mark.smoke
 def test_the_parameters_editor_keeps_what_was_saved_elsewhere(server, tab):
     """A tag added in another tab stays when the editor saves something else, and can be removed after."""
     metric = 'w7edited'

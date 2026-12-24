@@ -44,7 +44,7 @@ def test_console_falls_back_to_the_viewers_team_instance_when_no_instance_is_sel
 import flask
 import plotly.utils
 from meerschaum.connectors import get_connector
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api.dash import components, connectors, pipes as pipes_module, pipes_table
 from meerschaum.api.dash.callbacks import dashboard as dashboard_cb
 

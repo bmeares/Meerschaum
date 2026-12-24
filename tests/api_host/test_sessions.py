@@ -30,7 +30,7 @@ def test_python_session_is_readable_as_rust_reads_it(sandbox):
     root, plugins = sandbox
     result = run_python(root, plugins, PRELUDE + """
 assert api._host_mode
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 from meerschaum.api._oauth2 import user_credential
 conn = get_api_connector()
@@ -95,7 +95,7 @@ def test_rust_written_session_is_readable_in_python(sandbox):
     finally:
         conn.close()
     result = run_python(root, plugins, PRELUDE + """
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 from meerschaum.api._oauth2 import user_credential
 conn = get_api_connector()
@@ -189,7 +189,7 @@ def test_only_uuid_session_ids_reach_the_store(sandbox):
     """
     root, plugins = sandbox
     result = run_python(root, plugins, PRELUDE + """
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 conn = get_api_connector()
 conn.register_user(User('wild-admin', 'wild-password-1', type='admin', instance=conn))
@@ -253,7 +253,7 @@ def test_in_memory_sessions_need_uuid_ids_too(sandbox):
     root, plugins = sandbox
     result = run_python(root, plugins, PRELUDE + """
 ID = '00000000-0000-4000-8000-00000000c001'
-from meerschaum.core import User
+from tests.quick_users import User
 from meerschaum.api import get_api_connector
 conn = get_api_connector()
 conn.register_user(User('mem-user', 'mem-password-1', instance=conn))

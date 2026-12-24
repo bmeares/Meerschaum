@@ -2,30 +2,25 @@
 
 from __future__ import annotations
 
-import json
-import pathlib
 from urllib.parse import urlencode
 
 import pytest
 
 from tests.console.conftest import Server, Tab, USERNAME, PASSWORD
+from tests.console._shots import shot
 
 pytestmark = pytest.mark.console
 INSPECTION_PASSWORD = 'correct-horse-inspection-16'
 SECRET_VALUES = ('rc16-password-never-show', 'rc16-nested-token-never-show')
 
 
-def artifacts():
-    path = pathlib.Path.home() / '.cache' / 'mrsm-rc16-ui' / 'browser'
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
 
 SETUP = '''
 import io, pathlib, tarfile, time
 import meerschaum as mrsm
 from meerschaum.config import paths
-from meerschaum.core import User, Plugin
+from meerschaum.core import Plugin
+from tests.quick_users import User
 from meerschaum.core.Pipeline._saved import save_pipeline
 c = mrsm.get_connector('sql:w7console')
 for name, role in [('rc16-ops','viewer'),('rc16-other','viewer'),('rc16-none','custom')]:
@@ -100,8 +95,6 @@ def inspection_server():
         yield server
         assert not (server.root/'DO_NOT_OPEN.db').exists()
     finally:
-        if server.log_path.exists():
-            (artifacts()/'server.log').write_text(server.log_path.read_text(errors='replace'))
         server.stop()
 
 
@@ -130,7 +123,7 @@ def test_lineage_opens_a_standalone_graph_after_a_saved_pipeline(inspection_serv
         tab.page.locator('#pipeline-explore-graph .pipeline-stage').first.wait_for(timeout=30000)
         assert '/pipelines/None' not in tab.page.url
         assert not tab.errors, tab.errors
-        tab.page.screenshot(path=str(artifacts()/'lineage-1440.png'))
+        shot(tab.page, 'lineage-1440.png')
     finally:
         context.close()
 
@@ -177,7 +170,7 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
                 bounds = modal.locator('.modal-dialog').bounding_box()
                 assert bounds['x'] >= 0 and bounds['x']+bounds['width'] <= width+1, bounds
                 assert modal.evaluate('element => element.scrollWidth <= element.clientWidth + 1')
-                tab.page.screenshot(path=str(artifacts()/f'connector-modal-{width}.png'))
+                shot(tab.page, f'connector-modal-{width}.png')
                 modal.get_by_role('button',name='Close',exact=True).last.click()
                 modal.wait_for(state='hidden')
                 local = rows.locator('tr[data-keys="sql:w7console"]')
@@ -197,7 +190,7 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
             for secret in SECRET_VALUES:
                 assert secret not in tab.page.content()
             assert tab.page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
-            tab.page.screenshot(path=str(artifacts()/f'connectors-{role}-{width}.png'))
+            shot(tab.page, f'connectors-{role}-{width}.png')
 
         tab.goto('/dash/plugins','#pages-navbar-div')
         if role == 'none':
@@ -212,7 +205,7 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
                 tab.page.wait_for_function("document.getElementById('plugin-source-content')?.textContent.includes('return')")
                 assert 'value' in tab.page.inner_text('#plugin-source-content')
                 tab.page.locator('#plugin-source-content').scroll_into_view_if_needed()
-                tab.page.screenshot(path=str(artifacts()/f'installed-source-{width}.png'))
+                shot(tab.page, f'installed-source-{width}.png')
             else:
                 tab.page.get_by_text('Installed source is available to administrators').wait_for()
                 assert tab.page.locator('#plugin-source-content').count() == 0
@@ -220,7 +213,7 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
             tab.page.wait_for_function("document.getElementById('plugin-source-content')?.textContent.includes('42')")
             assert tab.page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
             tab.page.locator('#plugin-source-content').scroll_into_view_if_needed()
-            tab.page.screenshot(path=str(artifacts()/f'repository-source-{role}-{width}.png'))
+            shot(tab.page, f'repository-source-{role}-{width}.png')
         assert not tab.errors, tab.errors
     finally:
         context.close()
@@ -243,7 +236,7 @@ def test_source_tree_highlights_rust_and_keeps_markdown_literal(inspection_serve
         assert tab.page.locator('.plugin-source-code .source-token-keyword').count() >= 2
         assert 'reading' in tab.page.inner_text('.plugin-source-code')
         assert tab.page.locator('.plugin-source-file.active').count() == 1
-        tab.page.screenshot(path=str(artifacts()/f'source-tree-{width}.png'))
+        shot(tab.page, f'source-tree-{width}.png')
         ### Numbered lines; one icon per button; fullscreen keeps the tree, Escape leaves it.
         assert tab.page.locator('.plugin-source-code .source-line').count() == 3
         browser_section = tab.page.locator('.plugin-source-browser')
@@ -262,7 +255,7 @@ def test_source_tree_highlights_rust_and_keeps_markdown_literal(inspection_serve
             code = tab.page.locator('.plugin-source-code').bounding_box()
             assert tree['height'] <= 0.3 * tab.page.viewport_size['height'] + 1, tree
             assert code['height'] > tree['height'], (tree, code)
-        tab.page.screenshot(path=str(artifacts()/f'source-fullscreen-{width}.png'))
+        shot(tab.page, f'source-fullscreen-{width}.png')
         tab.page.keyboard.press('Escape')
         assert 'plugin-source-fullscreen' not in browser_section.get_attribute('class')
         tab.page.get_by_role('button',name='helpers/literal.md',exact=True).click()
@@ -277,7 +270,6 @@ def test_source_tree_highlights_rust_and_keeps_markdown_literal(inspection_serve
 
 def test_mobile_hamburger_stays_in_place_during_open_and_close(inspection_server,browser):
     context = browser.new_context(viewport={'width':390,'height':844})
-    geometry = []
     try:
         tab = Tab(context.new_page(),inspection_server.base_url)
         tab.login(path='/dash')
@@ -312,11 +304,6 @@ def test_mobile_hamburger_stays_in_place_during_open_and_close(inspection_server
                 assert frame['width'] >= 44 and frame['height'] >= 44
             overflow = tab.page.evaluate('document.documentElement.scrollWidth - innerWidth')
             assert overflow <= 1, (width, overflow)
-            geometry.append({'width':width,'before':before,'open':opened,'closed':closed,
-                             'sampled_frames':len(frames), 'overflow_px':overflow,
-                             'max_delta_x':max(abs(frame['x']-before['x']) for frame in frames),
-                             'max_delta_y':max(abs(frame['y']-before['y']) for frame in frames)})
-        (artifacts()/'hamburger-geometry.json').write_text(json.dumps(geometry,indent=2)+'\n')
         assert not tab.errors,tab.errors
     finally:
         context.close()
@@ -366,7 +353,7 @@ def test_performance_plots_real_measurements_without_hidden_pipes(inspection_ser
             if chart == 'results':
                 assert any('Succeeded' in item['value'] for item in tooltip['text']), tooltip
                 assert any('Failed' in item['value'] for item in tooltip['text']), tooltip
-            plot.screenshot(path=str(artifacts()/f'performance-{chart}-hover-{width}.png'))
+            shot(plot, f'performance-{chart}-hover-{width}.png')
             plot.evaluate('graph => Plotly.Fx.unhover(graph)')
         ### Another theme draws the mounted charts again.
         color = "graph => getComputedStyle(graph.querySelector('.barlayer .point path')).fill"
@@ -381,7 +368,7 @@ def test_performance_plots_real_measurements_without_hidden_pipes(inspection_ser
         tab.page.select_option('#performance-window','7d')
         tab.page.locator('#performance-results .js-plotly-plot').wait_for()
         assert tab.page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
-        tab.page.screenshot(path=str(artifacts()/f'performance-{width}.png'),full_page=True)
+        shot(tab.page, f'performance-{width}.png', full_page=True)
         tab.page.reload(wait_until='domcontentloaded')
         tab.page.locator('#performance-results .js-plotly-plot').wait_for()
         bundle = tab.page.evaluate('''() => performance.getEntriesByType('resource')
@@ -435,7 +422,7 @@ def test_performance_refresh_keeps_visuals_visible(inspection_server,browser,wid
                 for original, current in zip(before, after):
                     assert all(abs(original[key] - current[key]) <= 1 for key in ('x','y','width','height'))
                 assert tab.page.locator('#performance-refresh-status').is_visible()
-                tab.page.screenshot(path=str(artifacts()/f'performance-refresh-{width}-{trigger.split(".")[0]}.png'))
+                shot(tab.page, f'performance-refresh-{width}-{trigger.split(".")[0]}.png')
             finally:
                 for route in held:
                     route.continue_()

@@ -46,6 +46,24 @@ if SQL_MAIN_PINNED:
     os.environ['MRSM_TEST_SQL_MAIN_PINNED'] = '1'
 
 
+def pytest_configure(config):
+    """Register the markers that select tests in CI (`scripts/ci/pytest_shard.py`)."""
+    for marker in (
+        "deferred(to, reason, group=None): CI runs it on releases and nightly (to='release') or nightly only",
+        'smoke: CI runs this test of a deferred group on pull requests too',
+        'database_independent: CI runs it on SQLite and PostgreSQL only on pull requests',
+    ):
+        config.addinivalue_line('markers', marker)
+
+
+def pytest_collection_modifyitems(items):
+    """Mark the recorded replays that a pull request leaves out."""
+    from tests._oracle import is_replay, replay
+    for item in items:
+        if is_replay(item):
+            item.add_marker(replay)
+
+
 def pytest_unconfigure(config):
     """Remove the temporary root this process created (xdist workers inherit the variable)."""
     if _TEMP_ROOT and not hasattr(config, 'workerinput'):

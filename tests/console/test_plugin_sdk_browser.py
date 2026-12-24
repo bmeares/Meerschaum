@@ -91,7 +91,7 @@ import sys
 import uvicorn
 from meerschaum.api.host import build_app
 from meerschaum.api import get_api_connector
-from meerschaum.core import User
+from tests.quick_users import User
 
 app = build_app()
 conn = get_api_connector()
@@ -176,6 +176,7 @@ def _theme_hrefs(page):
     )
 
 
+@pytest.mark.smoke
 def test_page_theme_and_head_follow_navigation(sdk_server, browser):
     context = browser.new_context()
     page = context.new_page()

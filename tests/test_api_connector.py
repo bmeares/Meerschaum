@@ -25,18 +25,13 @@ from datetime import datetime, timezone
 
 import pytest
 
+from tests import _oracle as oracle
 from tests._binary import skip_or_fail
 import meerschaum as mrsm
 from meerschaum.connectors.api import APIConnector
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 REF_PYTHON = REPO / '.venv-ref' / 'bin' / 'python'
-
-pytestmark = pytest.mark.skipif(
-    not __import__('meerschaum._core', fromlist=['x']).AVAILABLE
-    or not hasattr(__import__('meerschaum._core', fromlist=['x']), 'ApiConnector'),
-    reason="the extension with `ApiConnector` is not built (scripts/rust/build_py.sh)",
-)
 
 
 def _v4(code: str) -> str:
@@ -116,6 +111,7 @@ def test_base_path_imports_no_http_client():
     'https://User:p%40ss@Example.com:8443',
     'http://alice@10.0.0.5',
 ])
+@oracle.beside_v4('api')
 def test_from_uri_and_properties_match_v4(uri):
     ref = json.loads(_v4(
         "import json\n"
@@ -898,6 +894,7 @@ def _battery(server, runner):
     )
 
 
+@oracle.beside_v4('api')
 def test_every_call_matches_the_v4_client_against_the_same_server(server):
     from tests.console.conftest import USERNAME, PASSWORD
     tag = uuid.uuid4().hex[:6]
@@ -1222,6 +1219,7 @@ def run(host, port, username, password, tag):
 """
 
 
+@oracle.beside_v4('api')
 def test_get_data_dtypes_match_the_v4_client(server):
     """
     The dtype names depend on the pandas major: the reference runs the pandas of `.venv-ref` (3.x)

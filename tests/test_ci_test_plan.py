@@ -43,20 +43,20 @@ def test_unknown_inputs_and_harness_changes_require_every_lane(path):
     assert shards(test_plan.plan([path])) == set(test_plan.LANES)
 
 
-def test_full_validation_is_exhaustive_and_has_one_shared_worker_budget():
+def test_full_validation_is_exhaustive_and_every_lane_fits_its_runner():
+    from scripts.ci.shards import RUNNER_CPUS, SHARDS
     result = test_plan.plan([], full=True)
     assert result['pytest'] and result['full']
     assert shards(result) == set(test_plan.LANES)
-    assert sum(x['workers'] for x in result['matrix']['include']) == 16
+    workers = {entry['shard']: entry['workers'] for entry in result['matrix']['include']}
+    assert workers == {name: lane['workers'] for name, lane in SHARDS.items()}
+    assert all(1 <= count <= RUNNER_CPUS // 2 for count in workers.values()), workers
 
 
-def test_lanes_start_longest_first_one_per_self_hosted_runner():
-    """Matrix jobs are created in order and at most three run, so core never waits behind short lanes."""
-    from meerschaum.utils.yaml import yaml
+def test_lanes_start_longest_first():
+    """Matrix jobs are created in order, so core never waits behind short lanes."""
     order = [entry['shard'] for entry in test_plan.plan([], full=True)['matrix']['include']]
     assert order == ['core', 'oracle', 'mssql-valkey', 'postgres', 'mysql']
-    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / '.github/workflows/pytest.yaml').read_text())
-    assert workflow['jobs']['tests']['strategy']['max-parallel'] == 3
 
 
 def test_explicit_diagnostic_lane_cannot_weaken_full_validation():

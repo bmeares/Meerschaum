@@ -202,7 +202,8 @@ from meerschaum.api.dash._plugins import _fs, _lifecycle
 from meerschaum.api.dash._plugins._policy import rights_for_session
 from meerschaum.api.dash.callbacks import plugins as callbacks
 from meerschaum.config import paths
-from meerschaum.core import Plugin, User
+from meerschaum.core import Plugin
+from tests.quick_users import User
 admin = sign_in('review-source-admin',user_type='admin')
 reader = sign_in('review-source-reader',role='viewer')
 c = get_api_connector()

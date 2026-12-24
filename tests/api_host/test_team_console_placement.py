@@ -67,7 +67,7 @@ team_settings('Hill', plugins=[])
 team_settings('Lake', plugins_write=False)
 team_settings('Open', plugins_write=True, isolated='off')
 from meerschaum.api import get_api_connector
-from meerschaum.core import User
+from tests.quick_users import User
 catalog = get_api_connector()
 actor = User('mixed-author', instance=catalog)
 attrs = catalog.get_user_attributes(actor)
