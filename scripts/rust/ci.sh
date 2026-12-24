@@ -8,8 +8,8 @@
 #   setup        Ensure rustup/cargo exist (installs rustup non-interactively if ~/.cargo/bin/cargo
 #                is missing) and install the toolchain pinned by rust-toolchain.toml. On GitHub, adds
 #                $CARGO_HOME/bin to later steps' PATH (GITHUB_PATH), installed now or already present.
-#   disk-guard   Prune superseded workspace artifacts (>3 days outside newest 3 hashes per name) and
-#                leaked target/{parity-logs,build_py_wheel}.* (>2 days), then run `cargo clean` when
+#   disk-guard   Delete the workspace's own artifacts older than a week and leaked
+#                target/{parity-logs,build_py_wheel}.* directories, then run `cargo clean` when
 #                free space on the target dir's filesystem is below MRSM_CI_MIN_FREE_GB (default 10).
 #   fmt          cargo fmt --all --check, then scripts/check_packaging.py (versions, extras, generated
 #                dependency tables).
@@ -187,12 +187,10 @@ free_gb() {
 }
 
 step_disk_guard() {
-  local min="${MRSM_CI_MIN_FREE_GB:-10}" free target py
+  local min="${MRSM_CI_MIN_FREE_GB:-10}" free target
   target="$(target_directory)"
-  py="$(command -v python3 || command -v python || true)"
-  if [ -n "$py" ] && [ -f "$REPO/scripts/ci/prune_target.py" ]; then
-    "$py" -I "$REPO/scripts/ci/prune_target.py" --repo "$REPO" --target "$target" || true
-  fi
+  # Never fail a job over housekeeping.
+  python3 "$REPO/scripts/ci/prune_target.py" "$target" || true
   free="$(free_gb)"
   log "Free space: ${free} GiB (threshold ${min} GiB); $target is $(du -sh "$target" 2>/dev/null | cut -f1 || echo 0)"
   if [ "$free" -lt "$min" ]; then

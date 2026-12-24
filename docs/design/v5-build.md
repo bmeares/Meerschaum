@@ -246,7 +246,7 @@ Isolation between concurrent jobs:
 | `~/.cargo` (registry, git checkouts), the `rustup` toolchain | cargo and rustup take their own locks; safe |
 | `${MRSM_CI_CACHE}/duckdb`, `/bin`, `/sccache` | written by atomic `mv` (`duckdb_lib.sh`, `ci_tools.sh`); sccache is concurrent by design |
 | ports of the Rust tests | tests bind random free ports; the optional `MRSM_TEST_*_URI` services are not set in CI |
-| disk | each runner's `disk-guard` prunes superseded workspace artifacts (>3 days outside newest 3 hashes per name) and measures its own filesystem; sccache is capped at 80 GB; GitHub-hosted legs use no local disk |
+| disk | each runner's `disk-guard` deletes the workspace's own artifacts older than a week (`scripts/ci/prune_target.py`; never third-party ones) and measures its own filesystem; sccache is capped at 80 GB; GitHub-hosted legs use no local disk |
 | `${MRSM_CI_CACHE}/native-api-venv-<key>` | one per requirements, interpreter (version and ABI) and ISO week; created once under `flock`, never cleared in place; keys older than 15 days are pruned (`ci.sh native-api-venv`) |
 | `${MRSM_CI_CACHE}/maturin-<version>-<abi>` | one per exact maturin and interpreter ABI, created once under `flock` (`ci.sh maturin`) |
 | `${MRSM_CI_CACHE}/pytest-artifacts/<run>-<attempt>` | only with `CI_LOCAL_ARTIFACTS=true` ("Artifact reuse"): written under a temporary name and renamed, removed after two days |
