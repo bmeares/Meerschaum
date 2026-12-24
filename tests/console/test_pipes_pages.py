@@ -497,27 +497,30 @@ def test_resolved_values_are_shown_but_not_saved(server, tab):
     page = tab.page
     try:
         tab.login()
-        tab.goto(f'/dash/terminal?connector_keys=sql:w7console&metric_keys={metric}', '#get-pipes-button')
+        tab.goto('/dash/terminal', '#get-pipes-button')
         page.click('#get-pipes-button')
+        ### Every pipe has a card.
+        card = page.locator('.card', has=page.get_by_text(f"Pipe('sql:w7console', '{metric}')", exact=True)).last
+        editors = "el => (el.classList.contains('ace_editor') ? el : el.querySelector('.ace_editor')).env.editor"
+        shows = f"([el, text]) => ({editors})(el).getValue().includes(text)"
+        locked = f"([el, wanted]) => ({editors})(el).getReadOnly() === wanted"
         for title, editor, label, reference, changed, text in (
             ('Parameters', 'parameters-editor', 'Show resolved values', note, 'changed',
              json.dumps({**parameters, 'tags': ['changed']})),
             ('SQL Query', 'sql-editor', 'Show resolved query', parent, 'AS other', f'SELECT 2 AS other FROM {parent}'),
         ):
-            page.locator('.accordion-button', has_text=title).first.click()
-            section = page.locator('.accordion-item', has=page.locator(f"[id*='{editor}']")).last
+            card.locator('.accordion-button', has_text=title).click()
+            section = card.locator('.accordion-item', has=page.locator(f"[id*='{editor}']")).last
             update = section.get_by_role('button', name='Update')
             update.wait_for()
-            ace = f"""document.querySelector("[id*='{editor}']")"""
-            ace = f"({ace}.classList.contains('ace_editor') ? {ace} : {ace}.querySelector('.ace_editor')).env.editor"
-            shows, locked = f"text => {ace}.getValue().includes(text)", f"wanted => {ace}.getReadOnly() === wanted"
-            page.wait_for_function(shows, arg=reference)
-            _set_editor(page, editor, text)
+            ace = section.locator(f"[id*='{editor}']").element_handle()
+            page.wait_for_function(shows, arg=[ace, reference])
+            page.evaluate(f"([el, text]) => ({editors})(el).setValue(text, -1)", [ace, text])
             page.wait_for_timeout(500)
             switch = section.get_by_label(label)
             switch.click()
-            page.wait_for_function(locked, arg=True)
-            page.wait_for_function(f"text => !({shows})(text)", arg=reference)
+            page.wait_for_function(locked, arg=[ace, True])
+            page.wait_for_function(f"args => !({shows})(args)", arg=[ace, reference])
             update.click()
             section.get_by_text(f'Turn off {label}').wait_for()
             ### Nor when the editor's own text did not come back, with the switch off.
@@ -532,12 +535,12 @@ def test_resolved_values_are_shown_but_not_saved(server, tab):
             assert not switch.is_checked()
             update.click()
             section.get_by_text(f'Turn off {label}').wait_for()
-            assert unanswered and page.evaluate(locked, True)
+            assert unanswered and page.evaluate(locked, [ace, True])
             switch.click()
             switch.click()
-            page.wait_for_function(locked, arg=False)
+            page.wait_for_function(locked, arg=[ace, False])
             page.unroute('**/_dash-update-component*')
-            assert page.evaluate(shows, reference) and page.evaluate(shows, changed)
+            assert page.evaluate(shows, [ace, reference]) and page.evaluate(shows, [ace, changed])
             update.click()
             section.get_by_text('Successfully edited').wait_for()
         saved = _pipe(server, metric)['parameters']
