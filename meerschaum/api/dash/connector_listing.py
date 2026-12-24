@@ -76,6 +76,8 @@ DATABASE_PATH_TYPES = frozenset({'sql', 'valkey'})
 #: a connector can only have inherited (`sql:main` ships as a server's).
 FILE_FLAVORS = frozenset({'sqlite', 'duckdb', 'geopackage'})
 SERVER_ATTRIBUTES = frozenset({'host', 'port', 'username', 'password'})
+#: The password `sql:main` ships with is no secret of a file (and part of its usual name).
+SHIPPED_PASSWORD: str = 'mrsm'
 
 #: Words that make a name look like a secret's (`password`, `api_key`, `ssh_passphrase`): its value
 #: is masked in any text the page shows (`Pwd=...` in an error message), it is scrubbed from the
@@ -770,9 +772,12 @@ def _row(
     source: str,
     source_detail: Optional[str] = None,
 ) -> Dict[str, Any]:
-    secrets = hidden_values(attributes, typ=typ)
     connection = _parse_connection(typ, attributes)
-    if typ == 'sql' and connection['flavor'] in FILE_FLAVORS:
+    of_file = typ == 'sql' and connection['flavor'] in FILE_FLAVORS
+    if of_file and attributes.get('password') == SHIPPED_PASSWORD:
+        attributes = {key: value for key, value in attributes.items() if key != 'password'}
+    secrets = hidden_values(attributes, typ=typ)
+    if of_file:
         attributes = {key: value for key, value in attributes.items() if key not in SERVER_ATTRIBUTES}
     return {
         'keys': f"{typ}:{label}",

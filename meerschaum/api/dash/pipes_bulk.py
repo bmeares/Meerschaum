@@ -275,6 +275,31 @@ def job_success(job: Any) -> Optional[bool]:
     return bool(job.result[0])
 
 
+def failed_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple[int, int]:
+    """
+    `(failed, pipes)` of the pipes a job was started on, from their own records: a job which
+    synced one of its pipes succeeds, whatever became of the others. A record older than `since`
+    (the job's start, in seconds) says nothing of the job. Only pipes the viewer may see count.
+    """
+    from meerschaum.api.dash import engine
+    refs = {ref for ref in refs if isinstance(ref, str) and ref.count('|') >= 3}
+    failed = pipes = 0
+    for keys in {ref.split('|', 1)[0] for ref in refs}:
+        try:
+            instance = engine.get_instance(keys, strict=True)
+            visible = {row['ref'] for row in pipes_table.listing(instance, viewer=viewer)} & refs
+            statuses = pipes_table.get_sync_statuses(instance)
+        except Exception:
+            continue
+        pipes += len(visible)
+        for status in (statuses.get(ref) for ref in visible):
+            if pipes_table.status_kind({'status': status}) != 'failing':
+                continue
+            at = pipes_table.parse_timestamp(status.get('last_failure') or status.get('last_attempt'))
+            failed += not (at and since) or at.timestamp() >= float(since) - 1
+    return failed, pipes
+
+
 # ------------------------------------------------------------------------------------------------
 # Tags
 # ------------------------------------------------------------------------------------------------

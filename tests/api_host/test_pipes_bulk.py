@@ -268,6 +268,7 @@ def test_only_a_result_says_that_the_pipes_were_synced(sandbox):
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, BULK_SEED + '''
+from datetime import datetime, timezone
 from meerschaum.api.dash import jobs
 from meerschaum.api.dash.jobs import JobSnapshot
 listed = {}
@@ -287,6 +288,22 @@ def asked(state, attempt=0, job='execute-x'):
         return ['wait', wait['attempt'], wait['checks']]
     text = str(alert)
     return [alert.color, bool(finished), 'Synced 2 pipes' in text, 'no' in text and '1 pipe refused' in text]
+### A job that synced one of its pipes succeeds: the pipes' own records say how many failed.
+import time
+now = time.time()
+stamp = lambda ago: datetime.fromtimestamp(now - ago, timezone.utc).isoformat()
+bad = lambda ago: {'success': False, 'consecutive_failures': 1, 'last_failure': stamp(ago)}
+def counted(who, records):
+    pipes_table.clear_cache()
+    records = {REFS[name]: record for name, record in records.items()}
+    pipes_table.get_sync_statuses = lambda instance: records
+    refs = [REFS[name] for name in ('data', 'every', 'ops')]
+    return list(pipes_bulk.failed_since(access.resolve_viewer(SESSIONS[who]), refs, now - 60))
+some = {
+    'one': counted('admin', {'data': bad(5), 'every': {'success': True}}),
+    'before': counted('admin', {'data': bad(500)}),
+    'hidden': counted('member', {'ops': bad(5), 'data': bad(5)}),
+}
 print('JSON:' + json.dumps({
     'running': asked({'status': 'running'}, attempt=3),
     'unwritten': asked({'status': 'stopped'}),
@@ -294,6 +311,7 @@ print('JSON:' + json.dumps({
     'failed': asked({'status': 'stopped', 'result': [False, 'x']}),
     'synced': asked({'status': 'stopped', 'result': [True, 'x']}),
     'another': asked({'status': 'stopped', 'result': [True, 'x']}, job='execute-y'),
+    'some': some,
 }))
 '''))
     assert out['running'] == ['wait', 0, 4]
@@ -302,6 +320,7 @@ print('JSON:' + json.dumps({
     assert out['failed'] == ['danger', True, False, True]
     assert out['synced'] == ['warning', True, True, True]
     assert out['another'] == 'prevented'
+    assert out['some'] == {'one': [1, 3], 'before': [0, 3], 'hidden': [1, 2]}
 
 
 def test_what_waited_on_a_failed_pipe_syncs_after_it_in_the_same_job(sandbox):

@@ -33,16 +33,16 @@ def _selection(rows_store: Any, selection: Any, session_data: Any):
     return viewer, instance, pipes_bulk.selected_refs(selection, str(instance))
 
 
-def _alert(result: Dict[str, Any], message: Any, running: bool = False) -> Any:
+def result_alert(result: Dict[str, Any], message: Any, running: bool = False) -> Any:
     """What an action did, and each pipe it refused."""
     refused_count = len(result['refused'])
-    return _alert_lines(
+    return lines_alert(
         message, pipes_bulk.refusal_lines(result['refused']), refused_count,
         'info' if running else 'danger' if not result['success'] else 'warning' if refused_count else 'success',
     )
 
 
-def _alert_lines(message: Any, refused: List[str], refused_count: int, color: str) -> Any:
+def lines_alert(message: Any, refused: List[str], refused_count: int, color: str) -> Any:
     return dbc.Alert(
         [
             html.Div(message, className='pipes-bulk-message'),
@@ -59,7 +59,7 @@ def _alert_lines(message: Any, refused: List[str], refused_count: int, color: st
     )
 
 
-def _output_link(job: Optional[str]) -> Any:
+def output_link(job: Optional[str]) -> Any:
     return dcc.Link('Output', href='/dash/jobs/' + quote(str(job), safe='')) if job else None
 
 
@@ -84,22 +84,24 @@ def run_on_selected_pipes(sync_clicks, verify_clicks, selection, rows_store, ses
     if not action or not {'sync': sync_clicks, 'verify': verify_clicks}[action]:
         raise PreventUpdate
     viewer, instance, refs = _selection(rows_store, selection, session_data)
+    asked = time.time()
     result = pipes_bulk.run(viewer, (session_data or {}).get('session-id'), instance, refs, action)
     if not result['success']:
-        return dash.no_update, _alert(result, result['message'])
+        return dash.no_update, result_alert(result, result['message'])
     running, done = pipes_bulk.ACTION_LABELS[action]
     count = pipes_bulk.count_text(result['count'])
     job = result['job']
     if job is None:
         pipes_table.clear_cache()
-        return {'action': action, 'at': time.time()}, _alert(result, f"{done} {count}.")
+        return {'action': action, 'at': time.time()}, result_alert(result, f"{done} {count}.")
     return (
         {
-            'action': action, 'job': job, 'stream': result['stream'], 'count': result['count'], 'at': time.time(),
+            'action': action, 'job': job, 'stream': result['stream'], 'count': result['count'], 'at': asked,
+            'refs': result['refs'],
             ### The alert of the end names them again.
             'refused': pipes_bulk.refusal_lines(result['refused']), 'refused_count': len(result['refused']),
         },
-        _alert(result, [ui.status('running', f"{running} {count}"), _output_link(job)], running=True),
+        result_alert(result, [ui.status('running', f"{running} {count}"), output_link(job)], running=True),
     )
 
 
@@ -135,15 +137,25 @@ def finish_selected_pipes(check, started, session_data):
     action = str(started.get('action') or '')
     done = pipes_bulk.ACTION_LABELS.get(action, ('', 'Finished'))[1]
     count = pipes_bulk.count_text(int(started.get('count') or 0))
+    failed = pipes = 0
+    if success is not None and isinstance(started.get('refs'), list):
+        pipes_table.clear_cache()
+        failed, pipes = pipes_bulk.failed_since(viewer, started['refs'], started.get('at'))
+    some = 0 < failed < pipes
     message = (
-        ui.status('succeeded', f"{done} {count}") if success
+        ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(pipes)} failed") if some
+        else ui.status('failed', f"Could not {action} {count}") if failed
+        else ui.status('succeeded', f"{done} {count}") if success
         else ui.status('failed', f"Could not {action} every pipe") if success is False
         else ui.status(None, "The job's result is not available")
     )
     refused = [str(line) for line in started.get('refused') or []]
-    color = 'danger' if success is False else 'warning' if refused or success is None else 'success'
+    color = (
+        'warning' if some else 'danger' if failed or success is False
+        else 'warning' if refused or success is None else 'success'
+    )
     return (
-        _alert_lines([message, _output_link(name)], refused, int(started.get('refused_count') or 0), color),
+        lines_alert([message, output_link(name)], refused, int(started.get('refused_count') or 0), color),
         time.time(),
         dash.no_update,
     )
@@ -187,7 +199,7 @@ def change_selected_tags(clicks, submits, mode, typed, chosen, selection, rows_s
         return dash.no_update, result['message'], dash.no_update, dash.no_update
     verb = 'Removed' if remove else 'Added'
     message = [f"{verb} ", ui.tag(tag), f" {'from' if remove else 'to'} {pipes_bulk.count_text(result['count'])}."]
-    return False, '', _alert(result, message), (time.time() if result['count'] else dash.no_update)
+    return False, '', result_alert(result, message), (time.time() if result['count'] else dash.no_update)
 
 
 def close_tag_dialog(n_clicks):

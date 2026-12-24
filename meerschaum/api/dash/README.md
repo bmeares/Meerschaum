@@ -74,18 +74,21 @@ api/dash/
   own layout under `build_plugin_navbar()` (logo and Sign out) unless it passes `navbar=True`.
 - **Overview** (`/dash`): Needs attention (`attention.py`: failing and stalled pipes, Pipelines and
   jobs, newest first, those that failed because of another pipe grouped under it, each with its
-  error and Retry), then the numbers, recent runs, the last 24 hours and the next runs. One callback
+  error and Retry; Retry all runs one job through `pipes_bulk.run()`, followed by the same interval and
+  kept in `overview-retry-all`), then the numbers (first on phones), recent runs, the last 24 hours and the next runs. One callback
   (`callbacks/overview.py`) reads everything in bulk every 30 s and redraws only what changed.
   Links to the Pipes and Jobs pages carry `?status=` (`failing`; `running`, `stalled`, `failing`,
   `paused`, `stopped`).
 - **Quick search** (Ctrl+K, Cmd+K, `/` or the navbar's button): a plain route, not a callback, so a
-  page holds nothing for it until it is opened. It lists only what the viewer's pages list.
+  page holds nothing for it until it is opened. It lists only what the viewer's pages list, with the
+  state of failed pipes and of jobs.
 - **Connectors** (`/dash/connectors`): never sends a secret to the browser (names containing
-  password, secret, token, key, ...; URI credentials; and the secret values wherever they appear).
+  password, secret, token, key, ...; URI credentials; and the secret values wherever they appear). SQLite and DuckDB show their file and
+  none of the server settings they inherit. A test's result replaces its button.
 - **Jobs** (`/dash/jobs`, `jobs.py`): every callback reads one listing (`get_job_snapshots()`:
   `meerschaum._core.jobs_get_summaries`, one batched `systemctl show` for the `systemd` jobs,
   cached 2 s) instead of each job's getters (a few `systemctl` calls per job and value). The
-  table groups the jobs (Running, Paused, Stopped) with CSS: its rows are subgrids kept in name
+  table groups the jobs (Failed, Running, Paused, Stopped) with CSS: its rows are subgrids kept in name
   order and placed by their group's class (`assets/jobs.css`), so the refresh
   (`refresh_jobs_table`, every 15 s) moves a job by changing that class and otherwise updates
   only the cells that changed (`no_update` elsewhere). It never rebuilds the table, which would
@@ -107,7 +110,10 @@ api/dash/
   `assets/pipes_table.js`); a cycle of callbacks (render, then statistics, then render) runs once per
   chain, so the statistics are asked for from a new chain (`dash_clientside.set_props` after a
   `setTimeout`); and after `history.replaceState`, a `dcc.Location`'s `search` and `href` props
-  must be set to the new address, or its next update pushes its old `href` back.
+  must be set to the new address, or its next update pushes its old `href` back. The filters
+  (`callbacks/pipes_filters.py`) write the address, and follow it after a navigation that stays on the
+  table (`mrsm-navigate`, Back). The actions on the selected pipes run as one job (`pipes_bulk.py`):
+  only the job's result and the pipes' own records say what was synced.
 - **More Dash lessons.** A component without children is falsy: test `is not None`, never `if component`.
   Give a store an explicit empty `data` when a callback compares against it. Rows people type in are
   changed with `dash.Patch`, since returning them again erases what is being typed. `Output` does not
