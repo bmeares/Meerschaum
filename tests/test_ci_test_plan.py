@@ -43,11 +43,14 @@ def test_unknown_inputs_and_harness_changes_require_every_lane(path):
     assert shards(test_plan.plan([path])) == set(test_plan.LANES)
 
 
-def test_full_validation_is_exhaustive_and_has_one_shared_worker_budget():
+def test_full_validation_is_exhaustive_and_every_lane_fits_its_runner():
+    from scripts.ci.shards import RUNNER_CPUS, SHARDS
     result = test_plan.plan([], full=True)
     assert result['pytest'] and result['full']
     assert shards(result) == set(test_plan.LANES)
-    assert sum(x['workers'] for x in result['matrix']['include']) == 16
+    workers = {entry['shard']: entry['workers'] for entry in result['matrix']['include']}
+    assert workers == {name: lane['workers'] for name, lane in SHARDS.items()}
+    assert all(1 <= count <= RUNNER_CPUS // 2 for count in workers.values()), workers
 
 
 def test_lanes_start_longest_first_one_per_self_hosted_runner():

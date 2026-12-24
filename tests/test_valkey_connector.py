@@ -23,6 +23,7 @@ import socket
 import pathlib
 import subprocess
 import tempfile
+import threading
 from datetime import datetime, timezone
 
 import pytest
@@ -712,31 +713,60 @@ def test_every_call_matches_the_v4_connector(conn):
     assert not differences, json.dumps(differences, indent=1, default=str)
 
 
+class _CountingProxy:
+    """A loopback forwarder to the Valkey port which counts the connections made through it."""
+
+    def __init__(self):
+        self.connections = 0
+        self._listener = socket.create_server(('127.0.0.1', 0))
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self._listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            server = socket.create_connection(('localhost', PORT))
+            for source, sink in ((client, server), (server, client)):
+                threading.Thread(target=self._forward, args=(source, sink), daemon=True).start()
+
+    @staticmethod
+    def _forward(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def close(self):
+        self._listener.close()
+
+
 def test_native_calls_reuse_the_connectors_connection(conn):
-    """A pipe read through the native flow does not open a connection per call."""
-    pipe = _pipe(conn)
+    """
+    A pipe read through the native flow does not open a connection per call. Only this
+    connector's connections count: other tests may be using the same server.
+    """
+    proxy = _CountingProxy()
+    pipe = _pipe(_valkey('w16s_proxied', host='127.0.0.1', port=proxy.port))
     try:
-        assert conn.register_pipe(pipe)[0]
-        assert conn.sync_pipe(pipe, _docs(3))[0]
+        assert pipe.register()[0]
+        assert pipe.sync(_docs(3))[0]
         pipe.get_rowcount()
-
-        def connections() -> int:
-            for line in _resp('INFO', 'stats'):
-                if line.startswith('total_connections_received:'):
-                    return int(line.split(':')[1])
-            raise AssertionError("INFO stats has no connection counter")
-
-        before = connections()
+        before = proxy.connections
+        assert before >= 1
         for _ in range(5):
             assert pipe.get_rowcount() == 3
             pipe.get_sync_time()
             pipe.exists()
-        after = connections()
-        # `INFO` opens one connection itself (the first `connections()` call is counted by
-        # the second).
-        assert after - before == 1, (before, after)
+        assert proxy.connections == before
     finally:
-        conn.delete_pipe(pipe)
+        pipe.delete()
+        proxy.close()
 
 
 PIPE_BATTERY = r"""

@@ -94,17 +94,19 @@ including after cancellation. Existing shared test services and production servi
 All unparameterized tests run once; parameterized cases are assigned by backend. A collection
 proof rejects missing, repeated, unknown or conflicting cases before the full run.
 
-| Lane | Workers | xdist scheduler | Measured release run |
-|---|---:|---|---:|
-| Core / SQLite / API-host / console browsers | 4 | `loadfile` | 20.9 min with `load` |
-| Oracle | 8 | `load` | 7.7 min |
-| MSSQL / Valkey | 1 | `load` | 5.7 min |
-| PostgreSQL family and API | 2 | `load` | 3.0 min |
-| MySQL / MariaDB | 1 | `load` | 1.9 min |
+| Lane | Workers | xdist scheduler |
+|---|---:|---|
+| Core / SQLite / API-host / console browsers | 8 | `loadfile` |
+| Oracle | 4 | `load` |
+| MSSQL / Valkey | 2 | `load` |
+| PostgreSQL family and API | 4 | `load` |
+| MySQL / MariaDB | 2 | `load` |
 
-The combined budget is 16 workers. Oracle gets more slots because it dominated recorded call
-time; MySQL and Valkey retain smaller budgets. `scripts/ci/shards.py` is the shared source of
-truth. Test evidence artifacts retain per-lane collection reports, the union proof and ownership.
+Each runner is limited to 16 processors, so no lane gets more than eight workers. Oracle Database
+Express uses at most two processors itself. `scripts/ci/shards.py` is the shared source of truth.
+Tests of a lane share its servers: a test names its own pipes, tables, schemas and Valkey keys, and
+never counts what the whole server did.
+Test evidence artifacts retain per-lane collection reports, the union proof and ownership.
 Rust tests retain their own shared-fixture lock and a bounded nextest budget.
 
 Lanes are listed longest first and the matrix runs at most three at once (`max-parallel: 3`, one

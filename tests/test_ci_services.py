@@ -71,7 +71,6 @@ def test_service_environment_drops_ambient_connectors_roots_and_tmux(tmp_path):
     assert env['MRSM_PYTHON'] == '/venv/bin/python'
     assert ':43102/' in env['MRSM_SQL_TEST_POSTGRESQL']
     assert env['MRSM_TEST_POSTGIS_PUBLISH'] == '127.0.0.1::5432'
-    assert sum(spec['workers'] for spec in SHARDS.values()) == 16
 
 
 def test_isolated_ports_never_use_the_legacy_stack(monkeypatch):
