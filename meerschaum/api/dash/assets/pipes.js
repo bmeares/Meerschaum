@@ -21,6 +21,12 @@
             setProps('pipes-sort-click', {data: {column: sortButton.getAttribute('data-sort'), at: Date.now()}});
             return;
         }
+        if (target.closest('#pipe-status-sync')) {
+            // The Overview's Sync beside a failure is the header's.
+            var sync = document.getElementById('pipe-action-sync');
+            if (sync) sync.click();
+            return;
+        }
         var row = target.closest('tr.pipes-table-row[data-href]');
         if (!row) return;
         if (target.closest('a, button, input, select, textarea, summary, label')) return;

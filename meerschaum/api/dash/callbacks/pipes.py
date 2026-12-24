@@ -447,8 +447,9 @@ def _meta_pipe(meta: Optional[Dict[str, Any]], session_data: Optional[Dict[str, 
     Input('pipe-detail-refresh', 'data'),
     State('pipe-detail-meta', 'data'),
     State('session-store', 'data'),
+    State('pipe-data-view', 'data'),
 )
-def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data):
+def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data, view=None):
     """
     The active tab (re-read after an action finishes), tagged with the tab and Edit mode it was
     built for: a slow tab answered after the next one was chosen is not shown (see below). It
@@ -488,6 +489,7 @@ def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data):
     try:
         children = pipe_detail.build_tab(
             tab, pipe, edit=bool(edit), state=state, can_register=can_register, rights=rights,
+            view=view, viewer=viewer,
         )
     except Exception as e:
         children = alert_from_success_tuple((False, f"Could not load this tab: {e}"))
@@ -518,19 +520,6 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
-    Output('pipe-detail-tab-runs', 'tab_style'),
-    Input('pipe-detail-meta', 'data'),
-    State('session-store', 'data'),
-)
-def show_runs_tab(meta, session_data):
-    """Runs appears only on instances that keep engine runs."""
-    if not access.resolve_viewer(session_data).can_read_pipes:
-        raise PreventUpdate
-    pipe = _meta_pipe(meta, session_data)
-    return {} if pipe_detail.runs_available(pipe.instance_connector) else {'display': 'none'}
-
-
 dash_app.clientside_callback(
     """
     function(tab) {
@@ -539,6 +528,8 @@ dash_app.clientside_callback(
         const url = new URL(window.location.href);
         if (tab === 'overview') url.searchParams.delete('tab');
         else url.searchParams.set('tab', tab);
+        // The Data tab's view stays in its store and returns to the URL with the tab.
+        if (tab !== 'data') dash_clientside.mrsmPipeData.keys.forEach((key) => url.searchParams.delete(key));
         if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.href);
         const page = document.getElementById('pipe-detail-page');
         if (page) page.dataset.tab = tab;
@@ -580,7 +571,7 @@ def toggle_pipe_edit(n_clicks, edit, active_tab, session_data, meta=None):
         ('Done' if edit else 'Edit'),
         ('warning' if edit else 'secondary'),
         (tab if tab != active_tab else dash.no_update),
-        'pipes-page pipes-detail-page' + (' pipes-editing' if edit else ''),
+        pipe_detail.PAGE_CLASS + (' pipes-editing' if edit else ''),
     )
 
 

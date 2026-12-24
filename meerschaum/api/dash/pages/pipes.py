@@ -205,7 +205,7 @@ def layout(pathname=None, href=None):
             viewer=viewer,
         )
     elif len(parts) in (2, 3):
-        from meerschaum.api.dash import pipe_detail
+        from meerschaum.api.dash import pipe_data, pipe_detail
         tab = (parse_qs(query).get('tab', [None])[0] or None)
         page = pipe_detail.layout(
             parts[0], parts[1], (parts[2] if len(parts) == 3 else None),
@@ -214,6 +214,7 @@ def layout(pathname=None, href=None):
             tab=tab,
             problem=problem,
             viewer=viewer,
+            view=pipe_data.view_from_query(parse_qs(query, keep_blank_values=True)),
         )
         problem = None
     else:

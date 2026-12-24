@@ -276,8 +276,14 @@ overview = str(pd_.build_tab('overview', pipe, allowed=True))
 ### Without a table yet, each declared column is listed once.
 empty = make('det', 'no_table', columns={'datetime': 'dt'}, dtypes={'dt': 'datetime'})
 out['empty_columns'] = [len(table.children[-1].children) for table in pages._walk(pd_.columns_table(empty))
-                        if getattr(table, 'className', '') == 'table table-sm pipes-columns-table']
-out['overview'] = [text in overview for text in ('station', 'float64', 'declared', 'ts', 'Count', "'t1'")]
+                        if getattr(table, 'id', '') == 'pipe-columns-table']
+out['overview'] = [text in overview for text in ('station', 'float64', 'declared', 'ts', "'t1'")]
+### Count is offered only for an estimate.
+exact, table_rowcount = 'Count' in overview, pd_.pipes_table.get_rowcount
+pd_.pipes_table.get_rowcount = lambda pipe: (2_000_000, True)
+out['count'] = [exact, 'Count' in str(pd_.build_tab('overview', pipe, allowed=True)),
+                'Count' in str(pd_.build_tab('overview', pipe, allowed=False))]
+pd_.pipes_table.get_rowcount = table_rowcount
 definition = pd_.build_tab('definition', sql, allowed=True, edit=True)
 editor = next(node for node in pages._walk(definition) if isinstance(getattr(node, 'id', None), dict)
               and node.id.get('type') == 'sql-editor')
@@ -305,11 +311,12 @@ out['copy_unreadable'] = pd_.copy_destination(targeted, 'det', 'targeted', None,
 out['copy_sysargs'] = pd_.copy_sysargs(targeted, 'sql:elsewhere', copy_rows=False)
 print('JSON:' + json.dumps(out, default=str))
 '''))
-    assert out['overview'] == [True, True, True, True, True, True]
+    assert out['overview'] == [True, True, True, True, True]
+    assert out['count'] == [False, True, False]
     assert out['empty_columns'] == [1]
-    assert 'pipe-download-csv-button' in out['data'] and 'query-data-button' in out['data']
+    assert 'pipe-download-csv-button' in out['data'] and 'pipe-data-graph' in out['data']
     assert 'update-sync-button' not in out['data'] and 'update-sync-button' in out['edit_data']
-    assert 'query-data-button' not in out['readonly_data']
+    assert 'update-sync-button' not in out['readonly_data']
     assert 'pipe-download-csv-button' not in out['readonly_data']
     assert 'update-parameters-button' not in out['parameters']
     assert 'update-parameters-button' in out['edit_parameters']

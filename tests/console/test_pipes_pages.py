@@ -144,15 +144,15 @@ def test_a_pipes_tabs_render(server, tab):
     result = server.python(SETUP_PIPES)
     assert result.returncode == 0, result.stderr[-2000:]
     tab.login()
-    tab.goto(PARENT, '#pipe-detail-content .pipes-tiles')
+    tab.goto(PARENT, '#pipe-overview')
     overview = tab.page.inner_text('#pipe-detail-content').lower()
     for text in ('Sync time', 'Last sync', 'Columns', 'datetime', 'Target'):
         assert text.lower() in overview, text
     for title, expect in (
-        ('Data', 'Recent rows'),
+        ('Data', '1–2 of 2'),
         ('Parameters', 'columns'),
         ('Definition', 'SELECT'),
-        ('Lineage', 'Children (1)'),
+        ('Lineage', 'w7child'),
         ('Overview', 'Last sync'),
     ):
         tab.page.click(f'#pipe-detail-tabs .nav-link:text-is("{title}")')
@@ -161,9 +161,9 @@ def test_a_pipes_tabs_render(server, tab):
     tab.page.click('#pipe-detail-tabs .nav-link:text-is("Definition")')
     tab.page.wait_for_function("location.search.includes('tab=definition')", timeout=30000)
     tab.goto(PARENT + '?tab=lineage', '#pipe-detail-tabs')
-    _wait_text(tab.page, '#pipe-detail-content', 'Parents (0)')
+    _wait_text(tab.page, '#pipe-lineage', 'w7child')
     ### The old URL of a pipe's card still opens its page.
-    tab.goto('/dash/pipes/sql:w7console/w7parent?instance=sql:w7console', '#pipe-detail-content .pipes-tiles')
+    tab.goto('/dash/pipes/sql:w7console/w7parent?instance=sql:w7console', '#pipe-overview')
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -171,7 +171,7 @@ def test_sync_streams_its_output_and_destructive_actions_confirm(server, tab):
     result = server.python(SETUP_PIPES)
     assert result.returncode == 0, result.stderr[-2000:]
     tab.login()
-    tab.goto(PARENT, '#pipe-detail-content .pipes-tiles')
+    tab.goto(PARENT, '#pipe-overview')
     for button in ('#pipe-action-sync', '#pipe-action-verify', '#pipe-edit-toggle', '#pipe-manage-menu'):
         assert tab.page.locator(button).count() == 1, button
 
@@ -216,7 +216,7 @@ def test_actions_are_absent_for_a_user_who_may_not_run_them(secure_server, conte
     tab.goto(PARENT, '#username-input')
     assert tab.page.locator('#pipe-action-sync').count() == 0
     tab.login('w7user', 'correct-horse-3', path=PARENT)
-    tab.goto(PARENT, '#pipe-detail-content .pipes-tiles')
+    tab.goto(PARENT, '#pipe-overview')
     for button in ('#pipe-action-sync', '#pipe-action-verify', '#pipe-edit-toggle', '#pipe-manage-menu',
                    '#pipe-manage-delete'):
         assert tab.page.locator(button).count() == 0, button
@@ -325,7 +325,7 @@ def test_pipes_pages_fit_a_phone(server, browser):
         tab = Tab(context.new_page(), server.base_url)
         tab.login()
         measure = """() => {
-            const small = [...document.querySelectorAll('.pipes-page button, .pipes-page a.btn, .pipes-page input:not([type=checkbox]):not([type=radio]), .pipes-page select, #pipe-detail-tabs .nav-link')]
+            const small = [...document.querySelectorAll(':is(.pipes-page, .mrsm-page) :is(button, a.btn, summary.btn, input:not([type=checkbox]):not([type=radio]), select), #pipe-detail-tabs .nav-link')]
                 .filter(el => el.offsetParent !== null)
                 .filter(el => el.getBoundingClientRect().height < 43.5)
                 .map(el => (el.id || el.className || el.tagName) + ':' + Math.round(el.getBoundingClientRect().height));
@@ -333,8 +333,8 @@ def test_pipes_pages_fit_a_phone(server, browser):
         }"""
         for path, selector in (
             ('/dash/pipes', 'tr.pipes-table-row'),
-            (PARENT, '#pipe-detail-content .pipes-tiles'),
-            (PARENT + '?tab=data', '#pipe-detail-content .pipes-section'),
+            (PARENT, '#pipe-overview'),
+            (PARENT + '?tab=data', '#pipe-data-table table'),
             ('/dash/pipes/new', '#new-pipe-connector'),
         ):
             tab.goto(path, selector)
@@ -411,7 +411,7 @@ def test_a_pipe_whose_instance_cannot_be_read_is_not_called_unregistered(server,
     assert tab.page.input_value('#new-pipe-location-key') == 'w7loc'
     assert _pipe(server, 'w7missing')['id'] is None
     ### A registered pipe's actions stay.
-    tab.goto(PARENT, '#pipe-detail-content .pipes-tiles')
+    tab.goto(PARENT, '#pipe-overview')
     assert tab.page.locator('#pipe-detail-actions').is_visible()
     assert _errors(tab) == [], _errors(tab)
 
@@ -423,7 +423,7 @@ def test_new_pipe_and_copy_leave_out_the_hosts_own_variables(server, tab):
     tab.goto('/dash/pipes/new', '#new-pipe-connector')
     connectors = tab.page.eval_on_selector_all('#new-pipe-connectors option', 'nodes => nodes.map(n => n.value)')
     instances = tab.page.eval_on_selector_all('#new-pipe-instance option', 'nodes => nodes.map(n => n.value)')
-    tab.goto(PARENT, '#pipe-detail-content .pipes-tiles')
+    tab.goto(PARENT, '#pipe-overview')
     tab.page.click('#pipe-manage-menu .dropdown-toggle')
     tab.page.click('#pipe-manage-copy')
     tab.page.wait_for_selector('#pipe-copy-instance', state='visible')

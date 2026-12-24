@@ -203,7 +203,7 @@ def _plugin_run_result(page, *prefixes: str) -> str:
 def _pipe_sync(tab: Tab, connector: str, metric: str, location: str | None) -> str:
     """Sync a pipe from its detail page; the job's name."""
     path = f'/dash/pipes/{connector}/{metric}' + (f'/{location}' if location else '')
-    tab.goto(path + f'?instance={INSTANCE}', '#pipe-detail-content .pipes-tiles')
+    tab.goto(path + f'?instance={INSTANCE}', '#pipe-overview')
     with tab.page.expect_request(lambda request: request.resource_type == 'eventsource') as req:
         tab.page.click('#pipe-action-sync')
     stream = urlsplit(req.value.url).path.split('/')

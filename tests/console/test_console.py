@@ -138,11 +138,11 @@ def test_dashboard_pipes_button_lists_cards_and_sections(server, tab):
     ### A pipe's page: each tab loads when it opens (`tests/console/test_pipes_pages.py`).
     tab.goto('/dash/pipes/sql:w7console/w7parent', '#pipe-detail-tabs')
     for title, expect in (
-        ('Overview', 'DB type'),
-        ('Data', 'val'),
+        ('Overview', 'Database type'),
+        ('Data', 'Rows'),
         ('Parameters', 'columns'),
         ('Definition', 'SELECT'),
-        ('Lineage', 'Children'),
+        ('Lineage', 'w7child'),
     ):
         tab.page.click(f'#pipe-detail-tabs .nav-link:text-is("{title}")')
         _wait_text(tab.page, '#pipe-detail-content', expect)
@@ -167,17 +167,19 @@ def test_pipe_page_runs_queries_and_edits(server, tab):
     tab.login()
     tab.goto('/dash/pipes/sql:w7console/w7parent', '#pipe-detail-tabs')
 
-    ### Query (the Data tab): the rows come back as a table.
     tab.page.click('#pipe-detail-tabs .nav-link:text-is("Data")')
-    tab.page.wait_for_selector('#pipe-detail-content button:text-is("Query")')
-    tab.page.click('#pipe-detail-content button:text-is("Query")')
-    _wait_text(tab.page, '#pipe-detail-content', '2026-01-02')
+    _wait_text(tab.page, '#pipe-data-table', '2026-01-02')
+    tab.page.click('#pipe-data-filter-menu > summary')
+    tab.page.select_option('#pipe-data-filter-column', 'id')
+    tab.page.fill('#pipe-data-filter-value', '2')
+    tab.page.click('#pipe-data-filter-add')
+    _wait_text(tab.page, '#pipe-data-summary', '1–1 of 1')
 
     ### Sync rows (the Data tab in Edit mode): one new row.
     tab.page.click('#pipe-edit-toggle')
     tab.page.wait_for_selector('#pipe-detail-content [id*="sync-editor"]')
     _set_editor(tab.page, 'sync-editor', json.dumps([{'dt': '2026-02-01 00:00:00', 'id': 3, 'val': 9.5}]))
-    tab.page.click('#pipe-detail-content button:text-is("Sync")')
+    tab.page.click('#pipe-detail-content button:text-is("Sync rows")')
     _wait_text(tab.page, '#pipe-detail-content', 'Inserted 1')
 
     ### Parameters (in Edit mode): edit and save.
@@ -208,7 +210,7 @@ def test_pipe_page_runs_queries_and_edits(server, tab):
 def _open_lineage(tab, path: str) -> None:
     tab.goto(path, '#pipe-detail-tabs')
     tab.page.click('#pipe-detail-tabs .nav-link:text-is("Lineage")')
-    tab.page.wait_for_selector('#pipe-detail-content [id*="pipe-relations-tabs"]')
+    tab.page.wait_for_selector('#pipe-detail-content a.pipes-explore-link')
 
 
 def test_pipe_page_shows_parents_and_children(server, tab):
@@ -216,9 +218,7 @@ def test_pipe_page_shows_parents_and_children(server, tab):
     assert result.returncode == 0, result.stderr[-2000:]
     tab.login()
     _open_lineage(tab, '/dash/pipes/sql:w7console/w7child')
-    _wait_text(tab.page, '#pipe-detail-content', 'Parents (1)')
-    body = tab.page.inner_text('#pipe-detail-content')
-    assert 'Children (0)' in body and 'w7parent' in body
+    assert 'w7child' in tab.page.inner_text('#pipe-lineage .pipe-lineage-this')
     ### The parent links to its own page; the graph opens in the Pipelines explorer.
     href = tab.page.locator('#pipe-detail-content a:has-text("w7parent")').get_attribute('href')
     assert href.startswith('/dash/pipes/sql%3Aw7console/w7parent')
@@ -226,9 +226,9 @@ def test_pipe_page_shows_parents_and_children(server, tab):
     assert explore.startswith('/dash/pipelines/explore?pipe=')
 
     _open_lineage(tab, '/dash/pipes/sql:w7console/w7parent')
-    _wait_text(tab.page, '#pipe-detail-content', 'Children (1)')
-    tab.page.click('#pipe-detail-content a.nav-link:has-text("Children")')
-    _wait_text(tab.page, '#pipe-detail-content .tab-pane.active', 'w7child')
+    ### A pipe with no parents shows its children.
+    tab.page.click('#pipe-lineage a:has-text("w7child")')
+    tab.page.wait_for_url('**/dash/pipes/sql%3Aw7console/w7child?*')
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -253,7 +253,7 @@ for mk in ('w7rel_a', 'w7rel_b'):
     try:
         tab.login()
         _open_lineage(tab, '/dash/pipes/w7rel/w7rel_a')
-        _wait_text(tab.page, '#pipe-detail-content', 'Children (0)')
+        _wait_text(tab.page, '#pipe-detail-content', 'No parents or children')
         ### Parents and children are edited in Edit mode only.
         assert tab.page.locator('#pipe-detail-content .pipe-relation-add-dropdown').count() == 0
         tab.page.click('#pipe-edit-toggle')

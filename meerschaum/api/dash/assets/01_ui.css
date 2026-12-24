@@ -69,7 +69,8 @@
 :where(:root[data-mrsm-console]) :is(.form-control-sm, .form-select-sm, .custom-select-sm) { font-size: var(--mrsm-text-sm); }
 :where(:root[data-mrsm-console]) :is(.form-control, .form-select, .custom-select, textarea):focus { border-color: var(--mrsm-accent); box-shadow: 0 0 0 1px var(--mrsm-accent); }
 :where(:root[data-mrsm-console]) ::placeholder { color: var(--mrsm-muted) !important; opacity: 1; }
-:where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border-color: var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border: 1px solid var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .form-switch .form-check-input:not(:checked) { background-image: radial-gradient(circle closest-side, var(--mrsm-muted) 65%, transparent 75%); background-size: 1em 1em; }
 :where(:root[data-mrsm-console]) .form-check-input:checked { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
 :where(:root[data-mrsm-console]) .input-group-text { color: var(--mrsm-muted); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-text { color: var(--mrsm-muted); }
@@ -98,8 +99,6 @@
 :where(:root[data-mrsm-console]) .dropdown-item:is(.disabled, :disabled) { color: var(--mrsm-muted); }
 :where(:root[data-mrsm-console]) .dropdown-item.text-danger:hover { background-color: var(--mrsm-bad-tint); }
 :where(:root[data-mrsm-console]) .dropdown-divider { border-color: var(--mrsm-border); }
-:where(:root[data-mrsm-console][data-mrsm-theme="dark"]) .btn-close { filter: invert(1) grayscale(1) brightness(1.6); }
-:where(:root[data-mrsm-console][data-mrsm-theme="light"]) .btn-close { filter: none; }
 
 /* Alerts: a tinted surface with the state's color at its edge. */
 :where(:root[data-mrsm-console]) .alert { --edge: var(--mrsm-run); color: var(--mrsm-text); background-color: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-left: 3px solid var(--edge); border-radius: var(--mrsm-radius); overflow-wrap: anywhere; }
