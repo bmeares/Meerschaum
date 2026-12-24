@@ -425,7 +425,7 @@ impl SqlConnector {
 
     /// `_drop_temporary_tables()`: the tables this connector staged, else those another process
     /// left behind. A sync records its staged tables as it commits and drops them itself right
-    /// after, so a record counts as left behind once it is [`LEFT_BEHIND_MINUTES`] old: dropping
+    /// after, so a record counts as left behind once it is `LEFT_BEHIND_MINUTES` old: dropping
     /// a younger one would race its sync, and the next sync of the pipe, whose staged tables may
     /// have the same names (Oracle's limit leaves one character of the transaction ID).
     pub async fn drop_temporary_tables(&self) -> (bool, String) {
