@@ -349,6 +349,40 @@ where
         }
     }
 
+    /// Start the attempts one scheduling pass chose: mark their nodes as started, record that in
+    /// one write (with the nodes that finished or were settled since the last one), then spawn
+    /// them. Nothing is spawned before the write, so a node that may have synced is always
+    /// recorded; a process that dies in between leaves a run without an end, as when it dies
+    /// while they sync.
+    async fn start(
+        &mut self,
+        starting: Vec<Start>,
+        early: bool,
+        run: &RunRow,
+        join: &mut JoinSet<TaskOutput>,
+    ) {
+        let now = Utc::now();
+        for Start { request, .. } in &starting {
+            if let Some(row) = self.rows.get_mut(&request.pipe_ref) {
+                row.started.get_or_insert(now);
+                row.finished = None;
+                row.attempts = request.attempt;
+            }
+        }
+        self.persist_progress(run).await;
+        for Start { request, permits } in starting {
+            spawn_sync(
+                join,
+                self.ctx.executor.clone(),
+                self.ctx.leases.clone(),
+                request,
+                permits,
+                early,
+                self.options,
+            );
+        }
+    }
+
     /// Record a node's final sync outcome in its pipe's sync status (C2, [`crate::status`]).
     fn record_status(&self, r: &PipeRef, result: &SyncResult, elapsed: Option<Duration>) {
         let mut outcome = crate::status::outcome_of(result, !self.flat);
@@ -912,19 +946,24 @@ fn merge_results(first: SyncResult, second: SyncResult) -> SyncResult {
     out
 }
 
+/// An attempt a scheduling pass chose to start, with the worker slots it holds.
+struct Start {
+    request: SyncRequest,
+    permits: Vec<OwnedSemaphorePermit>,
+}
+
 /// Spawn one node attempt (leases, heartbeat, the sync) on the join set.
-#[allow(clippy::too_many_arguments)]
 fn spawn_sync<E: SyncExecutor, L: LeaseSource>(
     join: &mut JoinSet<TaskOutput>,
     executor: Arc<E>,
     leases: Arc<L>,
     request: SyncRequest,
     permits: Vec<OwnedSemaphorePermit>,
-    attempt: u32,
     early: bool,
     options: &ExecutorOptions,
 ) {
     let holder = options.holder.clone();
+    let attempt = request.attempt;
     let (ttl, wait, poll) = (options.lease_ttl, options.lease_wait, options.lease_poll);
     join.spawn(async move {
             let _permits = permits;
@@ -1201,6 +1240,7 @@ where
         ready.sort_by(|a, b| rank(b).cmp(&rank(a)).then_with(|| order[a].cmp(&order[b])));
         let mut deferred = Vec::new();
         let mut progressed = false;
+        let mut starting: Vec<Start> = Vec::new();
         for r in std::mem::take(&mut ready) {
             if d.early_running.contains(&r) {
                 // Its early pass must finish first (one sync of a pipe at a time).
@@ -1267,26 +1307,10 @@ where
                     attempt,
                 },
             );
-            if let Some(row) = d.rows.get_mut(&r) {
-                row.started.get_or_insert_with(Utc::now);
-                row.finished = None;
-                row.attempts = attempt;
-            }
-            // Records the nodes that finished since the last write too.
-            d.persist_progress(&running).await;
-            spawn_sync(
-                &mut join,
-                ctx.executor.clone(),
-                ctx.leases.clone(),
-                request,
-                permits,
-                attempt,
-                false,
-                options,
-            );
+            starting.push(Start { request, permits });
         }
         ready = deferred;
-        d.persist_progress(&running).await;
+        d.start(starting, false, &running, &mut join).await;
         if !d.newly_ready.is_empty() {
             ready.append(&mut d.newly_ready);
             continue;
@@ -1319,6 +1343,7 @@ where
             continue;
         }
         if d.pipelining {
+            let mut starting: Vec<Start> = Vec::new();
             for (c, node, seen) in d.early_candidates(&resolved).await {
                 let Some(gnode) = ctx.graph.node(&c) else {
                     continue;
@@ -1360,24 +1385,11 @@ where
                         attempt: 1,
                     },
                 );
-                if let Some(row) = d.rows.get_mut(&c) {
-                    row.started.get_or_insert_with(Utc::now);
-                    row.attempts = 1;
-                }
-                d.persist_progress(&running).await;
                 d.early_running.insert(c.clone());
-                d.early_plans.insert(c.clone(), node);
-                spawn_sync(
-                    &mut join,
-                    ctx.executor.clone(),
-                    ctx.leases.clone(),
-                    request,
-                    permits,
-                    1,
-                    true,
-                    options,
-                );
+                d.early_plans.insert(c, node);
+                starting.push(Start { request, permits });
             }
+            d.start(starting, true, &running, &mut join).await;
         }
         let woke = if d.pipelining {
             let progress = d.progress.clone();

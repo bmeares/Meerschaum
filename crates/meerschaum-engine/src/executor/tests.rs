@@ -1132,11 +1132,9 @@ async fn nodes_that_finish_together_share_one_progress_write() {
 
     let writes = h.state.run_writes.lock().unwrap();
     let headers: Vec<bool> = writes.iter().map(|(header, _)| *header).collect();
-    // The plan, one for each node that starts (the first of the second four also records the
-    // first four as finished), one for the second four finishing and one for the finished run.
-    assert_eq!(headers.len(), 1 + 8 + 1 + 1);
-    assert!(headers[0] && headers[10]);
-    assert!(!headers[1..10].contains(&true));
+    // The plan, one for the first four starting, one for the second four starting (which also
+    // records the first four as finished), one for them finishing and one for the finished run.
+    assert_eq!(headers, [true, false, false, false, true]);
     for node in &record.nodes {
         let recorded: Vec<(u32, bool)> = writes
             .iter()
@@ -1152,4 +1150,79 @@ async fn nodes_that_finish_together_share_one_progress_write() {
             node.pipe_ref
         );
     }
+}
+
+/// Counts the writes a run had made when each of its syncs began.
+struct WritesAtStart {
+    state: Arc<MemoryState>,
+    seen: Mutex<Vec<(PipeRef, u32, bool)>>,
+}
+
+impl SyncExecutor for WritesAtStart {
+    async fn sync(&self, request: SyncRequest) -> SyncResult {
+        let recorded = self
+            .state
+            .run_writes
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .any(|row| {
+                row.pipe_ref == request.pipe_ref
+                    && row.attempts == request.attempt
+                    && row.started.is_some()
+                    && row.finished.is_none()
+            });
+        self.seen
+            .lock()
+            .unwrap()
+            .push((request.pipe_ref.clone(), request.attempt, recorded));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        SyncResult::new(request.attempt > 1, "Done")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wide_graph_is_recorded_once_per_pass_before_its_syncs_begin() {
+    let retried = r#"{"retry": {"max": 1, "backoff_seconds": 1}}"#;
+    let mut records: Vec<PipeRecord> = (0..100).map(|i| rec(&format!("p{i}"), retried)).collect();
+    records.push(rec("child", r#"{"parents": ["Pipe('sql:main', 'p0')"]}"#));
+    let h = Harness::new(records, MemoryStateData::default());
+    let options = ExecutorOptions {
+        workers: 200,
+        ..ExecutorOptions::default()
+    };
+    let sub = Pipeline::new(Selection::filter(Default::default()))
+        .resolve(&h.graph)
+        .unwrap();
+    let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
+    let executor = Arc::new(WritesAtStart {
+        state: h.state.clone(),
+        seen: Mutex::default(),
+    });
+    let ctx = ExecuteContext {
+        graph: &h.graph,
+        subgraph: &sub,
+        state: &*h.state,
+        executor: executor.clone(),
+        leases: h.leases.clone(),
+        sink: h.sink.clone(),
+        durations: &h.durations,
+    };
+    let record = execute(ctx, plan, &options).await;
+
+    let seen = executor.seen.lock().unwrap();
+    assert!(seen.len() >= 200, "{}", seen.len());
+    // Every attempt, the retries too, was recorded as running before it ran.
+    let missing: Vec<_> = seen.iter().filter(|(_, _, recorded)| !recorded).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(
+        record.nodes.iter().all(|row| row.finished.is_some()),
+        "{:?}",
+        record.run.message
+    );
+    // The plan, the hundred starting, failing, starting again and finishing, the child doing
+    // the same, and the finished run.
+    let writes = h.state.run_writes.lock().unwrap().len();
+    assert!(writes <= 12, "{writes} writes for {} syncs", seen.len());
 }
