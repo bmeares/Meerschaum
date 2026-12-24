@@ -49,8 +49,10 @@ PY
   PDOC_ALLOW_EXEC=1 "$PYTHON_BIN" -m pdoc -o docs/pdoc -d numpy -n \
     --favicon https://meerschaum.io/assets/logo.ico --logo https://meerschaum.io/assets/logo_48x48.png ./meerschaum/
   "$PYTHON_BIN" scripts/normalize_generated_docs.py docs/pdoc
-  "$PYTHON_BIN" scripts/gen_llms_txt.py
 fi
+
+# Site output, never committed: zensical copies both files to the site root.
+"$PYTHON_BIN" scripts/gen_llms_txt.py
 
 cd "$PARENT/docs"
 "$DOCS_PYTHON_BIN" -m zensical build --strict

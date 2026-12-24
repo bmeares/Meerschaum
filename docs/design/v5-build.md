@@ -8,18 +8,20 @@ Coding conventions are in `CODING_STANDARDS.md`; crate layering and crates.io pu
 | Workflow | Ordinary pushes and PRs | Full validation |
 |---|---|---|
 | `rust.yaml` | Linux fmt, Clippy, rustdoc and broad Rust tests; affected feature/package/driver checks | Nightly and reusable full call: every platform, reference regeneration, all feature/package checks |
-| `pytest.yaml` | One CI-profile wheel and debug CLI, then core/Postgres and affected backend lanes | Nightly: every lane and console browser tests; release call: test the shipping wheel and CLI with browsers required |
+| `pytest.yaml` | One CI-profile wheel and debug CLI, then core/Postgres, affected backend lanes and, when affected, the isolated-member workflow gate | Nightly: every lane, console browser tests and that gate; release call: test the shipping wheel and CLI with browsers required |
 | `wheels.yaml` | No automatic build | Manual/reusable: selected release wheel matrix, standalone binaries and sdist |
 | `wheel-platform.yaml` | Called by the wheel matrix | Each platform builds, immediately runs its own compatible smokes, then stages a validated artifact |
 | `docs.yaml` | Strict build when docs inputs change; hosted runners only | Included in the release gate; uploads a website preview |
-| `isolated-gate.yaml` | No automatic run | Release call (and manual, with a candidate run): the isolated-member workflow gate on the shipping wheel and CLI |
+| `isolated-gate.yaml` | Called by `pytest.yaml` on its CI-profile wheel and debug CLI | Release call (and manual, with a candidate run): the isolated-member workflow gate on the shipping wheel and CLI |
+| `macos-check.yaml` | Merges to `main` that touch Rust code: `cargo check` for macOS; nothing waits for it | None: `rust.yaml` checks and tests macOS itself |
 | `release.yaml` | Definition changes run a metadata check | One manual full candidate; tag pushes only verify an existing successful candidate |
 | `docker-build.yaml` | No automatic build | Explicit manual build/publish; size and offline smoke gates retained |
 
 Build the website locally with `bash scripts/docs.sh --site-only`. It uses a cached, isolated
 tool environment from `docs/requirements.txt`; the caller's Zensical installation is unchanged.
-Without the flag, the script also regenerates API/MCP/llms/changelog output using a scratch
-configuration and empty plugins directory for framework imports.
+Without the flag, the script also regenerates API/MCP/changelog output using a scratch
+configuration and empty plugins directory for framework imports. `llms.txt` and `llms-full.txt` are
+site output: `scripts/docs.sh` and `docs.yaml` generate them before each site build, and git ignores them.
 
 Prereleases retain Linux x86_64 glibc/musl wheels, one standalone CLI and the sdist. Finals add
 Linux arm64, macOS arm64 and Windows x86_64: six ABI3 wheels and four binaries (5.3.0 was the last
@@ -31,6 +33,9 @@ receives a publishable artifact name only after its own free-threaded smoke succ
 
 `scripts/ci/changes.py` classifies the actual checkout diff. PRs retain their synthetic merge
 revision; artifacts never substitute the branch head. Unknown diffs choose full validation.
+A version bump alone (the workspace version in `Cargo.toml`, `Cargo.lock` and `_version.py`, compared
+by content) selects only the `package` job, which checks that the versions agree. Any other edit to
+those files, such as a dependency bump, selects what it always did, and release runs never read a diff.
 Non-Rust fixtures run tests/reference regeneration without unnecessary formatting and lint jobs.
 Documentation changes build the docs without compiling the runtime.
 
@@ -53,6 +58,22 @@ these required runs. Their native plugin fixture travels as a separate verified 
 the existing CLI producer, tied to that CLI's bytes and current SDK. Consumers need no cached
 SDK or Rust compiler. Other PRs retain the faster API-host coverage and skip fixture builds.
 
+### Release checks that also run on PRs
+
+Two checks that used to run only in a release candidate also run before the merge:
+
+- **The isolated-member workflow gate** (about 1.5 minutes) runs in `pytest.yaml` on the wheel and CLI
+  that its `artifacts` job already built, so nothing extra is compiled. `ISOLATED_GATE` in
+  `scripts/ci/changes.py` lists the paths it exercises; a file that no table knows selects it too. It
+  runs on same-repository PRs, on pushes that did not take it over from the PR run, and nightly. A
+  failure fails `pytest / summary`. It needs no native console fixture. A `release`-profile run of
+  `pytest.yaml` leaves the gate to `release.yaml`, which runs it on the shipping bytes.
+- **`cargo check` on macOS** (`macos-check.yaml`) runs after each merge to `main` that touches Rust code,
+  on the self-hosted Mac when the repository variable `MACOS_RUNNER` is `self-hosted`, else on GitHub's
+  `macos-latest`. It is not a pull request check: the only Mac is often busy, and a check that cannot
+  start would mark the PR as failed. Nothing waits for it. Look at it before a release candidate: a
+  failure is a compile error that would fail the candidate.
+
 ### Artifact reuse
 
 The development producer runs before any database service starts. It builds one complete wheel
@@ -73,6 +94,15 @@ the same repository, a successful release workflow, every mandatory gate and an 
 artifact catalog. A changed base, expired payload or unavailable proof runs the ordinary checks.
 Shipping artifacts still require the exact commit, profile and every payload digest.
 
+A push without such a candidate takes over the jobs a pull request run passed on the identical tree,
+which is the usual case after a squash merge. Each same-repository PR run names the tree it tests
+(its merge commit's) in an artifact, `checked-tree-<tree>`, kept for 7 days. `candidates.py` accepts
+it only from a finished, successful `pull_request` run of the same workflow in this repository, never
+from a fork, and passes on the names of the jobs that succeeded. `changes.py` and `test_plan.py` still
+select jobs from the push's own diff and drop only those. The macOS DuckDB leg, which PRs skip, runs
+on the push, and so does everything when the PR run failed or had not finished. The hosted
+`cargo check` cache is then saved by the nightly run instead of by each merge.
+
 With the repository variable `CI_LOCAL_ARTIFACTS=true`, `pytest.yaml` hands the verified test wheel
 and CLI from the `artifacts` job to the test jobs through `$MRSM_CI_CACHE/pytest-artifacts/`
 (`scripts/ci/local_artifacts.py`) instead of a GitHub artifact round trip (about 178 MiB each way
@@ -81,11 +111,13 @@ directory. Reused artifacts (`artifacts_run_id`) and the `release` profile alway
 artifacts, and `prepare_pytest.sh` verifies both paths identically. Unset, nothing changes.
 
 When a candidate for the same commit is already queued or running, the hosted `changes` job of
-`rust.yaml` and `pytest.yaml` waits for it (at most 75 minutes; the job's timeout is 90) instead
-of competing with it for the self-hosted runners, then applies the same proof. A failed,
-cancelled or late candidate, or any API error, runs the ordinary checks. Only a candidate that
-exists when `changes` starts is waited for, so dispatch it right after the push. A PR whose merge
-tree differs from its head commit's tree cannot reuse that candidate and does not wait.
+`rust.yaml` and `pytest.yaml` waits for it (at most 120 minutes; the job's timeout is 135, and the
+slowest candidate run so far took 107) instead of competing with it for the self-hosted runners. It
+reads each run it waited for directly until the result is set, because the list of runs can lag
+behind, then applies the same proof. A failed, cancelled or late candidate, or five API errors in a
+row, runs the ordinary checks; the log says why a candidate was not reused. Pushes and PRs from
+`release/*` branches look for a first candidate for 45 seconds, so dispatch it right after the push.
+A PR whose merge tree differs from its head commit's tree cannot reuse that candidate and does not wait.
 
 ### What a pull request leaves out
 
@@ -222,7 +254,7 @@ for n in ci-2 ci-3; do
   ./config.sh --unattended --url https://github.com/<owner>/<repo> --token "$TOKEN" \
     --name "$n" --labels mrsm-ci --work _work --replace
   # Per-runner environment (read by every job): the shared tool/cache directory on the big disk, and the sccache cap.
-  printf 'MRSM_CI_CACHE=%s/mrsm-ci\nSCCACHE_CACHE_SIZE=20G\n' "$BIG" >> .env
+  printf 'MRSM_CI_CACHE=%s/mrsm-ci\nSCCACHE_CACHE_SIZE=80G\n' "$BIG" >> .env
 done
 # The existing runner (~/actions-runner) keeps working as is. Give it the same two lines in ~/actions-runner/.env.
 # (`runs-on: self-hosted` matches every registered runner; `--labels mrsm-ci` is for a future `runs-on: [self-hosted, mrsm-ci]`.)
@@ -274,7 +306,7 @@ Isolation between concurrent jobs:
 | `~/.cargo` (registry, git checkouts), the `rustup` toolchain | cargo and rustup take their own locks; safe |
 | `${MRSM_CI_CACHE}/duckdb`, `/bin`, `/sccache` | written by atomic `mv` (`duckdb_lib.sh`, `ci_tools.sh`); sccache is concurrent by design |
 | ports of the Rust tests | tests bind random free ports; the optional `MRSM_TEST_*_URI` services are not set in CI |
-| disk | each runner's `disk-guard` measures its own filesystem; sccache is capped at 20 GB; GitHub-hosted legs use no local disk |
+| disk | each runner's `disk-guard` deletes the workspace's own artifacts older than a week (`scripts/ci/prune_target.py`; never third-party ones) and measures its own filesystem; sccache is capped at 80 GB; GitHub-hosted legs use no local disk |
 | `${MRSM_CI_CACHE}/native-api-venv-<key>` | one per requirements, interpreter (version and ABI) and ISO week; created once under `flock`, never cleared in place; keys older than 15 days are pruned (`ci.sh native-api-venv`) |
 | `${MRSM_CI_CACHE}/maturin-<version>-<abi>` | one per exact maturin and interpreter ABI, created once under `flock` (`ci.sh maturin`) |
 | `${MRSM_CI_CACHE}/pytest-artifacts/<run>-<attempt>` | only with `CI_LOCAL_ARTIFACTS=true` ("Artifact reuse"): written under a temporary name and renamed, removed after two days |
@@ -462,8 +494,14 @@ so it uploads every image from the slow host.
 
 ### Base image and toolchain pins
 
+`rust-toolchain.toml` pins an exact stable Rust release (not the moving `stable` channel), so
+hosted runners, container builds and `Swatinem/rust-cache` keys always resolve the same compiler
+version. Hosted jobs run `scripts/rust/ci.sh setup` before `Swatinem/rust-cache` computes its key.
+Bump the pin in `rust-toolchain.toml` deliberately as part of routine updates (checking the latest
+stable release below).
+
 Every Fedora stage starts from `ARG fedora_image=fedora:44@sha256:...`. The image's Rust is
-`ARG rust_toolchain` (an exact release, not `rust-toolchain.toml`'s `stable` channel), installed by
+`ARG rust_toolchain` (pinned independently from `rust-toolchain.toml`), installed by
 `rustup-init` `ARG rustup_version`, checked against `rustup_sha256_amd64` / `rustup_sha256_arm64`.
 Nothing follows a moving tag or channel, so cached layers and the digests registries deduplicate
 change only when these lines change. Refresh them deliberately (monthly, for a CVE in the base, or

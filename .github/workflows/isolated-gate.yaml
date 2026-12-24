@@ -3,6 +3,8 @@
 # release candidate's own wheel and standalone `mrsm`. `release.yaml` requires it: the gate job
 # accepts only `success`, and the verdict fails when any expected step of
 # `scripts/ci/isolated_gate.py` is missing, skipped or failed.
+# `pytest.yaml` also calls it, with `profile: ci`, for pull requests and nightly runs: the same
+# scenario and verdict on that run's development wheel and CLI.
 name: isolated-member workflow gate
 
 on:
@@ -11,6 +13,13 @@ on:
       artifacts_run_id:
         type: string
         required: true
+      profile:
+        type: string
+        default: release
+      local_attempt:
+        description: 'Take the artifacts this run attempt left on the host (local_artifacts.py), not from GitHub.'
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       artifacts_run_id:
@@ -30,8 +39,8 @@ jobs:
     timeout-minutes: 45
     env:
       PYTEST_ARTIFACT_DIR: ${{ github.workspace }}/.ci-artifacts
-      PYTEST_WHEEL_PROFILE: release
-      PYTEST_BINARY_PROFILE: release
+      PYTEST_WHEEL_PROFILE: ${{ inputs.profile || 'release' }}
+      PYTEST_BINARY_PROFILE: ${{ inputs.profile || 'release' }}
       MRSM_NO_AUTO_INSTALL: '1'
       MRSM_NO_UPDATE_CHECK: '1'
       MRSM_TEST_CONSOLE: '1'
@@ -46,26 +55,39 @@ jobs:
         run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
       - name: Name the candidate's artifacts
         id: names
-        run: python3 scripts/ci/test_plan.py --event workflow_call --profile release --after "$GITHUB_SHA"
+        run: python3 scripts/ci/test_plan.py --event workflow_call --profile "$PYTEST_WHEEL_PROFILE" --after "$GITHUB_SHA"
+      - name: Take the verified artifacts from this host
+        if: ${{ inputs.local_attempt }}
+        env:
+          LOCAL_ATTEMPT: ${{ inputs.local_attempt }}
+        run: python3 scripts/ci/local_artifacts.py fetch --store "${MRSM_CI_CACHE:-$HOME/.cache/mrsm-ci}/pytest-artifacts" --attempt "$LOCAL_ATTEMPT" --output "$PYTEST_ARTIFACT_DIR"
       - uses: actions/download-artifact@v8
+        if: ${{ !inputs.local_attempt }}
         with:
           name: ${{ steps.names.outputs.wheel_artifact }}
           path: ${{ env.PYTEST_ARTIFACT_DIR }}/wheel
           run-id: ${{ inputs.artifacts_run_id }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v8
+        if: ${{ !inputs.local_attempt }}
         with:
           name: ${{ steps.names.outputs.binary_artifact }}
           path: ${{ env.PYTEST_ARTIFACT_DIR }}/binary
           run-id: ${{ inputs.artifacts_run_id }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v8
+        if: ${{ inputs.profile != 'ci' }}
         with:
           name: console-native-fixture-release
           path: ${{ env.PYTEST_ARTIFACT_DIR }}/console-native-fixture
           run-id: ${{ inputs.artifacts_run_id }}
           github-token: ${{ github.token }}
       - name: Prepare the environment from the verified candidate artifacts
+        # The scenario starts its server without the native console fixture, which pull request runs
+        # do not build: with `ci` this step prepares the browser only.
+        env:
+          MRSM_TEST_CONSOLE: ${{ inputs.profile == 'ci' && '0' || '1' }}
+          MRSM_TEST_CONSOLE_CREDENTIALS: '1'
         run: bash scripts/ci/prepare_pytest.sh
       - name: Run the isolated-member workflow
         run: |

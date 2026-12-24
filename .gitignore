@@ -14,6 +14,8 @@ scratch/
 /test_plugins/
 docs/pdoc/*
 docs/site/*
+docs/zensical/llms.txt
+docs/zensical/llms-full.txt
 file_system_store/
 include/
 

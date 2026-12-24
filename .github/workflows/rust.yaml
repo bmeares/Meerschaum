@@ -49,8 +49,9 @@ jobs:
   changes:
     name: changes
     runs-on: ubuntu-latest
-    # Normally seconds; up to 75 minutes while waiting for a release candidate of this commit.
-    timeout-minutes: 90
+    # Normally seconds; up to 2 hours while waiting for a release candidate of this commit (the
+    # slowest candidate run so far took 107 minutes).
+    timeout-minutes: 135
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
       rust_test: ${{ steps.changes.outputs.rust_test }}
@@ -58,6 +59,7 @@ jobs:
       frontcrate: ${{ steps.changes.outputs.frontcrate }}
       package: ${{ steps.changes.outputs.package }}
       duckdb: ${{ steps.changes.outputs.duckdb }}
+      duckdb_os: ${{ steps.changes.outputs.duckdb_os }}
       full: ${{ steps.changes.outputs.full }}
       reused: ${{ steps.reuse.outputs.reused }}
     steps:
@@ -66,12 +68,14 @@ jobs:
       - id: reuse
         # A candidate already running at this commit is waited for on this hosted runner instead of
         # racing it for the self-hosted runners; reuse still needs the complete identical-tree proof.
+        # Without one, a push takes over the jobs a pull request run passed on the same tree.
         name: Reuse full checks only for the identical tree (waits for a running candidate)
         if: (github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python3 scripts/ci/candidates.py --head-sha "$HEAD_SHA" --wait-minutes 75 --github-output "$GITHUB_OUTPUT"
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+        run: python3 scripts/ci/candidates.py --head-sha "$HEAD_SHA" --head-ref "$HEAD_REF" --workflow rust.yaml --wait-minutes 120 --github-output "$GITHUB_OUTPUT"
       - id: changes
         name: Which jobs does this change need?
         env:
@@ -79,14 +83,27 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           FORCE_FULL: ${{ inputs.full }}
           REUSED: ${{ steps.reuse.outputs.reused }}
+          PASSED_JOBS: ${{ steps.reuse.outputs.passed_jobs }}
         run: |
           if [ "$REUSED" = true ]; then
-            printf '%s\n' rust=false rust_test=false parity=false frontcrate=false package=false duckdb=false full=false >> "$GITHUB_OUTPUT"
+            printf '%s\n' rust=false rust_test=false parity=false frontcrate=false package=false duckdb=false full=false 'duckdb_os=["ubuntu-24.04-arm"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           event="$GITHUB_EVENT_NAME"
           if [ "$FORCE_FULL" = true ]; then event=workflow_call; fi
-          python3 scripts/ci/changes.py --event "$event" --ref "$GITHUB_REF" --before "$BEFORE" --after "$GITHUB_SHA" --base "$BASE"
+          python3 scripts/ci/changes.py --event "$event" --ref "$GITHUB_REF" --before "$BEFORE" --after "$GITHUB_SHA" --base "$BASE" --passed-jobs "$PASSED_JOBS"
+      # A later push of the same tree to `main` takes over the jobs this run passes: the artifact's name is
+      # the tree this run tests (the merge commit's), which the Actions API does not report.
+      - id: tree
+        name: Name the tested tree
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/checked-tree"
+          echo "tree=$(cat "$RUNNER_TEMP/checked-tree")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.tree.outputs.tree != '' }}
+        continue-on-error: true
+        with: { name: 'checked-tree-${{ steps.tree.outputs.tree }}', path: '${{ runner.temp }}/checked-tree', overwrite: true, retention-days: 7 }
 
   # ---------------------------------------------------------------- hosted: guardrails on every change
   # Stdlib-only and seconds long, so it runs on every push and pull request whatever changed (also when
@@ -296,9 +313,10 @@ jobs:
   # ubuntu-latest keeps compile errors visible when the self-hosted runner is down.
   # Full runs also start the native CLI on Windows and macOS with a fresh SQLite instance.
   # macOS legs run on the self-hosted Mac (labels self-hosted/macOS/ARM64/mrsm-mac) when the repository
-  # variable MACOS_RUNNER is `self-hosted`, except for pull requests, which always use hosted
-  # `macos-latest` (fork code never reaches the Mac). `gh variable set MACOS_RUNNER --body hosted`
-  # sends them back to GitHub's runners (a job queued for an offline self-hosted runner only waits).
+  # variable MACOS_RUNNER is `self-hosted`. Pull requests have no macOS leg: macos-check.yaml
+  # compiles for macOS after the merge, in a run that nothing waits for.
+  # `gh variable set MACOS_RUNNER --body hosted` sends these legs back to GitHub's runners (a job
+  # queued for an offline self-hosted runner only waits).
   check:
     name: check (${{ matrix.os }})
     needs: changes
@@ -314,7 +332,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Clean the workspace (keep target/)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: git clean -ffdx -e /target
       - uses: actions/setup-python@v7
         # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
         if: ${{ runner.environment == 'github-hosted' }}
@@ -322,6 +346,9 @@ jobs:
           python-version: '3.13'
       - name: Toolchain
         run: scripts/rust/ci.sh setup
+      - name: Disk guard
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: scripts/rust/ci.sh disk-guard
       # Hosted runners are ephemeral, so this cache lives in GitHub's cache storage, not on the
       # self-hosted disk. Restored on every run, saved from `main` only (a PR cache cannot be shared).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -362,7 +389,7 @@ jobs:
   # one, Windows the `windows-amd64` / `windows-arm64` DLLs. Required on Linux arm64, macOS and
   # Windows x64; `windows-11-arm` stays optional (its runner image and toolchain are newer).
   # The macOS leg follows MACOS_RUNNER as `check` does. Pull requests skip it: they need a hosted Mac,
-  # and GitHub sometimes has none. `main` and release runs still cover it.
+  # and GitHub sometimes has none. `main` and release runs still cover it (`DUCKDB_OS`, changes.py).
   # Runs when the DuckDB loader (or its installer script) changed, and on a dispatch / tag.
   duckdb-platforms:
     name: duckdb (${{ matrix.os }})
@@ -374,13 +401,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04-arm","windows-latest","windows-11-arm"]' || '["ubuntu-24.04-arm","macos-latest","windows-latest","windows-11-arm"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.duckdb_os) }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Clean the workspace (keep target/)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: git clean -ffdx -e /target
       - uses: actions/setup-python@v7
         # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
         if: ${{ runner.environment == 'github-hosted' }}
@@ -388,6 +421,9 @@ jobs:
           python-version: '3.13'
       - name: Toolchain
         run: scripts/rust/ci.sh setup
+      - name: Disk guard
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: scripts/rust/ci.sh disk-guard
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # A persistent self-hosted runner keeps its own build cache; this action's cleanup deleted its rustup.
         if: ${{ runner.environment == 'github-hosted' }}

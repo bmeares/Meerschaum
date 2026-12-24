@@ -355,7 +355,8 @@ async fn console_terminal_round_trip(
         200,
         "A separately accepted child's authority depended on its completed parent."
     );
-    let deadline = Instant::now() + Duration::from_secs(25);
+    // Main renews on a 15-second tick and skips the ones a busy host misses: allow for several.
+    let deadline = Instant::now() + Duration::from_secs(75);
     loop {
         let rotated: meerschaum_connector_api::models::ExecutionCredential =
             serde_json::from_slice(

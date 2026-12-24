@@ -550,13 +550,13 @@ def test_hosted_rust_checks_are_linux_on_prs_and_cross_platform_when_full(rust):
 
 
 def test_pull_requests_skip_the_macos_duckdb_check(rust):
-    expression = rust['jobs']['duckdb-platforms']['strategy']['matrix']['os']
+    assert rust['jobs']['duckdb-platforms']['strategy']['matrix']['os'] == (
+        '${{ fromJSON(needs.changes.outputs.duckdb_os) }}')
+    platforms = runpy.run_path(str(REPO / 'scripts' / 'ci' / 'changes.py'), run_name='changes')['duckdb_platforms']
     linux_and_windows = {'ubuntu-24.04-arm', 'windows-latest', 'windows-11-arm'}
-    assert set(_evaluate_actions(expression, {'github.event_name': 'pull_request'})) == linux_and_windows
-    for event in ('push', 'workflow_dispatch', 'schedule'):
-        assert set(_evaluate_actions(expression, {'github.event_name': event})) == {
-            *linux_and_windows, 'macos-latest',
-        }
+    assert set(platforms('pull_request')) == linux_and_windows
+    for event in ('push', 'workflow_call', 'workflow_dispatch', 'schedule'):
+        assert set(platforms(event)) == {*linux_and_windows, 'macos-latest'}
 
 
 def test_reusable_validation_never_substitutes_branch_head_for_tested_sha(rust, pytest_workflow):

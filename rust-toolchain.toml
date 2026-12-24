@@ -1,3 +1,8 @@
 [toolchain]
-channel = "stable"
+# Pin an exact stable release so hosted runners, containers and Swatinem/rust-cache
+# compute the same compiler key. Bump deliberately as part of routine updates
+# (see docs/design/v5-build.md "Base image and toolchain pins").
+# 1.99.0: Cargo of a later release lays out `target/` anew (`build/<package>/<hash>/`), which the plugin
+# tests, `tests/console/build_native.sh` and `scripts/ci/prune_target.py` do not know yet.
+channel = "1.99.0"
 components = ["rustfmt", "clippy"]

@@ -64,8 +64,10 @@ pyo3 = { workspace = true }
 # The kernel's Polars (same workspace features, so the build is shared): column types at the
 # pandas boundary.
 polars = { workspace = true }
-# Polars' Arrow crate (its C Data Interface) for `polars_roundtrip`; keep it on the `polars` version.
-polars-arrow = "0.55"
+# Polars' Arrow crate (its C Data Interface) for `polars_roundtrip`; keep it on the `polars` version
+# and with `default-features = false` to match `polars`'s own dependency so the extension and `mrsm`
+# share one Polars/workspace compilation.
+polars-arrow = { version = "0.55", default-features = false }
 arrow = { workspace = true, features = ["ffi"] }
 toml = { workspace = true }
 indexmap = { workspace = true }

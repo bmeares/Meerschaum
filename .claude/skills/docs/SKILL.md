@@ -1,6 +1,6 @@
 ---
 name: docs
-description: Meerschaum documentation and changelog writing guide (meerschaum.io, docs/zensical/, CHANGELOG.md, GitHub release notes). Enforces Bennett's concise, scannable, example-driven style, clean navigation, asciinema embed standards, and CI build/llms.txt hygiene. Use whenever writing, editing, or reviewing docs pages or release notes.
+description: Meerschaum documentation and changelog writing guide (meerschaum.io, docs/zensical/, CHANGELOG.md, GitHub release notes). Enforces Bennett's concise, scannable, example-driven style, clean navigation, asciinema embed standards, and CI build hygiene. Use whenever writing, editing, or reviewing docs pages or release notes.
 ---
 
 # Meerschaum Documentation Style & Standards
@@ -63,8 +63,7 @@ Asciinema v3 is bundled locally (`docs/zensical/assets/vendor/asciinema-player.*
 
 ```bash
 python3 scripts/generate_changelog.py      # whenever docs/zensical/changelog/ changes
-python3 scripts/gen_llms_txt.py            # REQUIRED: CI checks git diff on llms.txt & llms-full.txt
-./scripts/docs.sh --site-only              # runs `zensical build --strict` (catches broken links/anchors)
+./scripts/docs.sh --site-only              # generates llms*.txt, runs `zensical build --strict` (catches broken links/anchors)
 ```
 
-Remember to commit any updated `CHANGELOG.md`, `docs/zensical/llms.txt`, and `docs/zensical/llms-full.txt` alongside your edits.
+Commit any updated `CHANGELOG.md` with your edits. `llms.txt` and `llms-full.txt` are site output: every docs build generates them, and git ignores them.

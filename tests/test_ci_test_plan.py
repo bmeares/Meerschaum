@@ -73,3 +73,44 @@ def test_explicit_diagnostic_lane_cannot_weaken_full_validation():
 ])
 def test_credentials_use_the_service_backed_browser_lane(path):
     assert 'mssql-valkey' in shards(test_plan.plan([path]))
+
+
+def test_a_push_drops_the_lanes_a_pull_request_run_passed():
+    files = ['crates/meerschaum-connector-sql/src/driver/mysql.rs']
+    passed = ['build test artifacts once', 'tests (core)', 'tests (postgres)']
+    assert shards(test_plan.plan(files, passed=passed)) == {'mysql'}
+    done = test_plan.plan(files, passed=[*passed, 'tests (mysql)', test_plan.ISOLATED_GATE_JOB])
+    assert done['pytest'] is False and done['matrix']['include'], 'Actions rejects an empty matrix'
+    assert shards(test_plan.plan(files, full=True, passed=passed)) == set(test_plan.LANES)
+    from meerschaum.utils.yaml import yaml
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / '.github/workflows/pytest.yaml').read_text())
+    assert workflow['jobs']['tests']['name'] == 'tests (${{ matrix.shard }})'
+
+
+def test_the_isolated_gate_runs_with_the_changes_it_covers_and_every_full_run():
+    assert test_plan.plan(['meerschaum/api/dash/job_form.py'])['isolated_gate'] is True
+    assert test_plan.plan(['some/unclassified/input.bin'])['isolated_gate'] is True
+    assert test_plan.plan([], full=True)['isolated_gate'] is True
+    assert test_plan.plan(['tests/test_sync.py'])['isolated_gate'] is False
+    assert test_plan.plan(['docs/a.md'])['isolated_gate'] is False
+    assert test_plan.plan([], requested='oracle')['isolated_gate'] is False, 'one lane, for diagnosis'
+
+
+def test_a_push_repeats_the_isolated_gate_unless_the_pull_request_run_passed_it():
+    lanes = ['tests (core)', 'tests (postgres)']
+    files = ['meerschaum/api/dash/job_form.py']
+    left = test_plan.plan(files, passed=lanes)
+    assert left['isolated_gate'] is True and left['pytest'] is True, 'the gate needs the wheel and the CLI'
+    done = test_plan.plan(files, passed=[*lanes, test_plan.ISOLATED_GATE_JOB])
+    assert done['isolated_gate'] is False and done['pytest'] is False
+
+
+@pytest.mark.parametrize('event,profile,expected', [
+    ('schedule', 'ci', 'true'), ('workflow_call', 'release', 'false'), ('workflow_dispatch', 'release', 'false'),
+])
+def test_a_release_leaves_the_isolated_gate_to_its_own_job(capsys, monkeypatch, event, profile, expected):
+    monkeypatch.delenv('GITHUB_OUTPUT', raising=False)
+    monkeypatch.setattr('sys.argv', ['test_plan.py', '--event', event, '--profile', profile])
+    assert test_plan.main() == 0
+    outputs = dict(line.split('=', 1) for line in capsys.readouterr().out.splitlines())
+    assert outputs['isolated_gate'] == expected and outputs['full'] == 'true'

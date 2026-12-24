@@ -20,6 +20,8 @@ spec.loader.exec_module(changes)
 
 # One shared worker budget, weighted by the measured Oracle-heavy call time.
 LANES = {name: lane['workers'] for name, lane in runpy.run_path(str(Path(__file__).with_name('shards.py')))['SHARDS'].items()}
+# The gate's job as a run of pytest.yaml names it (the calling job, then the called workflow's).
+ISOLATED_GATE_JOB = 'isolated-gate / isolated-member workflow'
 BACKENDS = {
     'postgres': ('postgres', 'timescale', 'postgis', 'citus', 'cockroach'),
     'mysql': ('mysql', 'mariadb'),
@@ -31,10 +33,14 @@ BACKENDS = {
 pull_request = runpy.run_path(str(Path(__file__).with_name('pull_request.py')))
 
 
-def plan(files: list[str], *, full: bool = False, requested: str = '') -> dict:
-    """Keep ordinary PRs on core/Postgres plus affected drivers; unknown inputs fail closed."""
+def plan(files: list[str], *, full: bool = False, requested: str = '', passed: list[str] = ()) -> dict:
+    """Keep ordinary PRs on core/Postgres plus affected drivers; unknown inputs fail closed.
+
+    `passed` names the jobs a pull request run already passed on this exact tree: their lanes are dropped.
+    """
     flags = changes.classify(files)
     enabled = full or flags['pytest']
+    isolated_gate = full or (enabled and changes.needs_isolated_gate(files))
     selected = set(LANES) if full else ({'core', 'postgres'} if enabled else set())
     for path in files:
         normalized = path.removeprefix('./')
@@ -44,10 +50,7 @@ def plan(files: list[str], *, full: bool = False, requested: str = '') -> dict:
             'tests/connectors.py',
         ):
             selected.update(LANES)
-        elif not any(test(normalized) for test in (
-            changes._is_ignored, changes._is_rust, changes._is_rust_test, changes._is_pytest,
-            changes._is_parity, changes._is_frontcrate, changes._is_package, changes._is_duckdb,
-        )):
+        elif not changes.is_known(normalized):
             selected.update(LANES)
         if enabled and not changes._is_ignored(normalized) and (
             any(word in normalized.lower() for word in ('token', 'team', 'cache', 'instance', 'credential'))
@@ -67,11 +70,16 @@ def plan(files: list[str], *, full: bool = False, requested: str = '') -> dict:
             raise ValueError('Full validation must include every test lane.')
         selected = explicit
         enabled = True
+        isolated_gate = full
+    if passed and not full:
+        selected = {lane for lane in selected if f'tests ({lane})' not in passed}
+        isolated_gate = isolated_gate and ISOLATED_GATE_JOB not in passed
+        enabled = bool(selected) or isolated_gate
     matrix = {'include': [{'shard': lane, 'workers': count} for lane, count in LANES.items() if lane in selected]}
     # An empty matrix is rejected by Actions even when the consumer is skipped.
     if not matrix['include']:
         matrix['include'] = [{'shard': 'core', 'workers': LANES['core']}]
-    return {'pytest': enabled, 'full': full, 'matrix': matrix}
+    return {'pytest': enabled, 'full': full, 'matrix': matrix, 'isolated_gate': isolated_gate}
 
 
 def main() -> int:
@@ -82,17 +90,21 @@ def main() -> int:
     parser.add_argument('--base', default='')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--shards', default='')
+    parser.add_argument('--passed-jobs', default='', help='push: a JSON list of jobs that passed on this tree')
     parser.add_argument('--files', help='Read paths from a file, or - for stdin')
     parser.add_argument('--profile', choices=('ci', 'release'), default='ci')
     args = parser.parse_args()
     full = args.full or args.event in ('schedule', 'workflow_call')
+    passed = []
     try:
         if args.files:
             files = (sys.stdin.read() if args.files == '-' else Path(args.files).read_text()).splitlines()
         elif args.event in ('workflow_dispatch', 'schedule', 'workflow_call'):
             files = []
         else:
-            files = changes.changed_files(args.base if args.event == 'pull_request' else args.before, args.after)
+            before = args.base if args.event == 'pull_request' else args.before
+            files = changes.without_version_bump(changes.changed_files(before, args.after), before, args.after)
+        passed = changes.parse_passed_jobs(args.passed_jobs, args.event)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f'Cannot determine the diff ({exc}); choosing full validation.', file=sys.stderr)
         files, full = [], True
@@ -100,9 +112,11 @@ def main() -> int:
     if args.event == 'workflow_dispatch' and args.shards in ('', 'all'):
         full = True
     try:
-        result = plan(files, full=full, requested=args.shards)
+        result = plan(files, full=full, requested=args.shards, passed=passed)
     except ValueError as exc:
         parser.exit(2, f'{exc}\n')
+    # release.yaml runs the gate itself, on the shipping wheel and CLI.
+    result['isolated_gate'] = result['isolated_gate'] and args.profile != 'release'
     version = tomllib.loads((REPO / 'Cargo.toml').read_text())['workspace']['package']['version']
     convert = runpy.run_path(str(REPO / 'scripts/check_packaging.py'))['cargo_to_pep440']
     result.update(pull_request['selection'](args.event, files, result['full']))

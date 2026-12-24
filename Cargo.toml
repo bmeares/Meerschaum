@@ -65,11 +65,9 @@ meerschaum-worker = { path = "crates/meerschaum-worker", version = "=5.3.0" }
 # The CLI library: the front crate's `cli` feature (`cargo install meerschaum`) and `meerschaum-py`. Its features are chosen by the dependent.
 meerschaum-cli = { path = "crates/meerschaum-cli", version = "=5.3.0", default-features = false }
 
-anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml_ng = "0.10"
 # `preserve_order`: `static.toml` is compared key order included (toml 0.8 kept document order; 1.x sorts by default).
 toml = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }

@@ -33,7 +33,7 @@ oracle = ["sql", "meerschaum-connector-sql?/oracle"]
 # The standalone `mrsm` binary (`cargo install meerschaum`): the whole CLI, shell, API server, jobs
 # and engine, with the Oracle flavor like every other `mrsm`. Library users depend on this crate
 # with `default-features = false` (the binary is skipped and the CLI is not compiled).
-cli = ["sql", "oracle", "dep:meerschaum-cli"]
+cli = ["sql", "oracle", "dep:meerschaum-cli", "meerschaum-cli?/oracle"]
 # `ValkeyConnector` (Redis-compatible instances).
 valkey = ["dep:meerschaum-connector-valkey"]
 # `APIConnector`, the client of a Meerschaum API server, and the shared route/auth models.
