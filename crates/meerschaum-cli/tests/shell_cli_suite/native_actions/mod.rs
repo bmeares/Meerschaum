@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 mod loopback_api;
 mod sql;
 mod tokens;
+mod valkey;
 
 use loopback_api::free_port;
 

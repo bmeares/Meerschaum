@@ -467,7 +467,7 @@ impl SqlConnector {
             return Ok(false);
         }
         let input = self.build_alter_columns_input(df, new_special_cols, state);
-        let (altered, new_dtypes) = self.execute_alter_columns(&sp, &input).await?;
+        let (altered, new_dtypes) = Box::pin(self.execute_alter_columns(&sp, &input)).await?;
         self.persist_numeric_dtypes(pipe, &input, new_dtypes).await;
         Ok(altered)
     }
@@ -485,6 +485,7 @@ impl SqlConnector {
             pipe_dtypes: state.dtypes.clone(),
             explicit_dtypes: state.explicit_dtypes.clone(),
             new_special_cols: new_special_cols.cloned().unwrap_or_default(),
+            keep_stored: Vec::new(),
             session_id: meerschaum_core::users::generate_password(3)
                 .unwrap_or_else(|_| "000".into()),
         }
@@ -543,6 +544,21 @@ impl SqlConnector {
                 .await?;
             let sqlite_ctx = self.load_sqlite_rebuild_context(sp).await;
             plan = self.alter_columns_plan(sp, input, Some(&sqlite_ctx));
+        }
+        if self.flavor == Flavor::Mssql {
+            let columns: Vec<&str> = plan
+                .explicit_alters
+                .iter()
+                .map(|alter| alter.column.as_str())
+                .collect();
+            let (dropped, created) =
+                self.mssql_index_statements(sp, &columns)
+                    .await
+                    .map_err(|e| {
+                        format_explicit_alter_error(sp, &plan.explicit_alters, &e.to_string())
+                    })?;
+            plan.queries.splice(0..0, dropped);
+            plan.queries.extend(created);
         }
 
         let mut tx =
@@ -769,7 +785,8 @@ impl SqlConnector {
                 &db_pd,
                 declared_dtype,
                 &target_sql_type,
-            ) {
+            ) || input.keep_stored.contains(col)
+            {
                 if let Some(df_typ) = df_cols_types.get(col)
                     && !are_dtypes_equal(df_typ, &db_pd.to_lowercase())
                     && !are_dtypes_equal(df_typ, declared_dtype)
@@ -1166,7 +1183,7 @@ pub(in crate::instance) struct AlterColumnsPlan {
 /// Resolve user-configured `parameters["dtypes"]` (including role-keyed entries through `columns`)
 /// for columns already present in `db_cols_types`, excluding auto-detected `new_special_cols` and
 /// synthesized `Pipe::dtypes()` defaults (such as implicit `datetime`/`primary` roles).
-fn explicit_declared_dtypes(
+pub(in crate::instance) fn explicit_declared_dtypes(
     sp: &SqlPipe,
     db_cols_types: &IndexMap<String, String>,
     new_special_cols: &IndexMap<String, String>,
@@ -1225,7 +1242,7 @@ fn explicit_dtype_matches(
 }
 
 /// The `USING` expression for an explicit PostgreSQL-family `ALTER COLUMN ... TYPE`.
-fn pg_explicit_using_expr(
+pub(in crate::instance) fn pg_explicit_using_expr(
     col_quoted: &str,
     current_db_type: &str,
     target_sql_type: &str,

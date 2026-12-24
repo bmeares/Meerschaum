@@ -3296,6 +3296,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "uuid",
+ "zstd",
 ]
 
 [[package]]

@@ -125,8 +125,10 @@ impl SqlConnector {
         let query = format!("SELECT (config->>'compress_after')::{typ} = {after} FROM {jobs}");
         match self.driver.value(&query).await? {
             Some(SqlValue::Bool(true)) => {}
+            // No cast in the `WHERE`: PostgreSQL may cast the `compress_after` of every table's
+            // job before it filters by table, and `7 days` is no `bigint`.
             Some(_) => {
-                self.policy_statement(&format!("SELECT public.alter_job(job_id, config => jsonb_set(config, '{{compress_after}}', to_jsonb(({after})::{typ}))) FROM {jobs} AND (config->>'compress_after')::{typ} IS DISTINCT FROM {after}")).await?;
+                self.policy_statement(&format!("SELECT public.alter_job(job_id, config => jsonb_set(config, '{{compress_after}}', to_jsonb(({after})::{typ}))) FROM {jobs}")).await?;
             }
             None => {
                 for query in get_integer_now_func_queries(&self.ctx(), sp) {

@@ -147,6 +147,11 @@ pub trait StateWriter: Send + Sync {
     /// Upsert a run and the supplied node rows; omitted nodes remain unchanged.
     fn record_run(&self, run: &RunRecord) -> impl Future<Output = Result<(), StateError>> + Send;
 
+    /// Upsert the node rows of a run whose header is stored and has not changed.
+    fn record_nodes(&self, run: &RunRecord) -> impl Future<Output = Result<(), StateError>> + Send {
+        self.record_run(run)
+    }
+
     /// Record a node's final sync outcome (after every window and retry) in its pipe's sync
     /// status ([`crate::status`]). Best effort and immediate: an
     /// implementation that writes to an instance hands the write to the background (see
@@ -186,6 +191,9 @@ pub struct MemoryStateData {
 #[derive(Debug, Default)]
 pub struct MemoryState {
     inner: Mutex<MemoryStateData>,
+    /// Every write of a run, oldest first: whether it wrote the header, and its node rows.
+    #[cfg(test)]
+    pub(crate) run_writes: Mutex<Vec<(bool, Vec<crate::runs::NodeRow>)>>,
 }
 
 impl MemoryState {
@@ -193,6 +201,8 @@ impl MemoryState {
     pub fn new(data: MemoryStateData) -> MemoryState {
         MemoryState {
             inner: Mutex::new(data),
+            #[cfg(test)]
+            run_writes: Mutex::default(),
         }
     }
 
@@ -370,6 +380,11 @@ impl StateWriter for MemoryState {
     }
 
     async fn record_run(&self, run: &RunRecord) -> Result<(), StateError> {
+        #[cfg(test)]
+        self.run_writes
+            .lock()
+            .unwrap()
+            .push((true, run.nodes.clone()));
         let mut data = self.lock();
         if let Some(existing) = data
             .runs
@@ -391,6 +406,13 @@ impl StateWriter for MemoryState {
         } else {
             data.runs.push(run.clone());
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    async fn record_nodes(&self, run: &RunRecord) -> Result<(), StateError> {
+        self.record_run(run).await?;
+        self.run_writes.lock().unwrap().last_mut().unwrap().0 = false;
         Ok(())
     }
 

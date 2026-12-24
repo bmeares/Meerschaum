@@ -12,6 +12,7 @@
 //!
 //! | Module | What it does |
 //! |---|---|
+//! | [`compression`] | zstd / gzip responses, content `ETag`s and the static files' cache policy |
 //! | [`config`] | `api:*` config keys, `start api` flags, `api:uvicorn` → `api:server` renames |
 //! | [`auth`] | Secret key file, HS256 JWTs, API keys, `ScopedAuth`, `CurrentScopes` |
 //! | [`access`] | Who may see and do what: effective permissions, teams, pipes' visibility |
@@ -39,6 +40,7 @@
 pub mod access;
 pub mod auth;
 pub mod backends;
+pub mod compression;
 pub mod config;
 pub mod engine_store;
 pub mod engine_stream;

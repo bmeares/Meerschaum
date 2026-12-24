@@ -739,13 +739,12 @@ impl SqlConnector {
                 if count_all { written } else { input_count },
             ));
         }
-        let _ = self
-            .log_temporary_tables_creation(
-                std::slice::from_ref(&temp_target),
-                false,
-                !pipe.temporary,
-            )
-            .await;
+        let _ = Box::pin(self.log_temporary_tables_creation(
+            std::slice::from_ref(&temp_target),
+            false,
+            !pipe.temporary,
+        ))
+        .await;
         let temp_columns: Map = columns_map(sp)
             .into_iter()
             .filter(|(_, c)| update_df.contains(c))
@@ -851,8 +850,7 @@ impl SqlConnector {
         let update_success =
             results.len() == update_queries.len() && results.iter().all(Option::is_some);
         crate::facade::trace("sql: execute update", update_start);
-        let _ = self
-            .log_temporary_tables_creation(&[temp_target], true, !pipe.temporary)
+        let _ = Box::pin(self.log_temporary_tables_creation(&[temp_target], true, !pipe.temporary))
             .await;
         if !update_success {
             tracing::warn!("Failed to apply update to {pipe}.");

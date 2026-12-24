@@ -99,6 +99,22 @@ flavor_tests!(
                 "{}: expected indices to be preserved after explicit alter",
                 c.flavor
             );
+            // The catalog lists a column's indices in no particular order.
+            let named = |indices: Option<&Vec<_>>| {
+                let mut named: Vec<String> = indices
+                    .into_iter()
+                    .flatten()
+                    .map(|index| format!("{index:?}"))
+                    .collect();
+                named.sort();
+                named
+            };
+            assert_eq!(
+                named(after_indices.get("v")),
+                named(before_indices.get("v")),
+                "{}",
+                c.flavor
+            );
         }
 
         c.delete(&altered).await;

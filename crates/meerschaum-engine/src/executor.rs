@@ -276,6 +276,8 @@ struct Dispatcher<'a, 'c, S, E, L> {
     planned: HashMap<PipeRef, PlannedNode>,
     rows: IndexMap<PipeRef, NodeRow>,
     persisted_rows: HashMap<PipeRef, NodeRow>,
+    /// The running run's header is stored.
+    header_recorded: bool,
     outcome: HashMap<PipeRef, ParentState>,
     indegree: HashMap<PipeRef, usize>,
     children: HashMap<PipeRef, Vec<PipeRef>>,
@@ -325,12 +327,20 @@ where
         if record.nodes.is_empty() {
             return;
         }
-        if let Err(error) = self.ctx.state.record_run(&record).await {
+        // The header of a running run does not change: it is written with the first nodes and
+        // again when the run finishes.
+        let recorded = if self.header_recorded {
+            self.ctx.state.record_nodes(&record).await
+        } else {
+            self.ctx.state.record_run(&record).await
+        };
+        if let Err(error) = recorded {
             let warning = format!("cannot record run progress: {error}");
             if !self.state_warnings.contains(&warning) {
                 self.state_warnings.push(warning);
             }
         } else {
+            self.header_recorded = true;
             self.state_warnings
                 .retain(|warning| !warning.starts_with("cannot record run progress:"));
             for row in record.nodes {
@@ -1123,6 +1133,7 @@ where
             .collect(),
         rows,
         persisted_rows: HashMap::new(),
+        header_recorded: false,
         outcome: HashMap::new(),
         indegree,
         children,
@@ -1261,6 +1272,7 @@ where
                 row.finished = None;
                 row.attempts = attempt;
             }
+            // Records the nodes that finished since the last write too.
             d.persist_progress(&running).await;
             spawn_sync(
                 &mut join,
@@ -1274,9 +1286,7 @@ where
             );
         }
         ready = deferred;
-        if progressed {
-            d.persist_progress(&running).await;
-        }
+        d.persist_progress(&running).await;
         if !d.newly_ready.is_empty() {
             ready.append(&mut d.newly_ready);
             continue;
@@ -1385,174 +1395,181 @@ where
         let Some(joined) = joined else {
             continue;
         };
-        let output = match joined {
-            Ok(o) => o,
-            Err(e) => {
-                // A panicking executor: the node is unknown here, so record a run warning.
-                d.state_warnings.push(format!("a sync task panicked: {e}"));
-                continue;
-            }
-        };
-        match output {
-            TaskOutput::Retry(r) => {
-                if options.plan_authority.is_some() {
-                    resolved.remove(&r);
+        // Take every node that finished by now: they share one scheduling pass and one write.
+        let mut finished = vec![joined];
+        while let Some(joined) = join.try_join_next() {
+            finished.push(joined);
+        }
+        for joined in finished {
+            let output = match joined {
+                Ok(o) => o,
+                Err(e) => {
+                    // A panicking executor: the node is unknown here, so record a run warning.
+                    d.state_warnings.push(format!("a sync task panicked: {e}"));
+                    continue;
                 }
-                ready.push(r);
-            }
-            TaskOutput::Done {
-                early: true,
-                pipe_ref: r,
-                result,
-                started,
-                ..
-            } => {
-                d.early_running.remove(&r);
-                let node = d.early_plans.remove(&r);
-                if let Some(row) = d.rows.get_mut(&r) {
-                    row.started.get_or_insert(started);
+            };
+            match output {
+                TaskOutput::Retry(r) => {
+                    if options.plan_authority.is_some() {
+                        resolved.remove(&r);
+                    }
+                    ready.push(r);
                 }
-                let result = match result.success {
-                    true => match ctx.executor.before_cursor_advance(&r) {
-                        Ok(()) => result,
-                        Err(e) => SyncResult::new(false, e),
-                    },
-                    false => result,
-                };
-                match (result.success, node) {
-                    (true, Some(node)) => {
-                        d.write_cursors(&node).await;
-                        d.cached.invalidate(&r);
-                        let merged = match d.early.remove(&r) {
-                            Some(prev) => merge_results(prev, result),
-                            None => result,
-                        };
-                        d.early.insert(r, merged);
-                    }
-                    (false, _) => {
-                        // The final pass retries everything the early pass left unconsumed.
-                        d.state_warnings.push(format!(
-                            "{}: an early chunk-pipelined pass failed: {}",
-                            r.label(),
-                            result.message
-                        ));
-                    }
-                    _ => {}
-                }
-                ready.append(&mut d.newly_ready);
-            }
-            TaskOutput::Done {
-                pipe_ref: r,
-                attempt,
-                result,
-                started,
-                finished,
-                elapsed,
-                contended,
-                issued_batch,
-                ..
-            } => {
-                d.progress.finish(&r);
-                // Between the data commit and the cursor advance (§14 crash injection).
-                let result = match result.success {
-                    true => match ctx.executor.before_cursor_advance(&r) {
-                        Ok(()) => result,
-                        Err(e) if issued_batch => {
-                            let mut partial = result;
-                            partial.success = false;
-                            partial.message = e;
-                            partial
-                        }
-                        Err(e) => {
-                            let mut failed = SyncResult::new(false, e);
-                            failed.duration = result.duration;
-                            failed
-                        }
-                    },
-                    false => result,
-                };
-                let result = match (result.success, d.early.remove(&r)) {
-                    (true, Some(prev)) => merge_results(prev, result),
-                    (_, Some(prev)) => {
-                        d.early.insert(r.clone(), prev);
-                        result
-                    }
-                    _ => result,
-                };
-                if let Some(row) = d.rows.get_mut(&r) {
-                    row.attempts = attempt;
-                    row.started.get_or_insert(started);
-                    row.finished = Some(finished);
-                    row.message = Some(result.message.clone());
-                    if issued_batch && !result.success {
-                        row.inserted = result.inserted;
-                        row.updated = result.updated;
-                        row.upserted = result.upserted;
-                        row.deleted = result.deleted;
-                    }
-                }
-                if result.success {
+                TaskOutput::Done {
+                    early: true,
+                    pipe_ref: r,
+                    result,
+                    started,
+                    ..
+                } => {
+                    d.early_running.remove(&r);
+                    let node = d.early_plans.remove(&r);
                     if let Some(row) = d.rows.get_mut(&r) {
-                        row.duration_seconds =
-                            Some(result.duration.unwrap_or(elapsed).as_secs_f64());
-                        row.inserted = result.inserted;
-                        row.updated = result.updated;
-                        row.upserted = result.upserted;
-                        row.deleted = result.deleted;
+                        row.started.get_or_insert(started);
                     }
-                    d.on_success(&r, &result).await;
-                    d.record_status(&r, &result, Some(elapsed));
-                    d.finish(&r, NodeStatus::Succeeded, None);
-                } else if !issued_batch && meerschaum_core::access::is_lock_refusal(&result.message)
-                {
-                    // Locked after the plan was made (`parameters['locks']`): not a failure
-                    // and never retried; children use its current data.
+                    let result = match result.success {
+                        true => match ctx.executor.before_cursor_advance(&r) {
+                            Ok(()) => result,
+                            Err(e) => SyncResult::new(false, e),
+                        },
+                        false => result,
+                    };
+                    match (result.success, node) {
+                        (true, Some(node)) => {
+                            d.write_cursors(&node).await;
+                            d.cached.invalidate(&r);
+                            let merged = match d.early.remove(&r) {
+                                Some(prev) => merge_results(prev, result),
+                                None => result,
+                            };
+                            d.early.insert(r, merged);
+                        }
+                        (false, _) => {
+                            // The final pass retries everything the early pass left unconsumed.
+                            d.state_warnings.push(format!(
+                                "{}: an early chunk-pipelined pass failed: {}",
+                                r.label(),
+                                result.message
+                            ));
+                        }
+                        _ => {}
+                    }
+                    ready.append(&mut d.newly_ready);
+                }
+                TaskOutput::Done {
+                    pipe_ref: r,
+                    attempt,
+                    result,
+                    started,
+                    finished,
+                    elapsed,
+                    contended,
+                    issued_batch,
+                    ..
+                } => {
+                    d.progress.finish(&r);
+                    // Between the data commit and the cursor advance (§14 crash injection).
+                    let result = match result.success {
+                        true => match ctx.executor.before_cursor_advance(&r) {
+                            Ok(()) => result,
+                            Err(e) if issued_batch => {
+                                let mut partial = result;
+                                partial.success = false;
+                                partial.message = e;
+                                partial
+                            }
+                            Err(e) => {
+                                let mut failed = SyncResult::new(false, e);
+                                failed.duration = result.duration;
+                                failed
+                            }
+                        },
+                        false => result,
+                    };
+                    let result = match (result.success, d.early.remove(&r)) {
+                        (true, Some(prev)) => merge_results(prev, result),
+                        (_, Some(prev)) => {
+                            d.early.insert(r.clone(), prev);
+                            result
+                        }
+                        _ => result,
+                    };
                     if let Some(row) = d.rows.get_mut(&r) {
-                        row.action = Action::Locked;
-                        row.reason = result.message.clone();
+                        row.attempts = attempt;
+                        row.started.get_or_insert(started);
+                        row.finished = Some(finished);
+                        row.message = Some(result.message.clone());
+                        if issued_batch && !result.success {
+                            row.inserted = result.inserted;
+                            row.updated = result.updated;
+                            row.upserted = result.upserted;
+                            row.deleted = result.deleted;
+                        }
                     }
-                    emitter.emit(
-                        Some(&r),
-                        EventKind::NodeSkipped {
-                            reason: result.message.clone(),
-                        },
-                    );
-                    d.finish(&r, NodeStatus::Locked, Some(result.message.clone()));
-                } else {
-                    let policy = ctx
-                        .graph
-                        .node(&r)
-                        .map(|n| RetryPolicy::from_parameters(&n.record.parameters))
-                        .unwrap_or_default();
-                    let will_retry = !issued_batch && attempt <= policy.max;
-                    emitter.emit(
-                        Some(&r),
-                        EventKind::NodeFailed {
-                            error: result.message.clone(),
-                            traceback: None,
-                            attempt,
-                            will_retry,
-                        },
-                    );
-                    if will_retry {
-                        let backoff = policy.backoff;
-                        join.spawn(async move {
-                            tokio::time::sleep(backoff).await;
-                            TaskOutput::Retry(r)
-                        });
+                    if result.success {
+                        if let Some(row) = d.rows.get_mut(&r) {
+                            row.duration_seconds =
+                                Some(result.duration.unwrap_or(elapsed).as_secs_f64());
+                            row.inserted = result.inserted;
+                            row.updated = result.updated;
+                            row.upserted = result.upserted;
+                            row.deleted = result.deleted;
+                        }
+                        d.on_success(&r, &result).await;
+                        d.record_status(&r, &result, Some(elapsed));
+                        d.finish(&r, NodeStatus::Succeeded, None);
+                    } else if !issued_batch
+                        && meerschaum_core::access::is_lock_refusal(&result.message)
+                    {
+                        // Locked after the plan was made (`parameters['locks']`): not a failure
+                        // and never retried; children use its current data.
+                        if let Some(row) = d.rows.get_mut(&r) {
+                            row.action = Action::Locked;
+                            row.reason = result.message.clone();
+                        }
+                        emitter.emit(
+                            Some(&r),
+                            EventKind::NodeSkipped {
+                                reason: result.message.clone(),
+                            },
+                        );
+                        d.finish(&r, NodeStatus::Locked, Some(result.message.clone()));
                     } else {
-                        // A lease held by another process: that process is syncing the pipe
-                        // and records its own outcome; this attempt synced nothing.
-                        if !contended {
-                            d.record_status(&r, &result, Some(elapsed));
+                        let policy = ctx
+                            .graph
+                            .node(&r)
+                            .map(|n| RetryPolicy::from_parameters(&n.record.parameters))
+                            .unwrap_or_default();
+                        let will_retry = !issued_batch && attempt <= policy.max;
+                        emitter.emit(
+                            Some(&r),
+                            EventKind::NodeFailed {
+                                error: result.message.clone(),
+                                traceback: None,
+                                attempt,
+                                will_retry,
+                            },
+                        );
+                        if will_retry {
+                            let backoff = policy.backoff;
+                            join.spawn(async move {
+                                tokio::time::sleep(backoff).await;
+                                TaskOutput::Retry(r)
+                            });
+                        } else {
+                            // A lease held by another process: that process is syncing the pipe
+                            // and records its own outcome; this attempt synced nothing.
+                            if !contended {
+                                d.record_status(&r, &result, Some(elapsed));
+                            }
+                            d.finish(&r, NodeStatus::Failed, Some(result.message.clone()));
                         }
-                        d.finish(&r, NodeStatus::Failed, Some(result.message.clone()));
                     }
+                    ready.append(&mut d.newly_ready);
                 }
-                ready.append(&mut d.newly_ready);
             }
         }
-        d.persist_progress(&running).await;
     }
 
     let count = |s: NodeStatus| d.rows.values().filter(|r| r.status == s).count();

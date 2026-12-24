@@ -265,6 +265,21 @@ return 1
         Ok(to_string(self.call("GET", vec![key.into()]).await?))
     }
 
+    async fn mget(&self, keys: &[String]) -> BackendResult<Vec<Option<String>>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let values = self.call("MGET", keys.to_vec()).await?.into_array();
+        if values.len() != keys.len() {
+            return Err(BackendError(format!(
+                "MGET answered {} values for {} keys",
+                values.len(),
+                keys.len()
+            )));
+        }
+        Ok(values.into_iter().map(to_string).collect())
+    }
+
     async fn set(&self, key: &str, value: &str) -> BackendResult<()> {
         self.call("SET", vec![key.into(), value.into()]).await?;
         Ok(())

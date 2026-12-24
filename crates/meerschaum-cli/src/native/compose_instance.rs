@@ -29,7 +29,7 @@ use std::sync::Arc;
 use meerschaum_compose::ops::{InstanceOps, PipeFilters};
 use meerschaum_compose::pipes::ProjectConfig;
 use meerschaum_compose::project::{Host, Project};
-use meerschaum_connector::{InstanceConnector, PipeId, PipesKeys, PipesKeysQuery};
+use meerschaum_connector::{InstanceConnector, PipeId, PipeKeysEntry, PipesKeysQuery};
 use meerschaum_connector_sql::SqlConnector;
 use meerschaum_connector_sql::flavor::Flavor;
 use meerschaum_connector_sql::instance::InstanceSettings;
@@ -39,7 +39,7 @@ use meerschaum_core::pipe::{Pipe, PipeDefaults};
 use meerschaum_core::value::{Map, Value, apply_patch_maps};
 use meerschaum_core::{SuccessTuple, pyfmt};
 
-use super::pipes::{SelectedPipe, build_pipe, group_pipes};
+use super::pipes::{SelectedPipe, build_pipe, group_pipes, registered_entries};
 use super::session::{Instance, Session, connector_attributes, split_keys};
 
 /// How an instance's keys resolved.
@@ -141,16 +141,16 @@ impl ComposeInstance {
         Ok(conn)
     }
 
-    fn pipes_from_keys(&self, instance_keys: &str, result: PipesKeys) -> Result<Vec<Pipe>, String> {
+    fn pipes_from_entries(
+        &self,
+        instance_keys: &str,
+        items: Vec<(Option<PipeId>, PipeKeysEntry)>,
+    ) -> Result<Vec<Pipe>, String> {
         let defaults = self
             .scope
             .as_ref()
             .map(|s| s.defaults.clone())
             .ok_or_else(|| "No project is configured for the instance connector.".to_string())?;
-        let items: Vec<(Option<PipeId>, meerschaum_connector::PipeKeysEntry)> = match result {
-            PipesKeys::List(l) => l.into_iter().map(|e| (None, e)).collect(),
-            PipesKeys::Dict(d) => d.into_iter().map(|(id, e)| (Some(id), e)).collect(),
-        };
         let mut pipes = Vec::new();
         for (id, entry) in items {
             let lk = entry
@@ -412,9 +412,9 @@ impl InstanceOps for ComposeInstance {
                 };
                 let result = self
                     .session
-                    .block_on(instance.conn().fetch_pipes_keys(&query))
+                    .block_on(registered_entries(&instance, &query))
                     .map_err(|e| raised(&e.to_string()))?;
-                self.pipes_from_keys(&instance_keys, result)?
+                self.pipes_from_entries(&instance_keys, result)?
             }
         };
         // The registered parameters go into the new compose file.
@@ -444,9 +444,9 @@ impl InstanceOps for ComposeInstance {
                 };
                 let result = self
                     .session
-                    .block_on(instance.conn().fetch_pipes_keys(&query))
+                    .block_on(registered_entries(&instance, &query))
                     .map_err(|e| raised(&e.to_string()))?;
-                self.pipes_from_keys(instance_keys, result)
+                self.pipes_from_entries(instance_keys, result)
             }
         }
     }

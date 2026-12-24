@@ -72,6 +72,8 @@ fn dest(c: &Ctx, mk: &str, lk: &str, params: serde_json::Value) -> Pipe {
 }
 
 async fn inplace(c: &Ctx, pipe: &Pipe, begin: Bound) {
+    // The first sync may create the target straight from the definition.
+    let existed = c.conn.pipe_exists(pipe).await.unwrap();
     c.conn.enable_query_log();
     let res = c
         .conn
@@ -84,6 +86,33 @@ async fn inplace(c: &Ctx, pipe: &Pipe, begin: Bound) {
         res.message,
         log.join("\n---\n")
     );
+    let staged = assert_nothing_staged(c, &log).await;
+    assert!(staged > 0 || !existed, "{log:?}");
+}
+
+/// The tables a sync staged (as its `log` names them) are gone, and so are their records.
+/// Returns how many there were.
+async fn assert_nothing_staged(c: &Ctx, log: &[String]) -> usize {
+    // Quoted names: a hyphen in one is not a separator. The tests' tables begin with `w5`, and a
+    // staged table is named after its target with a leading underscore.
+    let staged: std::collections::BTreeSet<&str> = log
+        .iter()
+        .flat_map(|query| query.split(['"', '`', '[', ']', '\'']))
+        .filter(|name| name.starts_with("_w5"))
+        .collect();
+    let records = c.conn.instance_table_name("mrsm_temp_tables");
+    let column = sql_item_name("table", c.conn.flavor(), None);
+    for name in &staged {
+        assert!(
+            !c.conn.table_exists(name, c.conn.internal_schema()).await,
+            "{}: '{name}' was left behind",
+            c.flavor
+        );
+        let query = format!("SELECT COUNT(*) FROM {records} WHERE {column} = '{name}'");
+        let rows = c.conn.value(&query).await.and_then(|v| v.as_i64());
+        assert_eq!(rows.unwrap_or(0), 0, "{}: '{name}' is recorded", c.flavor);
+    }
+    staged.len()
 }
 
 async fn rowcount(c: &Ctx, pipe: &Pipe) -> i64 {
