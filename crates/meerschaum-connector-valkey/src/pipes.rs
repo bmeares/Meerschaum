@@ -3,7 +3,7 @@
 use indexmap::IndexMap;
 use meerschaum_connector::pipe_ops::{self, Doc};
 use meerschaum_connector::traits::{
-    ConnectorError, ConnectorResult, DataQuery, DateBound, PipeKeysEntry, PipesKeysQuery,
+    ConnectorError, ConnectorResult, DataQuery, DateBound, PipeId, PipeKeysEntry, PipesKeysQuery,
     SyncOptions,
 };
 use meerschaum_core::pyfmt::{JsonStyle, json_dumps, py_str};
@@ -136,6 +136,15 @@ fn backtrack_query(req: &BacktrackRequest) -> DataQuery {
         params: Some(params),
         ..Default::default()
     }
+}
+
+/// A pipe's stored parameters document (`{}` when it is missing or unreadable).
+fn stored_parameters(document: Option<String>) -> Map {
+    document
+        .filter(|document| !document.is_empty())
+        .and_then(|document| Value::from_json_str(&document).ok())
+        .map(|parameters| parameters.to_map())
+        .unwrap_or_default()
 }
 
 impl ValkeyConnector {
@@ -293,12 +302,48 @@ impl ValkeyConnector {
             pipe.metric_key(),
             pipe.location_key(),
         );
-        Ok(Some(match self.get(&key).await? {
-            Some(s) if !s.is_empty() => Value::from_json_str(&s)
-                .map(|v| v.to_map())
-                .unwrap_or_default(),
-            _ => Map::new(),
-        }))
+        Ok(Some(stored_parameters(self.get(&key).await?)))
+    }
+
+    /// The registered pipes with their IDs and parameters, which Valkey keeps outside the list of
+    /// keys: read together instead of three commands per pipe. A registration that went away since the
+    /// list was read is left out.
+    pub async fn registered_pipes(
+        &self,
+        query: &PipesKeysQuery,
+    ) -> ConnectorResult<Vec<(Option<PipeId>, PipeKeysEntry)>> {
+        /// The registrations of one `MGET`.
+        const BATCH: usize = 500;
+        let entries = self.fetch_pipes_keys(query).await?;
+        let mut registered = Vec::with_capacity(entries.len());
+        for batch in entries.chunks(BATCH) {
+            let keys: Vec<String> = batch
+                .iter()
+                .flat_map(|entry| {
+                    let location = entry.location_key.as_deref().filter(|key| *key != "None");
+                    let (connector, metric) = (&entry.connector_keys, &entry.metric_key);
+                    [
+                        get_pipe_key(connector, metric, location),
+                        get_pipe_parameters_key(connector, metric, location),
+                    ]
+                })
+                .collect();
+            let values = self.backend.mget(&keys).await.map_err(be)?;
+            for ((entry, keys), values) in batch.iter().zip(keys.chunks(2)).zip(values.chunks(2)) {
+                let id = values[0].as_deref().and_then(|id| id.trim().parse().ok());
+                let Some(id) = id else { continue };
+                // `MGET` has no error for a key of another type: a `GET` does.
+                let parameters = match &values[1] {
+                    Some(parameters) => Some(parameters.clone()),
+                    None => self.get(&keys[1]).await?,
+                };
+                let mut entry = entry.clone();
+                entry.location_key = entry.location_key.filter(|key| key != "None");
+                entry.extra = Some(Value::Map(stored_parameters(parameters)));
+                registered.push((Some(PipeId::Int(id)), entry));
+            }
+        }
+        Ok(registered)
     }
 
     /// Insert the pipe's attributes into the internal `pipes` table.

@@ -1,6 +1,6 @@
 //! `get_pipes` (`meerschaum/utils/_get_pipes.py`) and the pipe helpers the actions share.
 
-use meerschaum_connector::{PipeId, PipesKeysQuery};
+use meerschaum_connector::{ConnectorResult, PipeId, PipeKeysEntry, PipesKeys, PipesKeysQuery};
 use meerschaum_core::Pipe;
 use meerschaum_core::pipe::PipeDefaults;
 use meerschaum_core::value::{Map, Value};
@@ -100,6 +100,24 @@ pub fn build_pipe(
         .map_err(|e| ActionError::new("ValueError", e.to_string()))
 }
 
+/// The registrations matching `query`, with their IDs when the instance lists them.
+///
+/// Valkey lists pipes without their parameters. Every command needs them: a pipe with the
+/// default ones reads another table, or none, and looks empty.
+pub async fn registered_entries(
+    inst: &Instance,
+    query: &PipesKeysQuery,
+) -> ConnectorResult<Vec<(Option<PipeId>, PipeKeysEntry)>> {
+    let conn = inst.conn();
+    if inst.type_name() == "valkey" {
+        return conn.registered_pipes(query).await;
+    }
+    Ok(match conn.fetch_pipes_keys(query).await? {
+        PipesKeys::List(l) => l.into_iter().map(|e| (None, e)).collect(),
+        PipesKeys::Dict(d) => d.into_iter().map(|(id, e)| (Some(id), e)).collect(),
+    })
+}
+
 /// `get_pipes(as_list=True, method='registered', **kw)`: the registered pipes matching the
 /// filters, grouped by connector then metric (`flatten_pipes_dict` order).
 pub fn get_pipes(
@@ -109,17 +127,11 @@ pub fn get_pipes(
 ) -> Result<Vec<SelectedPipe>, ActionError> {
     let session = session(rt);
     let defaults = defaults(rt);
-    let conn = inst.conn();
     let keys = inst.keys();
-    let result = session
-        .block_on(conn.fetch_pipes_keys(&sel.query()))
+    let query = sel.query();
+    let items = session
+        .block_on(registered_entries(inst, &query))
         .map_err(|e| ActionError::new("Exception", e.to_string()))?;
-    let items: Vec<(Option<PipeId>, meerschaum_connector::PipeKeysEntry)> = match result {
-        meerschaum_connector::PipesKeys::List(l) => l.into_iter().map(|e| (None, e)).collect(),
-        meerschaum_connector::PipesKeys::Dict(d) => {
-            d.into_iter().map(|(id, e)| (Some(id), e)).collect()
-        }
-    };
     let mut pipes = Vec::new();
     for (id, entry) in items {
         let lk = entry
@@ -136,7 +148,7 @@ pub fn get_pipes(
             Some(Value::List(l)) => Some(Value::List(l.clone())),
             _ => None,
         };
-        // Valkey lists every pipe with `{}`, whatever its parameters are.
+        // An instance may list a pipe with `{}` whatever its parameters are.
         let hydrated = parameters.as_ref().is_some_and(|p| !p.is_empty());
         let mut params = parameters.unwrap_or_default();
         if let Some(t) = tags

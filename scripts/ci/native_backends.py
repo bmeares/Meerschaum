@@ -71,6 +71,10 @@ TESTS = {
                                       'valkey_registration::'),
     'connect_fail_fast': NativeTest('meerschaum-connector-valkey', 'integration', 'connect_fail_fast::'),
     'valkey_replay': NativeTest('meerschaum-connector-valkey', 'integration', 'valkey_replay::'),
+    'valkey_registered_pipes': NativeTest('meerschaum-connector-valkey', 'integration',
+                                          'registered_pipes::'),
+    'valkey_read_only_actions': NativeTest('meerschaum-cli', 'shell_cli_suite',
+                                           'native_actions::valkey::'),
 }
 # These tests are `#[ignore]`d in ordinary runs: their filter is the test's full path.
 EXACT_IGNORED = ('registered_pg_source', 'graph_window_sql_http')
@@ -177,6 +181,7 @@ def native_environment(root, ports, source=None):
             'MRSM_TEST_MARIADB_URI': f"mariadb://test:test1234@127.0.0.1:{checked['mariadb']}/testdb",
             'MRSM_VALKEY_TEST_URL': f"redis://127.0.0.1:{checked['valkey']}/12",
             'MRSM_VALKEY_FIRST_USER_TEST_URL': f"redis://127.0.0.1:{checked['valkey']}/13",
+            'MRSM_TEST_VALKEY_URI': f"redis://127.0.0.1:{checked['valkey']}/14",
         })
     return env
 
@@ -204,7 +209,7 @@ def check_test_output(name, output):
     if result is None or int(result[1]) == 0:
         raise ValueError(f'No passing native tests were recorded: {name}')
     test = TESTS.get(name)
-    if test is not None and test.crate == 'meerschaum-connector-valkey' and 'SKIPPED' in output:
+    if test is not None and 'valkey' in f'{test.crate} {test.filter}' and 'SKIPPED' in output:
         raise ValueError(f'A required live Valkey check returned without running: {name}')
     if name.startswith('instance_') and re.search(r'Skipping (postgresql|mysql|mariadb):', output):
         raise ValueError(f'A required live SQL check returned without running: {name}')

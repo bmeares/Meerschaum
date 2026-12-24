@@ -7,7 +7,8 @@ use indexmap::IndexMap;
 use meerschaum_connector::pipe_ops::Doc;
 use meerschaum_connector::traits::{
     ColumnIndexInfo, Connector, ConnectorError, ConnectorResult, DataQuery, DateBound,
-    InstanceConnector, PipeId, PipesKeys, PipesKeysQuery, PluginRecord, SyncOptions, async_trait,
+    InstanceConnector, PipeId, PipeKeysEntry, PipesKeys, PipesKeysQuery, PluginRecord, SyncOptions,
+    async_trait,
 };
 use meerschaum_core::users::User;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
@@ -240,6 +241,13 @@ impl InstanceConnector for ValkeyConnector {
         Ok(PipesKeys::List(
             ValkeyConnector::fetch_pipes_keys(self, query).await?,
         ))
+    }
+
+    async fn registered_pipes(
+        &self,
+        query: &PipesKeysQuery,
+    ) -> ConnectorResult<Vec<(Option<PipeId>, PipeKeysEntry)>> {
+        ValkeyConnector::registered_pipes(self, query).await
     }
 
     async fn read_engine_metric_rows(
