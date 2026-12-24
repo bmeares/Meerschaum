@@ -172,7 +172,8 @@
 .pipeline-table-scroll td { white-space: nowrap; }
 .pipeline-table-scroll tr[aria-current=true] { background: var(--mrsm-selected); }
 .pipelines-runs .pipeline-runs-scroll { max-height: 300px; }
-.pipeline-run-link { display: block; max-width: 300px; overflow: hidden; font-family: var(--bs-font-monospace, monospace); font-size: var(--mrsm-text-sm); text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-run-link { display: flex; width: fit-content; max-width: 300px; font-family: var(--bs-font-monospace, monospace); font-size: var(--mrsm-text-sm); white-space: nowrap; }
+.pipeline-run-name { overflow: hidden; text-overflow: ellipsis; }
 .pipeline-runs-overview, .pipeline-timeline-scroll { min-width: 0; padding: 8px 14px; overflow: hidden; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
 .pipeline-run-detail > .nav-tabs { margin-bottom: 12px; }
 .pipeline-run-detail[data-run-view=timeline] > .pipeline-stages-scroll,

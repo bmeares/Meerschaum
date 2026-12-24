@@ -69,7 +69,7 @@ print('JSON:' + json.dumps(out))
     assert out['began'] and out['ended'] and out['health'] == 'stopped'
     assert out['kind'] == 'persistent_job' and out['automatic'] is False
     assert out['state'] == out['same_as_job'] == ['stopped', 'Stopped']
-    assert out['last_run'] == 'just now'
+    assert out['last_run'] == 'Just now'
 
 
 def test_the_table_refreshes_only_what_changed(sandbox):

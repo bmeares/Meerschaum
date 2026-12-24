@@ -274,7 +274,7 @@ def build_archived_run_row(record: Dict[str, Any], now: Optional[datetime] = Non
                 'none' if succeeded is None else ('succeeded' if succeeded else 'failed'),
                 'Unknown' if succeeded is None else None,
             ),
-            html.Span(time_ago(ended, now=now), title=_stamp(ended), className='job-last-run'),
+            html.Span(ui.sentence(time_ago(ended, now=now)), title=_stamp(ended), className='job-last-run'),
             None,
             html.Div([
                 html.Code(' '.join(str(arg) for arg in metadata.get('sysargs') or []), className='job-command'),
@@ -474,7 +474,7 @@ def job_last_run(
         when, verb = job.began, 'began'
     else:
         return 'Never', ''
-    text = time_ago(when, now=now) or 'Never'
+    text = ui.sentence(time_ago(when, now=now)) or 'Never'
     lines = [f"Last {noun} {verb} {_stamp(when)}"] if _stamp(when) else []
     last_success = health.get('last_success')
     try:

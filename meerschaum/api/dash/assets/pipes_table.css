@@ -4,7 +4,9 @@
 .pipes-filter { flex: 1 1 116px; min-width: 104px; max-width: 200px; }
 /* Dash's invisible keyboard target otherwise keeps the browser's intrinsic input width. */
 .pipes-filter .dash-dropdown-focus-target { width: 100%; max-width: 100%; box-sizing: border-box; }
-.pipes-table-page .mrsm-filters > .custom-select { width: auto; }
+.pipes-more-filters { display: contents; }
+.pipes-filters-button { display: none; }
+.pipes-more-filters > .custom-select { width: auto; }
 .pipes-table-page .pipes-sort-select { display: none; }
 /* Whose pipes: one segmented control (each choice a radio styled as a button). */
 .pipes-scope { display: inline-flex; flex-wrap: nowrap; margin: 0; }
@@ -62,9 +64,12 @@
 
 /* Phones: each row is a card, sorted by a select. */
 @media (max-width: 767.98px) {
-  .pipes-table-page .mrsm-filters { display: grid; grid-template-columns: 1fr 1fr; }
-  .pipes-table-page .mrsm-filters > .mrsm-search, .pipes-table-page .pipes-scope { grid-column: 1 / -1; }
-  .pipes-table-page .mrsm-filters > .custom-select { display: block; width: 100%; }
+  .pipes-table-page .mrsm-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .pipes-table-page .pipes-filters-button { display: block; }
+  .pipes-more-filters { display: none; grid-column: 1 / -1; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pipes-filters-button[aria-expanded="true"] + .pipes-more-filters { display: grid; }
+  .pipes-table-page .pipes-scope { grid-column: 1 / -1; }
+  .pipes-more-filters > .custom-select { display: block; width: 100%; }
   .pipes-filter { max-width: none; }
   .pipes-filter .dash-dropdown, .pipes-active-filter, .pipes-col-pipe a { min-height: 44px; }
   .pipes-table-page .pipes-scope { order: 1; }

@@ -133,13 +133,18 @@ def preview(**kw):
         name='c-job',
     )
     fields.update(kw)
-    return cj.preview_new_job(*fields.values(), session)[0]
+    return cj.preview_new_job(*fields.values(), session)
 
 previews = [
     preview(connector_keys=['c-demo:sales']),
     preview(metric_keys=["o'brien metric"], location_keys=['None'], tags=['retail']),
     preview(action='sync pipelines', pipeline='c-line'),
 ]
+### The command shows while the schedule or the name is missing or wrong; the job cannot be created.
+unready = [[shown[0], 'invalid' in shown[1], shown[2], shown[-1]] for shown in (
+    preview(repeat='schedule'), preview(repeat='schedule', schedule='every 10 lightyears'),
+    preview(name='two words'), preview(arguments='--name x'),
+)]
 
 class Down:
     def __str__(self):
@@ -166,7 +171,8 @@ print('JSON:' + json.dumps({
     'locations': opened[7],
     'tags': opened[8],
     'pipelines': opened[9],
-    'previews': previews,
+    'previews': [shown[0] for shown in previews],
+    'unready': unready,
     'quoted_metric': shlex.quote("o'brien metric"),
     'failed_alert': str(failed[4]),
     'failed_connectors': failed[5],
@@ -193,6 +199,13 @@ print('JSON:' + json.dumps({
         f"mrsm sync pipes -m {out['quoted_metric']} -l None -t retail -i sql:apihosttest --name c-job -d"
     )
     assert out['previews'][2] == 'mrsm sync pipelines c-line -i sql:apihosttest --name c-job -d'
+    command = 'mrsm sync pipes -i sql:apihosttest '
+    assert out['unready'] == [
+        [command + "-s '…' --name c-job -d", False, True, ''],
+        [command + "-s 'every 10 lightyears' --name c-job -d", False, True, ''],
+        [command + "--name 'two words' -d", False, True, 'Job names cannot contain spaces or slashes.'],
+        ["Remove '--name' from the arguments: the form sets it.", True, True, ''],
+    ]
     assert 'database is down' in out['failed_alert'] and 'sql:down' in out['failed_alert']
     assert out['failed_connectors'] == []
     ### Without parameters in the keys, each pipe's parameters are read (its access decides

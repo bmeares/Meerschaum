@@ -541,11 +541,6 @@ def with_query(path: str, **query: Any) -> str:
     return path + (('?' + urlencode(query)) if query else '')
 
 
-def sentence(text: str) -> str:
-    """A text with its first letter in upper case: a table's cell reads `Just now`."""
-    return text[:1].upper() + text[1:]
-
-
 def exact_time(value: Any) -> Optional[str]:
     """The full time behind a relative one (its `title`)."""
     moment = parse_timestamp(value)
@@ -619,7 +614,7 @@ def build_pipelines_panel(summary: Dict[str, Any], instance_query: Optional[str]
     return _panel('pipelines', 'Pipelines', summary['count'], href, [
         (state, label, summary['states'].get(state, 0), None) for state, label in PIPELINE_STATES
     ], None if summary['count'] else dcc.Link(
-        'New pipeline', href='/dash/pipelines/new', id='overview-new-pipeline',
+        'New Pipeline', href='/dash/pipelines/new', id='overview-new-pipeline',
     ))
 
 
@@ -649,7 +644,7 @@ def build_runs(runs: List[Dict[str, Any]], instance_query: Optional[str] = None)
             html.Td(ui.status(run['status']), className='overview-state'),
             html.Td(what, className='overview-what'),
             html.Td(counts_text(run['counts']), **{'data-label': 'Pipes'}),
-            html.Td(sentence(time_ago(run['started'])), title=exact_time(run['started']), **{'data-label': 'Started'}),
+            html.Td(ui.sentence(time_ago(run['started'])), title=exact_time(run['started']), **{'data-label': 'Started'}),
             html.Td(format_duration(run['duration_seconds']) or '—', className='mrsm-num',
                     **{'data-label': 'Duration'}),
         ], key=str(run['run_id'])))

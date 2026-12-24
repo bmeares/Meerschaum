@@ -80,7 +80,12 @@ def first_line(text: str) -> str:
     lines = [line.strip() for line in str(text or '').splitlines() if line.strip()]
     if 'Failed:' in lines[:-1]:
         return lines[lines.index('Failed:') + 1].removeprefix('- ')
-    return next((line for line in lines if not _NOT_AN_ERROR.match(line)), lines[0] if lines else '')
+    said = [line for line in lines if not _NOT_AN_ERROR.match(line)]
+    if len(said) > 1 and said[0].startswith('No data were fetched for '):
+        said = said[1:]
+    if len(said) > 1 and said[0].endswith(':'):
+        return f'{said[0]} {said[1]}'
+    return said[0] if said else lines[0] if lines else ''
 
 
 def shown_error(item: Dict[str, Any]) -> str:
@@ -94,7 +99,7 @@ def shown_error(item: Dict[str, Any]) -> str:
     for name in (label, f"{label[:-1]}, instance={item['name'].split('|', 1)[0]!r})"):
         rest = shown.removeprefix(name)
         shown = (rest.lstrip(' :') if rest[:1] in (' ', ':') else shown).replace(name, 'this pipe')
-    return overview.sentence(shown) if shown != line and shown else line
+    return ui.sentence(shown) if shown != line and shown else line
 
 
 def held_back(
@@ -630,7 +635,7 @@ def _retry_all_button(items: List[Dict[str, Any]]) -> Any:
 
 
 def _moment(value: Any, missing: str) -> Any:
-    return html.Span(overview.sentence(overview.time_ago(value)) or missing, title=overview.exact_time(value))
+    return html.Span(ui.sentence(overview.time_ago(value)) or missing, title=overview.exact_time(value))
 
 
 def build_row(item: Dict[str, Any], instance_query: Optional[str] = None) -> Any:

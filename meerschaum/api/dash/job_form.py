@@ -359,8 +359,8 @@ def _text_input(field_id: str, **kwargs: Any) -> Any:
     return dbc.Input(id=field_id, autoComplete='off', debounce=NEW_JOB_DEBOUNCE_MS, **kwargs)
 
 
-def _field(label: str, control: Any, field_id: str) -> Any:
-    return html.Div([dbc.Label(label, html_for=field_id), control], className='new-job-field')
+def _field(label: str, control: Any, field_id: str, *below: Any) -> Any:
+    return html.Div([dbc.Label(label, html_for=field_id), control, *below], className='new-job-field')
 
 
 def build_new_job_modal() -> dbc.Modal:
@@ -380,7 +380,8 @@ def build_new_job_modal() -> dbc.Modal:
             dbc.ModalBody([
                 html.Div(id='new-job-alert-div'),
                 html.Div([
-                    _field('Name', _text_input('new-job-name'), 'new-job-name'),
+                    _field('Name', _text_input('new-job-name', required=True), 'new-job-name',
+                           html.Div(id='new-job-name-problem', className='new-job-problem', role='alert')),
                     _field('Action', _dropdown(
                         'new-job-action',
                         options=[{'label': DEFAULT_JOB_ACTION, 'value': DEFAULT_JOB_ACTION}],
@@ -413,8 +414,8 @@ def build_new_job_modal() -> dbc.Modal:
                 ), 'new-job-repeat'),
                 html.Div(
                     html.Div([
-                        _field('Schedule', _text_input(
-                            'new-job-schedule', placeholder='every 10 minutes',
+                        _field('Schedule (required)', _text_input(
+                            'new-job-schedule', placeholder='every 10 minutes', required=True,
                         ), 'new-job-schedule'),
                         html.Div([
                             html.Div('Next runs', className='form-label'),

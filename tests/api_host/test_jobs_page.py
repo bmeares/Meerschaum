@@ -241,12 +241,17 @@ print('JSON:' + json.dumps({
     'colon': error_line('Failed to fetch data from sql:shop:\\n    the file is locked\\n'),
     'summary': error_line('It took 1 second.\\n(0 succeeded, 1 failed).'),
     'fine': error_line('Synced 3 pipes.'),
+    'twice': error_line("Pipe('a', 'b', instance='sql:x'): Failed to sync Pipe('a', 'b')."),
+    'once': error_line("Pipe('a', 'b'): Failed to sync Pipe('a', 'bc')."),
     'none': error_line(None),
 }))
 '''))
     assert out['log'] == 'Could not stage new data from its SQL query definition.'
     assert out['colon'] == 'Failed to fetch data from sql:shop: the file is locked'
     assert out['summary'] == out['fine'] == out['none'] == ''
+    ### A pipe is named once.
+    assert out['twice'] == "Failed to sync Pipe('a', 'b')."
+    assert out['once'] == "Pipe('a', 'b'): Failed to sync Pipe('a', 'bc')."
 
 
 def test_the_new_job_form_shows_a_schedules_next_runs(sandbox):

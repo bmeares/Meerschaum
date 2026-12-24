@@ -114,37 +114,43 @@ def table_layout(
                     class_name='mrsm-search',
                     autocomplete='off',
                 ),
-                dropdown('pipes-connector-keys-dropdown', 'Connector'),
-                dropdown('pipes-metric-keys-dropdown', 'Metric'),
-                dropdown('pipes-location-keys-dropdown', 'Location'),
-                dropdown('pipes-tags-dropdown', 'Tags'),
-                label('pipes-status-select', 'Status'),
-                dbc.Select(
-                    id='pipes-status-select',
-                    options=[{'label': text, 'value': value} for value, text in STATUS_FILTERS],
-                    value=filters.get('status', '') or 'any',
-                    class_name='custom-select',
-                ),
-                dbc.RadioItems(
-                    id='pipes-scope-select',
-                    options=scope_options,
-                    value=scope,
-                    inline=True,
-                    class_name='pipes-scope btn-group',
-                    input_class_name='btn-check',
-                    label_class_name='btn btn-outline-secondary',
-                    label_checked_class_name='active',
-                ),
-                label('pipes-sort-select', 'Sort'),
-                dbc.Select(
-                    id='pipes-sort-select',
-                    options=[
-                        {'label': f"{text} {arrow}", 'value': f"{column}:{direction}"}
-                        for column, text in SORT_COLUMNS for arrow, direction in (('↑', 'asc'), ('↓', 'desc'))
-                    ],
-                    value='pipe:asc',
-                    class_name='custom-select pipes-sort-select',
-                ),
+                ### On a phone, this button opens the other filters.
+                html.Button('Filters', id='pipes-filters-button', type='button',
+                            className='btn btn-secondary pipes-filters-button',
+                            **{'aria-expanded': 'false', 'aria-controls': 'pipes-more-filters'}),
+                html.Div([
+                    dropdown('pipes-connector-keys-dropdown', 'Connector'),
+                    dropdown('pipes-metric-keys-dropdown', 'Metric'),
+                    dropdown('pipes-location-keys-dropdown', 'Location'),
+                    dropdown('pipes-tags-dropdown', 'Tags'),
+                    label('pipes-status-select', 'Status'),
+                    dbc.Select(
+                        id='pipes-status-select',
+                        options=[{'label': text, 'value': value} for value, text in STATUS_FILTERS],
+                        value=filters.get('status', '') or 'any',
+                        class_name='custom-select',
+                    ),
+                    dbc.RadioItems(
+                        id='pipes-scope-select',
+                        options=scope_options,
+                        value=scope,
+                        inline=True,
+                        class_name='pipes-scope btn-group',
+                        input_class_name='btn-check',
+                        label_class_name='btn btn-outline-secondary',
+                        label_checked_class_name='active',
+                    ),
+                    label('pipes-sort-select', 'Sort'),
+                    dbc.Select(
+                        id='pipes-sort-select',
+                        options=[
+                            {'label': f"{text} {arrow}", 'value': f"{column}:{direction}"}
+                            for column, text in SORT_COLUMNS for arrow, direction in (('↑', 'asc'), ('↓', 'desc'))
+                        ],
+                        value='pipe:asc',
+                        class_name='custom-select pipes-sort-select',
+                    ),
+                ], id='pipes-more-filters', className='pipes-more-filters'),
             ),
             html.Div(
                 [

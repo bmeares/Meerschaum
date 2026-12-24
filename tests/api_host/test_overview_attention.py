@@ -87,6 +87,9 @@ calm = dump(attention.build_attention([], {}))
 assert 'Everything is running' in calm and 'overview-attention-table' not in calm
 
 assert attention.first_line('It took 2 s\\nFailed:\\n- the reason\\n- another') == 'the reason'
+assert attention.first_line('No data were fetched for X.\\nCould not determine a definition.') == 'Could not determine a definition.'
+assert attention.first_line('No data were fetched for X.\\nFailed to fetch from sql:shop:\\n    locked') == 'Failed to fetch from sql:shop: locked'
+assert attention.first_line('No data were fetched for X.') == 'No data were fetched for X.'
 assert attention.first_line('\\n\\n  one\\ntwo') == 'one' and attention.first_line('') == ''
 secret = attention.clean_error('\\x1b[31mcannot connect to postgresql://bob:hunter2@db/x\\x1b[0m')
 assert 'hunter2' not in secret and '\\x1b' not in secret and 'cannot connect' in secret

@@ -44,7 +44,7 @@ JOBS = {
 }
 ROW = '#jobs-table tr.job-row:has(.job-name-link:text-is("{}"))'
 STATUS_WORDS = {'Running', 'Stalled', 'Failing', 'Paused', 'Stopped', 'Failed'}
-LAST_RUN = re.compile(r'^(just now|\d+ min ago|\d+ h ago|\d+ days? ago|Never)$')
+LAST_RUN = re.compile(r'^([Jj]ust now|\d+ min ago|\d+ h ago|\d+ days? ago|Never)$')
 
 
 def _shot(page, name: str) -> None:

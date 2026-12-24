@@ -109,6 +109,10 @@
             return;
         }
         if (button && button.hasAttribute('data-filter')) return removeFilter(button);
+        if (button && button.id === 'pipes-filters-button') {
+            button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+            return;
+        }
         if (button && button.id === 'pipes-clear-selection') return clear();
         if (button && button.id === 'pipes-select-matching') asked = {filters: shown.filters, revision: revision};
         var link = target.closest('a[href]');
@@ -228,7 +232,7 @@
                 var option = document.querySelector('#' + id + ' option[value="' + value + '"]');
                 chip(id, option ? option.textContent : {mine: 'Mine', teams: 'My teams'}[value] || value, value);
             });
-            return [chips, !chips.length];
+            return [chips, !chips.length, 'Filters' + (chips.length ? ' (' + chips.length + ')' : '')];
         },
     });
 })();

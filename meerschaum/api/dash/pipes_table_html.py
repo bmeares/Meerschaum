@@ -119,7 +119,7 @@ def render_rows_html(
             _tag('td', ui.esc(pipes_table.rows_text(entry)), class_name='pipes-col-rows mrsm-num',
                  title=str(entry.get('error') or ''), data_label='Rows'),
             _tag('td', ui.esc(sync_time), class_name='pipes-col-sync-time',
-                 title=sync_time_title, data_label='Sync time'),
+                 title=sync_time_title, data_label='Newest row'),
             (_tag('td', team_html(row), class_name='pipes-col-team', data_label='Team')
              if show_team else ''),
             _tag('td', _tag('div', [ui.tag_html(tag) for tag in row['tags']], class_name='pipes-tags')

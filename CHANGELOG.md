@@ -16,7 +16,7 @@ Redesigns the web console, with a light theme, an Overview that opens with what 
 #### Web console
 
 - **One design, dark or light.** Every page shares the same tables, forms and states, works on a phone, and follows the system's theme. Choose System, Light or Dark in the user menu or in Settings.
-- **The Overview starts with what needs attention.** Failing and stalled pipes, Pipelines and jobs are listed with their errors and a **Retry** button, and **Retry all** syncs every failed pipe, then the pipes that waited on them. Failures caused by an upstream pipe are grouped under that pipe.
+- **The Overview starts with what needs attention.** Failing and stalled pipes, Pipelines and jobs are listed with their errors and a **Retry** button, and **Retry N pipes** syncs every failed pipe, then the pipes that waited on them. Failures caused by an upstream pipe are grouped under that pipe.
 - **Quick search with Ctrl+K** (Cmd+K on a Mac) finds pipes, Pipelines, jobs, connectors, plugins, pages and commands. Failed pipes and jobs are marked there; type `failing` to list them.
 - **Act on many pipes at once.** Select pipes across pages to sync, verify, tag or untag them together. The Pipes page stays quick with thousands of pipes: a search among 2,000 takes about 0.25 s (was 0.7 s).
 - **Charts and filters on a pipe's Data tab.** Plot any column over time, split it by another, and filter, sort and page the rows below. Drag over the chart to zoom in, and download exactly the rows you see as CSV. The address keeps the view, so a link opens the same chart.
@@ -62,7 +62,7 @@ Redesigns the web console, with a light theme, an Overview that opens with what 
     Behind NGINX, forward `X-Forwarded-For` and `Host` as in the [updated guide](https://meerschaum.io/reference/api-instance/nginx/), so that data is compressed for clients on other machines.
 - **Faster filters on lists of values.** Filtering 100,000 rows in memory by 250 values takes about 6 ms (was 170 to 450 ms), and by 20 values about 3 to 4 ms (was 18 to 47 ms). This affects Valkey pipes and `query_df`.
 - **Faster lookups of existing rows.** Building the request for the rows a sync may update takes 1 ms instead of 56 ms for 100,000 distinct object keys, and 8 ms instead of 19 ms for 100 distinct keys.
-- **Pipelines read and write less engine state.** Plans read each pipe's latest sync time once instead of once for every child, and a run of 201 pipes records its progress in at most 12 writes (was 207).
+- **Pipelines read and write less engine state.** Plans read each pipe's latest sync time once instead of once for every child, and 201 pipes that sync at the same time record their progress in at most 12 writes (was 207).
 - **Schedules that can never fire are recognized quickly.** `jan & feb` took more than ten seconds to report no next run.
 
 #### Installation

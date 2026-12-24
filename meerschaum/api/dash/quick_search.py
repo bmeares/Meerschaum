@@ -189,7 +189,7 @@ def _commands(state: Dict[str, Any], is_served: Callable[[str], bool]) -> List[D
     ):
         items.append({'label': 'New job', 'href': '/dash/jobs', 'press': 'jobs-new-button'})
     if viewer.can('pipes:register') and is_served('/dash/pipelines'):
-        items.append({'label': 'New pipeline', 'href': '/dash/pipelines/new'})
+        items.append({'label': 'New Pipeline', 'href': '/dash/pipelines/new'})
     items.append({'label': 'Switch theme', 'command': 'theme'})
     return items
 

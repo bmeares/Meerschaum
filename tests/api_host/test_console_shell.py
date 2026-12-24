@@ -782,7 +782,7 @@ print('JSON:' + json.dumps({
     assert sent == [['attention', 'jobs', 'next', 'pipelines', 'pipes', 'runs'], ['attention', 'pipes'], []]
     ### A new instance: no runs, and New pipeline instead of a list.
     assert 'No runs yet' in out['runs']
-    assert 'New pipeline' in out['pipelines']
+    assert 'New Pipeline' in out['pipelines']
 
 
 def test_plugin_connector_types_and_runtime_connectors(sandbox):

@@ -41,7 +41,7 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 `/dash` refreshes every 30 seconds and starts with **Needs attention**: failing and stalled pipes, Pipelines, and jobs with their last error.
 
-- **Retry** syncs a failing pipe again. **Retry all** syncs every failed pipe listed, then the pipes that waited on them.
+- **Retry** syncs a failing pipe again. **Retry N pipes** syncs every failed pipe listed, then the pipes that waited on them.
 - Failures caused by an upstream pipe are grouped under that pipe (**Affects 2 pipes, 1 Pipeline**).
 - Below are counts by state, **Recent runs**, and the **Last 24 hours** of syncs.
 
@@ -90,7 +90,7 @@ api:
 | **Pipe** | Connector, metric, location, and lock badge when [locked](#pipe-access-and-locks). |
 | **Status** | Last sync outcome across CLI, jobs, Pipelines, API, and Python. |
 | **Rows** | Exact count (SQLite, DuckDB, <100k rows) or fast DB estimate (`~1.2M`). |
-| **Sync time** | Latest UTC datetime or integer watermark. |
+| **Newest row** | The latest value of the `datetime` column (UTC, or an integer). |
 | **Team / Tags / Jobs** | Visibility badge, [tags](/reference/pipes/tags/), and matching [jobs](/reference/background-jobs/). |
 
 Select pipes (across pages, or all that match the filters) to **Sync**, **Verify**, or change their tags together.
@@ -103,7 +103,7 @@ Select pipes (across pages, or all that match the filters) to **Sync**, **Verify
 | **Data** | Plot columns over time, split them by another column, and filter, sort, and page the rows. Drag over the chart to zoom in. **Download CSV** saves the rows in view, and the URL keeps the view so you can share it. |
 | **Parameters / Definition** | Edit the parameters as YAML or JSON, or the SQL query. |
 | **Lineage** | A graph of the pipe's parents and children with the state of each. |
-| **Runs** | Recent runs with their outcome and duration. Open one to see its timeline, pipes, and output. |
+| **Runs** | Recent runs with their outcome and duration. Open one to see its timeline and pipes. |
 
 **Sync**, **Verify**, **Edit**, and **Manage** are at the top of every tab.
 

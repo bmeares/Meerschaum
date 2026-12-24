@@ -225,7 +225,7 @@ def test_a_pipes_tabs_render(server, tab):
     tab.login()
     tab.goto(PARENT, '#pipe-overview')
     overview = tab.page.inner_text('#pipe-detail-content').lower()
-    for text in ('Sync time', 'Last sync', 'Columns', 'datetime', 'Target'):
+    for text in ('Newest row', 'Last sync', 'Columns', 'datetime', 'Target'):
         assert text.lower() in overview, text
     for title, expect in (
         ('Data', '1–2 of 2'),
@@ -424,7 +424,17 @@ def test_pipes_pages_fit_a_phone(server, browser):
         ### The table is a list of cards: no header row, every pipe's keys visible.
         tab.goto('/dash/pipes', 'tr.pipes-table-row')
         assert not tab.page.locator('#pipes-table thead').is_visible()
-        assert tab.page.locator('#pipes-sort-select').is_visible()
+        ### The filters open under one button, which counts the ones in use.
+        button, sort = tab.page.locator('#pipes-filters-button'), tab.page.locator('#pipes-sort-select')
+        assert button.inner_text() == 'Filters' and not sort.is_visible()
+        button.click()
+        assert sort.is_visible() and button.get_attribute('aria-expanded') == 'true'
+        tab.page.select_option('#pipes-status-select', 'never')
+        tab.page.wait_for_function("document.querySelector('#pipes-filters-button').textContent === 'Filters (1)'")
+        layout = tab.page.evaluate(measure)
+        assert layout['overflow'] <= 0 and layout['small'] == [], layout
+        button.click()
+        assert not sort.is_visible()
         assert _errors(tab) == [], _errors(tab)
     finally:
         context.close()

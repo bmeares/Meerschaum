@@ -1,6 +1,6 @@
 """
 The pieces of the Pipelines pages: the styled `Pipeline('name')`, the member panel shared by the
-New pipeline stepper and Edit mode, the detail page's header, Edit bar and Manage dialogs.
+New Pipeline stepper and Edit mode, the detail page's header, Edit bar and Manage dialogs.
 """
 import json
 

@@ -73,7 +73,7 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
 :where(:root[data-mrsm-console]) ::placeholder { color: var(--mrsm-muted) !important; opacity: 1; }
 :where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border: 1px solid var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-switch .form-check-input:not(:checked) { background-image: radial-gradient(circle closest-side, var(--mrsm-muted) 65%, transparent 75%); background-size: 1em 1em; }
-:where(:root[data-mrsm-console]) .form-check-input:is(:checked, :indeterminate) { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
+:where(:root[data-mrsm-console]) .form-check-input:is(:checked:checked, [type="checkbox"]:indeterminate) { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
 :where(:root[data-mrsm-console]) .input-group-text { color: var(--mrsm-muted); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-text { color: var(--mrsm-muted); }
 
@@ -248,7 +248,7 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
   .mrsm-filters > .mrsm-search { max-width: none; }
   /* Five tabs fit; the edge of a longer strip is shaded while more follow (the first two layers
      scroll with the tabs and cover the shades at either end). */
-  :where(:root[data-mrsm-console]) .nav-tabs { gap: 0; background: linear-gradient(90deg, var(--mrsm-bg) 40%, transparent) left / 28px 100% local no-repeat, linear-gradient(270deg, var(--mrsm-bg) 40%, transparent) right / 28px 100% local no-repeat, linear-gradient(90deg, var(--mrsm-border-strong), transparent) left / 14px 100% scroll no-repeat, linear-gradient(270deg, var(--mrsm-border-strong), transparent) right / 14px 100% scroll no-repeat; }
+  :where(:root[data-mrsm-console]) .nav-tabs { gap: 0; background: linear-gradient(90deg, var(--mrsm-bg) 40%, transparent) left / 28px 100% local no-repeat, linear-gradient(270deg, var(--mrsm-bg) 40%, transparent) right / 28px 100% local no-repeat, linear-gradient(90deg, var(--mrsm-shadow), transparent) left / 14px 100% scroll no-repeat, linear-gradient(270deg, var(--mrsm-shadow), transparent) right / 14px 100% scroll no-repeat; }
   :where(:root[data-mrsm-console]) .nav-tabs .nav-link { padding-inline: 0.5rem; }
   :where(.mrsm-page) .btn { display: inline-flex; align-items: center; justify-content: center; }
 

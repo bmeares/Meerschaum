@@ -2,7 +2,7 @@
 # vim:fenc=utf-8
 
 """
-Callbacks of the Pipelines list (`/dash/pipelines`), the New pipeline stepper
+Callbacks of the Pipelines list (`/dash/pipelines`), the New Pipeline stepper
 (`/dash/pipelines/new`) and the Pipe explorer (`/dash/pipelines/explore`).
 """
 
@@ -27,7 +27,7 @@ from meerschaum.api.dash.pipeline_management import (
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 
-#: The New pipeline stepper's steps, in order.
+#: The New Pipeline stepper's steps, in order.
 STEPS = ('name', 'members', 'traversal', 'review')
 
 

@@ -114,6 +114,11 @@ def section(title: Any, children: Any, actions: Any = None, **kwargs: Any) -> An
     )
 
 
+def sentence(text: str) -> str:
+    """A text with its first letter in upper case: a table's cell reads `Just now`."""
+    return text[:1].upper() + text[1:]
+
+
 def filters(*children: Any, **kwargs: Any) -> Any:
     """The row of filters above a table; give the search field the class `mrsm-search`."""
     class_name = kwargs.pop('className', None)

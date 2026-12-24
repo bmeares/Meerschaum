@@ -1044,6 +1044,7 @@ def _form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipe
     Output('new-job-loop-div', 'hidden'),
     Output('new-job-restart-div', 'hidden'),
     Output('new-job-schedule-next', 'children'),
+    Output('new-job-name-problem', 'children'),
     Input('new-job-action', 'value'),
     Input('new-job-connector-keys', 'value'),
     Input('new-job-metric-keys', 'value'),
@@ -1061,25 +1062,22 @@ def _form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipe
 def preview_new_job(action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
                     repeat, schedule, min_seconds, restart, name, session_data):
     """
-    Show the command the form describes (or what is missing), the fields it needs and when its
-    schedule runs next.
+    Show the command the form describes (or why there is none), the fields it needs and when its
+    schedule runs next. What is wrong with the name or the schedule shows beside its field.
     """
     if not job_rights(_viewer_of((session_data or {}).get('session-id'))).get('create', False):
         raise PreventUpdate
-    sysargs, message = _form_sysargs(
-        action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
-        repeat, schedule, min_seconds, restart,
-    )
+    selection = (action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments)
+    sysargs, message = _form_sysargs(*selection, repeat, schedule, min_seconds, restart)
     valid_name, name_message = validate_new_job_name(name)
-    if sysargs is not None and not valid_name:
-        message = name_message
     ready = sysargs is not None and valid_name
-    ### A schedule's problem shows beside its field, not twice.
-    if message.startswith('Invalid schedule'):
-        message = ''
+    if sysargs is None and repeat == 'schedule':
+        sysargs, message = _form_sysargs(*selection, 'once', None, None, False)
+        if sysargs is not None:
+            sysargs += ['-s', str(schedule or '').strip() or '…']
     return (
-        job_command_preview(sysargs, name) if ready else message,
-        'mrsm-output new-job-preview' + ('' if ready else ' new-job-preview-invalid'),
+        message if sysargs is None else job_command_preview(sysargs, name),
+        'mrsm-output new-job-preview' + ('' if sysargs is not None else ' new-job-preview-invalid'),
         not ready,
         not action_selects_pipes(action),
         not action_selects_pipeline(action),
@@ -1087,6 +1085,7 @@ def preview_new_job(action, connector_keys, metric_keys, location_keys, tags, pi
         repeat != 'loop',
         repeat != 'once',
         schedule_summary(schedule) if repeat == 'schedule' else [],
+        name_message,
     )
 
 

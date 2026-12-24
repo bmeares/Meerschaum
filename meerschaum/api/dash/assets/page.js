@@ -20,15 +20,17 @@
     }
 
     /* On a phone the open tab may be past the edge of its strip. */
-    let shownTab = null;
+    let shownTab = null, shownWidth = 0;
     function showTab() {
         const tab = document.querySelector('.mrsm-page .nav-tabs .nav-link.active');
-        if (!tab || tab === shownTab) return;
+        const strip = tab && tab.closest('.nav-tabs');
+        /* A tab which appears later pushes the others along. */
+        if (!tab || (tab === shownTab && strip.scrollWidth === shownWidth)) return;
         shownTab = tab;
-        const strip = tab.closest('.nav-tabs');
+        shownWidth = strip.scrollWidth;
         const box = strip.getBoundingClientRect(), at = tab.getBoundingClientRect();
-        if (at.right > box.right) strip.scrollLeft += at.right - box.right + 24;
-        else if (at.left < box.left) strip.scrollLeft -= box.left - at.left + 24;
+        if (at.right > box.right - 24) strip.scrollLeft += at.right - box.right + 24;
+        else if (at.left < box.left + 24) strip.scrollLeft -= box.left - at.left + 24;
     }
 
     new MutationObserver(function () {

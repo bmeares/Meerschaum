@@ -90,8 +90,8 @@ def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
         tab.page.wait_for_selector('#jobs-new-button', timeout=30000)
         tab.page.click('#jobs-new-button')
         tab.page.wait_for_selector('.modal.show #new-job-action', timeout=15000)
-        ### The form starts on a schedule, and says what is missing instead of a command.
-        _wait_text(tab.page, '#new-job-preview', 'Enter a schedule')
+        ### The form starts on a schedule, whose place in the command is open until it is entered.
+        _wait_text(tab.page, '#new-job-preview', "-s '…'")
         assert tab.page.locator('#new-job-create-button').is_disabled()
         ### The selection lists the instance's pipes (never the internal `mrsm` ones).
         connectors = _dropdown_options(tab.page, 'new-job-connector-keys')
@@ -101,7 +101,7 @@ def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
         assert {'w7parent', 'w7child'} <= set(metrics), metrics
         tab.page.locator('[role=option]', has_text='w7parent').first.click()
         _close_dropdown(tab.page)
-        _wait_text(tab.page, '#new-job-preview', 'Enter a schedule')
+        _wait_text(tab.page, '#new-job-preview', "-s '…'")
         tab.page.click('#new-job-modal label:text-is("Continuously")')
         tab.page.fill('#new-job-min-seconds', '2')
         tab.page.press('#new-job-min-seconds', 'Tab')
@@ -142,7 +142,7 @@ def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
             tab.page.wait_for_function(
                 "(name) => [...document.querySelectorAll('#jobs-table tr.job-row')].some("
                 "tr => tr.innerText.includes(name)"
-                " && /(just now|min ago)$/.test(tr.querySelector('.job-last-run').innerText)"
+                " && /(Just now|min ago)$/.test(tr.querySelector('.job-last-run').innerText)"
                 " && tr.querySelector('.job-last-run').title.startsWith('Last sync ended'))",
                 arg=name, timeout=60000,
             )

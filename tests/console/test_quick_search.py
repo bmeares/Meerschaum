@@ -55,7 +55,7 @@ def test_it_finds_and_opens_with_the_keyboard(server, tab):
     assert asked == [] and page.locator('#quick-search').count() == 0
 
     _open(page)
-    assert {'New pipe', 'New job', 'New pipeline', 'Switch theme', 'Pipes'} <= set(page.evaluate(OPTIONS))
+    assert {'New pipe', 'New job', 'New Pipeline', 'Switch theme', 'Pipes'} <= set(page.evaluate(OPTIONS))
     field = page.locator('#quick-search-input')
     assert field.get_attribute('role') == 'combobox' and field.get_attribute('aria-expanded') == 'true'
     assert page.evaluate("document.activeElement.id") == 'quick-search-input'
@@ -118,7 +118,7 @@ def test_a_viewer_is_offered_only_what_they_may_do(server, context):
     _open(tab.page)
     offered = tab.page.evaluate(OPTIONS)
     assert 'Switch theme' in offered and 'Pipes' in offered
-    assert not {'New pipe', 'New job', 'New pipeline', 'Terminal'} & set(offered)
+    assert not {'New pipe', 'New job', 'New Pipeline', 'Terminal'} & set(offered)
 
 
 def test_it_is_a_full_screen_sheet_on_a_phone(server, browser):

@@ -539,7 +539,7 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
         rows_value.append(build_rowcount_button(pipe, label='Count'))
     facts = [_fact('Rows', rows_value, title=rows_error)]
     if newest is not None:
-        facts.append(_fact('Sync time', time_text(newest), title=str(newest)))
+        facts.append(_fact('Newest row', time_text(newest), title=str(newest)))
     if oldest is not None:
         facts.append(_fact('Oldest', time_text(oldest), title=str(oldest)))
     facts += [

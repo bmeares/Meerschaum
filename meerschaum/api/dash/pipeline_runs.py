@@ -5,6 +5,7 @@ why it failed, and its figures; and the state a Pipeline's page opens with.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
 
@@ -18,14 +19,27 @@ html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHEC
 CHANGES = ('inserted', 'updated', 'upserted', 'deleted')
 
 
-def time_ago(text: Any) -> Any:
-    """A time relative to now, with the full time in its `title`."""
+#: A run's ID: its name, when it started and what makes it unique (the engine's `new_named_run_id()`).
+_RUN_ID = re.compile(r'(.+)-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d+Z-([0-9a-f]{8})')
+
+
+def run_label(run_id: str) -> Any:
+    """A run's ID as a table shows it, beside when it started: its name and its unique end."""
+    parts = _RUN_ID.fullmatch(run_id)
+    if parts is None:
+        return run_id
+    return [html.Span(parts[1], className='pipeline-run-name'), html.Span(f'…{parts[2]}')]
+
+
+def time_ago(text: Any, cell: bool = False) -> Any:
+    """A time relative to now, with the full time in its `title`; `cell`: as a sentence of its own."""
     from meerschaum.api.dash import overview
     if not text:
         return ''
     raw = str(text)
     full = raw[:19].replace('T', ' ') + (' UTC' if raw.endswith(('Z', '+00:00')) else '')
-    return html.Time(overview.time_ago(raw) or full, dateTime=raw, title=full)
+    ago = overview.time_ago(raw) or full
+    return html.Time(ui.sentence(ago) if cell else ago, dateTime=raw, title=full)
 
 
 def duration_text(seconds: Any) -> str:
@@ -222,10 +236,10 @@ def build_runs_table(runs: List[Dict[str, Any]], table_id='pipelines-runs-table'
         href = page(pipeline) if link_to_pipeline else '?' + urlencode({'tab': 'runs', 'run_id': run_id, **instance})
         name = pipeline_of(run) if show_pipelines else None
         rows.append(html.Tr([
-            html.Td(html.A(run_id, href=href, className='pipeline-run-link', title=run_id,
+            html.Td(html.A(run_label(run_id), href=href, className='pipeline-run-link', title=run_id,
                            **({} if link_to_pipeline else {'data-run-id': run_id}))),
             ui.cell('Status', ui.status(run.get('status'))),
-            ui.cell('Started', time_ago(record.get('started'))),
+            ui.cell('Started', time_ago(record.get('started'), cell=True)),
             ui.cell('Duration', duration_text(run.get('duration_seconds')), className='mrsm-num'),
             ui.cell('Pipes', _engine.counts_label(run.get('counts'))),
             *([ui.cell('Pipeline', dcc.Link(name, href=page(name))) if name else html.Td()] if show_pipelines else []),
@@ -248,7 +262,7 @@ def build_nodes_table(detail: Dict[str, Any]) -> Any:
         rows.append(html.Tr([
             html.Td(pipe_link(ref, target='_blank', rel='noopener noreferrer')),
             ui.cell('Status', ui.status('running' if start and not end else bar.get('status'))),
-            ui.cell('Started', time_ago(bar.get('actual_start')) or '—'),
+            ui.cell('Started', time_ago(bar.get('actual_start'), cell=True) or '—'),
             ui.cell('Duration', duration_text((end - start).total_seconds() if start and end else None),
                     className='mrsm-num'),
             ui.cell('Changes', changes_text(node)),

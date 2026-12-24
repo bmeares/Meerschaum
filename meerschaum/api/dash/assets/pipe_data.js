@@ -93,6 +93,9 @@
         const no = window.dash_clientside.no_update, none = [no, no, no];
         if (window.dash_clientside.callback_context.triggered_id === 'pipe-data-zoom-out') {
             const last = zooms.pop();
+            /* The button hides after the last zoom: the keyboard goes on at the range. */
+            const range = document.getElementById('pipe-data-range');
+            if (last && !zooms.length && range) range.focus();
             return last ? [last.from.range, text(last.from.begin), text(last.from.end)] : none;
         }
         const from = relayout && relayout['xaxis.range[0]'], to = relayout && relayout['xaxis.range[1]'];

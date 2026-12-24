@@ -377,7 +377,7 @@ def claim_new_pipe(
 ) -> SuccessTuple:
     """
     Give a pipe the console just registered for the viewer (a saved Pipeline's registry pipe:
-    New pipeline, Copy) the access of a new pipe: the viewer owns it, in `team` (default: their
+    New Pipeline, Copy) the access of a new pipe: the viewer owns it, in `team` (default: their
     primary team), visible as `visibility`. Only for a pipe registered by this request.
     """
     viewer = _viewer(viewer)

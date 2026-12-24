@@ -43,7 +43,7 @@ SORT_COLUMNS: Tuple[Tuple[str, str], ...] = (
     ('pipe', 'Pipe'),
     ('status', 'Status'),
     ('rows', 'Rows'),
-    ('sync_time', 'Sync time'),
+    ('sync_time', 'Newest row'),
     ('team', 'Team'),
 )
 
@@ -1266,13 +1266,13 @@ def time_ago(text: Optional[str], now: Optional[datetime] = None) -> str:
 
 
 def sync_time_cell(stats: Optional[Dict[str, Any]]) -> Tuple[str, str]:
-    """`(text, title)` of the Sync time cell: how long ago, and the full time."""
+    """`(text, title)` of the Newest row cell: how long ago, and the full time."""
     full = sync_time_text(stats)
     ago = time_ago((stats or {}).get('sync_time'))
     if not ago:
         return full, ''
     raw = stats.get('sync_time_raw')
-    return ago, (f"{full} ({raw})" if raw else full)
+    return ui.sentence(ago), (f"{full} ({raw})" if raw else full)
 
 
 def status_cell(stats: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:

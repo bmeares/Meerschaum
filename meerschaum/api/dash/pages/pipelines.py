@@ -5,7 +5,7 @@
 The Pipelines pages, backed by the Syncing Engine:
 
 - `/dash/pipelines`: the Pipelines registered on the console's global instance (the registry);
-- `/dash/pipelines/new`: the New pipeline stepper (Name, Members, Traversal, Review);
+- `/dash/pipelines/new`: the New Pipeline stepper (Name, Members, Traversal, Review);
 - `/dash/pipelines/explore`: the connected graph of a Pipe chosen there (or by `?pipe=`), read-only;
 - `/dash/pipelines/<name>`: one Pipeline (Canvas and Runs, read-only until Edit).
 
@@ -133,7 +133,7 @@ def list_layout(registry):
     """The registry's Pipelines: searched, filtered and sorted in the browser (`assets/pipeline_list.js`)."""
     actions = [dcc.Link('Explore', href='/dash/pipelines/explore', className='btn btn-secondary')]
     if _may_register():
-        actions.append(dbc.Button('New pipeline', href='/dash/pipelines/new', id='pipelines-new-button'))
+        actions.append(dbc.Button('New Pipeline', href='/dash/pipelines/new', id='pipelines-new-button'))
     return [
         _navbar(registry),
         dcc.Location('pipelines-list-location', refresh=False),
@@ -161,7 +161,7 @@ def list_layout(registry):
 
 
 def _access_fields():
-    """The New pipeline stepper's Team and Visibility, prefilled with the viewer's primary team."""
+    """The New Pipeline stepper's Team and Visibility, prefilled with the viewer's primary team."""
     from meerschaum.api.dash import access
     from meerschaum.api.dash.new_pipe import team_options
     try:
@@ -185,7 +185,7 @@ def _traversal_fields(kind):
 
 
 def new_layout(registry, query):
-    """The New pipeline stepper; nothing is saved before Create."""
+    """The New Pipeline stepper; nothing is saved before Create."""
     members = [ref for value in query.get('members', []) for ref in value.split(',') if ref]
     steps = [('name', 'Name'), ('members', 'Members'), ('traversal', 'Traversal'), ('review', 'Review')]
     step = lambda key, *children: html.Section(list(children), className='pipeline-new-step', **{'data-step': key})
@@ -196,7 +196,7 @@ def new_layout(registry, query):
         dcc.Store(id='pipeline-new-prefill', data={'members': members, 'registry': registry}),
         dcc.Store(id='pipeline-new-drafts', storage_type='local'),
         dcc.Store(id='pipeline-new-draft', data=None),
-        ui.page('New pipeline', [
+        ui.page('New Pipeline', [
             html.Div([
                 dbc.Button('Resume draft', id='pipeline-new-resume', size='sm', color='secondary'),
                 dbc.Button('Start over', id='pipeline-new-start-over', size='sm', color='secondary'),

@@ -324,6 +324,7 @@ def register_callbacks(app: Any) -> None:
         """,
         Output('pipes-active-filters', 'children'),
         Output('pipes-active-filters-row', 'hidden'),
+        Output('pipes-filters-button', 'children'),
         Input('pipes-connector-keys-dropdown', 'value'),
         Input('pipes-metric-keys-dropdown', 'value'),
         Input('pipes-location-keys-dropdown', 'value'),

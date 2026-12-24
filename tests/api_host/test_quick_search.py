@@ -87,8 +87,8 @@ print('JSON:' + json.dumps(out))
         assert out[who]['connector'] is sees, who
     ### A viewer is offered no command their role cannot run.
     assert out['viewer']['commands'] == ['Switch theme']
-    assert 'New pipe' in out['member']['commands'] and 'New pipeline' in out['member']['commands']
-    assert out['admin']['commands'] == ['New job', 'New pipe', 'New pipeline', 'Switch theme']
+    assert 'New pipe' in out['member']['commands'] and 'New Pipeline' in out['member']['commands']
+    assert out['admin']['commands'] == ['New Pipeline', 'New job', 'New pipe', 'Switch theme']
     assert out['admin']['plugin'] is True
 
 

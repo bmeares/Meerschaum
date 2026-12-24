@@ -31,6 +31,8 @@ ERROR_TAIL_LINES: int = 600
 _ANSI = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))')
 _TIMESTAMP = re.compile(r'^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d(?:\.\d+)?)? \| ?')
 _LEADING_MARKS = re.compile(r'^[^\w\'"(\[{</]+')
+### `Pipe('a', 'b'): ...`, of a message which names the pipe again.
+_PIPE_PREFIX = re.compile(r"^(Pipe\([^()]*?)(?:, instance=[^()]*)?\):\s+(?=.*\1[,)])")
 _NOISE = re.compile(
     r'^(?:it took |\(\d+ succeeded|failed:$|slowest:$|rows: |sleeping for |press ctrl)', re.IGNORECASE,
 )
@@ -66,7 +68,7 @@ def error_line(text: Optional[str]) -> str:
         if _ERROR_WORDS.search(cleaned):
             if cleaned.endswith(':') and following:
                 cleaned = f'{cleaned} {following}'
-            return cleaned
+            return _PIPE_PREFIX.sub('', cleaned)
         following = cleaned
     return ''
 
