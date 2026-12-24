@@ -67,8 +67,9 @@ def route(pathname: Optional[str] = None, href: Optional[str] = None) -> List[An
         ### Empty, not left out: coming back before another page was drawn updates this one in place,
         ### where a store without `data` keeps its old value, which says that nothing changed.
         dcc.Store(id='overview-digests', data={}),
-        ### The rows of Needs attention that were retried (`start_retry`).
+        ### The rows of Needs attention that were retried (`start_retry`), and the job of Retry all.
         dcc.Store(id='overview-retries', data={}),
+        dcc.Store(id='overview-retry-all', data={}),
         dcc.Interval(id='overview-interval', interval=OVERVIEW_REFRESH_MS, n_intervals=0),
         dcc.Interval(id='overview-retry-interval', interval=RETRY_REFRESH_MS, disabled=True),
         ui.page('Overview', [
@@ -80,6 +81,7 @@ def route(pathname: Optional[str] = None, href: Optional[str] = None) -> List[An
             html.Div(dbc.Spinner(size='sm'), id='overview-loading', role='status', **{'aria-label': 'Loading'}),
             build_empty_state(get_nav_state()),
             html.Div([
+                html.Div(id='overview-retry-alert', className='overview-retry-alert', **{'aria-live': 'polite'}),
                 _part('attention'),
                 html.Div([_part('pipes'), _part('pipelines'), _part('jobs')], className='overview-numbers'),
                 html.Div([

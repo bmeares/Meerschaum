@@ -148,3 +148,49 @@ tree = str(source.source_tree(['src/plugin.rs','src/nested/helper.rs','plugin.to
 assert 'plugin-source-select' in tree and 'src/nested/helper.rs' in tree
 assert 'open=True' in tree and 'open=False' in tree
 '''))
+
+
+def test_a_file_database_shows_its_file_and_no_server(sandbox):
+    """
+    SQLite and DuckDB connectors show their file, not a host and port they only inherited, to those
+    who may see a connector's details; anyone else gets nothing of the path.
+    """
+    root, plugins = sandbox
+    check(run_python(root, plugins, SIGN_IN + '''
+import json, os
+server = {'host': 'localhost', 'port': 5432, 'username': 'inherited-user', 'password': 'inherited-secret'}
+os.environ['MRSM_PATCH'] = json.dumps({'meerschaum': {'connectors': {'sql': {
+    'lite_file': {**server, 'flavor': 'sqlite', 'database': '/srv/lite-files/readings.db'},
+    'lite_uri': {**server, 'uri': 'sqlite:////srv/lite-files/by-uri.db', 'database': 'inherited_db'},
+    'duck_file': {**server, 'flavor': 'duckdb', 'database': '/srv/lite-files/inherited-secret/readings.duckdb'},
+    'pg_server': {**server, 'flavor': 'postgresql', 'database': 'readings'},
+}}}})
+from meerschaum.config.environment import apply_environment_patches
+apply_environment_patches()
+import plotly.utils
+from meerschaum.api.dash import access, build_dash_app
+build_dash_app()
+from meerschaum.api.dash.connector_listing import list_connectors
+from meerschaum.api.dash.pages import connectors
+admin = access.resolve_viewer(sign_in('file-admin', user_type='admin'))
+member = access.resolve_viewer(sign_in('file-member'))
+assert admin.can_see_connector_details and not member.can_see_connector_details
+dump = lambda value: json.dumps(value, cls=plotly.utils.PlotlyJSONEncoder)
+rows = {row['keys']: row for row in list_connectors(admin)}
+page = lambda *keys, details=True: dump(connectors.build_table([rows[key] for key in keys], True, details=details))
+for keys, file in (('sql:lite_file', '/srv/lite-files/readings.db'), ('sql:lite_uri', '/srv/lite-files/by-uri.db')):
+    shown = page(keys)
+    assert f'"children": "{file}"' in shown and '"data-label": "File"' in shown, shown
+    for text in (shown, dump(connectors.connector_info(rows[keys], True))):
+        assert '5432' not in text and 'localhost' not in text and 'inherited-user' not in text, text
+### A password is masked wherever it is, also one the connector does not use.
+duck = page('sql:duck_file')
+assert '/srv/lite-files/' in duck and 'readings.duckdb' in duck and 'inherited-secret' not in duck, duck
+assert 'localhost:5432' in page('sql:pg_server') and '"data-label": "Host"' in page('sql:pg_server')
+### Without the right to see a connector's details: its keys and where it is set.
+hidden = page(*rows, details=False)
+assert 'sql:lite_file' in hidden and 'lite-files' not in hidden and 'readings' not in hidden and '5432' not in hidden
+for row in list_connectors(member):
+    if row['keys'] in rows and row['keys'].startswith('sql:lite'):
+        assert 'lite-files' not in dump(connectors.build_table([row], False, details=member.can_see_connector_details))
+'''))

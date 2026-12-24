@@ -419,7 +419,7 @@ def build_new_job_modal() -> dbc.Modal:
                         html.Div([
                             html.Div('Next runs', className='form-label'),
                             html.Div(id='new-job-schedule-next', **{'aria-live': 'polite'}),
-                        ], className='new-job-field'),
+                        ], className='new-job-field new-job-next'),
                     ], className='new-job-grid'),
                     id='new-job-schedule-div',
                 ),

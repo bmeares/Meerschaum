@@ -41,7 +41,7 @@ MAX_NEXT_RUNS: int = 5
 PIPE_STATES = (
     ('failing', 'Failing'),
     ('ok', 'Synced'),
-    ('unrecorded', 'No sync recorded'),
+    ('unrecorded', 'Never synced'),
 )
 
 #: The states the Pipelines panel counts (each Pipeline's last run), in order: `(state, label)`.
@@ -679,7 +679,7 @@ def build_activity(data: Dict[str, Any], instance_query: Optional[str] = None) -
         )))
     syncs, failed, changed = (int(summary.get(key) or 0) for key in ('syncs', 'failed', 'rows'))
     return ui.section(
-        dcc.Link(f'Last {HISTORY_HOURS} hours', href=with_query('/dash/performance', instance=instance_query)),
+        f'Last {HISTORY_HOURS} hours',
         html.Div([
             html.Dl([
                 html.Div([html.Dt(label), html.Dd(f'{value:,}')], id=f'overview-activity-{key}')
@@ -693,6 +693,7 @@ def build_activity(data: Dict[str, Any], instance_query: Optional[str] = None) -
             html.Div([html.Span(f'{HISTORY_HOURS} h ago'), html.Span('Now')],
                      className='overview-axis', **{'aria-hidden': 'true'}),
         ], className='mrsm-panel overview-activity'),
+        actions=dcc.Link('Performance', href=with_query('/dash/performance', instance=instance_query)),
         id='overview-activity',
     )
 

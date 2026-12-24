@@ -165,7 +165,7 @@ print('JSON:' + json.dumps({
 }))
 '''))
     ### Nothing changed: nothing is sent.
-    assert out['unchanged'] == [['no_update'] * 3] * 14 + ['no_update']
+    assert out['unchanged'] == [['no_update'] * 3] * 12 + [['no_update'] * 4] * 2 + ['no_update']
 
     (rows, status, status_class, last, title, result, result_class, next_run, next_title, menu, menu_class,
      error, group_classes, group_counts) = out['changed']
@@ -184,9 +184,9 @@ print('JSON:' + json.dumps({
     ### button that fits, and the menu.
     assert menu == ['no_update', ['Button:start', 'DropdownMenu'], ['Button:stop', 'DropdownMenu']]
     assert menu_class == ['no_update', 'job-row-actions job-actions-paused', 'job-row-actions job-actions-running']
-    ### Running 2 -> 1 (c), Paused 0 -> 1 (b), Stopped 1 -> 0 (hidden).
-    assert group_counts == ['1', '1', '0']
-    assert group_classes == ['no_update', 'jobs-group-row jobs-group-paused',
+    ### Failed stays empty, Running 2 -> 1 (c), Paused 0 -> 1 (b), Stopped 1 -> 0 (hidden).
+    assert group_counts == ['no_update', '1', '1', '0']
+    assert group_classes == ['no_update', 'no_update', 'jobs-group-row jobs-group-paused',
                              'jobs-group-row jobs-group-stopped jobs-group-empty']
     assert out['appeared'] == ['d']
     assert out['filtered'] == [['no_update', 'job-row job-group-running job-row-gone',

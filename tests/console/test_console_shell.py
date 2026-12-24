@@ -67,7 +67,7 @@ def test_overview_tiles_link_to_their_pages(server, tab):
     ### The last day: a bar per hour, linked to Performance.
     assert page.locator('#overview-hours .overview-hour').count() == 24
     assert page.locator('#overview-hours .overview-hour-ok').count() >= 1
-    assert page.locator('#overview-activity h2 a').get_attribute('href') == '/dash/performance'
+    assert page.locator('#overview-activity .mrsm-section-actions a').get_attribute('href') == '/dash/performance'
     ### Not an empty instance: the numbers, not the empty state.
     assert not page.locator('#overview-empty').is_visible()
 

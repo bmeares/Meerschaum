@@ -517,6 +517,7 @@ print('JSON:' + json.dumps({
     'empty_text': str(empty),
     'stopped': len(stopped_names),
     'failing': failing_names,
+    'failing_rows': [row[:3] for row in rows(failing)],
     'stalled': str(stalled),
     'empty_groups': empty_groups,
     'filter_hidden': filter_hidden,
@@ -530,6 +531,7 @@ print('JSON:' + json.dumps({
         ['c-paused', 'job-row job-group-paused', 'Paused', 'sync pipes -m c-paused'],
     ]
     assert out['groups'] == [
+        ['failed', 'jobs-group-row jobs-group-failed jobs-group-empty'],
         ['running', 'jobs-group-row jobs-group-running'],
         ['paused', 'jobs-group-row jobs-group-paused'],
         ['stopped', 'jobs-group-row jobs-group-stopped'],
@@ -541,6 +543,8 @@ print('JSON:' + json.dumps({
     ### New job is the page's one button, in its header.
     assert 'No jobs' in out['empty_text'] and 'New job' not in out['empty_text']
     assert out['stopped'] == 9 and out['failing'] == ['job-3']
+    ### A job that stopped with a failure is in a group of its own.
+    assert out['failing_rows'] == [['job-3', 'job-row job-group-failed', 'Failed']]
     assert 'No stalled jobs' in out['stalled']
     assert ['running', 'jobs-group-row jobs-group-running jobs-group-empty'] in out['empty_groups']
     assert out['filter_hidden'] == [True, False]

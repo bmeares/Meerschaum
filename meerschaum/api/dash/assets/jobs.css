@@ -28,10 +28,14 @@
 #jobs-table.jobs-grid :is(th, td) { min-width: 0; border: 0; }
 #jobs-table tr.job-row { border-top: 1px solid var(--mrsm-border); }
 #jobs-table.jobs-grid > thead > tr { order: 0; }
-#jobs-table tr:is(.jobs-group-running, .job-group-running) { order: 1; }
-#jobs-table tr:is(.jobs-group-paused, .job-group-paused) { order: 2; }
-#jobs-table tr:is(.jobs-group-stopped, .job-group-stopped) { order: 3; }
-#jobs-table tr:is(.jobs-group-archived, .job-group-archived) { order: 4; }
+#jobs-table tr:is(.jobs-group-failed, .job-group-failed) { order: 1; }
+#jobs-table tr:is(.jobs-group-running, .job-group-running) { order: 2; }
+#jobs-table tr:is(.jobs-group-paused, .job-group-paused) { order: 3; }
+#jobs-table tr:is(.jobs-group-stopped, .job-group-stopped) { order: 4; }
+#jobs-table tr:is(.jobs-group-archived, .job-group-archived) { order: 5; }
+/* Runs are a history: one that runs now is not looked for under every one that ever failed. */
+#jobs-table.jobs-grid-runs tr:is(.jobs-group-running, .job-group-running) { order: 1; }
+#jobs-table.jobs-grid-runs tr:is(.jobs-group-failed, .job-group-failed) { order: 2; }
 #jobs-table tr:is(.jobs-group-empty, .job-row-gone) { display: none; }
 
 /* A group: its name and count. */
@@ -130,6 +134,7 @@
 .new-job-repeat .form-check-inline { margin-right: 1.25rem; }
 .new-job-runs { margin: 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
 #new-job-schedule-next { min-height: 4.6em; }
+.new-job-next:has(> #new-job-schedule-next:empty) > .form-label { visibility: hidden; }
 .new-job-problem { color: var(--mrsm-bad); overflow-wrap: anywhere; }
 .new-job-preview { min-height: 3.6em; color: var(--mrsm-term-text) !important; }
 .new-job-preview-invalid { color: var(--mrsm-muted) !important; background: var(--mrsm-surface-2); font-family: inherit; }
@@ -139,12 +144,13 @@
     #jobs-table.jobs-grid { display: flex; flex-direction: column; }
     #jobs-table.jobs-grid > thead { display: none; }
     #jobs-table.jobs-grid tr.job-row {
-        grid-template-columns: max-content max-content minmax(0, 1fr) auto;
+        grid-template-columns: max-content minmax(0, 1fr) auto;
         grid-template-areas:
-            "name name name menu"
-            "status last-run next-run next-run"
-            "error error error error"
-            "command command command command";
+            "name name menu"
+            "status status status"
+            "last-run next-run next-run"
+            "error error error"
+            "command command command";
         gap: 2px 14px;
         padding: 8px 12px 12px;
     }
@@ -153,6 +159,9 @@
     #jobs-table tr.job-row > td.job-row-status { grid-area: status; }
     #jobs-table tr.job-row > td.job-row-last-run { grid-area: last-run; }
     #jobs-table tr.job-row > td.job-row-next-run { grid-area: next-run; }
+    #jobs-table tr.job-row > td:is(.job-row-last-run, .job-row-next-run) { font-size: var(--mrsm-text-sm); }
+    #jobs-table td:is(.job-row-last-run, .job-row-next-run):not(:empty, :has(.job-next-run:empty))::before { content: 'Last run '; color: var(--mrsm-muted); }
+    #jobs-table td.job-row-next-run:not(:empty, :has(.job-next-run:empty))::before { content: 'Next run '; }
     #jobs-table tr.job-row > td.job-row-error { grid-area: error; margin-top: 4px; }
     #jobs-table tr.job-row > td.job-row-command { grid-area: command; margin-top: 4px; }
     #jobs-table tr.job-row > td.job-row-menu-cell { grid-area: menu; align-self: center; }

@@ -302,3 +302,43 @@ print('JSON:' + json.dumps({
     assert out['failed'] == ['danger', True, False, True]
     assert out['synced'] == ['warning', True, True, True]
     assert out['another'] == 'prevented'
+
+
+def test_what_waited_on_a_failed_pipe_syncs_after_it_in_the_same_job(sandbox):
+    """
+    `waiting` pipes join the job only when one command selects exactly these pipes, which then
+    follows their graph, and the viewer may sync them all; otherwise only the failed ones sync.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+def asked(who, failed, waiting):
+    STARTED.clear()
+    result = pipes_bulk.run(access.resolve_viewer(SESSIONS[who]), SESSIONS[who]['session-id'], conn,
+                            [REFS[name] for name in failed], 'sync', waiting=[REFS[name] for name in waiting])
+    return [STARTED[0][0] if STARTED else None, result['count'], [ref.split('|')[2] for ref in result['refs']], names(result['refused'])]
+out = {
+    'graph': asked('member', ['data'], ['every', 'data']),
+    'flat': asked('member', ['data', 'every'], []),
+    'blocked_waiting': asked('member', ['data'], ['every', 'shared']),
+    'hidden_waiting': asked('member', ['data'], ['ops']),
+    'refused_root': asked('member', ['data', 'shared'], ['every']),
+}
+### Keys that do not combine without reaching another pipe.
+keys = [('a', 'm', 'None'), ('b', 'n', 'x')]
+others = [('a', 'n', 'x')]
+out['apart'] = pipes_bulk.build_sysargs('sync', 'sql:x', keys, keys + others, graph=True)
+out['together'] = pipes_bulk.build_sysargs('sync', 'sql:x', [('a', 'm', 'None'), ('a', 'n', 'None')],
+                                           [('a', 'm', 'None'), ('a', 'n', 'None')], graph=True)
+print('JSON:' + json.dumps(out))
+'''))
+    sysargs, count, refs, refused = out['graph']
+    assert sysargs == ['sync', 'pipes', '-c', 'ac:src', '-m', 'ac_data', 'ac_every', '-l', 'None',
+                       '-i', 'sql:apihosttest', '--parents', '0']
+    assert count == 2 and sorted(refs) == ['ac_data', 'ac_every'] and refused == []
+    assert '--parents' not in out['flat'][0] and out['flat'][1] == 2
+    for case in ('blocked_waiting', 'hidden_waiting', 'refused_root'):
+        sysargs, count, refs, refused = out[case]
+        assert '--parents' not in sysargs and count == 1 and refs == ['ac_data'], out[case]
+        assert refused == (['ac_shared'] if case == 'refused_root' else []), case
+    assert out['apart'][0] is None and out['apart'][1]
+    assert out['together'][0][-2:] == ['--parents', '0'] and '+' not in out['together'][0]

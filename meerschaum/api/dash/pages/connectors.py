@@ -29,7 +29,7 @@ from meerschaum.api.dash.components import (
 COLUMNS = (
     ('keys', 'Connector', None),
     ('flavor', 'Flavor', 'details'),
-    ('host', 'Host', 'details'),
+    ('host', 'Host or file', 'details'),
     ('source', 'Source', None),
     ('test', 'Connection', 'test'),
 )
@@ -74,6 +74,12 @@ def source_parts(row: Dict[str, Any]) -> List[Any]:
     return parts
 
 
+def is_file(row: Dict[str, Any]) -> bool:
+    """Whether a connector's database is a file on this server."""
+    from meerschaum.api.dash.connector_listing import FILE_FLAVORS
+    return bool(row.get('type') == 'sql' and row.get('flavor') in FILE_FLAVORS and row.get('database'))
+
+
 def _cell(field: str, row: Dict[str, Any]) -> Any:
     if field == 'keys':
         return html.Button(
@@ -84,6 +90,8 @@ def _cell(field: str, row: Dict[str, Any]) -> Any:
         )
     if field == 'source':
         return source_parts(row)
+    if field == 'host' and is_file(row):
+        return html.Code(row['database'], className='connectors-file')
     if field == 'host' and row.get('host') and row.get('port'):
         return f"{row['host']}:{row['port']}"
     if field == 'test':
@@ -93,8 +101,14 @@ def _cell(field: str, row: Dict[str, Any]) -> Any:
                 role='status',
                 className='connectors-test-result',
             ),
+            ### `connectors.css` shows the one of these that fits: before, during and after a test.
             dbc.Button(
-                'Test',
+                [
+                    html.Span('Test', className='connectors-test-first'),
+                    html.Span('Testing', className='connectors-test-running'),
+                    html.Span([build_icon('refresh'), html.Span('Test again', className='visually-hidden')],
+                              className='connectors-test-again', title='Test again'),
+                ],
                 id={'type': 'connector-test-button', 'index': row['keys']},
                 n_clicks=0,
                 color='secondary',
@@ -162,7 +176,7 @@ def build_table(rows: List[Dict[str, Any]], testable: bool, details: bool = True
                     else html.Div(content, className='connectors-cell')
                 ),
                 className=f'connectors-col-{field}',
-                **{'data-label': header},
+                **{'data-label': ('File' if is_file(row) else 'Host') if field == 'host' else header},
             ))
         typ = str(row.get('type') or str(row['keys']).split(':', 1)[0])
         groups.setdefault(typ, []).append(html.Tr(

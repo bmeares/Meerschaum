@@ -224,7 +224,8 @@ _, forged = attention_of('viewer', {'pipe:' + hidden: entry, 'pipe:' + hidden + 
 out['forged'] = 'hidden_source' in forged
 print('JSON:' + json.dumps(out))
 '''))
-    assert out['admin']['buttons'] == ['job:oa-job', 'pipe:hidden_source', 'pipe:others', 'pipe:shared'], out['admin']
+    ### Retry all is for those who may retry two of the pipes.
+    assert out['admin']['buttons'] == ['all:pipes', 'job:oa-job', 'pipe:hidden_source', 'pipe:others', 'pipe:shared'], out['admin']
     assert out['admin']['hidden'] and out['admin']['output']
     ### A viewer reads the errors of what they see, without the hidden pipe's name in them.
     assert out['viewer'] == {'hidden': False, 'shared': True, 'job': out['viewer']['job'],
@@ -258,7 +259,8 @@ def click(who, kind, name, value=1, retries=None):
     prop = json.dumps({'kind': kind, 'name': name, 'type': 'overview-retry'}, separators=(',', ':'))
     context_value.set(AttributeDict(triggered_inputs=[{'prop_id': prop + '.n_clicks', 'value': value}]))
     try:
-        store, disabled = callbacks.retry_row([value], 0, retries, {'instance': I}, SESSIONS[who])
+        store, disabled, _, _ = callbacks.retry_row(
+            [value], 0, [{'kind': kind, 'name': name}], retries, None, {'instance': I}, SESSIONS[who])
     except PreventUpdate:
         return ['prevented', None, list(ran)]
     entry = (retries if store is dash.no_update else store)[attention.retry_key(kind, name)]
@@ -311,3 +313,152 @@ print('JSON:' + json.dumps(out))
     ### A row drawn anew fires its button without a click; a retry that runs is not started twice.
     assert out['redrawn'] == ['prevented', None, []]
     assert out['twice'][0] == 'started' and out['twice'][2] == []
+
+
+def test_a_row_does_not_repeat_its_pipes_name(sandbox):
+    """The shown line leaves the pipe's own name out; the details keep the whole message."""
+    root, plugins = sandbox
+    check(run_python(root, plugins, SHAPES + '''
+def shown(message, kind='pipe', name=ref('raw')):
+    return attention.shown_error(attention._item(kind, name, 'failing', error=message))
+raw = "Pipe('src', 'raw')"
+assert shown(f"{raw} does not have a valid connector.") == 'Does not have a valid connector.'
+assert shown(f"{title('raw')}: no such table: x") == 'No such table: x'
+assert shown(f"Could not stage new data for {title('raw')} from its query.") == 'Could not stage new data for this pipe from its query.'
+### Another pipe's name stays, also one which begins like this pipe's; so does a line without any.
+assert shown("Pipe('src', 'raw_two') failed.") == "Pipe('src', 'raw_two') failed."
+assert shown('no such table: x') == 'no such table: x'
+assert shown(f"{raw} failed", kind='job', name='nightly') == f"{raw} failed"
+item = attention._item('pipe', ref('raw'), 'failing', error=f"{title('raw')}: boom", retry=True)
+row = dump(attention.build_row(item))
+assert '"children": "Boom"' in row and "instance='" in row, row
+'''))
+
+
+def test_retry_all_needs_two_pipes_that_can_be_retried(sandbox):
+    root, plugins = sandbox
+    check(run_python(root, plugins, SHAPES + '''
+def offered(*items):
+    return '"kind": "all"' in dump(attention.build_attention(list(items), {}, I))
+pipe = lambda metric, state='failing', retry=True: attention._item('pipe', ref(metric), state, error='x', retry=retry)
+job_row = attention._item('job', 'nightly', 'failing', error='x', retry=True)
+assert offered(pipe('a'), pipe('b'))
+assert not offered(pipe('a')) and not offered(pipe('a'), job_row) and not offered(job_row, job_row)
+assert not offered(pipe('a'), pipe('b', retry=False)) and not offered(pipe('a'), pipe('b', state='upstream_failed'))
+
+### What it syncs: the listed pipes that failed by themselves, then what waited on them.
+admin = make_viewer('root', admin=True)
+statuses = {ref('raw'): status(5, 3), ref('other'): status(1), ref('unlisted'): status(1), ref('clean'): status(failures=0)}
+nodes = [node('raw', 'failed'), node('clean', 'upstream_failed', 'raw')]
+known = registrations('raw', 'other', 'unlisted', 'clean')
+listed = [ref('raw'), ref('other'), ref('missing'), 'x']
+failed, waiting = attention.failed_pipes(admin, I, known, statuses, nodes, listed)
+assert set(failed) == {ref('raw'), ref('other')} and waiting == [ref('clean')], (failed, waiting)
+### One which recovered meanwhile is not synced again.
+assert attention.failed_pipes(admin, I, known, {**statuses, ref('raw'): status(failures=0)}, [], listed)[0] == [ref('other')]
+
+### One job for several pipes: each row says what its own pipe did.
+import time
+t = time.time()
+item = lambda minutes: attention._item('pipe', ref('raw'), 'failing', error='x', retry=True, last_failure=ago(minutes))
+ended = {attention.retry_key('pipe', ref('raw')): {
+    'started': t - 60, 'done': t, 'success': True, 'ran': True, 'message': '', 'together': True}}
+label = lambda minutes: attention.with_retries([item(minutes)], ended, lambda *_: True)[0]['label']
+assert label(0) == 'Failed again' and label(30) is None
+'''))
+
+
+#: The Retry all button, as each viewer (or a browser that makes up the listed pipes) would use it.
+RETRY_ALL = FAILING + '''
+import dash
+from dash._callback_context import context_value
+from dash._utils import AttributeDict
+from dash.exceptions import PreventUpdate
+ran = []
+def run_action(sysargs, username, metadata=None):
+    ran.append([username, *sysargs])
+    return {'success': True, 'msg': '', 'job': 'execute-1', 'stream': None}
+execute.run_action = run_action
+PROP = '{"kind":"all","name":"pipes","type":"overview-retry"}.n_clicks'
+def ask(who, listed, prop=PROP, value=1, retries=None, together=None):
+    ran.clear()
+    context_value.set(AttributeDict(triggered_inputs=[{'prop_id': prop, 'value': value}]))
+    buttons = [{'kind': 'pipe', 'name': name} for name in listed] + [{'kind': 'job', 'name': 'oa-job'}]
+    try:
+        return callbacks.retry_row([value], 0, buttons, retries, together, {'instance': I}, SESSIONS[who])
+    except PreventUpdate:
+        return None
+short = lambda refs: sorted(name.split('|')[2] for name in refs)
+'''
+
+
+def test_retry_all_checks_every_pipe_on_the_server(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, RETRY_ALL + '''
+out = {}
+for who in SESSIONS:
+    answer = ask(who, [hidden, shared, other, f'{I}|oa|missing|None', 'x'])
+    if answer is None:
+        out[who] = ['prevented', list(ran)]
+        continue
+    retries, disabled, started, alert = answer
+    out[who] = {
+        'ran': list(ran), 'following': not disabled, 'alert': dump(alert),
+        'started': [] if started is dash.no_update else short(started.get('refs', [])),
+        'rows': [] if retries is dash.no_update else sorted(retries),
+    }
+out['redrawn'] = [ask('admin', [shared, other], value=None), list(ran)]
+print('JSON:' + json.dumps(out))
+'''))
+    admin = out['admin']
+    assert admin['started'] == ['hidden_source', 'others', 'shared'] and admin['following']
+    ### One job, of the pipes alone.
+    assert len(admin['ran']) == 1 and admin['ran'][0][:3] == ['oa-admin', 'sync', 'pipes']
+    assert 'oa-job' not in admin['ran'][0] and len(admin['rows']) == 3
+    assert 'Syncing 3 pipes' in admin['alert'] and 'Synced' not in admin['alert']
+    ### What a viewer may not change is refused by name, what they may not see is not mentioned.
+    editor = out['editor']
+    assert editor['started'] == ['shared'] and 'others' in editor['alert'] and '1 pipe refused' in editor['alert']
+    assert 'hidden_source' not in json.dumps(editor) and 'missing' not in json.dumps(editor)
+    assert 'hidden_source' in out['manager']['started']
+    for who in ('viewer', 'nobody'):
+        assert out[who]['ran'] == [] and out[who]['started'] == [] and not out[who]['following'], out[who]
+        assert 'hidden_source' not in json.dumps(out[who]), who
+    assert out['anonymous'] == ['prevented', []] and out['redrawn'] == [None, []]
+
+
+def test_retry_all_says_how_many_pipes_failed(sandbox):
+    """A job that synced some of its pipes counts as a success: the pipes' own records say the rest."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, RETRY_ALL + '''
+from meerschaum.api.dash.jobs import JobSnapshot
+listed = {}
+job_pages.get_job_snapshots = lambda **kwargs: dict(listed)
+access.filter_jobs = lambda viewer, found: found
+_, _, started, _ = ask('admin', [hidden, shared])
+def ended(state, failing, who='admin', refs=None):
+    listed.clear()
+    if state:
+        listed['execute-1'] = JobSnapshot({'name': 'execute-1', **state})
+    overview.get_sync_statuses = lambda instance, strict=False: {
+        name: {'consecutive_failures': int(name in failing), 'success': name not in failing,
+               'last_failure': now, 'last_success': now, 'message': 'x'} for name in (hidden, shared)}
+    _, disabled, store, alert = ask(who, [], prop='overview-retry-interval.n_intervals',
+                                    together={**started, 'refs': refs or started['refs']})
+    return [disabled, None if alert is dash.no_update else dump(alert), None if store is dash.no_update else store.get('job')]
+done = {'status': 'stopped', 'result': [True, 'x']}
+print('JSON:' + json.dumps({
+    'running': ended({'status': 'running'}, []), 'unwritten': ended({'status': 'stopped'}, []),
+    'some': ended(done, [shared]), 'all_synced': ended(done, []),
+    'failed': ended({'status': 'stopped', 'result': [False, 'x']}, [hidden, shared]),
+    ### Pipes the browser adds do not count for a viewer who may not see them.
+    'forged': ended(done, [hidden], who='editor'),
+}))
+'''))
+    for state in ('running', 'unwritten'):
+        assert out[state][0] is False and 'Synced' not in str(out[state][1]), out[state]
+    assert '1 of 2 pipes failed' in out['some'][1] and 'Synced' not in out['some'][1]
+    assert out['some'][0] is True and out['some'][2] is None
+    assert 'Synced 2 pipes' in out['all_synced'][1]
+    assert 'Synced' not in out['failed'][1] and out['failed'][0] is True
+    assert 'of 2 pipes failed' not in out['forged'][1]

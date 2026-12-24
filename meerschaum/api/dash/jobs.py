@@ -3,7 +3,7 @@
 # vim:fenc=utf-8
 
 """
-The console's Jobs page: the table of the jobs and of the runs (a group per state, running ones
+The console's Jobs page: the table of the jobs and of the runs (a group per state, failed jobs
 first, each with its status, its last and next run, its command and, when it fails, why), one
 job's page and the job cards (the Terminal page's Jobs button). The New job form is in
 `job_form.py`, the logs in `job_logs.py`.
@@ -548,8 +548,9 @@ def job_filter_state(job: Optional[Job]) -> str:
     return 'failing' if state == 'failed' else state
 
 
-#: The groups of the Jobs table, in their order: a job's group is its process's state.
+#: The groups of the Jobs table, in their order (the Runs tab has Running first: `jobs.css`).
 JOB_GROUPS: Tuple[Tuple[str, str], ...] = (
+    ('failed', 'Failed'),
     ('running', 'Running'),
     ('paused', 'Paused'),
     ('stopped', 'Stopped'),
@@ -557,9 +558,9 @@ JOB_GROUPS: Tuple[Tuple[str, str], ...] = (
 
 
 def job_group(job: Optional[Job]) -> str:
-    """`running` (also a stalled or failing job: its process runs), `paused` or `stopped`."""
+    """`failed`, `running` (also a stalled or failing job: its process runs), `paused` or `stopped`."""
     status = getattr(job, 'status', 'stopped') if job is not None else 'stopped'
-    return status if status in ('running', 'paused') else 'stopped'
+    return status if status in ('running', 'paused') else 'failed' if job_state(job) == 'failed' else 'stopped'
 
 
 def build_status_children(job: Optional[Job]) -> Any:
@@ -764,12 +765,11 @@ def build_jobs_table(
     recent_first: bool = False,
 ) -> Any:
     """
-    The table of the Jobs and Runs tabs: a header row per group (Running, Paused, Stopped, in
-    that order, each with its count; an empty group is hidden) and a row per job, by name
-    (`recent_first`: the last begun first). The rows stay in that order in the document and
+    The table of the Jobs and Runs tabs: a header row per group (`JOB_GROUPS`, each with its
+    count; an empty group is hidden) and a row per job, by name (`recent_first`: the last begun
+    first). The rows stay in that order in the document and
     `jobs.css` orders them by their group's class, so the refresh moves a job to another group by
-    changing its class, without rebuilding the table. `archived` are the rows of the runs whose
-    output has expired (`build_archived_run_row`), in a group of their own.
+    changing its class. `archived` are the expired runs' rows (`build_archived_run_row`), a group.
     """
     rights = job_rights() if authenticated else {}
     jobs = sorted(jobs, key=lambda job: job.name.lower())
@@ -823,7 +823,7 @@ def build_jobs_table(
                     role='rowgroup',
                 ),
             ],
-            className='mrsm-table jobs-grid',
+            className='mrsm-table jobs-grid' + (' jobs-grid-runs' if recent_first else ''),
             id='jobs-table',
             role='table',
         ),

@@ -1,10 +1,10 @@
 /* The Connectors page (`pages/connectors.py`): one row group per connector type, under a heading
    with the type's icon, name and count, and a connector's dialog. */
 .connectors-table { table-layout: fixed; }  /* A test's result never moves the columns. */
-.connectors-table .connectors-col-keys { width: 24%; }
-.connectors-table .connectors-col-flavor { width: 10%; }
-.connectors-table .connectors-col-host { width: 20%; }
-.connectors-table .connectors-col-test { width: 28%; }
+.connectors-table .connectors-col-keys { width: 18%; }
+.connectors-table .connectors-col-flavor { width: 9%; }
+.connectors-table .connectors-col-host { width: 27%; }
+.connectors-table .connectors-col-test { width: 20%; }
 .connectors-table td { overflow-wrap: anywhere; }
 .connectors-table .connectors-group-heading > th {
   padding-block: 0.35rem;
@@ -28,11 +28,21 @@
 .connectors-plugin { display: inline-flex; align-items: center; color: var(--mrsm-link); }
 .connectors-plugin:hover { text-decoration: none; }
 
-/* Test: the button at the right end of the row, its result before it. */
-.connectors-col-test .connectors-cell { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.connectors-file { color: var(--mrsm-text); font-size: var(--mrsm-text-sm); }
+
+/* Test: a button, which gives way to its result and an icon that tests again. */
+.connectors-col-test .connectors-cell { display: flex; align-items: center; gap: 8px; min-height: 2rem; }
+.connectors-table td.connectors-col-test { padding-block: 4px; }
 .connectors-test-result { min-width: 0; font-size: var(--mrsm-text-sm); }
+.connectors-test-result:empty { display: none; }
 .connectors-test-result .mrsm-status { align-items: baseline; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
 .connectors-test-button.btn { flex: 0 0 auto; min-width: 5.2rem; }
+.connectors-test-button:not(:disabled) .connectors-test-running,
+.connectors-test-button:disabled :is(.connectors-test-first, .connectors-test-again),
+.connectors-test-result:empty + .connectors-test-button .connectors-test-again,
+.connectors-test-result:not(:empty) + .connectors-test-button .connectors-test-first { display: none; }
+.connectors-test-result:not(:empty) + .connectors-test-button:not(:disabled) { min-width: 0; padding-inline: 0.5rem; color: var(--mrsm-muted); background: transparent; border-color: transparent; }
+.connectors-test-result:not(:empty) + .connectors-test-button:not(:disabled):is(:hover, :focus-visible) { color: var(--mrsm-text); background: var(--mrsm-surface-2); }
 
 /* The dialog. */
 .connector-info-modal .modal-dialog { max-width: min(52rem, calc(100vw - 24px)); }

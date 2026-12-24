@@ -42,6 +42,9 @@ RETRY_REFRESH_MS: int = 2000
 #: How long (seconds) a started run may be missing from the jobs before it counts as gone.
 RETRY_GRACE_SECONDS: float = 15.0
 
+#: The kind, in a Retry button's id, of the one for every pipe listed.
+RETRY_ALL: str = 'all'
+
 #: The most characters of an error a row holds.
 MAX_ERROR: int = 4000
 
@@ -78,6 +81,20 @@ def first_line(text: str) -> str:
     if 'Failed:' in lines[:-1]:
         return lines[lines.index('Failed:') + 1].removeprefix('- ')
     return next((line for line in lines if not _NOT_AN_ERROR.match(line)), lines[0] if lines else '')
+
+
+def shown_error(item: Dict[str, Any]) -> str:
+    """The line of its error a row shows: a pipe's name, which is above it, is left out of it."""
+    line = first_line(item['error'])
+    if item['kind'] != 'pipe':
+        return line
+    from meerschaum.api.dash.performance import pipe_label
+    label = pipe_label(item['name'])
+    shown = line
+    for name in (label, f"{label[:-1]}, instance={item['name'].split('|', 1)[0]!r})"):
+        rest = shown.removeprefix(name)
+        shown = (rest.lstrip(' :') if rest[:1] in (' ', ':') else shown).replace(name, 'this pipe')
+    return overview.sentence(shown) if shown != line and shown else line
 
 
 def held_back(
@@ -292,6 +309,29 @@ def collect(
     return items
 
 
+def failed_pipes(
+    viewer: Any,
+    instance: Any,
+    registrations: List[Tuple[str, str, Optional[str], Dict[str, Any]]],
+    statuses: Dict[str, Dict[str, Any]],
+    nodes: List[Dict[str, Any]],
+    listed: List[str],
+) -> Tuple[List[str], List[str]]:
+    """
+    `(failed, waiting)`: which of the `listed` pipes (`pipe_ref`s, as the browser names them) the
+    viewer sees fail by themselves, and the pipes that were not synced because one of them failed.
+    """
+    listed = set(listed)
+    rows = [
+        item for item in collect(viewer, instance, registrations, statuses, {}, {}, nodes)
+        if item['state'] == 'failing' and item['name'] in listed
+    ]
+    return (
+        [item['name'] for item in rows],
+        [entry['name'] for item in rows for entry in item['affected'] if entry['kind'] == 'pipe'],
+    )
+
+
 def read_syncs(instance: Any, since: datetime) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Every pipe's sync status and, when one fails, the engine's failed stages since `since`, which
@@ -471,7 +511,7 @@ def follow(viewer: Any, retries: Dict[str, Any]) -> Dict[str, Any]:
                 ### Its error is not kept: the row reads its own, as the viewer may see it.
                 entry = {
                     'started': entry.get('started'), 'done': now, 'success': bool(job.result[0]),
-                    'ran': True, 'message': '',
+                    'ran': True, 'message': '', 'together': bool(entry.get('together')),
                 }
         elif now - _seconds(entry.get('done')) > RESULT_SECONDS:
             continue
@@ -521,6 +561,10 @@ def with_retries(
         item['attempt'] = entry.get('started')
         if pending:
             item.update(state='running', label='Syncing')
+        elif entry.get('together') and item['state'] != 'none':
+            ### One job for several pipes says nothing of each: the pipe's own record does.
+            if _when(item) >= _seconds(entry.get('started')):
+                item['label'] = 'Failed again'
         elif not entry.get('success') and entry.get('ran'):
             ### The row already has the new error.
             item['label'] = 'Failed again'
@@ -573,6 +617,18 @@ def _retry_button(item: Dict[str, Any]) -> Any:
     )
 
 
+def _retry_all_button(items: List[Dict[str, Any]]) -> Any:
+    """Retry all, when at least two of the listed pipes that failed by themselves can be retried."""
+    count = sum(
+        1 for item in items
+        if item['kind'] == 'pipe' and item['state'] == 'failing' and item['retry']
+    )
+    return dbc.Button(
+        'Retry all', size='sm', color='secondary', class_name='overview-retry-all',
+        id={'type': 'overview-retry', 'kind': RETRY_ALL, 'name': 'pipes'},
+    ) if count > 1 else None
+
+
 def _moment(value: Any, missing: str) -> Any:
     return html.Span(overview.sentence(overview.time_ago(value)) or missing, title=overview.exact_time(value))
 
@@ -582,7 +638,7 @@ def build_row(item: Dict[str, Any], instance_query: Optional[str] = None) -> Any
     what = [html.Div(_name(item, instance_query), className='overview-name')]
     if item['error'] and not item.get('recovered'):
         what.append(_details(
-            'error', item, first_line(item['error']), html.Pre(item['error'], className='mrsm-output'),
+            'error', item, shown_error(item), html.Pre(item['error'], className='mrsm-output'),
         ))
     if item['note']:
         what.append(_details(
@@ -646,4 +702,4 @@ def build_attention(
             id='overview-attention-table', className='overview-attention',
         ),
         html.Div(more, className='overview-more') if more else None,
-    ])
+    ], actions=_retry_all_button(items))

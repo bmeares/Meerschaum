@@ -6,6 +6,7 @@
 .overview-part:empty { display: none; }
 .overview-part-attention .mrsm-section { margin-top: 0; }
 .overview-part-attention { margin-bottom: 20px; }
+.overview-retry-alert .alert { margin-bottom: 16px; }
 .overview-calm { margin: 0; font-size: var(--mrsm-text-lg); }
 .overview-more { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 10px; }
 
@@ -59,6 +60,15 @@
 
 /* A phone: each table row is a card: its state and action, its name, then its facts by label. */
 @media (max-width: 767.98px) {
+  /* The counts come first, in one row: how many there are and the state that needs a look first. */
+  #overview-content:not([hidden]) { display: flex; flex-direction: column; }
+  .overview-numbers { order: -1; flex-wrap: nowrap; gap: 8px; margin-bottom: 16px; }
+  .overview-numbers > .overview-part { flex: 1 1 0; }
+  .overview-page .overview-panel { flex-direction: column; flex-wrap: nowrap; gap: 0; padding: 4px 10px; }
+  .overview-page .overview-panel h2 a { flex-wrap: wrap; }
+  .overview-panel .overview-states { font-size: var(--mrsm-text-sm); }
+  .overview-panel .overview-states > li + li { display: none; }
+  .overview-panel .overview-states > li { display: flex; align-items: center; min-height: 44px; }
   :is(.overview-attention, .overview-runs) thead { display: none; }
   :is(.overview-attention, .overview-runs), :is(.overview-attention, .overview-runs) tbody { display: block; }
   :is(.overview-attention, .overview-runs) tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; padding: 10px 14px; }
