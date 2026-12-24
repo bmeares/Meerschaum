@@ -1226,3 +1226,116 @@ async fn a_wide_graph_is_recorded_once_per_pass_before_its_syncs_begin() {
     let writes = h.state.run_writes.lock().unwrap().len();
     assert!(writes <= 12, "{writes} writes for {} syncs", seen.len());
 }
+
+/// Records when each node began to sync (after its row was written) and how long it takes.
+struct TimedStarts {
+    recorded: WritesAtStart,
+    took: Duration,
+    at: Mutex<Vec<(PipeRef, tokio::time::Instant)>>,
+}
+
+impl SyncExecutor for TimedStarts {
+    async fn sync(&self, request: SyncRequest) -> SyncResult {
+        self.at
+            .lock()
+            .unwrap()
+            .push((request.pipe_ref.clone(), tokio::time::Instant::now()));
+        let _ = self.recorded.sync(request).await;
+        tokio::time::sleep(self.took).await;
+        SyncResult::new(true, "Done")
+    }
+}
+
+/// A parent and its 100 children, of which 4 sync at a time for `took` each: when each child
+/// started, in milliseconds after the first cursor was read, and the writes by then.
+async fn slow_fan_out(took: Duration) -> (Vec<u128>, usize) {
+    let mut records = vec![rec("parent", "{}")];
+    records.extend((0..100).map(|i| {
+        rec(
+            &format!("c{i:03}"),
+            r#"{"parents": ["Pipe('sql:main', 'parent')"]}"#,
+        )
+    }));
+    let h = Harness::new(records, MemoryStateData::default());
+    let options = ExecutorOptions {
+        workers: 4,
+        ..ExecutorOptions::default()
+    };
+    let sub = Pipeline::new(Selection::filter(Default::default()))
+        .resolve(&h.graph)
+        .unwrap();
+    let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
+    // Resolving a child takes at least this long from here on.
+    *h.state.cursor_delay.lock().unwrap() = Duration::from_millis(10);
+    let executor = Arc::new(TimedStarts {
+        recorded: WritesAtStart {
+            state: h.state.clone(),
+            seen: Mutex::default(),
+        },
+        took,
+        at: Mutex::default(),
+    });
+    let ctx = ExecuteContext {
+        graph: &h.graph,
+        subgraph: &sub,
+        state: &*h.state,
+        executor: executor.clone(),
+        leases: h.leases.clone(),
+        sink: h.sink.clone(),
+        durations: &h.durations,
+    };
+    let record = execute(ctx, plan, &options).await;
+    assert!(record.run.success.unwrap(), "{:?}", record.run.message);
+    let seen = executor.recorded.seen.lock().unwrap();
+    assert_eq!(seen.len(), 101);
+    assert!(seen.iter().all(|(_, _, recorded)| *recorded), "{seen:?}");
+    let at = executor.at.lock().unwrap();
+    // The parent syncs for `took` and the 10 ms of `WritesAtStart`.
+    let finished = at[0].1 + took + Duration::from_millis(10);
+    let starts = at[1..]
+        .iter()
+        .map(|(_, at)| (*at - finished).as_millis())
+        .collect();
+    (starts, h.state.run_writes.lock().unwrap().len())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_nodes_of_a_wide_fan_out_do_not_wait_for_the_others() {
+    // Resolving all hundred children takes a second or more.
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60)).await;
+    assert!(starts[3] < 200, "{starts:?}");
+    assert!(starts[4] > 60_000, "{starts:?}");
+    // Three writes for the parent, one for each of the 25 rounds of four and the finished run.
+    assert!(writes <= 30, "{writes}");
+
+    // Children that end while the others are being resolved hand their slots on.
+    let (starts, writes) = slow_fan_out(Duration::from_millis(1)).await;
+    assert!(starts[20] < 600, "{starts:?}");
+    assert!(writes <= 104, "{writes}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn connector_limits_add_one_write_to_a_scheduling_pass() {
+    // Two nodes for each of 50 connectors that sync one at a time.
+    let records = (0..100)
+        .map(|i| {
+            PipeRecord::new(
+                &format!("sql:c{:02}", i / 2),
+                "sql:main",
+                &format!("m{i:03}"),
+                None,
+            )
+        })
+        .collect();
+    let h = Harness::new(records, MemoryStateData::default());
+    let mut options = ExecutorOptions {
+        workers: 200,
+        ..ExecutorOptions::default()
+    };
+    options.limits.connectors = (0..50).map(|i| (format!("sql:c{i:02}"), 1)).collect();
+    let (_, record) = h.run(Selection::filter(Default::default()), options).await;
+    assert!(record.run.success.unwrap(), "{:?}", record.run.message);
+    // The plan, two for each half that starts, one for the last ones and the finished run.
+    let writes = h.state.run_writes.lock().unwrap().len();
+    assert!(writes <= 7, "{writes}");
+}

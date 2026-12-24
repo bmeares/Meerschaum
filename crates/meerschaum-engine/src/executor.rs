@@ -371,6 +371,13 @@ where
         }
         self.persist_progress(run).await;
         for Start { request, permits } in starting {
+            self.emitter.emit(
+                Some(&request.pipe_ref),
+                EventKind::NodeStarted {
+                    action: request.action,
+                    attempt: request.attempt,
+                },
+            );
             spawn_sync(
                 join,
                 self.ctx.executor.clone(),
@@ -1241,6 +1248,7 @@ where
         let mut deferred = Vec::new();
         let mut progressed = false;
         let mut starting: Vec<Start> = Vec::new();
+        let mut started = false;
         for r in std::mem::take(&mut ready) {
             if d.early_running.contains(&r) {
                 // Its early pass must finish first (one sync of a pipe at a time).
@@ -1264,6 +1272,14 @@ where
                 python_sem.as_ref(),
             ) else {
                 deferred.push(r);
+                // The chosen nodes do not wait until the rest is resolved: they start at the
+                // first node without a slot, and later in the pass whenever every worker is
+                // taken (which takes a sync that ended meanwhile, so a write for each such time).
+                if !starting.is_empty() && (!started || global.available_permits() == 0) {
+                    started = true;
+                    let chosen = std::mem::take(&mut starting);
+                    d.start(chosen, false, &running, &mut join).await;
+                }
                 continue;
             };
             progressed = true;
@@ -1300,13 +1316,6 @@ where
             {
                 d.register_pipelined(&r).await;
             }
-            emitter.emit(
-                Some(&r),
-                EventKind::NodeStarted {
-                    action: planned.action,
-                    attempt,
-                },
-            );
             starting.push(Start { request, permits });
         }
         ready = deferred;
@@ -1378,13 +1387,6 @@ where
                     },
                     progress: None,
                 };
-                emitter.emit(
-                    Some(&c),
-                    EventKind::NodeStarted {
-                        action: node.action,
-                        attempt: 1,
-                    },
-                );
                 d.early_running.insert(c.clone());
                 d.early_plans.insert(c, node);
                 starting.push(Start { request, permits });

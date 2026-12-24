@@ -194,6 +194,9 @@ pub struct MemoryState {
     /// Every write of a run, oldest first: whether it wrote the header, and its node rows.
     #[cfg(test)]
     pub(crate) run_writes: Mutex<Vec<(bool, Vec<crate::runs::NodeRow>)>>,
+    /// How long each read of an edge cursor takes.
+    #[cfg(test)]
+    pub(crate) cursor_delay: Mutex<std::time::Duration>,
 }
 
 impl MemoryState {
@@ -203,6 +206,8 @@ impl MemoryState {
             inner: Mutex::new(data),
             #[cfg(test)]
             run_writes: Mutex::default(),
+            #[cfg(test)]
+            cursor_delay: Mutex::default(),
         }
     }
 
@@ -261,6 +266,13 @@ impl StateSource for MemoryState {
         parent: &PipeRef,
         child: &PipeRef,
     ) -> Result<Option<EdgeCursor>, StateError> {
+        #[cfg(test)]
+        {
+            let delay = *self.cursor_delay.lock().unwrap();
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let data = self.check(state_instance)?;
         Ok(data.cursors.get(state_instance).and_then(|cs| {
             cs.iter()
