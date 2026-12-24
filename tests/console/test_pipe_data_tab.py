@@ -185,6 +185,12 @@ save_pipeline('w7-phone', ['sql:w7console|w7data|w7orders|None'], 'sql:w7console
         tab = Tab(page, server.base_url)
         tab.login()
         tab.goto(PIPE + '&tab=runs', '#pipe-runs-table')
+        ### The strip scrolls to the open tab, here its last.
+        page.wait_for_function("""() => {
+            const tab = document.querySelector('.mrsm-page .nav-tabs .nav-link.active');
+            const box = tab.getBoundingClientRect(), strip = tab.closest('.nav-tabs').getBoundingClientRect();
+            return tab.innerText.trim() === 'Runs' && box.left >= strip.left && box.right <= strip.right + 1;
+        }""", timeout=10000)
         links = page.locator('#pipe-runs-table a[data-run-id]')
         assert links.count() >= 1
         for index in range(links.count()):

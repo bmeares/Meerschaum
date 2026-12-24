@@ -94,6 +94,14 @@ api/dash/
   only the cells that changed (`no_update` elsewhere). It never rebuilds the table, which would
   close menus and lose selections; a clientside gate skips a tick while a menu of the table is
   open or text in it is selected, and only a job that appeared rebuilds it.
+- **A pipe's Data tab** (`pipe_data.py`, `pipe_rows.py`): the table and its CSV share one reader, which
+  checks every column and filter and caps the rows; the CSV says when the cap cut it. A drag over the
+  chart sets Range, Begin and End from one callback, so the rows are read once; only a drag puts both
+  `xaxis.range[0]` and `[1]` in `relayoutData`.
+- **Runs** (`pipeline_runs.py`): the runs table and a run's view, shared by a Pipeline's page and a pipe's
+  Runs tab. The timeline's names above the bars are annotations: Plotly hides axis times under tick
+  labels placed inside the plot. A Lineage state is the last sync's or a newer run's
+  (`pipe_lineage._unsynced`).
 - **Plugins** (`/dash/plugins`): Installed and Repository. Install packages (administrators only)
   runs `install required <plugin>` through `POST /execute`.
 - **Pipes** (`/dash/pipes`): `pages/pipes.py::layout` builds each page per request: the table
