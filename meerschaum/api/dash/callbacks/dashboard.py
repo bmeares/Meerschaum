@@ -46,12 +46,11 @@ from meerschaum.api.dash.components import (
     personalize_navbar,
 )
 from meerschaum.api.dash.execute import omit_actions
-from meerschaum.api.dash import pages
+from meerschaum.api.dash import editors, pages
 from meerschaum.api.dash.callbacks import quick_search as _quick_search
 from meerschaum.utils.typing import Dict, Union
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
 from meerschaum.utils.misc import filter_keywords, string_to_dict
-from meerschaum.utils.yaml import yaml
 from meerschaum.utils.warnings import warn
 from meerschaum.actions import get_subactions, actions
 from meerschaum.api.dash._support import set_pipe_query, get_pipe_query
@@ -966,28 +965,11 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, resolved, session_store_dat
 )
 def toggle_sql_symlinks(resolved, text, read_only, draft, session_store_data):
     """Show the pipe's saved SQL definition with its references resolved, or the editor's text."""
-    return resolved_view(
-        resolved, text, read_only, draft, session_store_data,
+    return editors.resolved_view(
+        resolved, text, read_only, draft,
+        pipe_from_ctx(dash.callback_context.triggered, 'value'), session_store_data,
         lambda pipe: get_pipe_query(pipe, apply_symlinks=True),
     )
-
-
-def resolved_view(resolved, text, read_only, draft, session_store_data, show):
-    """
-    `(text, read only, draft)` of an editor whose **Show resolved** switch changed: what `show`
-    makes of the pipe, which cannot be edited (saving it would replace the references with what
-    they are now), then the editor's own text again (`draft`, with what was changed in it).
-    """
-    if not resolved:
-        if not draft:
-            raise PreventUpdate
-        return draft['text'], draft['read_only'], None
-    ### The pipe's parameters and SQL definition are not public.
-    from meerschaum.api.dash import access
-    pipe = pipe_from_ctx(dash.callback_context.triggered, 'value')
-    if pipe is None or draft or not access.resolve_viewer(session_store_data).can_read_pipes:
-        raise PreventUpdate
-    return show(pipe), True, {'text': text, 'read_only': bool(read_only)}
 
 
 @dash_app.callback(
@@ -1213,14 +1195,7 @@ def parameters_as_yaml_or_json_click(yaml_n_clicks, json_n_clicks, text):
     parameters, _ = parse_parameters_text(text, required=True)
     if parameters is None:
         raise PreventUpdate
-    return parameters_text(parameters, as_json=triggered['type'] == 'parameters-as-json-button')
-
-
-def parameters_text(parameters: Dict[str, Any], as_json: bool) -> str:
-    """A pipe's parameters as the parameters editor shows them."""
-    if not as_json:
-        return yaml.dump(parameters)
-    return json.dumps(parameters, indent=4, separators=(',', ': '), default=str)
+    return editors.parameters_text(parameters, as_json=triggered['type'] == 'parameters-as-json-button')
 
 
 @dash_app.callback(
@@ -1242,9 +1217,12 @@ def toggle_parameters_symlinks(resolved, text, read_only, draft, session_store_d
         parameters = dict(pipe.get_parameters(apply_symlinks=True, refresh=True))
         ### Where the references were: not a parameter.
         parameters.pop('_symlinks', None)
-        return parameters_text(parameters, as_json)
+        return editors.parameters_text(parameters, as_json)
 
-    return resolved_view(resolved, text, read_only, draft, session_store_data, show)
+    return editors.resolved_view(
+        resolved, text, read_only, draft,
+        pipe_from_ctx(dash.callback_context.triggered, 'value'), session_store_data, show,
+    )
 
 
 @dash_app.callback(

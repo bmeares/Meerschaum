@@ -730,9 +730,7 @@ def build_sql_body(
     its `{{ Pipe(...) }}` references resolved.
     """
     pipe_meta_str = _pipe_meta_str(pipe)
-    query = dedent((
-        get_pipe_query(pipe, apply_symlinks=False, warn=False) or ""
-    )).lstrip().rstrip()
+    query = dedent(get_pipe_query(pipe, apply_symlinks=False, warn=False) or '').strip()
     return html.Div([
         build_editor({'type': 'sql-editor', 'index': pipe_meta_str}, query, mode='sql', read_only=read_only),
         dcc.Store(id={'type': 'sql-draft', 'index': pipe_meta_str}),

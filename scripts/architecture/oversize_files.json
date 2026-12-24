@@ -11,7 +11,7 @@
  "meerschaum/api/dash/callbacks/users.py": 1165,
  "meerschaum/api/dash/engine.py": 1450,
  "meerschaum/api/dash/jobs.py": 1116,
- "meerschaum/api/dash/pipes.py": 1474,
+ "meerschaum/api/dash/pipes.py": 1473,
  "meerschaum/api/dash/pipes_table.py": 1348,
  "meerschaum/connectors/sql/_native.py": 1767,
  "meerschaum/connectors/sql/_sql.py": 1816,
