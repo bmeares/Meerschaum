@@ -25,10 +25,11 @@ from meerschaum.utils.packages import attempt_import, import_dcc, import_html
 from meerschaum.api.dash import ui
 from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 from meerschaum.api.dash.job_form import (
+    NEW_JOB_PREVIEW_PAUSE_MS,
     action_selects_pipeline,
     action_selects_pipes,
     build_new_job_modal,
-    build_new_job_sysargs,
+    form_sysargs,
     job_action_options,
     job_command_preview,
     read_pipelines,
@@ -1015,23 +1016,16 @@ NEW_JOB_FIELDS = (
 )
 
 
-def _form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
-                  repeat, schedule, min_seconds, restart, instance=None):
-    instance = instance if instance is not None else _new_job_instance()
-    return build_new_job_sysargs(
-        action=action,
-        connector_keys=connector_keys,
-        metric_keys=metric_keys,
-        location_keys=[(None if key == 'None' else key) for key in (location_keys or [])],
-        tags=tags,
-        pipeline=pipeline,
-        arguments=arguments,
-        repeat=repeat,
-        schedule=schedule,
-        min_seconds=min_seconds,
-        restart=bool(restart),
-        instance=str(instance) if instance is not None else None,
-    )
+### The text fields register every key (Create reads them); the command waits for a pause.
+dash_app.clientside_callback(
+    "function() { return window.mrsmNewJobTyped(%d); }" % NEW_JOB_PREVIEW_PAUSE_MS,
+    Output('new-job-typed', 'data'),
+    Input('new-job-arguments', 'value'),
+    Input('new-job-schedule', 'value'),
+    Input('new-job-min-seconds', 'value'),
+    Input('new-job-name', 'value'),
+    prevent_initial_call=True,
+)
 
 
 @dash_app.callback(
@@ -1051,28 +1045,30 @@ def _form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipe
     Input('new-job-location-keys', 'value'),
     Input('new-job-tags', 'value'),
     Input('new-job-pipeline', 'value'),
-    Input('new-job-arguments', 'value'),
+    State('new-job-arguments', 'value'),
     Input('new-job-repeat', 'value'),
-    Input('new-job-schedule', 'value'),
-    Input('new-job-min-seconds', 'value'),
+    State('new-job-schedule', 'value'),
+    State('new-job-min-seconds', 'value'),
     Input('new-job-restart', 'value'),
-    Input('new-job-name', 'value'),
+    State('new-job-name', 'value'),
     State('session-store', 'data'),
+    Input('new-job-typed', 'data'),
 )
 def preview_new_job(action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
-                    repeat, schedule, min_seconds, restart, name, session_data):
+                    repeat, schedule, min_seconds, restart, name, session_data, _typed=None):
     """
     Show the command the form describes (or why there is none), the fields it needs and when its
     schedule runs next. What is wrong with the name or the schedule shows beside its field.
     """
     if not job_rights(_viewer_of((session_data or {}).get('session-id'))).get('create', False):
         raise PreventUpdate
+    instance = _new_job_instance()
     selection = (action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments)
-    sysargs, message = _form_sysargs(*selection, repeat, schedule, min_seconds, restart)
+    sysargs, message = form_sysargs(*selection, repeat, schedule, min_seconds, restart, instance)
     valid_name, name_message = validate_new_job_name(name)
     ready = sysargs is not None and valid_name
     if sysargs is None and repeat == 'schedule':
-        sysargs, message = _form_sysargs(*selection, 'once', None, None, False)
+        sysargs, message = form_sysargs(*selection, 'once', None, None, False, instance)
         if sysargs is not None:
             sysargs += ['-s', str(schedule or '').strip() or '…']
     return (
@@ -1136,9 +1132,9 @@ def create_new_job(create_clicks, action, connector_keys, metric_keys, location_
     if not create_clicks:
         raise PreventUpdate
     session_id = (session_data or {}).get('session-id', None)
-    sysargs, message = _form_sysargs(
+    sysargs, message = form_sysargs(
         action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
-        repeat, schedule, min_seconds, restart,
+        repeat, schedule, min_seconds, restart, _new_job_instance(),
     )
     if sysargs is None:
         return no_update, alert_from_success_tuple((False, message)), no_update, no_update

@@ -81,6 +81,44 @@ def _close_dropdown(page) -> None:
     page.wait_for_selector('[role=option]', state='detached', timeout=15000)
 
 
+def test_new_job_uses_what_was_typed_just_before_create(server, tab):
+    """Create takes the fields as they read, however soon after the last key it is clicked."""
+    name = 'w7-typed-last'
+    try:
+        tab.login(path='/dash/jobs')
+        tab.page.wait_for_selector('#jobs-new-button', timeout=30000)
+        tab.page.click('#jobs-new-button')
+        tab.page.wait_for_selector('.modal.show #new-job-action', timeout=15000)
+        tab.page.click('#new-job-modal label:text-is("Once")')
+        _wait_text(tab.page, '#new-job-preview', 'sync pipes')
+        tab.page.wait_for_selector('#new-job-create-button:enabled', timeout=15000)
+        ### The command is asked for once per pause, not once per key.
+        previews = []
+        tab.page.on('request', lambda request: previews.append(request.url)
+                    if '"output":"..new-job-preview.' in (request.post_data or '') else None)
+        tab.page.locator('#new-job-arguments').press_sequentially('--workers 4', delay=20)
+        _wait_text(tab.page, '#new-job-preview', '--workers 4')
+        assert 1 <= len(previews) <= 3, previews
+        ### One script, so no pause of the test driver comes between typing and the click.
+        tab.page.evaluate(
+            """(values) => {
+                const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                for (const [id, value] of Object.entries(values)) {
+                    const field = document.getElementById(id);
+                    set.call(field, value);
+                    field.dispatchEvent(new Event('input', {bubbles: true}));
+                }
+                document.getElementById('new-job-create-button').click();
+            }""",
+            {'new-job-name': name, 'new-job-arguments': '-m w7-no-such-metric'},
+        )
+        tab.page.wait_for_selector('#new-job-modal.show', state='detached', timeout=30000)
+        _wait_text(tab.page, '#jobs-alert-div', f"Created job '{name}'.")
+        assert '-m w7-no-such-metric' in _job_unit(tab.page, name).inner_text()
+    finally:
+        _cleanup_jobs(server, name)
+
+
 def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
     name = 'w7-new-job'
     setup = server.python(SETUP_PIPES)

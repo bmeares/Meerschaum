@@ -30,8 +30,8 @@ FORM_OWNED_FLAGS = frozenset({
     '--min-seconds', '--restart',
 })
 
-#: How long (ms) after the last key a text field of the form updates the command.
-NEW_JOB_DEBOUNCE_MS: int = 300
+#: How long (ms) after the last key in a text field the form shows its command again.
+NEW_JOB_PREVIEW_PAUSE_MS: int = 300
 
 #: Flags that name the instance (the form adds the console's instance unless one is given).
 INSTANCE_FLAGS = frozenset({'-i', '-I', '--instance', '--mrsm-instance'})
@@ -334,6 +334,25 @@ def job_command_preview(sysargs: Optional[List[str]], name: Optional[str] = None
     return 'mrsm ' + shlex.join(args)
 
 
+def form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
+                 repeat, schedule, min_seconds, restart, instance):
+    """`build_new_job_sysargs` with the form's fields as they read (or `None` and why not)."""
+    return build_new_job_sysargs(
+        action=action,
+        connector_keys=connector_keys,
+        metric_keys=metric_keys,
+        location_keys=[(None if key == 'None' else key) for key in (location_keys or [])],
+        tags=tags,
+        pipeline=pipeline,
+        arguments=arguments,
+        repeat=repeat,
+        schedule=schedule,
+        min_seconds=min_seconds,
+        restart=bool(restart),
+        instance=str(instance) if instance is not None else None,
+    )
+
+
 def validate_new_job_name(name: Optional[str], existing: Optional[List[str]] = None) -> Tuple[bool, str]:
     """Whether `name` may name a new job (allowed characters, not taken)."""
     from meerschaum.jobs._Job import BANNED_CHARS
@@ -355,8 +374,11 @@ def _dropdown(field_id: str, **kwargs: Any) -> Any:
 
 
 def _text_input(field_id: str, **kwargs: Any) -> Any:
-    """A field that updates the command as it is typed (after a short pause)."""
-    return dbc.Input(id=field_id, autoComplete='off', debounce=NEW_JOB_DEBOUNCE_MS, **kwargs)
+    """
+    A field that takes every key at once. With a `debounce`, Create would send what the field held
+    before the last keys; only the command waits for a pause (`new-job-typed`).
+    """
+    return dbc.Input(id=field_id, autoComplete='off', **kwargs)
 
 
 def _field(label: str, control: Any, field_id: str, *below: Any) -> Any:
@@ -378,6 +400,7 @@ def build_new_job_modal() -> dbc.Modal:
         [
             dbc.ModalHeader(dbc.ModalTitle('New job')),
             dbc.ModalBody([
+                dcc.Store(id='new-job-typed'),
                 html.Div(id='new-job-alert-div'),
                 html.Div([
                     _field('Name', _text_input('new-job-name', required=True), 'new-job-name',
