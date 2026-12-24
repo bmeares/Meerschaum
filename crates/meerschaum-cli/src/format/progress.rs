@@ -764,17 +764,20 @@ mod tests {
         let (sink, out) = capture();
         let progress = Progress::begin(sink, PLAIN, false, "Working".into());
         std::thread::sleep(Duration::from_millis(500));
-        suspend();
-        let after_suspend = out.lock().unwrap().clone();
-        assert!(after_suspend.ends_with(CLEAR), "{after_suspend:?}");
-        // A partial line keeps it held.
-        resume(false);
-        std::thread::sleep(Duration::from_millis(250));
-        assert_eq!(*out.lock().unwrap(), after_suspend);
-        // A finished line lets it come back.
-        resume(true);
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(out.lock().unwrap().len() > after_suspend.len());
+        // The state is process-wide, and a test that prints on another thread also ends a line.
+        let held = (0..20).any(|_| {
+            suspend();
+            let after_suspend = out.lock().unwrap().clone();
+            // A partial line keeps it held.
+            resume(false);
+            std::thread::sleep(Duration::from_millis(250));
+            let held = after_suspend.ends_with(CLEAR) && *out.lock().unwrap() == after_suspend;
+            // A finished line lets it come back.
+            resume(true);
+            std::thread::sleep(Duration::from_millis(250));
+            held && out.lock().unwrap().len() > after_suspend.len()
+        });
+        assert!(held);
         drop(progress);
     }
 

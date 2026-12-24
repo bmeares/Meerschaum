@@ -45,6 +45,9 @@ Redesigns the web console, with a light theme, an Overview that opens with what 
 #### Syncing
 
 - **In-place SQL syncs keep the declared types.** New rows are cast to the pipe's `dtypes`, `NUMERIC` columns keep their precision instead of becoming `DOUBLE`, and SQL Server keeps a table's indices when a column's type changes.
+- **A failed in-place sync that replaces rows keeps the old ones on MySQL and MariaDB.** The delete was saved before the insert ran, so an insert that failed left the range empty.
+- **In-place syncs clean up their staged tables.** A process killed right after a sync's commit no longer leaves them in the database for good.
+- **Indexed columns on SQL Server can become text or JSON.** Such a column cannot be an index key, so it leaves the table's indices with a warning. A unique index refuses the change instead, with an error that names it.
 - **The first `compose up` syncs pipes in the right order.** Pipes were registered with their `{{ Pipe() }}` references already replaced by table names, so a child could sync before its parent and fail until the second `up`.
 - **Large syncs to an API on SQLite work.** Sending 100,000 rows failed with "Could not read your credentials", because a large SQLite transaction locked out every reader until it was saved.
 - **Read commands use a pipe's registered parameters on Valkey instances.** `show rowcounts` and similar commands counted without the pipe's datetime column and dtypes.
@@ -54,10 +57,12 @@ Redesigns the web console, with a light theme, an Overview that opens with what 
 - **Updating existing rows on SQLite is much faster.** Syncing 20,000 changed rows takes 2.5 s instead of 27 s, and the time no longer grows with the square of the number of rows. Pipes need the index Meerschaum creates on their datetime and id columns.
 - **Syncs with nothing new take about half the time.** An idle sync of 50 pipes takes 1.9 s on PostgreSQL (was 3.7 s) and 5.6 s on SQLite (was 10.7 s).
 - **Run history and pipe lists load faster.** With 2,000 pipes, `show runs` takes about 90 ms on PostgreSQL (was 320 ms), the Overview's run activity 27 ms (was 400 ms), and `get_pipes(as_list=True)` 0.3 s (was 1.1 s).
-- **The API and console send compressed responses.** Text files and large pipe data use zstd or gzip: 100,000 rows of JSON are 1.1 MB instead of 11 MB, and a first visit to the console downloads 1 MB instead of 3.2 MB. Browsers check static files again after an upgrade.
+- **The API and console send compressed responses.** Text files and large pipe data use zstd or gzip: 100,000 rows of JSON are 1.1 MB instead of 11 MB, and a first visit to the console downloads 1 MB instead of 3.2 MB. `api:` connectors ask for compressed answers too. Browsers check static files again after an upgrade.
+
+    Behind NGINX, forward `X-Forwarded-For` and `Host` as in the [updated guide](https://meerschaum.io/reference/api-instance/nginx/), so that data is compressed for clients on other machines.
 - **Faster filters on lists of values.** Filtering 100,000 rows in memory by 250 values takes about 6 ms (was 170 to 450 ms), and by 20 values about 3 to 4 ms (was 18 to 47 ms). This affects Valkey pipes and `query_df`.
 - **Faster lookups of existing rows.** Building the request for the rows a sync may update takes 1 ms instead of 56 ms for 100,000 distinct object keys, and 8 ms instead of 19 ms for 100 distinct keys.
-- **Plans read each pipe's latest sync time once**, instead of once for every child.
+- **Pipelines read and write less engine state.** Plans read each pipe's latest sync time once instead of once for every child, and a run of 201 pipes records its progress in at most 12 writes (was 207).
 - **Schedules that can never fire are recognized quickly.** `jan & feb` took more than ten seconds to report no next run.
 
 #### Installation
