@@ -331,7 +331,7 @@ def build_mcp_client_picker(index: str, api_key: Optional[str] = None) -> Any:
                                 else f'clipboard-{slot}'
                             ),
                             title='Copy',
-                            className='mcp-copy',
+                            className='btn btn-secondary btn-sm mcp-copy',
                         ),
                     ],
                     className='mcp-block-header',

@@ -23,36 +23,36 @@ from meerschaum.api.dash._plugins._policy import PluginRights
 # Dash source browser & editor components.
 ########################################################################################
 
-#: The Font Awesome brand logo of each plugin language.
-LANGUAGE_LOGOS = {'Python': 'fa-brands fa-python', 'Rust': 'fa-brands fa-rust'}
+#: The icon (`components.build_icon`) of each plugin language.
+LANGUAGE_ICONS = {'Python': 'python', 'Rust': 'rust'}
 
-#: Icons of a file in the tree, by suffix: `(language, logo)`; other files show their suffix.
-LANGUAGE_ICONS = {
-    '.py': ('Python', LANGUAGE_LOGOS['Python']),
-    '.rs': ('Rust', LANGUAGE_LOGOS['Rust']),
-}
+#: The language of a file, by suffix; other files show their suffix.
+FILE_LANGUAGES = {'.py': 'Python', '.rs': 'Rust'}
 
 
 def language_logo(language: str, class_name: str = ''):
-    """
-    A language's logo (Font Awesome) with its name as the accessible text: `role="img"`,
-    `aria-label` and `title` on the logo, and the name as visually hidden text.
-    """
+    """A language's icon alone, named for assistive technology (`role="img"`)."""
     from dash import html
+    from meerschaum.api.dash.components import build_icon
     language = str(language or '')
-    logo = LANGUAGE_LOGOS.get(language)
-    if not logo:
+    if language not in LANGUAGE_ICONS:
         return html.Span(language, className=('plugin-language ' + class_name).strip())
     return html.Span(
-        [
-            html.I(className=logo, **{'aria-hidden': 'true'}),
-            html.Span(language, className='visually-hidden'),
-        ],
-        className=(f'plugin-language plugin-language-{language.lower()} ' + class_name).strip(),
+        build_icon(LANGUAGE_ICONS[language]),
+        className=('plugin-language ' + class_name).strip(),
         title=language,
         role='img',
         **{'aria-label': language},
     )
+
+
+def language_label(language: str):
+    """A language's icon and name."""
+    from dash import html
+    from meerschaum.api.dash.components import build_icon
+    language = str(language or '')
+    icon = [build_icon(LANGUAGE_ICONS[language])] if language in LANGUAGE_ICONS else []
+    return html.Span([*icon, language], className='plugin-language')
 
 
 def build_source_browser(
@@ -70,6 +70,7 @@ def build_source_browser(
     """
     from dash import html, dcc
     import dash_bootstrap_components as dbc
+    from meerschaum.api.dash import ui
     if not rights.can_read_source(kind, name):
         return None
     try:
@@ -77,14 +78,13 @@ def build_source_browser(
     except Exception:
         return dbc.Alert('Source preview is unavailable for this plugin.', color='secondary')
     if not files:
-        return html.P('No source files are available to preview.', className='text-muted')
+        return ui.section('Source', html.P('No source files'))
     first = selected if selected in files else files[0]
     editing = (
         {'path': first, 'nonce': uuid.uuid4().hex}
         if edit and kind == 'installed' and can_edit_source(rights, name) else None
     )
-    return html.Section([
-        html.Div(html.H4('Source'), className='plugin-source-header'),
+    return ui.section('Source', [
         html.Div(notice, id='plugin-source-alert', className='plugin-source-alert'),
         dcc.Input(id='plugin-source-file', type='hidden', value=first),
         ### `edit` is `{path, nonce}` while a file is edited, else `None` (one writer:
@@ -107,9 +107,8 @@ def build_source_browser(
 def _file_icon(name: str):
     from dash import html
     suffix = pathlib.PurePosixPath(name).suffix.lower()
-    if suffix in LANGUAGE_ICONS:
-        language, _ = LANGUAGE_ICONS[suffix]
-        return html.Span(language_logo(language), className='plugin-source-file-kind')
+    if suffix in FILE_LANGUAGES:
+        return html.Span(language_logo(FILE_LANGUAGES[suffix]), className='plugin-source-file-kind')
     return html.Span(suffix.lstrip('.').upper() or 'FILE', className='plugin-source-file-kind')
 
 
@@ -128,7 +127,7 @@ def source_tree(files, selected):
         items = []
         for name, child in sorted(node['folders'].items()):
             path = prefix + name + '/'
-            ### The folder icon opens with its `details` (`console_pages.css`).
+            ### The folder icon opens with its `details` (`plugins.css`).
             items.append(html.Li(html.Details([
                 html.Summary([
                     build_icon('folder', 'plugin-source-folder-closed'),
@@ -152,8 +151,9 @@ def source_tree(files, selected):
 def _source_action_button(action: str, label: str, icon: str, style: str):
     """Edit, Save or Cancel in a file's toolbar (`callbacks/plugins.py::plugin_source_action`)."""
     from dash import html
+    from meerschaum.api.dash.components import build_icon
     return html.Button(
-        [html.I(className=icon, **{'aria-hidden': 'true'}), html.Span(label)],
+        [build_icon(icon), html.Span(label)],
         type='button',
         n_clicks=0,
         id={'type': 'plugin-source-action', 'action': action},
@@ -177,8 +177,8 @@ def source_preview(
     from meerschaum.api.dash.components import build_icon
     suffix = pathlib.PurePosixPath(str(path)).suffix.lower()
     logo = (
-        language_logo(LANGUAGE_ICONS[suffix][0], 'plugin-source-toolbar-language')
-        if suffix in LANGUAGE_ICONS else None
+        language_logo(FILE_LANGUAGES[suffix], 'plugin-source-toolbar-language')
+        if suffix in FILE_LANGUAGES else None
     )
     lines = len(source.splitlines())
     copy = html.Button(
@@ -213,8 +213,8 @@ def source_preview(
         toolbar = [
             logo,
             html.Code(path),
-            _source_action_button('save', 'Save', 'fa-solid fa-floppy-disk', 'btn-primary'),
-            _source_action_button('cancel', 'Cancel', 'fa-solid fa-xmark', 'btn-outline-secondary'),
+            _source_action_button('save', 'Save', 'save', 'btn-primary'),
+            _source_action_button('cancel', 'Cancel', 'x', 'btn-outline-secondary'),
             html.Button(
                 'Vim',
                 type='button',
@@ -231,9 +231,7 @@ def source_preview(
         data = {**_lifecycle.source_tokens(path, source), 'digest': digest, 'editing': False}
         toolbar = [logo, html.Code(path), html.Span(f'{lines:,} lines', className='text-muted')]
         if editable:
-            toolbar.append(_source_action_button(
-                'edit', 'Edit', 'fa-solid fa-pen-to-square', 'btn-outline-secondary',
-            ))
+            toolbar.append(_source_action_button('edit', 'Edit', 'edit', 'btn-outline-secondary'))
         code = html.Div(
             html.Pre(html.Code(id='plugin-source-code', className='language-' + data['mode'])),
             className='plugin-source-code',

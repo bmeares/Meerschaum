@@ -191,8 +191,7 @@ assert not [n for n in walk(page) if n.get('props', {}).get('className') == 'con
 ### The settings arrive with the modal (the connector button's click), never with the page.
 callback = next(key for key in dash_app.callback_map if 'connector-info-modal.is_open' in key)
 outputs = [{'id':'connector-info-modal','property':'is_open'},{'id':'connector-info-title','property':'children'},
-           {'id':'connector-info-body','property':'children'},{'id':'connector-info-footer','property':'children'},
-           {'id':'connector-info-footer','property':'style'}]
+           {'id':'connector-info-body','property':'children'}]
 inspections = []
 for keys in ('sql:revpatch','sql:atsecret','valkey:revcache','sql:jsonsecret','hookish:main'):
     button = {'type':'connector-info-button','index':keys}

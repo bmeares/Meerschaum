@@ -107,25 +107,37 @@ def _replace_editor_text(page, text: str) -> None:
 
 def _keyword_highlighted(page) -> bool:
     """A Python/Rust keyword in the editor has the reader's keyword color."""
-    return page.evaluate("""() => [...document.querySelectorAll('#plugin-source-editor .cm-line span')]
+    color = _token_color(page, '--mrsm-syn-keyword')
+    return page.evaluate("""(color) => [...document.querySelectorAll('#plugin-source-editor .cm-line span')]
         .some(s => ['def', 'fn', 'use', 'import', 'pub'].includes(s.textContent.trim())
-                   && getComputedStyle(s).color === 'rgb(215, 168, 255)')""")
+                   && getComputedStyle(s).color === color)""", color)
+
+
+def _token_color(page, token: str) -> str:
+    """What the design token `token` computes to in the page's theme (`rgb(...)`)."""
+    return page.evaluate("""(token) => {
+        const probe = document.createElement('i');
+        probe.style.color = `var(${token})`;
+        document.body.append(probe);
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+    }""", token)
 
 
 def _no_horizontal_scroll(page) -> bool:
     return page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
 
 
-def _logo_rendered(page, selector: str) -> bool:
-    """The Font Awesome glyph is drawn (its stylesheet and font loaded)."""
-    page.evaluate('document.fonts.ready.then(() => true)')
+def _icon_rendered(page, selector: str) -> bool:
+    """The icon is drawn: it has a size and a mask."""
     return page.evaluate(
         """(selector) => {
             const icon = document.querySelector(selector);
             if (!icon) return false;
-            const before = getComputedStyle(icon, '::before').content;
-            return !!before && before !== 'none' && before !== 'normal'
-                && icon.getBoundingClientRect().width > 0;
+            const style = getComputedStyle(icon);
+            const mask = style.maskImage || style.webkitMaskImage;
+            return !!mask && mask !== 'none' && icon.getBoundingClientRect().width > 0;
         }""",
         selector,
     )
@@ -142,13 +154,9 @@ def test_new_python_plugin_opens_in_the_editor_and_saves(plugins_server, browser
         headers = page.locator('#installed-plugins-table thead th').all_text_contents()
         assert 'Language' in headers and 'Kind' not in headers
         row = page.locator('#installed-plugins-table tr[id*="w7_pyfig"]')
-        assert row.get_by_role('img', name='Python').count() >= 1
-        if width >= 768:
-            assert _logo_rendered(page, '#installed-plugins-table td.plugin-kind .fa-python')
-        else:
-            assert _logo_rendered(page, '#installed-plugins-table .plugin-mobile-meta .fa-python')
+        assert 'Python' in row.inner_text()
+        assert _icon_rendered(page, '#installed-plugins-table .mrsm-icon-python')
         new_button = page.get_by_role('button', name='New plugin', exact=True)
-        assert _logo_rendered(page, '#plugins-new-button .fa-circle-plus')
         box = new_button.bounding_box()
         assert box['width'] >= (44 if width < 768 else 40) - 0.5, box
         assert _no_horizontal_scroll(page)
@@ -180,7 +188,7 @@ def test_new_python_plugin_opens_in_the_editor_and_saves(plugins_server, browser
         background = page.evaluate(
             "getComputedStyle(document.querySelector('#plugin-source-editor .cm-editor')).backgroundColor"
         )
-        assert background == 'rgb(23, 33, 43)', background
+        assert background == _token_color(page, '--mrsm-surface'), background
         page.wait_for_function(
             "document.querySelectorAll('#plugin-source-editor .cm-lineNumbers .cm-gutterElement').length > 1"
         )
@@ -250,10 +258,10 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         assert page.inner_text('.plugin-source-toolbar code') == 'src/lib.rs'
         for path in ('plugin.toml', 'Cargo.toml', 'src/lib.rs'):
             assert (plugins_server.plugins / name / path).is_file(), path
-        ### The tree and the toolbar show the language's logo.
+        ### The tree and the toolbar show the language's icon.
         assert page.locator('.plugin-source-toolbar [role="img"][aria-label="Rust"]').count() == 1
         assert page.locator('.plugin-source-tree [role="img"][aria-label="Rust"]').count() >= 1
-        assert _logo_rendered(page, '.plugin-source-tree .fa-rust')
+        assert _icon_rendered(page, '.plugin-source-tree .mrsm-icon-rust')
         ### While editing, the tree keeps the file open.
         page.get_by_role('button', name='Cargo.toml', exact=True).click()
         page.wait_for_timeout(500)
@@ -262,7 +270,7 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         ### Fullscreen gives the editor the rest of the screen.
         assert page.locator('[data-source-action=copy] + [data-source-action=fullscreen]').count() == 1
         page.get_by_role('button', name='Fullscreen', exact=True).click()
-        assert not page.locator('.plugin-source-header').is_visible()
+        assert not page.locator('.plugin-source-browser .mrsm-section-header').is_visible()
         assert _keyword_highlighted(page)
         box = page.locator('#plugin-source-editor .cm-editor').bounding_box()
         assert box['height'] > 0.6 * page.viewport_size['height'], box
@@ -275,7 +283,7 @@ def test_new_rust_package_lands_on_its_crate_source(plugins_server, browser):
         page.wait_for_function(
             "document.querySelector('.plugin-source-toolbar code')?.textContent === 'Cargo.toml'"
         )
-        ### The plugin's page names its language with the logo.
+        ### The plugin's page names its language.
         details = page.inner_text('.plugin-detail-properties')
         assert 'Language' in details and 'Rust' in details
         screenshot(page, 'plugins-rust-detail-1440')
@@ -422,7 +430,7 @@ def test_non_administrators_cannot_create_or_edit_plugins(plugins_server, browse
         tab.goto('/dash/plugins', '#installed-plugins-table')
         page.wait_for_timeout(1000)
         assert page.locator('#plugins-new-button').count() == 0
-        assert page.locator('.plugin-new-button').count() == 0
+        assert page.get_by_role('button', name='New plugin').count() == 0
         screenshot(page, f'plugins-{username}-{width}')
         tab.goto('/dash/plugins/installed/rc28_conflict', '#plugins-content-div')
         page.get_by_text('Installed source is available to administrators').wait_for()

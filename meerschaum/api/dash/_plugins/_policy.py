@@ -22,6 +22,7 @@ MANAGE_REFUSAL: str = 'Only administrators and team plugin managers can manage p
 NO_WRITING_TEAM: str = 'None of your teams may manage plugins.'
 AUTHORING_OFF: str = 'Creating and editing plugins is turned off on this server.'
 AUTHORING_ADMINS: str = 'Only administrators and team plugin managers can create and edit plugins.'
+PACKAGES_REFUSAL: str = 'Only administrators can install packages.'
 PUBLISH_REFUSAL: str = 'Only administrators and team plugin managers can publish installed plugins.'
 
 
@@ -143,6 +144,8 @@ class PluginRights:
             return None
         if not self.can_manage_any:
             return MANAGE_REFUSAL
+        if action == 'packages':
+            return PACKAGES_REFUSAL
         name = str(name)
         if not self.can_see(name):
             return f"Plugin '{name}' is not available."

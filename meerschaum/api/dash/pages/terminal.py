@@ -22,7 +22,7 @@ from meerschaum.api.dash.components import (
     refresh_jobs_interval,
     test_button,
 )
-from meerschaum.api.dash.jobs import job_logs_modal
+from meerschaum.api.dash.job_logs import job_logs_modal
 from meerschaum.api.dash.keys import (
     keys_lists_content,
     dropdown_tab_content,

@@ -351,7 +351,6 @@ def build_publish_dialog(name, origin, rights: PluginRights):
     return dbc.Modal([
         dbc.ModalHeader(dbc.ModalTitle(f"Publish {name}")),
         dbc.ModalBody([
-            html.P('Publish uploads the saved source. Save edits before publishing.'),
             dcc.Store(id='plugin-publish-context', data={'name': name, 'nonce': str(uuid.uuid4())}),
             dcc.Store(id='plugin-publish-credentials', storage_type='session'),
             html.Div([
@@ -366,9 +365,8 @@ def build_publish_dialog(name, origin, rights: PluginRights):
                 ),
             ], hidden=not choices),
             html.P(
-                'No repository is available: configure an API connector on this server to add one.',
+                ['No API connector to publish to. ', dcc.Link('Connectors', href='/dash/connectors')],
                 hidden=bool(choices),
-                className='text-muted mt-2',
             ),
             html.Div(id='plugin-publish-alert', className='mt-3', role='status'),
             html.Fieldset([
@@ -409,12 +407,8 @@ def build_publish_dialog(name, origin, rights: PluginRights):
                 dbc.Switch(
                     id='plugin-publish-persist',
                     label='Save credentials to this API connector',
+                    class_name='mb-3',
                     value=False,
-                ),
-                html.P(
-                    'Off: temporary browser storage, cleared when this browser session ends. '
-                    'On: save on the server for future use of this connector.',
-                    className='text-muted mt-2',
                 ),
                 dbc.Button('Sign in', id='plugin-publish-login', n_clicks=0, color='primary'),
             ], id='plugin-publish-auth', hidden=True),

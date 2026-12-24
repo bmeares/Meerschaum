@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html as _html
 
+import dash_bootstrap_components as dbc
 from meerschaum.utils.typing import Any, List, Optional
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
@@ -122,7 +123,9 @@ def filters(*children: Any, **kwargs: Any) -> Any:
 def table(header: List[Any], rows: List[Any], **kwargs: Any) -> Any:
     """
     A table in the console's frame. `header` is a list of labels (or `html.Th`), `rows` a list of
-    `html.Tr`. For more than about 50 rows, draw one `dcc.Markdown` instead (README.md).
+    `html.Tr`. With the class `mrsm-table-list` each row is a list on a phone (`cell`): the first
+    cell and the `mrsm-cell-actions` one share the first line. For more than about 50 rows, draw
+    one `dcc.Markdown` instead (README.md).
     """
     class_name = kwargs.pop('className', None)
     cells = [cell if hasattr(cell, 'to_plotly_json') else html.Th(cell) for cell in header]
@@ -133,6 +136,26 @@ def table(header: List[Any], rows: List[Any], **kwargs: Any) -> Any:
             **kwargs
         ),
         className='mrsm-table-frame',
+    )
+
+
+def cell(label: str, children: Any, **kwargs: Any) -> Any:
+    """A cell of a `mrsm-table-list` table: on a phone its row is a list, with `label` beside it."""
+    return html.Td(children, **{'data-label': label}, **kwargs)
+
+
+def row_menu(items: List[Any], label: str = 'Actions', **kwargs: Any) -> Any:
+    """The `⋮` menu of a table's row, in a cell of the class `mrsm-cell-actions`."""
+    class_name = kwargs.pop('class_name', None)
+    return dbc.DropdownMenu(
+        items,
+        label=[html.Span('⋮', **{'aria-hidden': 'true'}), html.Span(label, className='visually-hidden')],
+        toggle_class_name='job-row-menu-toggle',
+        color='link',
+        size='sm',
+        align_end=True,
+        class_name=_join('mrsm-row-menu', class_name),
+        **kwargs
     )
 
 

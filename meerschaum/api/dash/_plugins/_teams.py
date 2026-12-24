@@ -27,6 +27,7 @@ ACTION_WORDS: Dict[str, Tuple[str, str, str]] = {
     'reinstall': ('Reinstalling', 'Reinstalled', 'reinstall'),
     'update': ('Updating', 'Updated', 'update'),
     'uninstall': ('Uninstalling', 'Uninstalled', 'uninstall'),
+    'packages': ('Installing packages for', 'Installed packages for', 'install packages for'),
 }
 
 

@@ -528,8 +528,7 @@ def test_jobs_page_starts_and_deletes_a_job(server, tab):
     ### would race the start.
     current = ''
     for attempt in range(4):
-        row.locator('.job-row-menu-toggle').click()
-        tab.page.click('.dropdown-menu.show .dropdown-item:text-is("Start")')
+        row.locator('.job-row-button:text-is("Start")').click()
         deadline = time.time() + 20
         while time.time() < deadline:
             current = began()
@@ -626,7 +625,7 @@ def test_jobs_page_tabs_and_logs_modal_follow_a_running_job(server, tab):
         row.wait_for()
         row.locator('.job-row-menu-toggle').click()
         items = tab.page.locator('.dropdown-menu.show .dropdown-item').all_inner_texts()
-        assert items == ['Pause', 'Stop', 'Restart', 'View logs', 'Download logs', 'Delete'], items
+        assert items == ['Pause', 'Restart', 'View logs', 'Download logs', 'Delete'], items
         tab.page.click('.dropdown-menu.show .dropdown-item:text-is("View logs")')
         tab.page.wait_for_selector('.modal.show #job-logs-view')
         ### ANSI colors are rendered, not printed.
@@ -874,9 +873,9 @@ def test_plugins_page_lists_hosted_plugins(server, tab):
     tab.goto('/dash/plugins', '#installed-plugins-table')
     _wait_text(tab.page, '#installed-plugins-table', 'w7_pyfig')
     _wait_text(tab.page, '#installed-plugins-table', 'w7_dashapp')
-    ### The Repository tab: the plugins published to this API (cards, or the empty state).
+    ### The Repository tab: the plugins published to this API (a table, or the empty state).
     tab.page.click('#plugins-tabs .nav-link:text-is("Repository")')
-    tab.page.wait_for_selector('#plugins-content-div .plugins-empty-state, #plugins-content-div .plugin-card')
+    tab.page.wait_for_selector('#plugins-content-div .mrsm-empty, #repository-plugins-table')
     assert _errors(tab) == [], _errors(tab)
 
 

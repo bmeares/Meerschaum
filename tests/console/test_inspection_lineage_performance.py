@@ -155,7 +155,8 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
             if role == 'admin':
                 own = rows.locator('tr[data-keys="sql:rc16_ops"]')
                 assert rows.locator('button:text-is("Inspect")').count() == 0
-                assert tab.page.locator('#connectors-table thead th').all_text_contents() == ['Connector','Source']
+                assert tab.page.locator('#connectors-table thead th').all_text_contents() == [
+                    'Connector','Flavor','Host','Source','Connection']
                 key_button = own.get_by_role('button',name='sql:rc16_ops',exact=True)
                 ### Connector links carry no underline, at rest or on hover.
                 assert key_button.evaluate('e => getComputedStyle(e).textDecorationLine') == 'none'
@@ -166,7 +167,6 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
                 modal.wait_for()
                 text = modal.inner_text()
                 assert 'weather' in text and 'db.invalid' in text and '5432' in text
-                assert modal.get_by_role('button',name='Test connection',exact=True).is_visible()
                 ### Settings expanded at once; the X is the only Close (no Inspect / Close).
                 modal.get_by_text('Supported keys',exact=True).wait_for()
                 text = modal.inner_text()
@@ -180,10 +180,11 @@ def test_connector_and_plugin_inspection_obey_roles(inspection_server,browser,wi
                 tab.page.screenshot(path=str(artifacts()/f'connector-modal-{width}.png'))
                 modal.get_by_role('button',name='Close',exact=True).last.click()
                 modal.wait_for(state='hidden')
-                rows.locator('tr[data-keys="sql:w7console"]').get_by_role('button',name='sql:w7console',exact=True).click()
+                local = rows.locator('tr[data-keys="sql:w7console"]')
+                local.get_by_role('button',name='Test',exact=True).click()
+                local.get_by_text('Connected in',exact=False).wait_for(timeout=30000)
+                local.get_by_role('button',name='sql:w7console',exact=True).click()
                 modal.wait_for()
-                modal.get_by_role('button',name='Test connection',exact=True).click()
-                modal.get_by_text('Connected in',exact=False).wait_for(timeout=30000)
                 ### A click outside the dialog (the backdrop) closes it.
                 tab.page.mouse.click(2, 2)
                 modal.wait_for(state='hidden')
