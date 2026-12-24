@@ -216,8 +216,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The `meerschaum` front crate's features are only ever built together by the workspace: compile it with
-  # no default features, with each feature alone and run its tests with `full`, so a missing `cfg` or
+  # The `meerschaum` front crate's features are only ever built together by the workspace: check it with
+  # no default features, with each feature alone and with `full`, so a missing `cfg` or
   # feature edge (`server` without `api`, ...) fails here and not for the first user.
   frontcrate:
     needs: [ changes, fmt ]
