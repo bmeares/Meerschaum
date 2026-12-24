@@ -310,7 +310,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Clean the workspace (keep target/)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: git clean -ffdx -e /target
       - uses: actions/setup-python@v7
         # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
         if: ${{ runner.environment == 'github-hosted' }}
@@ -318,6 +324,9 @@ jobs:
           python-version: '3.13'
       - name: Toolchain
         run: scripts/rust/ci.sh setup
+      - name: Disk guard
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: scripts/rust/ci.sh disk-guard
       # Hosted runners are ephemeral, so this cache lives in GitHub's cache storage, not on the
       # self-hosted disk. Restored on every run, saved from `main` only (a PR cache cannot be shared).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -376,7 +385,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
+        with:
+          clean: ${{ runner.environment != 'self-hosted' }}
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Clean the workspace (keep target/)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: git clean -ffdx -e /target
       - uses: actions/setup-python@v7
         # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
         if: ${{ runner.environment == 'github-hosted' }}
@@ -384,6 +399,9 @@ jobs:
           python-version: '3.13'
       - name: Toolchain
         run: scripts/rust/ci.sh setup
+      - name: Disk guard
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: scripts/rust/ci.sh disk-guard
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # A persistent self-hosted runner keeps its own build cache; this action's cleanup deleted its rustup.
         if: ${{ runner.environment == 'github-hosted' }}

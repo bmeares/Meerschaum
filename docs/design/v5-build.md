@@ -434,8 +434,14 @@ so it uploads every image from the slow host.
 
 ### Base image and toolchain pins
 
+`rust-toolchain.toml` pins an exact stable Rust release (not the moving `stable` channel), so
+hosted runners, container builds and `Swatinem/rust-cache` keys always resolve the same compiler
+version. Hosted jobs run `scripts/rust/ci.sh setup` before `Swatinem/rust-cache` computes its key.
+Bump the pin in `rust-toolchain.toml` deliberately as part of routine updates (checking the latest
+stable release below).
+
 Every Fedora stage starts from `ARG fedora_image=fedora:44@sha256:...`. The image's Rust is
-`ARG rust_toolchain` (an exact release, not `rust-toolchain.toml`'s `stable` channel), installed by
+`ARG rust_toolchain` (pinned independently from `rust-toolchain.toml`), installed by
 `rustup-init` `ARG rustup_version`, checked against `rustup_sha256_amd64` / `rustup_sha256_arm64`.
 Nothing follows a moving tag or channel, so cached layers and the digests registries deduplicate
 change only when these lines change. Refresh them deliberately (monthly, for a CVE in the base, or

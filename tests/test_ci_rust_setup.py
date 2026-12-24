@@ -102,3 +102,25 @@ def test_without_github_setup_only_checks_the_toolchain(runner):
     assert result.returncode == 0, result.stdout + result.stderr
     assert FAKE_CARGO in result.stdout
     assert 'Installing rustup' not in result.stdout
+
+
+def test_github_actions_clears_stale_directory_override_before_install(runner, tmp_path):
+    cargo_home, _, env = runner
+    log = tmp_path / 'rustup.log'
+    fake_rustup = cargo_home / 'bin' / 'rustup'
+    fake_rustup.write_text(
+        '#!/bin/sh\n'
+        f'echo "$*" >> "{log}"\n'
+        'case "$1" in\n'
+        '  override|toolchain) exit 0 ;;\n'
+        '  show) echo "fake-toolchain" ;;\n'
+        '  *) exit 64 ;;\n'
+        'esac\n'
+    )
+    fake_rustup.chmod(0o755)
+    result = _setup({**env, 'GITHUB_ACTIONS': 'true'})
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = log.read_text().splitlines()
+    assert 'override unset' in calls
+    assert 'toolchain install' in calls
+    assert calls.index('override unset') < calls.index('toolchain install')

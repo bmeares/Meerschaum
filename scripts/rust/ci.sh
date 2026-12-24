@@ -160,6 +160,11 @@ step_setup() {
   if [ -n "${GITHUB_PATH:-}" ] && [ -x "$CARGO_HOME/bin/cargo" ]; then
     echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
   fi
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # Clear any directory override left by an earlier tool (e.g. maturin-action on a persistent
+    # runner), which otherwise takes precedence over rust-toolchain.toml.
+    rustup override unset >/dev/null 2>&1 || true
+  fi
   log "Installing the toolchain from rust-toolchain.toml"
   # rustup >= 1.28 no longer installs on `rustup show`; `toolchain install` with no
   # argument installs the toolchain (and components) named by rust-toolchain.toml.
