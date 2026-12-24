@@ -423,18 +423,21 @@ def test_the_parameters_editor_keeps_what_was_saved_elsewhere(server, tab):
         _wait_text(tab.page, '#pipe-detail-content', 'Successfully edited')
         saved = parameters()
         assert saved['columns'] == text['columns'] and saved['tags'] == ['first', 'second'], saved
+        ### The editor then shows what is saved, as JSON still.
+        shows = "text => document.querySelector('#pipe-detail-content .ace_editor').env.editor.getValue().includes(text)"
+        tab.page.wait_for_function(shows, arg='"second"')
+        assert server.python(change.format(['third'])).returncode == 0
         ### The same key changed in both places is refused by name.
         _set_editor(tab.page, 'parameters-editor', json.dumps({**text, 'tags': []}))
         update.click()
         _wait_text(tab.page, '#pipe-detail-content', 'tags')
         _wait_text(tab.page, '#pipe-detail-content', 'also changed elsewhere')
-        assert parameters()['tags'] == ['first', 'second']
+        assert parameters()['tags'] == ['third']
         ### Opened again, it shows the pipe as it is now. YAML and JSON keep what was changed.
         tab.goto(f'/dash/pipes/sql:w7console/{metric}?tab=parameters', '#pipe-edit-toggle')
         tab.page.click('#pipe-edit-toggle')
         update.wait_for()
-        shows = "text => document.querySelector('#pipe-detail-content .ace_editor').env.editor.getValue().includes(text)"
-        tab.page.wait_for_function(shows, arg='- second')
+        tab.page.wait_for_function(shows, arg='- third')
         _set_editor(tab.page, 'parameters-editor', json.dumps({**text, 'tags': []}))
         tab.page.click('#pipe-detail-content button:text-is("YAML")')
         tab.page.wait_for_function(shows, arg='tags: []')
@@ -446,6 +449,35 @@ def test_the_parameters_editor_keeps_what_was_saved_elsewhere(server, tab):
         assert _errors(tab) == [], _errors(tab)
     finally:
         server.python(f"import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console').delete()\n")
+
+
+def test_the_fetch_editor_saves_only_its_changes(server, tab):
+    """The Definition tab of a plugin's pipe: its `fetch` parameters, beside what others saved."""
+    metric = 'w7fetch'
+    pipe = f"import meerschaum as mrsm\npipe = mrsm.Pipe('plugin:w7none', {metric!r}, instance='sql:w7console')\n"
+    made = server.python(pipe + "pipe.parameters = {'fetch': {'station': 1}, 'tags': ['w7fetch']}\nassert pipe.register()[0]\n")
+    assert made.returncode == 0, made.stderr[-2000:]
+    stored = lambda: json.loads(server.python(
+        pipe + "import json\nprint('JSON:' + json.dumps(pipe.get_parameters(refresh=True)))\n"
+    ).stdout.split('JSON:')[-1])
+    try:
+        tab.login()
+        tab.goto(f'/dash/pipes/plugin:w7none/{metric}?tab=definition', '#pipe-edit-toggle')
+        tab.page.click('#pipe-edit-toggle')
+        tab.page.wait_for_selector('#pipe-fetch-update')
+        changed = server.python(pipe + "pipe.get_parameters(refresh=True)\npipe.parameters['fetch'] = {'station': 1, 'unit': 'C'}\nassert pipe.edit()[0]\n")
+        assert changed.returncode == 0, changed.stderr[-2000:]
+        _set_editor(tab.page, 'pipe-fetch-editor', '# nothing')
+        tab.page.click('#pipe-fetch-update')
+        _wait_text(tab.page, '#pipe-fetch-alert', 'Enter the `fetch` parameters')
+        _set_editor(tab.page, 'pipe-fetch-editor', 'station: 2')
+        tab.page.click('#pipe-fetch-update')
+        _wait_text(tab.page, '#pipe-fetch-alert', 'Successfully edited')
+        assert stored() == {'fetch': {'station': 2, 'unit': 'C'}, 'tags': ['w7fetch']}
+        tab.page.wait_for_function("document.querySelector('#pipe-fetch-editor').env.editor.getValue().includes('unit: C')")
+        assert _errors(tab) == [], _errors(tab)
+    finally:
+        server.python(pipe + "pipe.delete()\n")
 
 
 def test_resolved_values_are_shown_but_not_saved(server, tab):

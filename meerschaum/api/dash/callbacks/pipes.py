@@ -19,7 +19,7 @@ import meerschaum as mrsm
 from meerschaum.api.dash import dash_app
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.pipes import add_pipe_relation, build_relations_body, remove_pipe_relation
-from meerschaum.api.dash import access, pipes_table, pipes_table_html, pipe_detail, new_pipe
+from meerschaum.api.dash import access, pipes_table, pipes_table_html, pipe_detail, new_pipe, editors
 from meerschaum.api.dash.callbacks import pipe_data as _pipe_data, pipes_bulk as _pipes_bulk, pipes_filters as _pipes_filters
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
@@ -783,6 +783,7 @@ dash_app.clientside_callback(
 
 @dash_app.callback(
     Output('pipe-fetch-alert', 'children'),
+    Output('pipe-fetch-editor', 'value'),
     Output('pipe-fetch-base', 'data'),
     Input('pipe-fetch-update', 'n_clicks'),
     State('pipe-fetch-editor', 'value'),
@@ -798,18 +799,10 @@ def update_pipe_fetch(n_clicks, text, base_text, meta, session_data):
     viewer = access.resolve_viewer(session_data)
     allowed, reason = viewer.can_write_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason)), dash.no_update
+        return alert_from_success_tuple((False, reason)), dash.no_update, dash.no_update
     pipe = _meta_pipe(meta, session_data)
-    fetch, message = new_pipe.parse_parameters_text(text, required=True)
-    base, _ = new_pipe.parse_parameters_text(base_text)
-    if fetch is None or base is None:
-        message = message.replace('parameters', '`fetch` parameters') or "Reload the page to edit it."
-        return alert_from_success_tuple((False, message)), dash.no_update
-    from meerschaum.api.dash import pipe_writes
-    success, message = pipe_writes.replace_parameters(
-        pipe, {'fetch': fetch} if fetch else {}, {'fetch': base} if base else {}, viewer=viewer,
-    )
-    return alert_from_success_tuple((success, message)), (text if success else dash.no_update)
+    result, text, base = editors.save_parameters_text(pipe, text, base_text, viewer, key='fetch')
+    return alert_from_success_tuple(result), text, base
 
 
 # ------------------------------------------------------------------------------------------------

@@ -153,6 +153,7 @@ def finish_selected_pipes(check, started, session_data):
         ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(pipes)} failed") if some and not unknown
         else ui.status('failed', f"{failed:,} of {pipes_bulk.count_text(pipes)} failed. {unread}") if some
         else ui.status('failed', f"Could not {action} {count}") if failed
+        else ui.status(None, f"{done} {pipes_bulk.count_text(pipes - unknown)}. {unread}") if success and 0 < unknown < pipes
         else ui.status(None, unread) if success and unknown
         else ui.status('succeeded', f"{done} {count}") if success
         else ui.status('failed', f"Could not {action} every pipe") if success is False

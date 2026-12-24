@@ -286,7 +286,7 @@ def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple
     by another job counts, as it is the pipe's latest result. Only pipes the viewer may see are
     counted by what became of them.
     """
-    from meerschaum.api.dash import engine, overview
+    from meerschaum.api.dash import engine, overview, pipeline_runs
     refs = {ref for ref in refs if isinstance(ref, str) and ref.count('|') >= 3}
     failed = unknown = 0
     for keys in {ref.split('|', 1)[0] for ref in refs}:
@@ -298,13 +298,18 @@ def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple
             unknown += sum(1 for ref in refs if ref.split('|', 1)[0] == keys)
             continue
         unknown += sum(1 for ref in refs - visible if ref.split('|', 1)[0] == keys)
+        unsynced = set()
         for ref in visible:
             status = statuses.get(ref) or {}
             at = pipes_table.parse_timestamp(status.get('last_attempt') or status.get('last_failure'))
             if at is None or (since and at.timestamp() < float(since)):
-                unknown += 1
+                unsynced.add(ref)
             else:
                 failed += pipes_table.status_kind({'status': status}) == 'failing'
+        ### A pipe with nothing to sync, or held back by its parent, has only the run's word.
+        stages = pipeline_runs.unsynced_stages(instance, unsynced, since, viewer) if since else {}
+        failed += sum(1 for status in stages.values() if status == 'upstream_failed')
+        unknown += len(unsynced) - len(stages)
     return failed, unknown, len(refs)
 
 

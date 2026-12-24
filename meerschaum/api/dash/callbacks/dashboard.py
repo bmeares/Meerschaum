@@ -866,6 +866,7 @@ def update_pipe_accordion(item, session_store_data):
 
 @dash_app.callback(
     Output({'type': 'update-parameters-success-div', 'index': MATCH}, 'children'),
+    Output({'type': 'parameters-editor', 'index': MATCH}, 'value', allow_duplicate=True),
     Output({'type': 'parameters-base', 'index': MATCH}, 'data'),
     Input({'type': 'update-parameters-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
@@ -875,18 +876,14 @@ def update_pipe_accordion(item, session_store_data):
     prevent_initial_call=True,
 )
 def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, resolved, session_store_data):
-    """
-    Save what was changed in the parameters editor (edit rights, access, locks and SQL checks:
-    `pipe_writes`), which then shows what the next changes are made to.
-    """
+    """Save what was changed in the parameters editor (its checks: `pipe_writes`)."""
     if not n_clicks:
         raise PreventUpdate
-    from meerschaum.api.dash import access, pipe_writes
-    from meerschaum.api.dash.new_pipe import parse_parameters_text
+    from meerschaum.api.dash import access
     viewer = access.resolve_viewer(session_store_data)
     allowed, reason = viewer.can_write_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason)), dash.no_update
+        return alert_from_success_tuple((False, reason)), dash.no_update, dash.no_update
     triggered = dash.callback_context.triggered
     if triggered[0]['value'] is None:
         raise PreventUpdate
@@ -894,20 +891,11 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, re
     if pipe is None:
         raise PreventUpdate
 
-    params, msg = parse_parameters_text(parameters_editor_text, required=True)
-    base, _ = parse_parameters_text(base_text)
-    success = False
     if resolved:
-        msg = "Turn off Show resolved values to save the parameters."
-    elif params is not None and base is None:
-        msg = "Reload the page to edit the parameters."
-    elif params is not None:
-        try:
-            success, msg = pipe_writes.replace_parameters(pipe, params, base, viewer=viewer)
-        except Exception as e:
-            msg = str(e)
-
-    return alert_from_success_tuple((success, msg)), (parameters_editor_text if success else dash.no_update)
+        refused = (False, "Turn off Show resolved values to save the parameters.")
+        return alert_from_success_tuple(refused), dash.no_update, dash.no_update
+    result, text, base = editors.save_parameters_text(pipe, parameters_editor_text, base_text, viewer)
+    return alert_from_success_tuple(result), text, base
 
 
 @dash_app.callback(

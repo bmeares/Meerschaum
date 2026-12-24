@@ -196,7 +196,7 @@ def _save_parameters(
         old = deepcopy(access.read_pipe_parameters(pipe, refresh=True))
     except Exception as e:
         return False, f"Could not read {pipe}: {e}"
-    if base is not None and not _same(old, base):
+    if base is not None and not same(old, base):
         return False, CHANGED_MEANWHILE
     new = deepcopy(parameters)
     allowed, message = access.check_parameters_change(viewer, pipe, old, new)
@@ -257,12 +257,12 @@ def update_parameters(pipe: mrsm.Pipe, patch: Any, viewer: Any = None) -> Succes
     return _change_parameters(pipe, change, viewer)
 
 
-def _same(a: Any, b: Any) -> bool:
+def same(a: Any, b: Any) -> bool:
     """Whether two parameters' values are saved the same: `0`, `0.0` and `false` are three."""
     if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_same(value, b[key]) for key, value in a.items())
+        return a.keys() == b.keys() and all(same(value, b[key]) for key, value in a.items())
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        return len(a) == len(b) and all(map(_same, a, b))
+        return len(a) == len(b) and all(map(same, a, b))
     if any(isinstance(a, kind) != isinstance(b, kind) for kind in (bool, float)):
         return False
     return a == b or (a != a and b != b)
@@ -277,9 +277,9 @@ def _merge_changes(base: Dict[str, Any], mine: Dict[str, Any], theirs: Dict[str,
     merged = {}
     for key in dict.fromkeys((*theirs, *mine)):
         old, my, their = (values.get(key, absent) for values in (base, mine, theirs))
-        if _same(my, old) or _same(my, their):
+        if same(my, old) or same(my, their):
             value = their
-        elif _same(their, old):
+        elif same(their, old):
             value = my
         elif isinstance(my, dict) and isinstance(their, dict):
             value = _merge_changes(old if isinstance(old, dict) else {}, my, their, f'{path}{key}:')
