@@ -63,9 +63,10 @@ def test_performance_complete_window_and_responsive_breakdowns(populated_perform
         page.locator('#performance-pipes tbody tr').first.wait_for()
         page.wait_for_function("!document.getElementById('performance-refresh').disabled")
         page.evaluate("dash_clientside.set_props('performance-interval', {disabled:true})")
-        coverage = page.inner_text('#performance-coverage')
-        assert 'all recorded syncs' in coverage and 'latest 1,000' in coverage, coverage
-        assert 'Sampled syncs' not in page.inner_text('.performance-stats')
+        ### The totals count every sync of the window (a sample would say `Sampled syncs`).
+        totals = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('#performance-body .performance-stat')]
+            .map(stat => [stat.querySelector('dt').textContent, stat.querySelector('dd').textContent]))""")
+        assert int(totals['Syncs'].replace(',', '')) > 1000 and 'Sampled syncs' not in totals, totals
         counts = page.locator('#performance-results .js-plotly-plot').evaluate('graph => graph.data.map(t => t.y)')
         assert sum(sum(values) for values in counts) > 1000
         assert sum(1 for values in zip(*counts) if sum(values) > 0) >= 40
@@ -98,6 +99,7 @@ def test_performance_complete_window_and_responsive_breakdowns(populated_perform
         page.get_by_role('tab', name='Recent syncs', exact=True).click()
         page.locator('#performance-history-controls').wait_for(state='visible')
         assert page.locator('#performance-history tbody tr').count() == 10
+        assert page.inner_text('#performance-history-range') == '1–10 of the latest 1,000 syncs'
         page.select_option('#performance-history-page-size', '25')
         page.wait_for_function("document.querySelectorAll('#performance-history tbody tr').length===25")
         assert 'active' in page.get_by_role('tab', name='Recent syncs', exact=True).get_attribute('class').split()

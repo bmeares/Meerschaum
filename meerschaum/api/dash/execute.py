@@ -252,6 +252,16 @@ def post_execute(sysargs: List[str], username: Optional[str], metadata=None) -> 
     return body, ''
 
 
+def new_console_run_id(kind: str) -> str:
+    """
+    A run ID that reads as when and where a console sync started, e.g.
+    `2026-10-26T16-48-03Z-canvas-1a2b3c4d5e6f`.
+    """
+    import uuid
+    from datetime import datetime, timezone
+    return f"{datetime.now(timezone.utc):%Y-%m-%dT%H-%M-%SZ}-{kind}-{uuid.uuid4().hex[:12]}"
+
+
 def run_action(sysargs: List[str], username: Optional[str], metadata=None) -> Dict[str, Any]:
     """
     Run an action through the server's `/execute` (never in this process).

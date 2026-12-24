@@ -23,8 +23,9 @@
   color: var(--mrsm-text);
   font-size: var(--mrsm-text-md);
 }
-:where(:root[data-mrsm-console]) :where(a:not(.btn, .nav-link, .dropdown-item)) { color: var(--mrsm-link); }
-:where(:root[data-mrsm-console]) :where(a:not(.btn, .nav-link, .dropdown-item)):hover { color: var(--mrsm-link); text-decoration: underline; }
+/* As specific as Bootstrap's own `a` rules, which come first. */
+:where(:root[data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)) { color: var(--mrsm-link); text-decoration: none; }
+:where(:root[data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):hover { color: var(--mrsm-link); text-decoration: underline; }
 :where(:root[data-mrsm-console]) :where(h1, .h1) { font-size: var(--mrsm-text-xl); font-weight: 700; }
 :where(:root[data-mrsm-console]) :where(h2, .h2, h3, .h3, h4, .h4) { font-size: var(--mrsm-text-lg); font-weight: 700; }
 :where(:root[data-mrsm-console]) :where(h5, .h5, h6, .h6) { font-size: var(--mrsm-text-md); font-weight: 700; }

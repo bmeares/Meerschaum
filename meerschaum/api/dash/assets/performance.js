@@ -4,17 +4,21 @@
     window.dash_clientside = window.dash_clientside || {};
     const state = {};
     window.dash_clientside.mrsmPerformance = {
-        /* A refresh's update (`performance-live-data`): each mounted part, graph and breakdown
-         * store takes its value by key; one the update does not name stays as it is. */
+        /* An update (`performance-live-data`): each mounted part, graph and breakdown store takes
+         * its value by key; one the update does not name stays as it is. Figures name their colors
+         * as tokens, so another theme (or a graph mounted late) only draws them again. */
         live: function (data) {
             const noUpdate = window.dash_clientside.no_update;
-            const outputs = window.dash_clientside.callback_context.outputs_list || [];
+            const context = window.dash_clientside.callback_context;
+            const outputs = context.outputs_list || [];
+            const arrived = (context.triggered || []).some(item => item.prop_id === 'performance-live-data.data');
             const kinds = [['parts', 'part'], ['charts', 'chart'], ['groups', 'group']];
             return kinds.map(([kind, key], index) => {
-                const values = (data && data[kind]) || {};
+                const values = (data && (arrived || kind === 'charts') && data[kind]) || {};
                 return (outputs[index] || []).map(output => {
                     const name = output.id[key];
-                    return Object.prototype.hasOwnProperty.call(values, name) ? values[name] : noUpdate;
+                    if (!Object.prototype.hasOwnProperty.call(values, name)) return noUpdate;
+                    return kind === 'charts' ? window.mrsmTheme.figure(values[name]) : values[name];
                 });
             });
         },
@@ -60,22 +64,26 @@
                     component('Td', {children: name, 'data-label': data.headers[0],
                         className: 'performance-row-name'}),
                     ...row.cells.map((value, index) => component('Td', {
-                        children: value, 'data-label': data.headers[index + 1],
-                        className: index === 1 && row.sort.failed > 0 ? 'text-danger' : ''
+                        children: value, 'data-label': data.headers[index + 1], className: 'mrsm-num'
                     }))
                 ]});
             });
             const table = component('Table', {className:
-                'table table-sm table-hover console-table performance-table performance-group-table', children: [
-                    component('Thead', {children: component('Tr', {children: data.headers.map(header =>
-                        component('Th', {scope: 'col', children: header}))})}),
+                'mrsm-table performance-table performance-group-table', children: [
+                    component('Thead', {children: component('Tr', {children: data.headers.map((header, index) =>
+                        component('Th', {scope: 'col', children: header, className: index ? 'mrsm-num' : ''}))})}),
                     component('Tbody', {children: body})
                 ]});
-            const content = rows.length ? table : component('P', {children: 'Nothing matches this search.',
-                className: 'text-muted performance-no-matches'});
+            const content = rows.length ? table : component('P', {children: 'No matches', className: 'performance-none'});
             const range = rows.length ? (start + 1) + '–' + (start + visible.length) + ' of ' +
                 rows.length.toLocaleString() + ' ' + data.plural : '0 ' + data.plural;
             return [content, pages, page, range];
         }
     };
+    let themes = 0;
+    window.addEventListener('mrsm-theme-change', () => {
+        if (document.getElementById('performance-page')) {
+            window.dash_clientside.set_props('performance-theme', {data: ++themes});
+        }
+    });
 })();

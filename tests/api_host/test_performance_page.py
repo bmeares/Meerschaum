@@ -89,16 +89,19 @@ data = {'summary':summary,'series':[{'ts':'2026-10-28T01:00:00Z',**summary}],
         'limit':1000,'truncated':True,'retention_days':30}
 body = performance.build_body(data,'sql:apihosttest','24h')
 text = str(body)
-for label in ('Failures','250 ms','66.7% succeeded','Rows affected/s','Seconds / sync',
-              'Failed','This view is limited','30 days','unchanged sync affects zero rows'):
+for label in ('Sampled syncs','Succeeded','66.7%','Failed','250 ms','Rows affected','Rows per second of sync',
+              'Average sync duration (seconds)','Rows affected per second of sync'):
     assert label in text, label
 assert 'No syncs in this window' in str(performance.build_body({'summary':{'syncs':0}},'sql:apihosttest','24h'))
+# Charts keep every color a token (`mrsmTheme.figure` resolves it) and draw one sync as a bar.
+figures = performance.chart_figures(data,'24h')
+assert set(figures) == {'avg_duration_seconds','rows_per_second','results'}
+for figure in figures.values():
+    for trace in figure['data']:
+        assert trace['type'] == 'bar' and trace['marker']['color'].startswith('token:') and len(trace['x']) == 1
 limited = {'summary':{'syncs':0},'truncated':True}
 empty = str(performance.build_body(limited,'sql:apihosttest','24h'))
-assert 'No syncs in this sample' in empty and 'This view is limited' in empty
-assert 'longer window' not in empty
-tile = str(performance.build_overview_body(limited,'sql:apihosttest'))
-assert 'No syncs in this sample' in tile and 'limited' in tile and 'View performance' in tile
+assert 'No syncs in this sample' in empty
 assert performance.duration(None) == 'n/a'
 assert performance.timestamp('invalid') == 'n/a'
 layout = str(pages.route('/dash/performance','http://localhost/dash/performance?window=7d'))
@@ -138,13 +141,12 @@ data={'summary':summary,'summary_complete':True,'history_truncated':True,'trunca
       'history':[{} for _ in range(1000)],'_pipeline_filter':'daily',
       'pipes':[{'pipe_ref':'sql:apihosttest|review|readings|None','summary':summary}]}
 body=str(performance.build_body(data,'sql:apihosttest','24h'))
-assert '1,205' in body and 'all recorded syncs' in body and 'latest 1,000' in body
-assert 'Sampled syncs' not in body and 'This view is limited' not in body
+assert '1,205' in body and '1–10 of the latest 1,000 syncs' in body
+assert 'Sampled syncs' not in body
 sampled={**data,'summary_complete':False}
 assert 'Sampled syncs' in str(performance.build_body(sampled,'sql:apihosttest','24h'))
-assert 'Sampled syncs' in str(performance.build_overview_body(sampled,'sql:apihosttest'))
 groups=performance.build_groups(data,'sql:apihosttest','24h')
-choice=groups[0].children[0].data['rows'][0]
+choice=next(iter(groups[0].children)).data['rows'][0]
 query=parse_qs(urlparse(choice['href']).query)
 assert query['pipeline']==['daily'] and query['pipe']==['sql:apihosttest|review|readings|None']
 assert performance.number(9007199254740993)=='9,007,199,254,740,993'

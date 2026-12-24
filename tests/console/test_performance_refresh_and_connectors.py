@@ -190,7 +190,7 @@ def test_performance_refresh_keeps_scroll_tab_and_components(rc28_server, browse
             "document.querySelector('#performance-pipes tbody a')?.getAttribute('href').includes('window=7d')"
         )
         page.wait_for_function("!document.getElementById('performance-refresh').disabled")
-        assert 'all recorded syncs' in page.inner_text('#performance-coverage')
+        assert _syncs(page) is not None, 'The totals are not of a sample.'
         assert not tab.errors, tab.errors
     finally:
         context.close()

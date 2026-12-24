@@ -3,29 +3,34 @@
 # vim:fenc=utf-8
 
 """
-The Overview's tiles load after the page and refresh every `OVERVIEW_REFRESH_MS`.
-Pipelines and Recent runs share one registry/history read; Pipes and Jobs load independently.
-An unchanged tile is not redrawn.
+The Overview loads after the page and refreshes every `OVERVIEW_REFRESH_MS`: one callback reads
+everything once (`read_overview`) and redraws the parts that changed. Another one starts
+the retries of Needs attention, follows them and is the only writer of their store.
 """
 
 from __future__ import annotations
 
 import json
 import hashlib
+import time
+from datetime import datetime, timedelta, timezone
 
 import dash
-from dash.dependencies import Input, Output, State
+from dash.dependencies import ALL, ClientsideFunction, Input, Output, State
 from dash.exceptions import PreventUpdate
 
-from meerschaum.utils.typing import Any, Dict, Optional, Tuple
+from meerschaum.utils.typing import Any, Callable, Dict, Optional, Tuple
 from meerschaum.api.dash import dash_app
-from meerschaum.api.dash import overview
+from meerschaum.api.dash import attention, overview
+
+#: The parts of the page, each in `overview-<part>-body`.
+PARTS = ('attention', 'pipes', 'pipelines', 'jobs', 'runs', 'activity', 'next')
 
 
 def _viewer(session_data: Optional[Dict[str, Any]]):
     """
     Who is looking at the Overview (`meerschaum.api.dash.access.Viewer`), if they may: a
-    signed-in user (or `--no-auth`); else no update. Every tile counts only what they may see.
+    signed-in user (or `--no-auth`); else no update. Every part shows only what they may see.
     """
     from meerschaum.api.dash.access import resolve_viewer
     viewer = resolve_viewer(session_data if isinstance(session_data, dict) else {})
@@ -34,9 +39,9 @@ def _viewer(session_data: Optional[Dict[str, Any]]):
     return viewer
 
 
-def _instance(store: Optional[Dict[str, Any]]):
+def _instance(store: Optional[Dict[str, Any]], strict: bool = False):
     from meerschaum.api.dash.engine import get_instance
-    return get_instance((store or {}).get('instance', None))
+    return get_instance((store or {}).get('instance', None), strict=strict)
 
 
 def _digest(children: Any) -> str:
@@ -46,104 +51,257 @@ def _digest(children: Any) -> str:
     ).hexdigest()
 
 
-def _changed(children: Any, digest: Optional[str]) -> Tuple[Any, Any]:
-    """`(children, digest)`, or `no_update` for both when the tile would look the same."""
-    new_digest = _digest(children)
-    if new_digest == digest:
-        return dash.no_update, dash.no_update
-    return children, new_digest
+def read_overview(
+    instance: Any,
+    viewer: Any,
+    session: Optional[Dict[str, Any]] = None,
+    retries: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Everything the page shows, for `viewer`: `pipes`, `pipelines`, `jobs`, `runs`, `activity` and
+    `attention` (`(rows, {kind: how many})`), each its value or the exception that kept it from
+    being read. Nothing here is cached: what a viewer may see is decided at every refresh.
+    """
+    from meerschaum.api.dash import access, performance
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=overview.HISTORY_HOURS)
+    reads: Dict[str, Callable[[], Any]] = {'jobs': lambda: overview.jobs_summary(viewer)}
+    if viewer.can('pipes:read'):
+        reads.update({
+            'registrations': lambda: access.visible_registrations(viewer, instance),
+            'syncs': lambda: attention.read_syncs(instance, since),
+            'definitions': lambda: overview._list_pipelines(instance, viewer=viewer),
+            'history': lambda: overview._get_runs(instance, overview.MAX_RECENT_READ, viewer=viewer),
+            'names': lambda: overview._get_run_activity(instance, since),
+            'activity': lambda: performance.metrics(
+                str(instance), session, f'{overview.HISTORY_HOURS}h', with_options=False,
+                buckets=overview.HISTORY_HOURS,
+            ),
+        })
+    read = overview.read_all(instance, reads)
+
+    def _failed(*names: str) -> Optional[Exception]:
+        return next((read[name] for name in names if isinstance(read.get(name), Exception)), None)
+
+    out: Dict[str, Any] = {'jobs': read['jobs'], 'activity': read.get('activity')}
+    registrations = read.get('registrations') or []
+    statuses, nodes = read['syncs'] if isinstance(read.get('syncs'), tuple) else ({}, [])
+    definitions, history = read.get('definitions') or {}, read.get('history') or []
+    names = read.get('names') or {}
+    pipes = _failed('registrations', 'syncs') or overview.pipes_summary(
+        instance, registrations=registrations, statuses=statuses,
+    )
+    pipelines = _failed('definitions', 'history') or overview.pipelines_summary(
+        instance, definitions=definitions, runs=history, activity=({} if isinstance(names, Exception) else names),
+    )
+    if viewer.can('pipes:read'):
+        out.update({'pipes': pipes, 'pipelines': pipelines, 'runs': _failed('history') or overview.recent_runs(
+            instance, definitions=({} if isinstance(definitions, Exception) else definitions), runs=history,
+        )})
+    out['attention'] = _failed('registrations', 'syncs', 'definitions', 'history', 'jobs') or (
+        attention.read_attention(
+            viewer, instance, registrations, statuses, nodes, pipelines, out['jobs'], retries,
+        )
+    )
+    return out
+
+
+def build_overview(read: Dict[str, Any], instance_query: Optional[str] = None) -> Dict[str, Any]:
+    """The page's parts (`PARTS`) from `read_overview()`."""
+    def _part(key: str, what: str, build: Callable[[Any], Any]) -> Any:
+        value = read.get(key, None)
+        if isinstance(value, PermissionError) or value is None:
+            return None
+        if isinstance(value, Exception):
+            ### The metrics' error can quote their query: the Performance page does not show it either.
+            return overview.build_error(f'Could not read {what}' + (f': {value}' if key != 'activity' else ''))
+        return build(value)
+
+    jobs = read.get('jobs')
+    next_runs = jobs.get('next_runs') if isinstance(jobs, dict) else None
+    rows, total = read['attention'] if isinstance(read['attention'], tuple) else ([], {})
+    ### Without pipes (or the right to see them) nothing can be said to run.
+    idle = not rows and not (isinstance(read.get('pipes'), dict) and read['pipes']['total'])
+    return {
+        'attention': (
+            None if idle or isinstance(read['attention'], Exception)
+            else attention.build_attention(rows, total, instance_query)
+        ),
+        'pipes': _part('pipes', 'the pipes', lambda value: overview.build_pipes_panel(value, instance_query)),
+        'pipelines': _part('pipelines', 'the Pipelines', lambda value: overview.build_pipelines_panel(value, instance_query)),
+        'jobs': _part('jobs', 'the jobs', overview.build_jobs_panel),
+        'runs': _part('runs', 'the runs', lambda value: overview.build_runs(value, instance_query)),
+        'activity': _part('activity', 'the activity', lambda value: overview.build_activity(value, instance_query)),
+        'next': overview.build_next_runs(next_runs) if next_runs else None,
+    }
 
 
 @dash_app.callback(
-    Output('overview-pipes-body', 'children'),
-    Output('overview-pipes-digest', 'data'),
+    *(Output(f'overview-{part}-body', 'children') for part in PARTS),
+    Output('overview-digests', 'data'),
+    Output('overview-content', 'hidden'),
+    Output('overview-loading', 'hidden'),
     Output('overview-empty', 'hidden'),
-    Output('overview-pipes-body', 'hidden'),
     Input('overview-interval', 'n_intervals'),
+    Input('overview-retries', 'data'),
     State('overview-store', 'data'),
-    State('overview-pipes-digest', 'data'),
+    State('overview-digests', 'data'),
     State('session-store', 'data'),
 )
-def render_pipes_tile(n_intervals, store, digest, session_data):
+def render_overview(n_intervals, retries, store, digests, session_data):
     """
-    The Pipes tile. On an instance without pipes it shows the empty state (New pipe, Open
-    terminal) in place of its numbers; the other tiles stay, since the jobs and runs they list
-    may be the server's or the instance's other work.
+    Every part of the page, from one read. A part that would look the same is left alone, so what
+    the reader opened, selected or focused stays. An instance without pipes also shows its empty
+    state (New pipe, Open terminal); the other parts stay, since jobs are the server's.
     """
     viewer = _viewer(session_data)
+    digests = digests if isinstance(digests, dict) else {}
     try:
-        summary = overview.pipes_summary(_instance(store), viewer=viewer)
+        read = read_overview(_instance(store), viewer, session=session_data, retries=retries)
+        parts = build_overview(read, (store or {}).get('query'))
+        empty = isinstance(read.get('pipes'), dict) and not read['pipes']['total']
     except Exception as e:
-        children, digest = _changed(overview.build_error(f"Could not read the pipes: {e}"), digest)
-        return children, digest, True, False
-    empty = summary['total'] == 0
-    children, digest = _changed(overview.build_pipes_body(summary, (store or {}).get('query')), digest)
-    return children, digest, (not empty), empty
+        parts = {'attention': overview.build_error(f'Could not read the instance: {e}')}
+        empty = False
+    out, new_digests = [], {}
+    for part in PARTS:
+        children = parts.get(part, None)
+        new_digests[part] = _digest(children)
+        out.append(dash.no_update if new_digests[part] == digests.get(part) else children)
+    return (
+        *out, (dash.no_update if new_digests == digests else new_digests),
+        False, True, not empty,
+    )
 
 
-def render_pipelines_tile(n_intervals, store, digest, session_data):
-    """The Pipelines tile: the saved Pipelines by their last run, and their runs over the last day."""
-    viewer = _viewer(session_data)
+def start_retry(viewer: Any, session_id: Optional[str], instance: Any, kind: str, name: str) -> Dict[str, Any]:
+    """
+    Retry one row as `viewer`: sync the pipe or the Pipeline, or start the job. The browser named
+    it, so everything is checked here (and again by the server that runs it). Returns the row's
+    entry of the `overview-retries` store: `{job, started}` while it runs, else
+    `{done, success, message}`.
+    """
+    started = time.time()
     try:
-        children = overview.build_pipelines_body(
-            overview.pipelines_summary(_instance(store), viewer=viewer),
-            (store or {}).get('query'),
+        success, message, job = _start(viewer, session_id, instance, kind, name)
+    except Exception as e:
+        success, message, job = False, str(e), None
+    if success and job:
+        return {'job': job, 'started': started}
+    return {
+        'started': started, 'done': time.time(), 'success': bool(success),
+        'message': '' if success else attention.clean_error(message),
+    }
+
+
+def _start(
+    viewer: Any, session_id: Optional[str], instance: Any, kind: str, name: str,
+) -> Tuple[bool, str, Optional[str]]:
+    from meerschaum.api.dash import access
+    from meerschaum.api.dash.execute import build_pipe_sysargs, new_console_run_id, run_action
+    username = None if viewer.no_auth else viewer.username
+    if not (viewer.no_auth or viewer.signed_in):
+        return False, "Sign in again.", None
+
+    if kind == 'pipe':
+        from meerschaum.api.dash._native_execution import api_only, pipe_action
+        unavailable = False, "This pipe is not available.", None
+        if name.count('|') != 3:
+            return unavailable
+        instance_keys, ck, mk, lk = name.split('|')
+        if ck == 'mrsm':
+            return unavailable
+        pipe = access.visible_pipe(ck, mk, lk, instance_keys, viewer=viewer)
+        if pipe is None or pipe.get_id() is None:
+            return unavailable
+        allowed, reason = access.may_run_pipe_action(viewer, pipe, 'sync')
+        if not allowed:
+            return False, reason, None
+        meta = {
+            'connector_keys': str(pipe.connector_keys), 'metric_key': str(pipe.metric_key),
+            'location_key': (None if pipe.location_key is None else str(pipe.location_key)),
+            'instance_keys': str(pipe.instance_keys),
+        }
+        if api_only(viewer):
+            return (*pipe_action(viewer, session_id, meta, 'sync'), None)
+        sysargs, reason = build_pipe_sysargs(meta, 'sync', confirmed=True)
+        if sysargs is None:
+            return False, reason, None
+        result = run_action(sysargs, username)
+        return result['success'], result['msg'], result['job']
+
+    if kind == 'pipeline':
+        allowed, reason = access.may_sync_pipeline(viewer, name, instance)
+        if not allowed:
+            return False, reason, None
+        definition = access.visible_pipelines(instance, viewer=viewer, include_members=False).get(name)
+        if not definition:
+            return False, f"Pipeline '{name}' is not available.", None
+        run_id = new_console_run_id('pipeline')
+        result = run_action(
+            ['sync', 'pipelines', name, '-i', str(instance), '--run-id', run_id],
+            username,
+            metadata={'run_id': run_id, 'pipeline': {
+                'name': name, 'registry': str(instance),
+                'id': definition.get('id'), 'revision': definition.get('revision'),
+            }},
         )
-    except Exception as e:
-        children = overview.build_error(f"Could not read the Pipelines: {e}")
-    return _changed(children, digest)
+        return result['success'], result['msg'], result['job']
+
+    if kind == 'job':
+        from meerschaum.api.dash._server_jobs import job_action
+        from meerschaum.api.dash.jobs import invalidate_job_snapshots, job_rights
+        job = overview.list_jobs(viewer).get(name)
+        if job is None:
+            return False, "This job is not available.", None
+        action = attention.job_retry_action(job)
+        if not job_rights(viewer).get(action, False):
+            return False, f"Your account may not {action} jobs.", None
+        success, message = job_action(name, action, username)
+        invalidate_job_snapshots()
+        return success, message, None
+
+    return False, "Nothing to retry.", None
 
 
 @dash_app.callback(
-    Output('overview-jobs-body', 'children'),
-    Output('overview-jobs-digest', 'data'),
-    Input('overview-interval', 'n_intervals'),
-    State('overview-jobs-digest', 'data'),
-    State('session-store', 'data'),
-)
-def render_jobs_tile(n_intervals, digest, session_data):
-    """The Jobs tile: the jobs by state."""
-    viewer = _viewer(session_data)
-    try:
-        children = overview.build_jobs_body(overview.jobs_summary(viewer=viewer))
-    except Exception as e:
-        children = overview.build_error(f"Could not read the jobs: {e}")
-    return _changed(children, digest)
-
-
-def render_runs_tile(n_intervals, store, digest, session_data):
-    """Recent runs, failures first."""
-    viewer = _viewer(session_data)
-    try:
-        children = overview.build_runs_body(
-            overview.recent_runs(_instance(store), viewer=viewer),
-            (store or {}).get('query'),
-        )
-    except Exception as e:
-        children = overview.build_error(f"Could not read the runs: {e}")
-    return _changed(children, digest)
-
-
-@dash_app.callback(
-    Output('overview-pipelines-body', 'children'),
-    Output('overview-pipelines-digest', 'data'),
-    Output('overview-runs-body', 'children'),
-    Output('overview-runs-digest', 'data'),
-    Input('overview-interval', 'n_intervals'),
+    Output('overview-retries', 'data'),
+    Output('overview-retry-interval', 'disabled'),
+    Input({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'n_clicks'),
+    Input('overview-retry-interval', 'n_intervals'),
+    State('overview-retries', 'data'),
     State('overview-store', 'data'),
-    State('overview-pipelines-digest', 'data'),
-    State('overview-runs-digest', 'data'),
     State('session-store', 'data'),
+    prevent_initial_call=True,
 )
-def render_engine_tiles(n_intervals, store, pipelines_digest, runs_digest, session_data):
-    """Read the registry and bounded history once for Pipelines and Recent runs."""
+def retry_row(clicks, n_intervals, retries, store, session_data):
+    """
+    Retry a row of Needs attention, and follow the runs that retries started until they end
+    (`start_retry` checks that the viewer may: the row's id comes from the browser).
+    """
+    triggered = dash.callback_context.triggered
+    trigger = dash.callback_context.triggered_id
     viewer = _viewer(session_data)
-    query = (store or {}).get('query')
-    try:
-        summary = overview.engine_summary(_instance(store), viewer=viewer)
-        pipelines = overview.build_pipelines_body(summary['pipelines'], query)
-        runs = overview.build_runs_body(summary['runs'], query)
-    except Exception as error:
-        pipelines = overview.build_error(f"Could not read the Pipelines: {error}")
-        runs = overview.build_error(f"Could not read the runs: {error}")
-    return (*_changed(pipelines, pipelines_digest), *_changed(runs, runs_digest))
+    retries = retries if isinstance(retries, dict) else {}
+    updated = attention.follow(viewer, retries)
+    if isinstance(trigger, dict):
+        ### A row drawn anew also triggers its button, without a click.
+        if not triggered or not triggered[0].get('value'):
+            raise PreventUpdate
+        kind, name = str(trigger.get('kind')), str(trigger.get('name'))
+        key = attention.retry_key(kind, name)
+        if not attention.is_pending(updated.get(key)):
+            updated[key] = start_retry(
+                viewer, (session_data or {}).get('session-id', None), _instance(store, strict=True), kind, name,
+            )
+    pending = any(attention.is_pending(entry) for entry in updated.values())
+    return (dash.no_update if updated == retries else updated), not pending
+
+
+### A clicked Retry is disabled at once; the row drawn with its result has a new button.
+dash_app.clientside_callback(
+    ClientsideFunction(namespace='mrsmOverview', function_name='retrying'),
+    Output({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'disabled'),
+    Input({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'n_clicks'),
+    prevent_initial_call=True,
+)

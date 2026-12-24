@@ -142,7 +142,7 @@ def test_engine_section_shows_runs_freshness_backlog_and_nodes(engine_server, br
 
         ### Refresh updates the section in place: the tab, the charts and the scroll stay.
         mounted = ['#performance-engine-tabs', '#performance-engine-runs .js-plotly-plot',
-                   '#performance-engine .performance-engine-stats']
+                   '#performance-engine-stats']
         page.evaluate("""selectors => {
             for (const selector of selectors) document.querySelector(selector).dataset.engine = 'mounted';
         }""", mounted)
