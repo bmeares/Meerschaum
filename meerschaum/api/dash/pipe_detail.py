@@ -22,6 +22,7 @@ from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.api.dash import pipes_table, ui
+from meerschaum.api.dash.pipe_facts import definition_of, read_error, registration
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
@@ -48,13 +49,6 @@ DESTRUCTIVE_ACTIONS: Dict[str, Tuple[str, str, str]] = {
     'delete': ('Delete pipe', 'Delete', "Deletes the pipe's registration and drops its table."),
 }
 
-#: The parameters any pipe may have; the rest configure what its connector or plugin fetches.
-COMMON_PARAMETERS = frozenset({
-    'access', 'autoincrement', 'autotime', 'children', 'child', 'columns', 'dtypes', 'enforce',
-    'fetch', 'hypertable', 'indexes', 'indices', 'locks', 'mixed_numerics', 'null_indices', 'parent',
-    'parents', 'partition', 'precision', 'query', 'sql', 'definition', 'static', 'tags', 'target',
-    'target_name', 'target_table', 'target_table_name', 'tzinfo', 'upsert', 'verify',
-})
 
 #: How many runs the Runs tab lists.
 RUNS_LIMIT: int = 20
@@ -92,26 +86,6 @@ def pipe_from_meta(meta: Dict[str, Any]) -> mrsm.Pipe:
         meta['connector_keys'], meta['metric_key'], meta.get('location_key'),
         instance=meta['instance_keys'],
     )
-
-
-def read_error(pipe: mrsm.Pipe, error: Any) -> str:
-    """`Could not read <instance>: <error>`, with the instance connector's secrets masked."""
-    try:
-        instance = pipe.instance_connector
-    except Exception:
-        instance = None
-    return f"Could not read {pipe.instance_keys}: {pipes_table.error_text(error, instance)}"
-
-
-def registration(pipe: mrsm.Pipe) -> Tuple[Optional[bool], str]:
-    """
-    `(True, '')` when the pipe is registered, `(False, '')` when it is not, and `(None, why)` when
-    its instance could not be read (a database outage is not an unregistered pipe).
-    """
-    try:
-        return pipe.get_id() is not None, ''
-    except Exception as e:
-        return None, read_error(pipe, e)
 
 
 def register_href(pipe: mrsm.Pipe) -> str:
@@ -639,22 +613,6 @@ def fetch_text(pipe: mrsm.Pipe) -> str:
     return yaml.dump(fetch) if fetch else '{}\n'
 
 
-def definition_of(pipe: mrsm.Pipe) -> Dict[str, Any]:
-    """
-    What says where a pipe's rows come from: its `query`, the `plugin` it is fetched with and
-    the `parameters` they read (all empty for a pipe that only receives rows).
-    """
-    from meerschaum.api.dash._support import get_pipe_query
-    kind, _, name = str(pipe.connector_keys).partition(':')
-    parameters = pipe.get_parameters(apply_symlinks=False, refresh=True) or {}
-    query = get_pipe_query(pipe, apply_symlinks=False, warn=False) if kind == 'sql' else None
-    own = {
-        key: value for key, value in parameters.items()
-        if value not in (None, {}, [], '') and (key == 'fetch' or key not in COMMON_PARAMETERS)
-    }
-    return {'query': query, 'plugin': (name if kind == 'plugin' else None), 'parameters': own}
-
-
 def definition_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False) -> Any:
     """
     The SQL definition of a `sql:` pipe, else the connector or plugin its rows come from and the
@@ -709,21 +667,6 @@ def lineage_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False, view
         (ui.section('Parents and children', build_relations_body(pipe, authenticated=True, new_tab=False))
          if allowed and edit else None),
     ])
-
-
-def runs_available(instance: Any) -> bool:
-    """Whether the instance keeps engine runs the console can read."""
-    cached = pipes_table._cache_get(('runs-available', str(instance)), 60.0)
-    if cached is not None:
-        return cached
-    from meerschaum.api.dash import engine
-    try:
-        engine.get_runs(instance, limit=1)
-        available = True
-    except Exception:
-        available = False
-    pipes_table._cache_set(('runs-available', str(instance)), available)
-    return available
 
 
 def _run_pipeline_name(run: Dict[str, Any]) -> Optional[str]:

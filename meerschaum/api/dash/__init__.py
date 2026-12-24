@@ -156,6 +156,9 @@ def _build(debug: bool = False):
         raise ImportError(
             "The web console needs `dash-ace`: `pip install \"meerschaum[dash]\"`."
         )
+    ### It lists its source map as a script, which every page would ask for in vain.
+    for scripts in (ace._js_dist, ace.DashAceEditor._js_dist):
+        scripts[:] = [script for script in scripts if not script['relative_package_path'].endswith('.map')]
     html, dcc = import_html(check_update=False), import_dcc(check_update=False)
 
     from meerschaum.api.dash.components import location

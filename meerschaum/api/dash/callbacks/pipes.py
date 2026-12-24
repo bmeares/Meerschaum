@@ -24,9 +24,11 @@ from meerschaum.api.dash.pipes import (
     remove_pipe_relation,
 )
 from meerschaum.api.dash import access, pipes_table, pipe_detail, new_pipe
+from meerschaum.api.dash.callbacks import pipe_data as _pipe_data
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
+_pipe_data.register_callbacks(dash_app)
 
 #: The keys filters' dropdowns, in order.
 KEY_FILTERS = (

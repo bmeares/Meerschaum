@@ -45,7 +45,6 @@ import time
 import shutil
 import signal
 import socket
-import random
 import pathlib
 import tempfile
 import subprocess
@@ -56,13 +55,13 @@ from datetime import datetime, timezone
 
 import pytest
 
+from tests.console._ports import PORT_RANGE, free_port
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 ENABLE_ENV = 'MRSM_TEST_CONSOLE'
 BIN_ENV = 'MRSM_TEST_BIN'
 USERNAME = 'alice'
 PASSWORD = 'correct-horse-1'
-PORT_RANGE = (18400, 18999)
-FORBIDDEN_PORTS = {8989, 8000, 8998, 3000, 5432, 1883}
 COPIED_PLUGINS = ('w7_pyfig', 'w7_dashapp')
 
 #: Console noise that is not a failure: Dash's renderer logs this (as a `console.error`) whenever a
@@ -215,21 +214,6 @@ def mrsm_binary() -> pathlib.Path:
     """The verified standalone `mrsm` (`tests/_binary.py`: version and age are checked)."""
     from tests._binary import binary_or_skip
     return pathlib.Path(binary_or_skip())
-
-
-def free_port() -> int:
-    ports = list(range(*PORT_RANGE))
-    random.shuffle(ports)
-    for port in ports:
-        if port in FORBIDDEN_PORTS:
-            continue
-        with socket.socket() as probe:
-            try:
-                probe.bind(('127.0.0.1', port))
-            except OSError:
-                continue
-        return port
-    raise RuntimeError("No free port for the console test server.")
 
 
 SERVER_REQUIREMENTS = ('api', 'dash', 'sql', 'pandas')

@@ -20,7 +20,6 @@ from meerschaum.utils.typing import Any, List, Optional
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-import dash_bootstrap_components as dbc
 
 #: The color of each state of a pipe, Pipeline, run or job: `ok`, `run`, `warn`, `bad`, `paused`,
 #: `idle` or `none` (nothing recorded yet).
