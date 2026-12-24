@@ -93,10 +93,10 @@ def table_layout(
         """A field's name for screen readers (Bootstrap's components take no `aria-label`)."""
         return html.Label(text, htmlFor=id, className='visually-hidden')
 
-    actions = [dbc.Button('Refresh', id='pipes-refresh-button', n_clicks=0, size='sm', color='secondary')]
+    actions = [dbc.Button('Refresh', id='pipes-refresh-button', n_clicks=0, color='secondary')]
     if allowed_new:
         actions.append(dbc.Button('New pipe', id='pipes-new-button', href='/dash/pipes/new',
-                                  size='sm', color='primary'))
+                                  color='primary'))
     page = ui.page(
         'Pipes',
         [

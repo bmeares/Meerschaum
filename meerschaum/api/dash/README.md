@@ -18,12 +18,25 @@ api/dash/
 ├── ui.py              # the parts every page is built from: page, header, table, status, empty state
 ├── components.py      # the top navigation (build_pages_navbar, build_plugin_navbar), icons,
 │                      #   buttons, build_cards_grid, alert_from_success_tuple, ...
-├── overview.py        # what the Overview's tiles read (one bulk call each) and draw
+├── accounts.py        # the card of login, first administrator and Register
+├── attention.py       # the Overview's Needs attention: what fails or stalls, why, and Retry
+├── overview.py        # the rest of the Overview: the numbers, recent runs, last 24 hours, next runs
+├── performance.py     # the Performance page: totals, charts and tables of the recorded syncs
+├── quick_search.py    # what Ctrl+K offers a viewer (`GET /dash/_quick-search`, assets/quick_search.js)
 ├── connector_listing.py  # the Connectors page's rows, secrets masked, and Test connection
 ├── pipes_table.py     # the Pipes table: rows, filters in the URL, search/sort/pages, slow columns
+│                      #   (its HTML is pipes_table_html.py)
+├── pipes_bulk.py      # Sync, Verify, Add tag and Remove tag on the selected pipes
 ├── pipe_detail.py     # a pipe's page: header actions, tabs, Manage dialogs (Copy, Clear, ...)
+├── pipe_facts.py      # what that page asks first: registered? has a definition? keeps runs?
+├── pipe_data.py       # its Data tab's chart; pipe_rows.py is the table of rows below it
+├── pipe_lineage.py    # its Lineage tab: the graph of its parents and children
 ├── new_pipe.py        # New pipe: connectors, flavor-limited Preview, datetime guess, Register
 ├── keys.py, pipes.py, jobs.py, plugins.py, tokens.py, users.py, connectors.py
+├── job_form.py        # the New job dialog: its command and the schedule's next runs
+├── job_logs.py        # the log viewer, and the line that says why a job failed
+├── pipeline_canvas.py # a Pipeline's canvas, and its stages as a list for a phone
+├── pipeline_runs.py   # a run's state, duration, changes and why it failed
 ├── execute.py         # what the Exec button, a pipe's Manage menu and "Follow logs" run
 ├── engine.py          # the Syncing Engine's graph, runs, Gantt bars and events (pipelines page)
 ├── session_store.py   # the session store shared with the Rust server's terminal (5 s cache)
@@ -36,12 +49,12 @@ api/dash/
 │                      #   plugin_publish.py are its pages
 ├── webterm.py         # the terminal iframe (`/webterm/<session id>`) and its controls
 ├── _support.py        # stand-ins for the v4 internals v5 deleted (get_job, get_pipe_query, ...)
-└── assets/            # served by Dash at /dash/assets/ (ansi_up.js, logos, webterm_keys.js,
-                       #   nav.css, overview.css, ...)
+└── assets/            # served by Dash at /dash/assets/: 00_tokens.css, 01_ui.css and 00_theme.js for
+                       #   every page, then a stylesheet and a script per page (jobs.css, jobs.js, ...)
 ```
 
-- **One look.** Pages are built from `ui.py` (`page()`, `section()`, `filters()`, `table()`, `status()`,
-  `tag()`, `empty_state()`), styled by `assets/01_ui.css` in the tokens of `assets/00_tokens.css`: no
+- **One look.** Pages are built from `ui.py` (`page()`, `section()`, `filters()`, `field()`, `table()`,
+  `cell()`, `row_menu()`, `status()`, `tag()`, `empty_state()`), styled by `assets/01_ui.css` in the tokens of `assets/00_tokens.css`: no
   other file names a color, type size or radius. Every page has one `h1`, its actions at the right of the
   header with the main one last, and no captions.
 - **Theme.** System (the default), Light or Dark, chosen in the user menu and kept in the browser
@@ -52,16 +65,21 @@ api/dash/
 - **Navigation.** Every console page starts with `components.build_pages_navbar()`: the logo (the
   Overview), Pipes, Pipelines, Jobs, Connectors, Plugins, Terminal and the plugins' Pages menu, the
   global instance selector (`pages-instance-select`; the Terminal page's is `instance-select`) and
-  the user menu (Users, Tokens, Settings, Sign out). Build a fresh one per page (never share a
+  the user menu (Users, Tokens, Settings, Sign out). Settings (`/dash/settings`, also the v4
+  `/dash/password-reset`) holds the password and the theme. Build a fresh one per page (never share a
   component between layouts). The router renders every page inside `console_nav_context()`, and
   rebuilds a module-level layout's navbar per request (`personalize_navbar`), so the navbar knows
   the viewer (Terminal only for users who may use the terminal) and the current page. Built in a
   callback instead, it reads the session cookie and the referrer. A plugin's `@web_page` keeps its
   own layout under `build_plugin_navbar()` (logo and Sign out) unless it passes `navbar=True`.
-- **Overview** (`/dash`): tiles for the pipes (failing ones from the per-pipe sync statuses), the
-  saved Pipelines' last runs, the jobs by health and the recent engine runs, each loaded by its own
-  callback (`callbacks/overview.py`) and refreshed every 30 s. Links to the Pipes and Jobs pages
-  carry `?status=` (`failing`; `running`, `stalled`, `failing`, `paused`, `stopped`).
+- **Overview** (`/dash`): Needs attention (`attention.py`: failing and stalled pipes, Pipelines and
+  jobs, newest first, those that failed because of another pipe grouped under it, each with its
+  error and Retry), then the numbers, recent runs, the last 24 hours and the next runs. One callback
+  (`callbacks/overview.py`) reads everything in bulk every 30 s and redraws only what changed.
+  Links to the Pipes and Jobs pages carry `?status=` (`failing`; `running`, `stalled`, `failing`,
+  `paused`, `stopped`).
+- **Quick search** (Ctrl+K, Cmd+K, `/` or the navbar's button): a plain route, not a callback, so a
+  page holds nothing for it until it is opened. It lists only what the viewer's pages list.
 - **Connectors** (`/dash/connectors`): never sends a secret to the browser (names containing
   password, secret, token, key, ...; URI credentials; and the secret values wherever they appear).
 - **Jobs** (`/dash/jobs`, `jobs.py`): every callback reads one listing (`get_job_snapshots()`:
@@ -73,6 +91,8 @@ api/dash/
   only the cells that changed (`no_update` elsewhere). It never rebuilds the table, which would
   close menus and lose selections; a clientside gate skips a tick while a menu of the table is
   open or text in it is selected, and only a job that appeared rebuilds it.
+- **Plugins** (`/dash/plugins`): Installed and Repository. Install packages (administrators only)
+  runs `install required <plugin>` through `POST /execute`.
 - **Pipes** (`/dash/pipes`): `pages/pipes.py::layout` builds each page per request: the table
   (`pipes_table.py`: keys, tags and targets from one `fetch_pipes_keys`, then the row estimate,
   sync time, sync status and jobs of the rows on screen), `/dash/pipes/new` (`new_pipe.py`) and a
@@ -83,11 +103,19 @@ api/dash/
   the store but does not trigger the callbacks listening to it. Three more Dash lessons from these
   pages: the renderer's time grows faster than the number of components one callback returns (100
   table rows of components took seconds to appear, 200 about 20 s), so the table is one
-  `dcc.Markdown` of escaped HTML (`pipes_table._esc`, `dccLink` rows, sort buttons through
-  `assets/pipes.js`); a cycle of callbacks (render, then statistics, then render) runs once per
+  `dcc.Markdown` of escaped HTML (`ui.esc`, `dccLink` rows, sort buttons through
+  `assets/pipes_table.js`); a cycle of callbacks (render, then statistics, then render) runs once per
   chain, so the statistics are asked for from a new chain (`dash_clientside.set_props` after a
   `setTimeout`); and after `history.replaceState`, a `dcc.Location`'s `search` and `href` props
   must be set to the new address, or its next update pushes its old `href` back.
+- **More Dash lessons.** A component without children is falsy: test `is not None`, never `if component`.
+  Give a store an explicit empty `data` when a callback compares against it. Rows people type in are
+  changed with `dash.Patch`, since returning them again erases what is being typed. `Output` does not
+  accept `allow_optional`. `dbc.Input` and `dbc.Select` accept no `aria-*` attributes. `dccLink` inside
+  `dcc.Markdown` drops its `className`.
+- **Callbacks outside the import cycle.** A new callback module defines `register_callbacks(app)` and is
+  registered by the module of its page (`callbacks/pipes.py`), instead of importing `dash_app`:
+  `scripts/architecture/dash_cycle_edges.json` only shrinks.
 
 - **One app, v4 paths.** `@dash_plugin` functions receive the console's `dash_app`; `@web_page`
   pages are pages of it at `/dash/<path>`, with the console's navbar. A page returning an HTML string
@@ -96,16 +124,17 @@ api/dash/
   paths, and `make_dash_app()` / `get_dash_app()` return the one app.
 - **The core ids work as in v4**: `session-store` (`{'session-id': ...}`), `mrsm-location`,
   `dbc-dark-store`, `mrsm-theme-dark` / `mrsm-theme-light`.
-- **Exec.** v4 typed the chosen action into the terminal beside it. The terminal is now the Rust
-  server's, so Exec runs the action as a job through the server (`POST /execute`) and follows its log
+- **Run** (v4's Exec). v4 typed the chosen action into the terminal beside it. The terminal is now the Rust
+  server's, so Run runs the action as a job through the server (`POST /execute`) and follows its log
   over `GET /logs/<job>/stream`; without a server to call (a bare host) it runs a hidden job itself
-  and polls the log. A pipe card's destructive Manage actions (delete, drop, clear) ask first.
+  and polls the log. A pipe card's destructive Manage actions (delete, drop, clear) ask first. The builder is a form with one row per flag and a preview of the command, which the server builds
+  only for viewers who may run commands (`callbacks/execute.py`).
 - **Pipelines** (`/dash/pipelines`), a pipe's **Lineage** tab and the **Parents & Children** tabs
   of a pipe card read the engine through `meerschaum.core.Pipeline`'s bindings (the functions
   behind `/engine/*`).
   `pages/pipelines.py::route` builds each Pipelines page per request: the registry's list,
   `/dash/pipelines/new` (the stepper, `callbacks/pipeline_pages.py`), `/dash/pipelines/explore`
-  and `/dash/pipelines/<name>` (header, Canvas | Runs, Edit mode; `callbacks/pipelines.py` and
+  and `/dash/pipelines/<name>` (header, why the last run failed, Canvas | Runs, Edit mode; `callbacks/pipelines.py` and
   `callbacks/pipeline_management.py`). The registry is the console's global instance: the
   `mrsm-instance` cookie written by either instance selector (`assets/global_instance.js`, read by
   `engine.global_instance_keys`); `?instance=` overrides it. Without a usable one, every page and

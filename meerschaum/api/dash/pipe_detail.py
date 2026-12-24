@@ -212,7 +212,7 @@ def build_header(
         items.append(dbc.DropdownMenuItem(divider=True))
     items += destructive
     actions = [dbc.DropdownMenu(
-        items, label='Manage', size='sm', color='secondary', align_end=True, id='pipe-manage-menu',
+        items, label='Manage', color='secondary', align_end=True, id='pipe-manage-menu',
     )] if items else []
     for action, label, button_id, color in (
         ('edit', 'Edit', 'pipe-edit-toggle', 'secondary'),
@@ -220,7 +220,7 @@ def build_header(
         ('sync', 'Sync', 'pipe-action-sync', 'primary'),
     ):
         if rights.get(action):
-            actions.append(dbc.Button(label, id=button_id, n_clicks=0, size='sm', color=color))
+            actions.append(dbc.Button(label, id=button_id, n_clicks=0, color=color))
     return ui.page_header(
         pipes_table.pipe_title(pipe.connector_keys, pipe.metric_key, pipe.location_key),
         ### Hidden while the pipe is not known to be registered (see `build_tab`). In a list: an
