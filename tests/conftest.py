@@ -56,6 +56,14 @@ def pytest_configure(config):
         config.addinivalue_line('markers', marker)
 
 
+def pytest_collection_modifyitems(items):
+    """Mark the recorded replays that a pull request leaves out."""
+    from tests._oracle import is_replay, replay
+    for item in items:
+        if is_replay(item):
+            item.add_marker(replay)
+
+
 def pytest_unconfigure(config):
     """Remove the temporary root this process created (xdist workers inherit the variable)."""
     if _TEMP_ROOT and not hasattr(config, 'workerinput'):

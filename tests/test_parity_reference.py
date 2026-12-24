@@ -8,9 +8,11 @@ import subprocess
 
 import pytest
 
+from tests import _oracle as oracle
 from tests._binary import skip_or_fail
 
 
+@oracle.beside_v4('reference')
 def test_reference_generator_and_children_ignore_the_callers_source_and_root(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     reference = repo / '.venv-ref'

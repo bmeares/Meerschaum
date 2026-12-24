@@ -13,6 +13,7 @@ package for them). The commands run against the disposable container on port 639
 
 from __future__ import annotations
 
+from tests import _oracle as oracle
 from tests._ports import service_port
 
 import os
@@ -97,6 +98,7 @@ def _require_reference_valkey_client() -> None:
 # No server
 
 
+@oracle.beside_v4('valkey')
 def test_keys_and_uris_match_v4():
     ref = json.loads(_v4(
         "import json\n"
@@ -690,6 +692,7 @@ def run(port, tag):
 '''
 
 
+@oracle.beside_v4('valkey')
 def test_every_call_matches_the_v4_connector(conn):
     _require_reference_valkey_client()
     tag = uuid.uuid4().hex[:6]
@@ -813,6 +816,7 @@ def run(port, tag):
 """
 
 
+@oracle.beside_v4('valkey')
 def test_pipe_get_data_dtypes_match_the_v4_connector(conn):
     _require_reference_valkey_client()
     tag = uuid.uuid4().hex[:6]

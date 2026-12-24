@@ -188,6 +188,7 @@ def test_verify_inplace_matches_python(flavor, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('flavor', _flavors())
+@oracle.replay
 def test_verify_cross_connector_matches_python(flavor, tmp_path, monkeypatch):
     """A SQL source on another connector (the fetch path)."""
     calls = []
@@ -314,6 +315,7 @@ def _variants_scenario(instance, source_conn, suffix):
 
 
 @pytest.mark.parametrize('flavor', _flavors())
+@oracle.replay
 def test_verify_variants_match_python(flavor, tmp_path, monkeypatch):
     """`debug`, forwarded keywords and references verify natively with the same outcomes."""
     calls = []

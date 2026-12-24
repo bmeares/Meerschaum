@@ -65,6 +65,14 @@ SCRIPT = textwrap.dedent(
 )
 
 
+def compiles_a_plugin(test):
+    """Mark a test that builds a single-file plugin; the directory plugin's test covers a pull request."""
+    test = pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")(test)
+    return pytest.mark.deferred(
+        to='release', group='native-plugin', reason='compiles a plugin of its own; the example plugin covers a pull request',
+    )(test)
+
+
 def _run(
     tmp_path: pathlib.Path,
     name: str,
@@ -109,7 +117,7 @@ def _assert_quiet(output: str):
     assert 'Exception' not in output, output
 
 
-@pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")
+@compiles_a_plugin
 def test_register_single_file_native_plugin(tmp_path):
     plugins = tmp_path / 'plugins'
     plugins.mkdir()
@@ -128,7 +136,7 @@ def test_register_single_file_native_plugin(tmp_path):
     assert result['data'] == [{'id': 1, 'temperature': 21.5}], result
 
 
-@pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")
+@compiles_a_plugin
 def test_register_native_plugin_without_register_hook(tmp_path):
     plugins = tmp_path / 'plugins'
     plugins.mkdir()
@@ -308,7 +316,7 @@ CONNECTOR_TYPE_SCRIPT = textwrap.dedent(
 )
 
 
-@pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")
+@compiles_a_plugin
 def test_native_connector_type_from_python(tmp_path):
     plugins = tmp_path / 'plugins'
     plugins.mkdir()
@@ -468,7 +476,7 @@ INSTANCE_SCRIPT = textwrap.dedent(
 )
 
 
-@pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")
+@compiles_a_plugin
 def test_native_instance_connector_from_python(tmp_path):
     plugins = tmp_path / 'plugins'
     plugins.mkdir()
@@ -536,7 +544,7 @@ EMPTY_SCRIPT = textwrap.dedent(
 )
 
 
-@pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")
+@compiles_a_plugin
 def test_native_empty_rows_are_zero_rows_and_none_is_no_data(tmp_path):
     """
     v4's `_sync`: a `fetch()` returning `[]` is "No new rows were returned" (success), `None`
@@ -591,7 +599,7 @@ CUSTOM_METHOD_SCRIPT = textwrap.dedent(
 )
 
 
-@pytest.mark.skipif(not os.path.exists(CARGO), reason="single-file plugins need cargo")
+@compiles_a_plugin
 def test_native_custom_connector_method_from_python(tmp_path):
     plugins = tmp_path / 'plugins'
     plugins.mkdir()

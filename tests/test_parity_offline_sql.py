@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from tests import _oracle as oracle
+
 
 def test_offline_guard_blocks_native_checkout_sqlite_and_sockets(tmp_path):
     fixture_dir = (
@@ -67,6 +69,7 @@ finally:
     assert json.loads(result.stdout) == {'blocked': 9, 'database_created': False}
 
 
+@oracle.beside_v4('reference')
 def test_instance_renderer_needs_no_database_driver_or_engine(tmp_path):
     from tests._binary import skip_or_fail
 

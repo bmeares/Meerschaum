@@ -46,6 +46,50 @@ from typing import Any, Dict, List
 
 import pytest
 
+#: On a test whose recorded cases repeat what the module's other tests show: CI replays them for releases
+#: and nightly, and on a pull request that changes the recordings or the test file.
+replay = pytest.mark.deferred(
+    to='release', group='recordings', reason='replays recorded v4 results; the unmarked cases cover a pull request',
+)
+#: The tests of the two largest recordings that `tests/conftest.py` marks so.
+REPLAYS = {
+    'test_native_sync': '''
+        test_documents_without_declared_dtypes test_dict_of_lists_with_nulls_and_mixed_numbers
+        test_special_scalars_detected_and_persisted test_naive_datetimes
+        test_iso_strings_in_a_datetime_column_are_parsed test_all_null_column
+        test_check_existing_false_and_chunksize test_begin_and_end_do_not_change_the_data
+        test_autoincrement_primary_key_is_registered test_autotime_adds_the_timestamp_column
+        test_keyword_arguments_run_natively test_pipes_that_do_not_enforce_match_v4
+        test_syncs_with_enforce_dtypes_false_match_v4
+        test_references_and_templates_resolve_in_the_native_flow test_other_data_shapes_match_v4
+        test_plugin_fetch_results_other_than_a_frame test_a_plugins_own_sync_function_runs_natively
+        test_a_custom_connector_source_syncs_natively
+        test_a_custom_instance_connector_syncs_through_the_worker test_an_api_instance_syncs_natively
+        test_mrsm_symlinks_follow_the_live_config
+    '''.split(),
+    'test_pipe_methods_native': '''
+        test_get_data_as_polars test_get_data_as_iterator test_get_backtrack_data test_get_sync_time
+        test_get_rowcount test_enforce_dtypes_of_raw_data test_enforce_dtypes_with_explicit_dtypes
+        test_filter_existing_with_polars test_special_dtypes_match_python_mode test_get_data
+    '''.split(),
+}
+#: The cases of `test_get_data` a pull request keeps.
+GET_DATA_SMOKE = ('all', 'begin_end', 'desc_limit', 'docs_select', 'params_negated', 'select_and_omit')
+
+
+def beside_v4(group: str):
+    """Mark a test that runs the released v4.1.4; a pull request that touches the `group` runs it."""
+    return pytest.mark.deferred(
+        to='release', group=group, reason='runs the released v4.1.4 beside this version')
+
+
+def is_replay(item) -> bool:
+    """Whether `REPLAYS` names a collected test."""
+    name = getattr(item, 'originalname', item.name)
+    return name in REPLAYS.get(item.path.stem, ()) and not (
+        name == 'test_get_data' and item.callspec.params['case'] in GET_DATA_SMOKE)
+
+
 DIRECTORY = pathlib.Path(__file__).parent / 'oracle'
 _cache: Dict[str, Dict[str, Any]] = {}
 _counters: Dict[str, int] = {}
