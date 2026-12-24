@@ -106,11 +106,11 @@
 
     /** Add the chunk progress of running stages to their status badges. */
     window.mrsmDecorateChunkProgress = function () {
-        document.querySelectorAll('.pipeline-stage').forEach(function (card) {
+        document.querySelectorAll('.pipeline-stage, .pipeline-stage-row[data-stage]').forEach(function (card) {
             var badge = card.querySelector('.pipeline-live-status');
             if (!badge || card.dataset.status !== 'running') return;
-            var progress = window.mrsmChunkProgress(card.dataset.ref);
-            badge.textContent = 'running' + (progress ? ' · ' + progress : '');
+            var progress = window.mrsmChunkProgress(card.dataset.ref || card.dataset.stage);
+            badge.textContent = 'Running' + (progress ? ' · ' + progress : '');
         });
     };
 

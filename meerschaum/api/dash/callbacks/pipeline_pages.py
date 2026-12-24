@@ -16,13 +16,13 @@ from dash.dependencies import Input, Output, State, ALL, MATCH
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
-from meerschaum.utils.typing import Any, Dict, List, Optional
+from meerschaum.utils.typing import Any, Dict, List
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.api.dash import dash_app
-from meerschaum.api.dash import engine as _engine
-from meerschaum.api.dash.components import alert_from_success_tuple
+from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui
+from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 from meerschaum.api.dash.pipeline_management import (
-    pipeline_title, count_label, pipes_label, runs_placeholder,
+    pipeline_title, count_label, pipes_label, resolved_refs, runs_placeholder,
 )
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -91,96 +91,107 @@ def build_list_cards(registry: str, viewer: Any = None) -> List[Any]:
         jobs = {}
     rows = []
     for name, definition in sorted(definitions.items()):
-        targets = definition.get('targets', [])
-        instances = {ref.split('|', 1)[0] for ref in targets}
         latest = next((run for run in runs if _engine.run_belongs_to_pipeline(run, name, definition)), None)
-        schedules = scheduled_jobs(name, registry, jobs)
-        status = str((latest or {}).get('status') or '')
-        started_raw = str(((latest or {}).get('run') or {}).get('started') or '')
-        if latest:
-            last_run = [html.Span(status, className=f'run-status-{status}'),
-                        html.Time(started_raw[:16].replace('T', ' '), dateTime=started_raw)]
-        else:
-            last_run = 'No recent run'
-        identity = json.dumps({'name': name, 'instance': registry}, sort_keys=True)
-        members = [html.Span(pipes_label(definition, latest))]
-        if definition.get('hidden_members'):
-            members += [html.Small(access.hidden_label(int(definition['hidden_members'])))]
         complete = not definition.get('hidden_members')
-        may_sync = complete and viewer.can('pipes:write')
         may_edit = access.can_edit_pipe(viewer, registry_parameters.get(name, {}), instance=instance)
-        manage = [
-            (action, label) for action, label in (
-                ('analyze', 'Analyze tags'), ('schedule', 'Schedule'), ('copy', 'Copy'),
-                ('rename', 'Rename'), ('clear', 'Clear'), ('drop', 'Drop'), ('delete', 'Delete'),
-            )
-            if may_edit and (complete or action in ('rename', 'delete'))
-        ]
-        preview = [html.Li(html.Code(_engine.ref_label(ref))) for ref in targets[:8]]
-        if len(targets) > 8:
-            preview.append(html.Li(f'{len(targets) - 8} more visible members'))
-        traversal = ', '.join(label for key, label in (
-            ('parents', 'Includes parents'), ('children', 'Includes children')
-        ) if definition.get(key))
-        rows.append(html.Tbody([
-            html.Tr([
-                html.Td(html.A(name, href=pipeline_path(name, instance=registry)),
-                        className='pipeline-list-name', **{'data-label': 'Pipeline'}),
-                html.Td(members, **{'data-label': 'Members'}),
-                html.Td(count_label(len(instances), 'instance'), **{'data-label': 'Instances'}),
-                html.Td(last_run, className='pipeline-list-last-run', **{'data-label': 'Last run'}),
-                html.Td(', '.join(schedules) if schedules else 'Not scheduled',
-                        **{'data-label': 'Schedule'}),
-                html.Td(
-                [dbc.Button('Open', href=pipeline_path(name, instance=registry), size='sm')]
-                + ([dbc.Button('Sync', id={'type': 'pipelines-list-sync', 'index': name}, n_clicks=0,
-                               size='sm', color='secondary')] if may_sync else [])
-                + [dbc.Button('Plan', href=pipeline_path(name, instance=registry, open='plan'),
-                              size='sm', color='secondary'),
-                   html.Button('Details', id={'type': 'pipeline-row-toggle', 'index': identity},
-                               n_clicks=0, className='btn btn-secondary btn-sm',
-                               **{'aria-expanded': 'false', 'aria-label': f'Details for {name}'})]
-                + ([dbc.DropdownMenu([
-                    dbc.DropdownMenuItem(label, href=pipeline_path(name, instance=registry, open=action))
-                    for action, label in manage
-                ], label='Manage', direction='up', size='sm', color='secondary')]
-                   if manage else []),
-                className='pipeline-list-actions', **{'data-label': 'Actions'}),
-            ], className='pipeline-list-row'),
-            html.Tr(html.Td(dbc.Collapse([
-                html.Div([
-                    html.H4('Members'),
-                    html.Ul(preview) if preview else html.P('No visible members'),
-                    (html.P('Members sync independently.')
-                     if definition.get('graph') is False and not definition.get('parents')
-                     and not definition.get('children') else None),
-                    html.P(traversal) if traversal else None,
-                ], className='pipeline-member-preview'),
-                html.Div([
-                    html.H4('Recent runs'),
-                    html.Div(runs_placeholder(), id={'type': 'pipeline-row-history', 'index': identity},
-                             className='pipeline-card-runs'),
-                ], className='pipeline-row-runs'),
-            ], id={'type': 'pipeline-row-collapse', 'index': identity}, is_open=False),
-                colSpan=6), className='pipeline-list-detail'),
-        ], className='pipeline-list-entry', **{
-            'data-pipeline': name, 'data-status': status, 'data-started': started_raw,
-            'data-members': len(targets),
-            'data-search': ' '.join([name, status, *schedules, *(_engine.ref_label(ref) for ref in targets)]),
-        }))
+        rows.append(build_list_entry(
+            name, definition, registry, latest, scheduled_jobs(name, registry, jobs),
+            may_sync=complete and viewer.can('pipes:write'),
+            manage=[
+                (action, label) for action, label in LIST_ACTIONS
+                if may_edit and (complete or action in ('rename', 'delete'))
+            ],
+        ))
     return rows
+
+
+#: What the `⋮` menu of a Pipeline's row opens on its page, for a viewer who may change it.
+LIST_ACTIONS = (
+    ('analyze', 'Analyze tags'), ('schedule', 'Schedule'), ('copy', 'Copy'),
+    ('rename', 'Rename'), ('clear', 'Clear'), ('drop', 'Drop'), ('delete', 'Delete'),
+)
+
+
+def build_list_entry(name, definition, registry, latest, schedules, may_sync=False, manage=()):
+    """One Pipeline's row, and the details its first button opens: its members and recent runs."""
+    from meerschaum.api.dash import access
+    targets = definition.get('targets', [])
+    instances = {ref.split('|', 1)[0] for ref in targets}
+    status = str((latest or {}).get('status') or '')
+    started = str(((latest or {}).get('run') or {}).get('started') or '')
+    identity = json.dumps({'name': name, 'instance': registry}, sort_keys=True)
+    facts = [pipes_label(definition, latest)]
+    if len(instances) > 1:
+        facts.append(count_label(len(instances), 'instance'))
+    if definition.get('hidden_members'):
+        facts.append(access.hidden_label(int(definition['hidden_members'])))
+    synced = [ref for ref in resolved_refs(latest) if not _engine.is_hidden_ref(ref)]
+    preview = [html.Li(_runs.pipe_link(ref)) for ref in targets[:8]]
+    if len(targets) > 8:
+        preview.append(html.Li(f'{len(targets) - 8} more visible members'))
+    follows = ' and '.join(key for key in ('parents', 'children') if definition.get(key))
+    link = lambda action: pipeline_path(name, instance=registry, open=action)
+    danger = ('clear', 'drop', 'delete')
+    menu = [dbc.DropdownMenuItem('Plan', href=link('plan'))]
+    for index, (action, label) in enumerate(manage):
+        if action in danger and (not index or manage[index - 1][0] not in danger):
+            menu.append(dbc.DropdownMenuItem(divider=True))
+        menu.append(dbc.DropdownMenuItem(label, href=link(action),
+                                         class_name='text-danger' if action in danger else None))
+    return html.Tbody([
+        html.Tr([
+            html.Td(html.Div([
+                html.Button(build_icon('chevron'), id={'type': 'pipeline-row-toggle', 'index': identity},
+                            n_clicks=0, className='pipeline-row-toggle', title='Details',
+                            **{'aria-expanded': 'false', 'aria-label': f'Details for {name}'}),
+                html.A(name, href=pipeline_path(name, instance=registry), className='pipe-link'),
+            ]), className='pipeline-list-name'),
+            html.Td(_runs.run_state(latest), className='pipeline-list-last-run'),
+            html.Td(' · '.join(facts), className='pipeline-list-members'),
+            html.Td(', '.join(schedules), className='pipeline-list-schedule'),
+            html.Td(html.Div([
+                dbc.Button('Sync', id={'type': 'pipelines-list-sync', 'index': name}, n_clicks=0,
+                           size='sm', color='secondary') if may_sync else None,
+                dbc.DropdownMenu(
+                    menu, align_end=True, size='sm', color='link', caret=False,
+                    label=[html.Span('⋮', **{'aria-hidden': 'true'}),
+                           html.Span(f'Actions for {name}', className='visually-hidden')],
+                ),
+            ]), className='mrsm-cell-actions pipeline-list-actions'),
+        ], className='pipeline-list-row'),
+        html.Tr(html.Td(dbc.Collapse([
+            html.Div([
+                html.H3('Members'),
+                html.Ul(preview) if preview else html.P('No visible members'),
+                html.P(f'Includes {follows}') if follows else None,
+                (html.P('Members sync independently')
+                 if definition.get('graph') is False and not follows else None),
+            ], className='pipeline-member-preview'),
+            html.Div([
+                html.H3('Recent runs'),
+                html.Div(runs_placeholder(), id={'type': 'pipeline-row-history', 'index': identity},
+                         className='pipeline-card-runs'),
+            ], className='pipeline-row-runs'),
+        ], id={'type': 'pipeline-row-collapse', 'index': identity}, is_open=False),
+            colSpan=5), className='pipeline-list-detail'),
+    ], className='pipeline-list-entry', **{
+        'data-pipeline': name, 'data-status': status, 'data-started': started,
+        'data-members': len(targets), 'data-refs': json.dumps(sorted({*targets, *synced})),
+        'data-search': ' '.join([name, status, *schedules, *(_engine.ref_label(ref) for ref in targets)]),
+    })
 
 
 def build_runbook(rows):
     """Keep the table and its empty states in the same list loading boundary."""
     if not rows:
-        return html.P('No Pipelines on this registry yet.', className='pipelines-empty')
-    return [html.Table([
+        return ui.empty_state('No Pipelines yet', className='pipelines-empty')
+    return [html.Div(html.Table([
         html.Thead(html.Tr([html.Th(label, scope='col') for label in (
-            'Pipeline', 'Members', 'Instances', 'Last run', 'Schedule', 'Actions'
-        )])), *rows,
-    ], className='pipelines-runbook', **{'aria-label': 'Pipelines runbook'}),
-        html.P('No Pipelines match your search.', id='pipelines-no-matches', hidden=True)]
+            'Pipeline', 'Last run', 'Members', 'Schedule',
+        )] + [html.Th(html.Span('Actions', className='visually-hidden'), scope='col')])), *rows,
+    ], className='mrsm-table pipelines-runbook', **{'aria-label': 'Pipelines runbook'}),
+        className='mrsm-table-frame'),
+        ui.empty_state('No matching Pipelines', id='pipelines-no-matches', hidden=True)]
 
 
 @dash_app.callback(
@@ -222,7 +233,7 @@ def load_runbook_history(is_open, session):
     State('session-store', 'data'),
 )
 def render_list(pathname, search, session):
-    """The registry's Pipelines, and every Pipe of the registry for Find Pipe."""
+    """The registry's Pipelines, and every Pipe of the registry to filter them by."""
     if str(pathname).rstrip('/') != '/dash/pipelines' or not _authenticated(session):
         raise PreventUpdate
     instance = _instance(search)
@@ -230,14 +241,18 @@ def render_list(pathname, search, session):
         cards = build_runbook(build_list_cards(str(instance), viewer=_viewer(session)))
     except Exception as exc:
         cards = [alert_from_success_tuple((False, f'Could not read the Pipelines on {instance}: {exc}'))]
+    return cards, _pipe_options(instance, _viewer(session))
+
+
+def _pipe_options(instance, viewer) -> List[Dict[str, str]]:
+    """The instance's Pipes the viewer may see, as a dropdown's options."""
     try:
-        options = [{'label': _engine.ref_label(ref), 'value': ref} for ref in sorted(
+        return [{'label': _engine.ref_label(ref), 'value': ref} for ref in sorted(
             '|'.join((str(pipe.instance_keys), pipe.connector_keys, pipe.metric_key,
                       pipe.location_key or 'None'))
-            for pipe in _engine._instance_pipes(instance, viewer=_viewer(session)))]
+            for pipe in _engine._instance_pipes(instance, viewer=viewer))]
     except Exception:
-        options = []
-    return cards, options
+        return []
 
 
 dash_app.clientside_callback(
@@ -252,13 +267,13 @@ dash_app.clientside_callback(
 
 
 dash_app.clientside_callback(
-    """function(ref) {
-        if (!ref || !window.mrsmNavigate) return dash_clientside.no_update;
-        window.mrsmNavigate('/dash/pipelines/explore?pipe=' + encodeURIComponent(ref));
+    """function(ref, rows) {
+        // Keep the Pipelines which sync the chosen Pipe (`assets/pipeline_list.js`).
+        window.mrsmFilterPipelines?.(ref || null);
         return dash_clientside.no_update;
     }""",
     Output('pipelines-find-pipe', 'title'),
-    Input('pipelines-find-pipe', 'value'), prevent_initial_call=True,
+    Input('pipelines-find-pipe', 'value'), Input('pipelines-list', 'children'),
 )
 
 
@@ -303,9 +318,39 @@ def sync_from_list(clicks, search, session):
 
 
 @dash_app.callback(
+    Output('pipeline-explore-pipe', 'options'),
+    Input('pipeline-explore-location', 'pathname'),
+    State('pipeline-explore-location', 'search'), State('pipeline-explore-pipe', 'value'),
+    State('session-store', 'data'),
+)
+def list_explore_pipes(pathname, search, ref, session):
+    """The Pipes to explore: the instance's, and the one asked for."""
+    if not str(pathname).startswith('/dash/pipelines/explore') or not _authenticated(session):
+        raise PreventUpdate
+    options = _pipe_options(_instance(search), _viewer(session))
+    if ref and ref.count('|') == 3 and ref not in {option['value'] for option in options}:
+        options.insert(0, {'label': _engine.ref_label(ref), 'value': ref})
+    return options
+
+
+dash_app.clientside_callback(
+    """function(ref) {
+        // The chosen Pipe is in the address, so the graph can be linked and Back returns to it.
+        const query = new URLSearchParams(window.location.search);
+        if (!ref || query.get('pipe') === ref || !window.mrsmNavigate) return dash_clientside.no_update;
+        query.set('pipe', ref);
+        window.mrsmNavigate('/dash/pipelines/explore?' + query);
+        return dash_clientside.no_update;
+    }""",
+    Output('pipeline-explore-pipe', 'title'),
+    Input('pipeline-explore-pipe', 'value'), prevent_initial_call=True,
+)
+
+
+@dash_app.callback(
     Output('pipeline-explore-graph', 'children'),
-    Output('pipeline-explore-title', 'children'),
-    Output('pipeline-explore-save', 'href'),
+    Output('pipeline-explore-open', 'href'), Output('pipeline-explore-open', 'style'),
+    Output('pipeline-explore-save', 'href'), Output('pipeline-explore-save', 'style'),
     Input('pipeline-explore-location', 'pathname'),
     Input('pipeline-explore-location', 'search'),
     State('session-store', 'data'),
@@ -315,21 +360,23 @@ def render_explore(pathname, search, session):
     if not str(pathname).startswith('/dash/pipelines/explore') or not _authenticated(session):
         raise PreventUpdate
     from meerschaum.api.dash.callbacks.pipelines import build_pipeline_canvas
+    hidden = {'display': 'none'}
     ref = parse_qs((search or '').lstrip('?')).get('pipe', [''])[0]
     if not ref or ref.count('|') < 3:
-        return [html.P('Choose a Pipe with Find Pipe on the Pipelines page.')], 'Pipe', '/dash/pipelines/new'
+        return ui.empty_state('Choose a pipe'), None, hidden, None, hidden
     try:
+        viewer = _viewer(session)
         instance = _engine.get_instance(_engine.split_ref(ref)[0], strict=True)
-        graph = _engine.focus_graph(_engine.dependency_graph(instance, viewer=_viewer(session)), ref)
+        graph = _engine.focus_graph(_engine.dependency_graph(instance, viewer=viewer), ref)
         if ref not in {node['pipe_ref'] for node in graph['nodes']}:
             raise ValueError(f'{_engine.ref_label(ref)} is not registered.')
         refs = sorted(node['pipe_ref'] for node in graph['nodes'])
         canvas = build_pipeline_canvas({**graph, 'focus': ref}, refs, {}, None,
                                        registry=str(instance), read_only=True)
         href = '/dash/pipelines/new?' + urlencode({'members': refs}, doseq=True)
-        return canvas, html.Code(_engine.ref_label(ref)), href
+        return canvas, _engine.pipe_href(ref), {}, href, ({} if viewer.can('pipes:register') else hidden)
     except Exception as exc:
-        return [alert_from_success_tuple((False, str(exc)))], html.Code(ref), '/dash/pipelines/new'
+        return alert_from_success_tuple((False, str(exc))), None, hidden, None, hidden
 
 
 @dash_app.callback(
@@ -493,7 +540,7 @@ def review(draft, registry) -> Dict[str, Any]:
     `pipeline-{name}` tag changes.
     """
     from meerschaum.api.dash.pipeline_editing import make_pipe, validate_edits
-    from meerschaum.api.dash.callbacks.pipelines import classify_nodes
+    from meerschaum.api.dash.pipeline_canvas import classify_nodes
     from meerschaum.api.dash import access
     viewer = access.current_viewer()
     new_pipes = draft.get('new_pipes') or {}
@@ -537,27 +584,41 @@ def review(draft, registry) -> Dict[str, Any]:
 def render_review(draft, prefill, session):
     if not draft or draft.get('step') != 'review' or not _authenticated(session):
         raise PreventUpdate
-    from meerschaum.api.dash.callbacks.pipelines import build_plan_table
     registry = (prefill or {}).get('registry') or str(_engine.get_instance())
     try:
         result = review(draft, registry)
     except Exception as exc:
         return alert_from_success_tuple((False, str(exc))), True
-    checks = [html.Li(problem, className='text-danger') for problem in result['problems']] or [
-        html.Li('No missing Pipes or cycles.', className='text-success')]
+    dash.set_props('pipeline-new-apply-tags', {'label': f"Tag these pipes {result['tag']}"})
+    return build_review(draft, result, registry), bool(result['problems'])
+
+
+#: How a pipe comes to be in a Pipeline (`classify_nodes`), as the review names it.
+ROLE_LABELS = {'explicit': 'Member', 'upstream': 'Parent', 'downstream': 'Child'}
+
+
+def build_review(draft, result, registry) -> List[Any]:
+    """What Create saves: the Pipeline, what must be fixed first, and every pipe it would sync."""
+    nodes = {node['pipe_ref']: node for node in result['graph']['nodes']}
+    rows = [html.Tr([
+        html.Td(_runs.pipe_link(ref, target='_blank') if ref not in result['new']
+                else html.Code(_engine.ref_label(ref))),
+        html.Td('New pipe' if ref in result['new'] else ROLE_LABELS.get(role, role)),
+        html.Td(_engine.action_label(nodes.get(ref, {}).get('action', ''))),
+        html.Td(nodes.get(ref, {}).get('bounds_text') or '—'),
+    ]) for ref, role in sorted(result['tags'], key=lambda row: list(ROLE_LABELS).index(row[1]))]
+    count = count_label(len(rows), 'pipe')
+    if result['graph'].get('hidden'):
+        from meerschaum.api.dash.access import hidden_label
+        count += ' and ' + hidden_label(int(result['graph']['hidden']))
     return [
-        html.H5([html.Span(pipeline_title(draft.get('name', ''))), ' ',
-                 dbc.Badge(registry, color='secondary', className='pipeline-registry-badge')]),
-        html.H6('Checks'), html.Ul(checks, className='pipeline-review-checks'),
-        *([html.H6('New Pipes'), html.Ul([html.Li(html.Code(_engine.ref_label(ref))) for ref in result['new']])]
-          if result['new'] else []),
-        html.H6('Plan'), build_plan_table(result['graph']),
-        *[html.P(str(message), className='text-warning') for message in result['graph']['warnings']],
-        html.H6('Tags'),
-        html.Ul([html.Li([html.Code(_engine.ref_label(ref)), ' + ', html.Code(result['tag']),
-                          *([html.Small(f' ({role})')] if role != 'explicit' else [])])
-                 for ref, role in result['tags']], className='pipeline-review-tags'),
-    ], bool(result['problems'])
+        html.Div([html.H2(pipeline_title(draft.get('name', '')), className='mrsm-section-title'),
+                  html.Span(f'{count} on {registry}', className='mrsm-page-meta')],
+                 className='mrsm-section-header'),
+        *[dbc.Alert(problem, color='danger') for problem in result['problems']],
+        *[dbc.Alert(str(message), color='warning') for message in result['graph']['warnings']],
+        ui.table(['Pipe', 'Included as', 'Next sync', 'Window'], rows) if rows else None,
+    ]
 
 
 @dash_app.callback(

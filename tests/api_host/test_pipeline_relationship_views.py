@@ -45,7 +45,7 @@ before = conn.read("SELECT name FROM sqlite_master WHERE type='table'",as_pandas
 relations = engine.relations_of(parent)
 assert relations['parents'] == []
 assert [row['pipe_ref'] for row in relations['children']] == ['sql:apihosttest|sql:apihosttest|clean|None']
-canvas, _, _ = pipeline_pages.render_explore('/dash/pipelines/explore',
+canvas, *_ = pipeline_pages.render_explore('/dash/pipelines/explore',
     '?' + urlencode({'pipe':'sql:apihosttest|sql:apihosttest|clean|None'}), {})
 assert 'pipeline-canvas-world' in str(canvas), str(canvas)
 assert 'raw' in str(canvas) and 'clean' in str(canvas), str(canvas)
@@ -159,14 +159,14 @@ build_dash_app()
 from meerschaum.api.dash.callbacks import pipelines as page
 runs = [{'run':{'run_id':f'run-{i}','started':f'2026-01-01T00:{i:02}:00Z',
                   'finished':f'2026-01-01T00:{i:02}:10Z'},'status':'succeeded'} for i in range(30)]
-graph = page.build_runs_overview(runs).figure
+graph = page.runs_overview_figure(runs)
 assert set(graph['data'][0]['y']) == {'Runs'}
 assert graph['data'][0]['customdata'] == [f'run-{i}' for i in range(30)]
 assert graph['layout']['height'] < 220
 detail = {'run':{'run_id':'run-1'},'bars':[{'pipe_ref':'sql:apihosttest|sql:source|raw|None',
     'action':'root','status':'succeeded','actual_start':'2026-01-01T00:00:00Z',
     'actual_end':'2026-01-01T00:00:01Z'}]}
-page._engine.gantt_figure = lambda _: {}
+page._engine.gantt_figure = lambda _: {'data': [], 'layout': {'height': 120}}
 output = page.build_gantt_children(detail)
 serialized = json.dumps(output,default=lambda c:c.to_plotly_json())
 assert '"data-run-view": "timeline"' in serialized and '"data-run-view": "table"' in serialized

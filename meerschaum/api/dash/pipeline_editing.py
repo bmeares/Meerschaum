@@ -138,3 +138,16 @@ def set_raw_query(parameters, query):
     else:
         key = next((key for key in ('definition', 'query', 'sql') if key in parameters), 'sql')
         parameters[key] = query
+
+
+def draft_snapshot(value):
+    """The parts of a definition (or a draft) that Edit mode changes and undoes."""
+    empty = {'targets': [], 'pipe_edits': {}, 'new_pipes': {}}
+    return {key: deepcopy((value or {}).get(key, empty.get(key)))
+            for key in ('targets', 'parents', 'children', 'pipe_edits', 'new_pipes')}
+
+
+def initial_draft(definition):
+    """The draft of a Pipeline before any edit: its saved definition, with nothing to undo."""
+    return {**draft_snapshot(definition), 'undo': [], 'redo': [], 'active': bool(definition),
+            'definition_id': (definition or {}).get('id', (definition or {}).get('name'))}

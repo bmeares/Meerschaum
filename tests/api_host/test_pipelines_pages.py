@@ -65,7 +65,7 @@ def test_canvas_collapses_traversal_and_groups_large_pipelines(sandbox):
 import json
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks.pipelines import build_pipeline_canvas, classify_nodes
+from meerschaum.api.dash.pipeline_canvas import build_pipeline_canvas, classify_nodes
 ref = lambda ck, mk: f'sql:apihosttest|{ck}|{mk}|None'
 up, member, down = ref('a', 'up'), ref('a', 'member'), ref('a', 'down')
 graph = {'nodes': [{'pipe_ref': r, 'label': r, 'action': 'skip', 'status': 'caught_up'} for r in (up, member, down)],
@@ -201,7 +201,7 @@ pages._engine.get_runs = lambda *args, **kwargs: []
 meerschaum.jobs.get_jobs = lambda **kwargs: {'j': SimpleNamespace(
     sysargs=['sync', 'pipelines', 'two', '-i', 'sql:apihosttest', '--schedule', 'daily'])}
 cards = [str(card) for card in pages.build_list_cards('sql:apihosttest')]
-assert '1 Pipe' in cards[0] and '1 instance' in cards[0] and '1 Pipes' not in cards[0]
+assert '1 Pipe' in cards[0] and 'instances' not in cards[0] and '1 Pipes' not in cards[0]
 assert '2 Pipes' in cards[1] and '2 instances' in cards[1] and 'daily' in cards[1]
 assert '/dash/pipelines/two' in cards[1] and 'open=plan' in cards[1]
 '''))

@@ -36,12 +36,16 @@ def test_list_opens_a_read_only_pipeline_then_edit_mode_saves(server, tab):
         card = page.locator('.pipeline-list-entry').filter(has_text='workspace-test')
         card.wait_for(timeout=60000)
         ### One member that follows its parents, before any run counted them.
-        assert '1 Pipe + parents' in card.inner_text() and '1 instance' in card.inner_text()
+        assert '1 Pipe + parents' in card.inner_text() and 'Never run' in card.inner_text()
         card.locator('.pipeline-list-name a').click()
         page.wait_for_function("location.pathname === '/dash/pipelines/workspace-test'")
         page.wait_for_selector('.pipeline-stage', timeout=60000)
-        ### Read-only: only explicit members, traversal collapsed; no edit controls.
-        assert page.locator('.pipeline-placeholder', has_text='+1 upstream').count() == 1
+        ### What feeds a small Pipeline is shown, and collapses into one card; no edit controls.
+        page.wait_for_selector(f'.pipeline-stage[data-ref="{PARENT}"][data-role=upstream]')
+        page.locator('.pipeline-view-options > summary').click()
+        page.get_by_role('button', name='Collapse upstream', exact=True).click()
+        page.locator('.pipeline-placeholder', has_text='+1 upstream').wait_for()
+        assert page.locator(f'.pipeline-stage[data-ref="{PARENT}"]').count() == 0
         assert not page.locator('#pipeline-add-node').is_visible()
         assert not page.locator('#pipeline-draft-save').is_visible()
         page.locator('.pipeline-placeholder').click()
@@ -161,6 +165,7 @@ def test_edit_mode_edges_drafts_and_leaving(server, tab):
 def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width):
     """Keep wide execution data local to its table while every page action remains reachable."""
     import re
+    from tests.console.conftest import show_canvas
     setup = server.python(_save('fit-test', [PARENT, CHILD]))
     assert setup.returncode == 0, setup.stderr[-2000:]
     sync = server.mrsm('sync', 'pipelines', 'fit-test', '-i', 'sql:w7console', '--nopretty')
@@ -169,6 +174,7 @@ def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width
     page.set_viewport_size({'width': width, 'height': 850})
     tab.login()
     _open(tab, 'fit-test')
+    show_canvas(page)
     page.wait_for_selector('.pipeline-stage', timeout=60000)
     artifacts = _artifacts('mrsm-pipeline-mobile-review')
     assert page.locator('#pipeline-workspace-panel').is_visible()
@@ -248,12 +254,11 @@ def test_pipeline_toolbar_output_and_run_selection_are_local(server, tab):
         const nodes = Array.from(document.querySelectorAll('.pipeline-stage'));
         window.mrsmPaintPipelineStatuses(Object.fromEntries(nodes.map(node => [node.dataset.ref, 'running'])));
         return nodes.filter(node => node.dataset.status === 'running').map(node => ({
-            color: node.style.getPropertyValue('--stage-color'),
-            badge: node.querySelector('.pipeline-live-status')?.textContent || ''
+            kind: node.dataset.kind, badge: node.querySelector('.pipeline-live-status')?.textContent || ''
         }));
     }""")
     assert len(painted) >= 2
-    assert all(node == {'color': '#3486bd', 'badge': 'running'} for node in painted)
+    assert all(node == {'kind': 'run', 'badge': 'Running'} for node in painted)
     page.locator('#pipeline-view-runs').click()
     page.wait_for_selector('#pipeline-runs-overview .barlayer .point')
     page.wait_for_function("document.querySelectorAll('#pipelines-runs-table tbody tr').length >= 2")
@@ -261,7 +266,7 @@ def test_pipeline_toolbar_output_and_run_selection_are_local(server, tab):
     selected = page.locator('#pipelines-runs-table .pipeline-run-link').last
     run_id = selected.get_attribute('data-run-id')
     selected.click()
-    _wait_text(page, '#pipelines-gantt .gtitle', run_id)
+    _wait_text(page, '#pipeline-run-title', run_id)
     assert page.url == original_url
     assert page.evaluate("document.querySelector('#pipelines-gantt .js-plotly-plot').layout.dragmode") is False
     assert _errors(tab) == [], _errors(tab)
@@ -321,6 +326,7 @@ def test_cancelled_sync_stops_node_spinner_and_hides_cancel(context):
 
 @pytest.mark.parametrize('width', [375, 1440])
 def test_pipeline_history_deep_link_run_output_and_confirmed_delete(server, tab, width):
+    from tests.console.conftest import show_canvas
     from urllib.parse import parse_qs, urlsplit, urlencode
     name = f'rc7-flow-{width}'
     setup = server.python(_save(name, [PARENT]))
@@ -341,18 +347,19 @@ def test_pipeline_history_deep_link_run_output_and_confirmed_delete(server, tab,
     page.locator('#pipeline-command-output').wait_for(state='visible')
     page.locator('#pipeline-output-close').click()
     ### A member's own part of the run.
+    show_canvas(page)
     page.locator(f'.pipeline-stage[data-ref="{PARENT}"] .pipeline-node-output-icon').click()
     _wait_text(page, '#pipeline-node-run-label', f"Pipeline('{name}')")
     ### The member's finished line, in plain words (`Synced Pipe(...): 1 inserted`).
     page.wait_for_function("document.getElementById('pipeline-node-output').textContent.includes('Synced ')", timeout=60000)
     page.locator('#pipeline-output-close').click()
     ### The history link survives hydration and reload.
-    tab.goto(f'/dash/pipelines/{name}?' + urlencode({'instance': 'sql:w7console', 'run_id': run_id}), '#pipelines-gantt .gtitle')
-    _wait_text(page, '#pipelines-gantt .gtitle', run_id)
+    tab.goto(f'/dash/pipelines/{name}?' + urlencode({'instance': 'sql:w7console', 'run_id': run_id}), '#pipeline-run-title')
+    _wait_text(page, '#pipeline-run-title', run_id)
     page.wait_for_timeout(2200)
     assert parse_qs(urlsplit(page.url).query)['run_id'] == [run_id]
     page.reload()
-    _wait_text(page, '#pipelines-gantt .gtitle', run_id)
+    _wait_text(page, '#pipeline-run-title', run_id)
     ### Delete confirms the identity, keeps member Pipes and returns to the list.
     page.locator('#pipeline-manage-menu').click()
     page.once('dialog', lambda dialog: dialog.dismiss())
@@ -402,7 +409,7 @@ def test_console_pipeline_card_history_link_loads_requested_run(server, tab):
     assert urlsplit(href).path == f'/dash/pipelines/{name}'
     run_id = parse_qs(urlsplit(href).query)['run_id'][0]
     link.click()
-    _wait_text(page, '#pipelines-gantt .gtitle', run_id)
+    _wait_text(page, '#pipeline-run-title', run_id)
     page.wait_for_timeout(2200)
     assert parse_qs(urlsplit(page.url).query)['run_id'] == [run_id]
     assert _errors(tab) == [], _errors(tab)
@@ -410,7 +417,7 @@ def test_console_pipeline_card_history_link_loads_requested_run(server, tab):
 
 def test_stepper_explorer_copy_and_legacy_links(server, tab):
     """Explore a Pipe, Save as Pipeline through the stepper (nothing saved before Create), copy it."""
-    setup = server.python(_save('legacy-test', [CHILD]))
+    setup = server.python(_save('legacy-test', [CHILD]) + f"save_pipeline('parent-only', [{PARENT!r}], 'sql:w7console')\n")
     assert setup.returncode == 0, setup.stderr[-2000:]
     tab.login()
     page = tab.page
@@ -420,11 +427,29 @@ def test_stepper_explorer_copy_and_legacy_links(server, tab):
     page.wait_for_selector('.pipeline-stage', timeout=60000)
     tab.goto('/dash/pipelines', '#pipelines-list')
     page.locator('.pipeline-list-entry').first.wait_for(timeout=60000)
+    ### The list's pipe filter keeps the Pipelines with that member, on the list.
+    listed = page.locator('.pipeline-list-entry:visible').count()
+    choice = page.locator('[role=option], .Select-option, .dash-dropdown-option').filter(has_text='w7child').last
     page.locator('#pipelines-find-pipe').click()
-    page.locator('[role=option], .Select-option, .dash-dropdown-option').filter(has_text='w7child').last.click()
-    page.wait_for_function("location.pathname === '/dash/pipelines/explore'", timeout=30000)
+    choice.click()
+    page.wait_for_function("(n) => document.getElementById('pipelines-visible-count').textContent.endsWith(' of ' + n)", arg=listed)
+    assert page.evaluate('location.pathname') == '/dash/pipelines'
+    assert page.locator('.pipeline-list-entry[data-pipeline=legacy-test]').is_visible()
+    assert not page.locator('.pipeline-list-entry[data-pipeline=parent-only]').is_visible()
+    ### Explore works on its own: the pipe is chosen there, and its address follows.
+    tab.goto('/dash/pipelines/explore', '#pipeline-explore-page')
+    page.locator('#pipeline-explore-pipe').click()
+    choice.click()
+    page.wait_for_function("new URLSearchParams(location.search).get('pipe')?.includes('w7child')", timeout=30000)
     page.wait_for_selector('#pipeline-explore-graph .pipeline-stage', timeout=60000)
     assert page.locator('#pipeline-explore-graph .pipeline-stage').count() == 2
+    ### It opens fitted: the graph is centered in the canvas.
+    page.wait_for_function('''() => {
+        const frame = document.getElementById('pipeline-canvas').getBoundingClientRect();
+        const boxes = Array.from(document.querySelectorAll('.pipeline-stage')).map(node => node.getBoundingClientRect());
+        const middle = (Math.min(...boxes.map(b => b.left)) + Math.max(...boxes.map(b => b.right))) / 2;
+        return Math.abs(middle - (frame.left + frame.right) / 2) < 3;
+    }''', timeout=10000)
     page.locator('#pipeline-explore-save').click()
     page.wait_for_function("location.pathname === '/dash/pipelines/new'", timeout=30000)
     page.wait_for_selector('#pipeline-new-stepper li[data-state=current]')
@@ -439,7 +464,8 @@ def test_stepper_explorer_copy_and_legacy_links(server, tab):
     page.wait_for_function("document.getElementById('pipeline-new-page').dataset.step === 'traversal'")
     page.locator('#pipeline-new-next').click()
     page.wait_for_function("document.getElementById('pipeline-new-page').dataset.step === 'review'")
-    _wait_text(page, '#pipeline-new-review', 'pipeline-stepped', timeout=60000)
+    _wait_text(page, '#pipeline-new-review', '2 pipes on sql:w7console', timeout=60000)
+    _wait_text(page, '.pipeline-new-step[data-step=review]', 'Tag these pipes pipeline-stepped')
     assert page.locator('#pipeline-new-apply-tags').is_checked()
     unsaved = server.python("from meerschaum.core.Pipeline._saved import list_pipelines; assert 'stepped' not in list_pipelines('sql:w7console')")
     assert unsaved.returncode == 0, unsaved.stderr[-2000:]

@@ -5,10 +5,11 @@ from dash import Input, Output, State, ALL, html
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash import access, dash_app, engine
+from meerschaum.api.dash import access, dash_app, engine, ui
 from meerschaum.api.dash.components import alert_from_success_tuple
+from meerschaum.api.dash.pipeline_management import job_buttons
 from meerschaum.core.Pipeline._saved import (
-    list_pipelines, save_pipeline, delete_pipeline, job_arguments, initialize_pipelines, derivative_job_settings,
+    list_pipelines, save_pipeline, delete_pipeline, job_arguments, derivative_job_settings,
 )
 
 
@@ -111,7 +112,6 @@ def read_selection(pathname, name, search, refresh, session, current=None, curre
     definitions = access.visible_pipelines(
         instance, viewer=_viewer(session), definitions=list_pipelines(instance),
     )
-    dash.set_props('pipeline-definitions', {'data': definitions})
     definition = definitions.get(name)
     dash.set_props('pipelines-alert-div', {'children': [] if definition or not name else
         alert_from_success_tuple((False, f"Pipeline '{name}' is not registered on {instance}."))})
@@ -280,10 +280,13 @@ def _clean_layout(layout):
     State('pipeline-job-name', 'value'), State('pipeline-job-schedule', 'value'),
     State('pipeline-job-workers', 'value'), State('pipeline-job-retries', 'value'),
     State('pipeline-job-force', 'value'), State('pipelines-location', 'search'), State('session-store', 'data'),
+    Input('pipeline-schedule-modal', 'is_open'),
 )
-def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers, retries, force, search, session):
+def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers, retries, force, search, session,
+                is_open=True):
+    """The Pipeline's jobs in the Schedule dialog, read while it is open."""
     _require_session(session)
-    if not pipeline:
+    if not pipeline or not is_open:
         raise PreventUpdate
     from meerschaum.jobs import Job, get_jobs
     message = None
@@ -337,17 +340,11 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
             message = alert_from_success_tuple(result)
         rows = [html.Tr([
             html.Td(html.A(key, href='/dash/jobs', target='_blank')),
-            html.Td(job.status), html.Td(html.Code(job.label)),
-            html.Td(
-                ([dbc.Button('Start', id={'type': 'pipeline-job-start', 'index': key},
-                             size='sm', class_name='me-2')] if viewer.can('jobs:execute') else [])
-                + ([dbc.Button('Use settings', id={'type': 'pipeline-job-copy', 'index': key},
-                               size='sm', color='secondary', class_name='me-2')] if viewer.can('jobs:write') else [])
-                + ([dbc.Button('Stop', id={'type': 'pipeline-job-stop', 'index': key},
-                               size='sm', color='secondary')] if viewer.can('jobs:stop') else [])
-            ),
+            html.Td(ui.status(job.status)),
+            html.Td(html.Code(job.label)),
+            html.Td(job_buttons(key, job.status, viewer), className='mrsm-cell-actions'),
         ]) for key, job in sorted(related.items())]
-        return [message, dbc.Table([html.Tbody(rows)], size='sm') if rows else html.P('No scheduled Jobs.')]
+        return [message, ui.table(['Job', 'Status', 'Runs', ''], rows) if rows else html.P('No scheduled jobs')]
     except Exception as exc:
         return alert_from_success_tuple((False, str(exc)))
 
@@ -561,8 +558,7 @@ def analyze_selection(analyze, apply, name, proposal, search, session):
             html.Td(', '.join(proposal.get('shared', {}).get(ref, [])) or '—'),
         ]) for ref in sorted(set(reasons) | set(changes))]
         preview = [
-            dbc.Table([html.Thead(html.Tr([html.Th('Pipe'), html.Th('Inclusion'),
-                html.Th('Proposed tag edit'), html.Th('Also in Pipelines')])), html.Tbody(rows)], size='sm'),
+            ui.table(['Pipe', 'Included as', 'Proposed tags', 'Also in'], rows),
             *[dbc.Alert(message, color='warning') for message in proposal.get('errors', [])],
         ]
         dash.set_props('pipeline-apply-tags', {'disabled': not bool(changes)})
@@ -588,12 +584,10 @@ def edit_draft(definition, members, parents, children, discard, undo, redo, cont
     _require_session(session)
     from copy import deepcopy
     trigger = dash.ctx.triggered_id
-    def snapshot(value):
-        return {key: deepcopy((value or {}).get(key, [] if key == 'targets' else {} if key in ('pipe_edits', 'new_pipes') else None))
-                for key in ('targets', 'parents', 'children', 'pipe_edits', 'new_pipes')}
+    from meerschaum.api.dash.pipeline_editing import draft_snapshot as snapshot, initial_draft
     baseline = snapshot(definition)
     if trigger in ('pipeline-definition', 'pipeline-draft-discard') or draft is None:
-        state = {**baseline, 'undo': [], 'redo': []}
+        state = initial_draft(definition)
     else:
         state = deepcopy(draft)
         old = snapshot(state)
@@ -699,10 +693,14 @@ def _register_member_panel(prefix):
         State(f'{prefix}-add-metric', 'value'), State(f'{prefix}-add-location', 'value'),
         State(f'{prefix}-add-parameters', 'value'), State(f'{prefix}-member-options', 'data'),
         State('session-store', 'data'),
+        ### A Pipeline's page lists the instance's pipes once Edit mode needs them.
+        *([Input('pipeline-edit-mode', 'data')] if prefix == 'pipeline' else []),
     )
     def add_draft_pipe(find, register, instance, connector, metric, location, parameters,
-                       existing, session):
+                       existing, session, edit=True):
         _require_session(session)
+        if not edit:
+            raise PreventUpdate
         return find_or_add_pipe(dash.ctx.triggered_id, instance, connector, metric, location,
                                 parameters, existing, prefix, viewer=_viewer(session))
     return add_draft_pipe

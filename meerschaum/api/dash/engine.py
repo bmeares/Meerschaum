@@ -25,15 +25,6 @@ from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 PENDING_ACTIONS = frozenset({'incremental', 'backfill'})
 FLUSH_ACTIONS = frozenset({'flush', 'flush_pending', 'rebuild', 'rebuild_pending'})
 
-#: The colors of a node, by status (the Rust console's palette).
-STATUS_COLORS: Dict[str, str] = {
-    'caught_up': '#2e9e5b', 'pending': '#e0a526',
-    'flush': '#d1495b', 'rebuild': '#d1495b', 'failed': '#d1495b',
-    'root': '#3486bd',
-    'observe': '#9aa5b1',
-    'never_run': '#9aa5b1',
-}
-
 
 def split_ref(pipe_ref: str) -> Tuple[str, str, str, Optional[str]]:
     """
@@ -520,21 +511,6 @@ def bound_label(bound: Any) -> str:
         return str(bound)
     text = parsed.strftime('%Y-%m-%d %H:%M:%S' if parsed.second or parsed.microsecond else '%Y-%m-%d %H:%M')
     return text
-
-
-def action_indicator(action: str, failed: bool = False) -> Any:
-    """An accessible icon whose sync status label appears on hover."""
-    from meerschaum.utils.packages import import_html
-    html = import_html()
-    label = 'Last run failed' if failed else action_label(action)
-    symbol = '!' if failed else {
-        'root': '☁', 'skip': '✓', 'incremental': '↻', 'backfill': '↻',
-        'flush': '⚠', 'flush_pending': '⚠', 'rebuild': '⚠', 'rebuild_pending': '⚠',
-        'observe': '◌',
-    }.get(action, '◌')
-    return html.Span([
-        html.Span(symbol, **{'aria-hidden': 'true'}),
-    ], className='pipeline-stage-status', title=label, **{'aria-label': label})
 
 
 def pipe_href(pipe_ref: str) -> str:
@@ -1320,62 +1296,46 @@ def _parse_ts(text: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def state_color(state: Any) -> str:
+    """The color of a state in a figure, as a token (`mrsmTheme.figure` in `assets/00_theme.js`)."""
+    from meerschaum.api.dash import ui
+    kind = ui.state_kind(state)
+    return 'token:' + ('idle' if kind == 'none' else kind)
+
+
 def gantt_figure(detail: Dict[str, Any]) -> Dict[str, Any]:
     """
     A Plotly figure of observed execution intervals, including live running nodes.
     """
-    traces = []
-    for name, color, planned in (('Actual', '#3486bd', False),):
-        ys, bases, xs, colors, statuses = [], [], [], [], []
-        for bar in detail.get('bars', []):
-            start = _parse_ts(bar.get('planned_start' if planned else 'actual_start'))
-            end = _parse_ts(bar.get('planned_end' if planned else 'actual_end'))
-            if start is None:
-                continue
-            status = bar.get('status', '')
-            if not planned and end is None:
-                end = datetime.now(timezone.utc) if start.tzinfo else datetime.now()
-                status = 'running'
-            if end is None:
-                continue
-            colors.append(color if planned else {
-                'running': '#3486bd', 'succeeded': '#2e9e5b', 'failed': '#d1495b',
-                'stopped': '#9aa5b1', 'cancelled': '#9aa5b1',
-                'upstream_failed': '#d1495b', 'skipped': '#9aa5b1',
-                'flush_pending': '#e0a526', 'rebuild_pending': '#e0a526',
-            }.get(status, color))
-            statuses.append(status)
-            ys.append(ref_label(bar['pipe_ref']))
-            bases.append(start.isoformat())
-            xs.append(max(int((end - start).total_seconds() * 1000), 1))
-        traces.append({
-            'type': 'bar',
-            'orientation': 'h',
-            'name': name,
-            'y': ys,
-            'base': bases,
-            'x': xs,
-            'marker': {'color': colors},
-            'customdata': statuses,
-            'hovertemplate': '%{y}<br>%{customdata}<extra>%{fullData.name}</extra>',
-        })
-    run_id = (detail.get('summary', {}).get('run', {}) or {}).get('run_id', '')
+    names, bases, durations, states = [], [], [], []
+    for bar in detail.get('bars', []):
+        start, end = _parse_ts(bar.get('actual_start')), _parse_ts(bar.get('actual_end'))
+        if start is None:
+            continue
+        states.append(bar.get('status', '') if end is not None else 'running')
+        end = end or (datetime.now(timezone.utc) if start.tzinfo else datetime.now())
+        names.append(ref_label(bar['pipe_ref']))
+        bases.append(start.isoformat())
+        durations.append(max(int((end - start).total_seconds() * 1000), 1))
     return {
-        'data': traces,
+        'data': [{
+            'type': 'bar', 'orientation': 'h', 'name': 'Actual',
+            'y': names, 'base': bases, 'x': durations,
+            'marker': {'color': [state_color(state) for state in states]},
+            'customdata': states,
+            'hovertemplate': '%{y}<br>%{customdata}<br>%{x:,.0f} ms<extra></extra>',
+        }],
         'layout': {
-            'title': {'text': f"Run {run_id}"},
             'dragmode': False,
             'xaxis': {'type': 'date', 'fixedrange': True},
-            'margin': {'l': 30, 'r': 30, 't': 60, 'b': 60},
-            'barmode': 'group',
-            'uirevision': run_id,
             'yaxis': {'fixedrange': True, 'autorange': 'reversed', 'automargin': True,
                       'categoryorder': 'array',
                       'categoryarray': [ref_label(bar['pipe_ref']) for bar in detail.get('bars', [])]},
-            'height': max(260, 120 + 60 * len({t for t in traces[0]['y']} if traces else [])),
-            'paper_bgcolor': 'rgba(0,0,0,0)',
-            'plot_bgcolor': 'rgba(0,0,0,0)',
-            'font': {'color': '#d0d6dc'},
+            'margin': {'l': 16, 'r': 16, 't': 8, 'b': 32},
+            'barmode': 'group',
+            'bargap': .45,
+            'uirevision': (detail.get('summary', {}).get('run') or {}).get('run_id', ''),
+            'height': max(120, 48 + 40 * len(detail.get('bars', []))),
         },
     }
 

@@ -9,7 +9,7 @@ pytestmark = pytest.mark.console
 
 @pytest.mark.parametrize('width', [390, 1440])
 def test_related_pipes_are_added_only_after_edit_and_save(server, browser, width):
-    from tests.console.conftest import Tab
+    from tests.console.conftest import Tab, show_canvas
     name = f'related-{width}'
     setup = server.python(SETUP_PIPES + f'''
 from meerschaum.core.Pipeline._saved import save_pipeline
@@ -25,10 +25,11 @@ assert save_pipeline('source-owner', [{PARENT!r}], 'sql:w7console')['targets'] =
         _open_lineage(tab, '/dash/pipes/sql:w7console/w7child')
         explore = page.locator('#pipe-detail-content a:has-text("Explore graph")').get_attribute('href')
         tab.goto(explore, '#pipeline-explore-page')
+        show_canvas(page)
         for ref in (PARENT, CHILD):
             page.locator(f'#pipeline-explore-graph .pipeline-stage[data-ref="{ref}"]').wait_for()
         tab.goto('/dash/pipelines/' + name, '#pipelines-page')
-        page.wait_for_selector('#pipeline-canvas-world[data-mounted=true]')
+        show_canvas(page)
         parent = page.locator(f'.pipeline-stage[data-ref="{PARENT}"]')
         assert parent.count() == 0
         page.locator('.pipeline-view-options summary').click()

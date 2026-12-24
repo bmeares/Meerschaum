@@ -284,7 +284,7 @@ print('JSON:' + json.dumps(out))
     }
     assert out['events']['node_flush_pending'] == out['events']['node_rebuild_pending']
     assert 'waits for flush approval: definition changed' in out['events']['node_flush_pending']
-    assert out['gantt_colors'] == ['#e0a526', '#e0a526']
+    assert out['gantt_colors'] == ['token:warn', 'token:warn']
     assert out['gantt_statuses'] == ['flush_pending', 'rebuild_pending']
 
 
@@ -641,8 +641,8 @@ figure = engine.gantt_figure({'bars': [bar], 'summary': {'run': {'run_id': 'test
 assert figure['data'][0]['x'][0] >= 2000
 assert figure['data'][0]['customdata'] == ['running']
 assert figure['layout']['uirevision'] == 'test'
-icon = engine.action_indicator('root').to_plotly_json()['props']
-assert icon['title'] == 'Fetch source data' and len(icon['children']) == 1
+### A color is a token, resolved in the theme shown.
+assert figure['data'][0]['marker']['color'] == ['token:run'] and '#' not in json.dumps(figure)
 range_view = build_data_range({'begin': 10, 'end': 20})
 rows = range_view.children[1].children.children
 assert [row.children[0].children for row in rows] == ['From', 'To']
@@ -690,7 +690,7 @@ result = render('?run_id=' + ids[1])
 assert result[-1]['run_id'] == ids[1]
 result = render('?run_id=weekly-2026-10-21T10-00-00.123456Z-abcdef01')
 assert result[-1].get('run_id') is None
-assert updates['pipeline-run-status']['children'] == ''
+assert updates['pipeline-stage-statuses']['data'] == {}
 assert updates['pipeline-log-stage']['value'] is None
 # Mutations always require an authorized session, then delegate to the server policy.
 as_viewer(None)
