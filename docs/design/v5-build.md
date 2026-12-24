@@ -558,21 +558,22 @@ Confirmed on `v5.1.2` (`93015f5f`, SDK run `45048246322`, Docker candidate `4505
 
 The 15 published crates (the `meerschaum` front crate included) were claimed by publishing
 `5.0.0-rc.1`; `meerschaum-py` is `publish = false` (the extension ships in the PyPI wheel). The
-publication order is in `.claude/skills/release/SKILL.md` and `crates/README.md` "Publishing".
+publication order is in `crates/README.md` "Publishing".
 `scripts/rust/check_crate_names.sh` checks whether a new crate name is free on crates.io (the
 lookup is canonical: `-` and `_` count as the same name).
 
 ## Release procedure (5.x)
 
-`.claude/skills/release/SKILL.md`, section "Meerschaum 5.x", is the ordered runbook: bump the version (Cargo
-`[workspace.package]` and the lockstep `=` pins, `Cargo.lock`, `meerschaum/config/_version.py`, literals),
-`scripts/check_packaging.py`, `scripts/rust/ci.sh package` and `publish-dry-run`, dispatch `release.yaml` on the exact release commit, wait for its complete sealed candidate, download that run's verified wheels and sdist (`gh run download`), `twine check`, then the
-steps that need explicit authorization: PyPI `twine upload`, `cargo publish --workspace --exclude meerschaum-py`,
-the annotated tag (`v5.1.0rc1`) and a GitHub release, and (separately) Docker. Releases are cut from
-`main`. The PyPI classifier is `Development Status :: 5 - Production/Stable`. A pre-release gets only version-qualified
-Docker tags. The wheels uploaded are the CI artifacts of the release commit, never a local `python -m build` wheel
-(`linux_x86_64`, which PyPI rejects). The sdist needs a Rust toolchain and network access to crates.io and GitHub
-(the sqlx `[patch]` points at a git revision).
+`scripts/release.py` runs the release and `.claude/skills/release/SKILL.md` explains it. `prepare` bumps the version
+(Cargo `[workspace.package]` and the lockstep `=` pins, `Cargo.lock`, `meerschaum/config/_version.py`, the changelog) through a
+PR, dispatches `release.yaml` on the merged commit, dispatches the Docker candidate, then downloads and verifies the sealed
+packages. `publish`, after explicit approval, uploads to PyPI and crates.io, pushes the annotated tag (`v5.1.0rc1`), creates the
+GitHub release, promotes the Docker digests and replaces the website. Both find their runs by the `run-name` of the two
+workflows. The wheels uploaded are the CI artifacts of the release commit, never a local `python -m build` wheel (`linux_x86_64`,
+which PyPI rejects).
+
+`release.yaml`'s `crates` job runs `scripts/rust/ci.sh publish-dry-run`: it compiles every crate from its packaged source
+against crates.io. Because it is one of the sealed checks, the real `cargo publish` uses `--no-verify`.
 
 ## Fixture hygiene
 

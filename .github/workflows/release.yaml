@@ -2,6 +2,8 @@
 # their exact bytes. Tag pushes only verify that successful candidate; no rebuild
 # and no publishing credentials or registry mutations live in this workflow.
 name: release candidate
+# scripts/release.py finds its runs by this title.
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' && 'Build release candidate' || 'Verify release candidate' }}
 
 on:
   workflow_dispatch:
@@ -81,9 +83,28 @@ jobs:
     with:
       artifacts_run_id: ${{ format('{0}', github.run_id) }}
 
+  # Compile every crate from its packaged source against crates.io, as `cargo install` will.
+  # Nothing is uploaded. The real `cargo publish` (scripts/release.py) can then skip this.
+  crates:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 60
+    # The step rewrites its temporary registry in the CARGO_HOME that the host's runners share.
+    concurrency:
+      group: mrsm-publish-dry-run
+    steps:
+      - uses: actions/checkout@v7
+        with: {clean: false, persist-credentials: false, ref: '${{ github.sha }}'}
+      - name: Clean the workspace (keep target/, .venv-ref/ and .venv-test/)
+        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Toolchain
+        run: scripts/rust/ci.sh setup
+      - name: cargo publish --workspace --dry-run
+        run: scripts/rust/ci.sh publish-dry-run
+
   gate:
     name: verified release candidate
-    needs: [wheels-linux, wheels, rust, python, docs, isolated-gate]
+    needs: [wheels-linux, wheels, rust, python, docs, isolated-gate, crates]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
