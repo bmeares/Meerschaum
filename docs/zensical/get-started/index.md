@@ -63,6 +63,8 @@ You should see **No pipes to show**. Keep this terminal open for the next steps.
 
     **Docker:** see the [image variants](../reference/stack/index.md#docker-images).
 
+    **Intel Macs:** 5.3.0 is the last version with prebuilt packages. For later versions, `pip` and `cargo` compile Meerschaum on your Mac, which needs [Rust](https://rustup.rs/) 1.95 or newer.
+
     **macOS binaries:** downloaded binaries are unsigned. If Gatekeeper blocks one, remove its quarantine flag with `xattr -d com.apple.quarantine ./mrsm-<version>-<target>`, then run `chmod +x` on the file. The pip installation does not need this step.
 
     **Windows:** run commands in the foreground. Background jobs need Linux, macOS, Docker, or WSL.

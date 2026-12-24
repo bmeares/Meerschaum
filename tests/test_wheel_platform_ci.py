@@ -53,7 +53,7 @@ def stage_allowed(*, experimental=False, musl=False, build='success', candidate=
     return bool(eval(compile(tree, '<wheel staging gate>', 'eval'), {'__builtins__': {}}))
 
 
-@pytest.mark.parametrize('version,count,binaries', [('5.0.0', 7, 5), ('5.0.0-rc.15', 2, 1)])
+@pytest.mark.parametrize('version,count,binaries', [('5.0.0', 6, 4), ('5.0.0-rc.15', 2, 1)])
 def test_required_matrix_is_complete_and_experimental_is_separate(version, count, binaries):
     matrices = release_matrices(version)
     standard = matrices['wheels']['include']
@@ -66,11 +66,11 @@ def test_required_matrix_is_complete_and_experimental_is_separate(version, count
     assert artifact(optional[0]) == 'wheels-ubuntu-latest-cp314t'
     names = [artifact(entry) for entry in [*standard, *optional]]
     assert len(names) == len(set(names))
-    if count == 7:
+    if count == 6:
         assert {entry['target'] for entry in standard} == {
             'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
             'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl',
-            'aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc',
+            'aarch64-apple-darwin', 'x86_64-pc-windows-msvc',
         }
     for entry in standard:
         if entry.get('musl'):

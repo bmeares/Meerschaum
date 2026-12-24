@@ -357,7 +357,8 @@ jobs:
   # tests run against it. Linux arm64 uses the `linux-arm64` zip, macOS (arm64) the `osx-universal`
   # one, Windows the `windows-amd64` / `windows-arm64` DLLs. Required on Linux arm64, macOS and
   # Windows x64; `windows-11-arm` stays optional (its runner image and toolchain are newer).
-  # The macOS leg follows MACOS_RUNNER as `check` does.
+  # The macOS leg follows MACOS_RUNNER as `check` does. Pull requests skip it: they need a hosted Mac,
+  # and GitHub sometimes has none. `main` and release runs still cover it.
   # Runs when the DuckDB loader (or its installer script) changed, and on a dispatch / tag.
   duckdb-platforms:
     name: duckdb (${{ matrix.os }})
@@ -369,7 +370,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm ]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04-arm","windows-latest","windows-11-arm"]' || '["ubuntu-24.04-arm","macos-latest","windows-latest","windows-11-arm"]') }}
     defaults:
       run:
         shell: bash

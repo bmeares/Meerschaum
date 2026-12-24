@@ -95,7 +95,7 @@
 
 ## Changelog
 - [Changelog](https://meerschaum.io/changelog/): Meerschaum 5 brings a Rust core, dependency-aware Pipelines, and a new web console.
-- [v5](https://meerschaum.io/changelog/v5/): Redesigns the web console, with a light theme, an Overview that opens with what is failing, and charts and lineage on every pipe's page. Also fixes a security issue in how SQL names are quoted: upgrad
+- [v5](https://meerschaum.io/changelog/v5/): Not released yet.
 - [v4](https://meerschaum.io/changelog/v4/): Historical release notes for the 4.x series.
 - [v3](https://meerschaum.io/changelog/v3/): Historical release notes for the 3.x series.
 - [v2](https://meerschaum.io/changelog/v2/): Historical release notes for the 2.x series.

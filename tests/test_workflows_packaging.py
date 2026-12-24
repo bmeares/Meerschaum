@@ -71,7 +71,7 @@ def _artifact(entry):
     return 'wheels-' + entry['os'] + ('-cp314t' if entry.get('freethreaded') else '')
 
 
-def test_the_wheel_matrix_covers_musllinux_and_intel_macos(wheels):
+def test_the_wheel_matrix_covers_musllinux(wheels):
     include = _matrix(wheels, 'build', 'wheels')
     musl = {e['wheel_arch']: e for e in include if e.get('musl')}
     assert set(musl) == {'x86_64', 'aarch64'}
@@ -80,13 +80,12 @@ def test_the_wheel_matrix_covers_musllinux_and_intel_macos(wheels):
         assert entry['target'] == f'{arch}-unknown-linux-musl'
         assert entry['os'] == 'ubuntu-latest', 'cross-built in the rust-musl-cross container'
         assert entry['artifact'] == f'wheels-musllinux-{arch}'
-    assert any(e['os'] == 'macos-15-intel' for e in include)
     assert any(e['os'] == 'ubuntu-24.04-arm' and not e.get('musl') for e in include)
     names = [_artifact(e) for e in include]
     assert len(names) == len(set(names)), f'two matrix entries upload the same artifact: {names}'
     # The default entries keep the names the smoke jobs download.
     assert {'wheels-ubuntu-latest', 'wheels-ubuntu-24.04-arm', 'wheels-macos-latest',
-            'wheels-macos-15-intel', 'wheels-windows-latest'} <= set(names)
+            'wheels-windows-latest'} <= set(names)
 
 
 def test_every_wheel_is_smoke_tested_where_it_runs(wheels, wheel_platform):
@@ -94,7 +93,7 @@ def test_every_wheel_is_smoke_tested_where_it_runs(wheels, wheel_platform):
     standard = _matrix(wheels, 'build', 'wheels')
     native = [entry for entry in standard if not entry.get('musl')]
     assert {entry.get('smoke_os', entry['os']) for entry in native} == {
-        'ubuntu-latest', 'ubuntu-24.04-arm', 'macos-latest', 'macos-15-intel', 'windows-latest',
+        'ubuntu-latest', 'ubuntu-24.04-arm', 'macos-latest', 'windows-latest',
     }
     assert jobs['smoke']['strategy']['matrix']['python'] == ['3.11', '3.14']
     # A JSON label list (the self-hosted Mac, chosen by wheels.yaml) or a hosted runner name.
@@ -122,13 +121,12 @@ def test_every_wheel_is_smoke_tested_where_it_runs(wheels, wheel_platform):
     subprocess.run(['sh', '-n', str(REPO / 'scripts' / 'docker' / 'smoke_wheel_alpine.sh')], check=True)
 
 
-def test_the_binaries_include_intel_macos(wheels):
+def test_the_binaries_cover_every_final_platform(wheels):
     include = _matrix(wheels, 'binaries', 'binaries')
     targets = {e['target']: e['os'] for e in include}
-    assert targets['x86_64-apple-darwin'] == 'macos-15-intel'
     assert set(targets) == {
         'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'aarch64-apple-darwin',
-        'x86_64-apple-darwin', 'x86_64-pc-windows-msvc',
+        'x86_64-pc-windows-msvc',
     }
 
 
@@ -654,6 +652,16 @@ def test_hosted_rust_checks_are_linux_on_prs_and_cross_platform_when_full(rust):
         'ubuntu-latest', 'windows-latest', 'macos-latest',
     }
     assert not check.get('continue-on-error', False), 'the selected hosted checks must pass'
+
+
+def test_pull_requests_skip_the_macos_duckdb_check(rust):
+    expression = rust['jobs']['duckdb-platforms']['strategy']['matrix']['os']
+    linux_and_windows = {'ubuntu-24.04-arm', 'windows-latest', 'windows-11-arm'}
+    assert set(_evaluate_actions(expression, {'github.event_name': 'pull_request'})) == linux_and_windows
+    for event in ('push', 'workflow_dispatch', 'schedule'):
+        assert set(_evaluate_actions(expression, {'github.event_name': event})) == {
+            *linux_and_windows, 'macos-latest',
+        }
 
 
 def test_reusable_validation_never_substitutes_branch_head_for_tested_sha(rust, pytest_workflow):

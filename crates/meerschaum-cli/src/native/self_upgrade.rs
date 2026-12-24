@@ -861,7 +861,13 @@ fn stage_binary(
                 let hash = parts.next()?;
                 (parts.next()?.trim_start_matches('*') == name).then_some(hash)
             })
-            .ok_or("Release checksum does not name the selected binary")?;
+            .ok_or_else(|| {
+                format!(
+                    "Meerschaum {} has no standalone binary for this platform ({name}). \
+                     Build it with `cargo install meerschaum --locked`.",
+                    release.version
+                )
+            })?;
         let mut response = http
             .get(url)
             .send()
@@ -1090,6 +1096,52 @@ mod tests {
         assert_eq!(
             request.installer_args,
             ["--index-url", "https://example.test/simple"]
+        );
+    }
+
+    /// A release without this platform's binary (Intel Macs after 5.3.0) says so and how to go on.
+    #[test]
+    fn a_release_without_this_platforms_binary_points_to_cargo() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("mrsm");
+        std::fs::write(&executable, "previous program").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let sums = format!("http://{}/sums", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).unwrap();
+            let body = format!("{}  mrsm-5.0.1-another-platform\n", "0".repeat(64));
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let release = Release {
+            version: "5.0.1".into(),
+            tag: "v5.0.1".into(),
+            assets: vec![("SHA256SUMS".into(), sums)],
+        };
+        let session = super::super::session::Session::new();
+        let error = stage_binary(&session, &client().unwrap(), &release, &executable).unwrap_err();
+        thread.join().unwrap();
+        assert!(
+            error.contains("no standalone binary for this platform"),
+            "{error}"
+        );
+        assert!(
+            error.contains("cargo install meerschaum --locked"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&executable).unwrap(),
+            "previous program"
         );
     }
 
