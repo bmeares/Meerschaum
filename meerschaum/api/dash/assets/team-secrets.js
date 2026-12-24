@@ -12,27 +12,30 @@
         const endpoint = '/teams/' + encodeURIComponent(team) + '/secrets';
         const dialog = document.createElement('dialog');
         dialog.id = 'team-secret-dialog';
-        dialog.className = 'border rounded shadow p-4';
         dialog.setAttribute('aria-labelledby', 'team-secret-title');
         dialog.innerHTML = `
-          <h4 id="team-secret-title"></h4>
+          <h2 id="team-secret-title" class="modal-title"></h2>
           <form autocomplete="off">
-            <label class="form-label" for="team-secret-name">Secret name</label>
-            <input id="team-secret-name" class="form-control mb-2" list="team-secret-names"
-                   required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}">
-            <datalist id="team-secret-names"></datalist>
-            <label class="form-label" for="team-secret-file">Credential file</label>
-            <input id="team-secret-file" class="form-control mb-2" type="file">
-            <label class="form-label" for="team-secret-value">Or enter a value</label>
-            <input id="team-secret-value" class="form-control mb-2" type="password"
-                   autocomplete="new-password">
-            <details><summary>Who can read this credential?</summary>
-              All code running inside this team's sandbox can read it, including its plugins and terminal.
-            </details>
-            <p class="mt-2" role="status" aria-live="polite"></p>
-            <button type="submit" class="btn btn-primary">Save</button>
-            <button type="button" class="btn btn-outline-danger" data-remove>Delete</button>
-            <button type="button" class="btn btn-secondary" data-close>Close</button>
+            <div class="mrsm-field">
+              <label class="mrsm-field-label" for="team-secret-name">Secret name</label>
+              <input id="team-secret-name" class="form-control" list="team-secret-names"
+                     required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}">
+              <datalist id="team-secret-names"></datalist>
+            </div>
+            <div class="mrsm-field">
+              <label class="mrsm-field-label" for="team-secret-file">Credential file</label>
+              <input id="team-secret-file" class="form-control" type="file">
+            </div>
+            <div class="mrsm-field">
+              <label class="mrsm-field-label" for="team-secret-value">Or enter a value</label>
+              <input id="team-secret-value" class="form-control" type="password" autocomplete="new-password">
+            </div>
+            <p role="status" aria-live="polite"></p>
+            <div class="team-secret-actions">
+              <button type="button" class="btn btn-outline-danger" data-remove>Delete</button>
+              <button type="button" class="btn btn-secondary" data-close>Close</button>
+              <button type="submit" class="btn btn-primary">Save</button>
+            </div>
           </form>`;
         const form = dialog.querySelector('form');
         const name = form.querySelector('#team-secret-name');
@@ -90,7 +93,8 @@
         form.onsubmit = function (submitEvent) { submitEvent.preventDefault(); change(false); };
         form.querySelector('[data-remove]').onclick = () => change(true);
         form.querySelector('[data-close]').onclick = () => dialog.close();
-        dialog.querySelector('h4').textContent = team + ' secrets';
+        // Every plugin and terminal in the team's sandbox can read them: the title says so.
+        dialog.querySelector('h2').textContent = "Secrets all of " + team + "'s code can read";
         document.body.appendChild(dialog);
         const observer = new MutationObserver(() => { if (!current() && dialog.open) dialog.close(); });
         observer.observe(document.body, {childList: true, subtree: true});

@@ -46,12 +46,11 @@ from meerschaum.api.dash.components import (
     console_nav_context,
     personalize_navbar,
 )
-from meerschaum.api.dash.keys import build_flags_row, build_flags_options
 from meerschaum.api.dash.execute import omit_actions
 from meerschaum.api.dash import pages
 from meerschaum.utils.typing import Dict, Union
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
-from meerschaum.utils.misc import filter_keywords, flatten_list, string_to_dict
+from meerschaum.utils.misc import filter_keywords, string_to_dict
 from meerschaum.utils.yaml import yaml
 from meerschaum.utils.warnings import warn
 from meerschaum.actions import get_subactions, actions
@@ -232,11 +231,11 @@ def update_page_layout_div(
     else:
         session_store_to_return = dash.no_update
 
+    if pathname.rstrip('/') == '/dash/settings' and '/dash/settings' not in _paths:
+        pathname = '/dash/password-reset'  # Settings, unless a plugin's page has the short path.
     dashless_pathname = pathname[len('/dash'):] if pathname.startswith('/dash') else pathname
     base_path = ('/dash/' + dashless_pathname.lstrip('/').split('/', maxsplit=1)[0]).rstrip('/')
-    complete_path = (
-        pathname.rstrip('/') + '/'
-    ).rstrip('/')
+    complete_path = pathname.rstrip('/')
 
     source_page = None
     source_page_handled = False
@@ -468,36 +467,6 @@ def update_actions(action: str, subaction: str):
         _subactions_options,
         len(_subactions) == 0,
     )
-
-
-@dash_app.callback(
-    Output('input-flags-div', 'children'),
-    Output('flags-dropdown', 'options'),
-    Input({'type': 'input-flags-dropdown', 'index': ALL}, 'value'),
-    Input({'type': 'input-flags-remove-button', 'index': ALL}, 'n_clicks'),
-    State({'type': 'input-flags-dropdown-text', 'index': ALL}, 'value'),
-)
-def update_flags(input_flags_dropdown_values, n_clicks, input_flags_texts):
-    """
-    Update the flags dropdowns on updates.
-    """
-    ctx = dash.callback_context
-    trigger = ctx.triggered[0]['prop_id'].split('.')[0]
-    trigger_dict = json.loads(trigger) if trigger else {}
-    trigger_type = trigger_dict.get('type', None)
-    taken_input_flags = set(flatten_list(input_flags_dropdown_values))
-
-    remove_index = trigger_dict['index'] if trigger_type == 'input-flags-remove-button' else None
-    rows = [
-        build_flags_row(i, val, val_text)
-        for i, (val, val_text) in enumerate(zip(input_flags_dropdown_values, input_flags_texts))
-        if i != remove_index
-    ]
-
-    if not rows or input_flags_dropdown_values[-1]:
-        rows.append(build_flags_row(len(rows), None, None, taken_input_flags=taken_input_flags))
-
-    return rows, build_flags_options()
 
 
 @dash_app.callback(
@@ -836,28 +805,6 @@ def clear_location_keys_input(val):
     Reset the connector key input box.
     """
     return ''
-
-@dash_app.callback(
-    Output(component_id='subaction-dropdown-text', component_property='value'),
-    Input(component_id='clear-subaction-dropdown-text-button', component_property='n_clicks'),
-)
-def clear_subaction_dropdown_text(val):
-    """
-    Reset the connector key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output('arguments-collapse', 'is_open'),
-    Input('show-arguments-collapse-button', 'n_clicks'),
-    State('arguments-collapse', 'is_open'),
-)
-def show_arguments_collapse(n_clicks : int, is_open : bool):
-    """
-    Show or hide the arguments Collapse.
-    """
-    return not is_open if n_clicks else is_open
-
 
 dash_app.clientside_callback(
     """

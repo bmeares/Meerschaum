@@ -23,7 +23,7 @@ from dash.dependencies import Input, Output, State, ALL
 from dash.exceptions import PreventUpdate
 from dash import no_update
 from meerschaum.api.dash.components import alert_from_success_tuple
-from meerschaum.api.dash import access, teams as team_records
+from meerschaum.api.dash import access, ui, teams as team_records
 from meerschaum.api.dash.viewer import GRID_PERMISSIONS
 from meerschaum.api.dash import team_setup
 from meerschaum.api.dash.users import (
@@ -105,9 +105,8 @@ def render_users_page(
     who = _viewer(session_store_data)
     if not who.active:
         return (
-            html.Div(
-                [html.H5('Sign in to see the users'), dbc.Button('Sign in', href='/dash/login', color='primary')],
-                className='console-empty',
+            ui.empty_state(
+                'Sign in to see the users', dbc.Button('Sign in', href='/dash/login', color='primary'),
             ),
             HIDDEN, 1, 1, HIDDEN, True, HIDDEN, HIDDEN, HIDDEN, HIDDEN,
         )

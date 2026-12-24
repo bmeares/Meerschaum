@@ -893,7 +893,7 @@ button = find(pages.tokens.layout, 'tokens-create-button')
 as_viewer()
 ct.get_tokens_table = lambda session_id: ([], [])
 ct.get_user_from_session = lambda session_id: None
-empty = ct.refresh_tokens_button_click(None, {'session-id': 'x'})
+empty = ct.render_tokens(0, {'session-id': 'x'})
 conn = get_api_connector()
 conn.register_user(User('c-tok-admin', 'correct-horse-1', type='admin', instance=conn))
 conn.register_user(User('c-tok-user', 'correct-horse-1', attributes={'scopes': ['pipes:read', 'jobs:read']}, instance=conn))

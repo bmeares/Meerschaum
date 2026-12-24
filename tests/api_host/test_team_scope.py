@@ -207,10 +207,10 @@ client = TestClient(build_app())
 client.cookies.set('mrsm-session-id', session['session-id'])
 dependencies = client.get('/dash/_dash-dependencies').json()
 
-def click(button, state=()):
+def click(button, state=(), prop_name='n_clicks'):
     output = next(
         dep['output'] for dep in dependencies
-        if dep['inputs'] == [{'id': button, 'property': 'n_clicks'}]
+        if dep['inputs'] == [{'id': button, 'property': prop_name}]
     )
     return client.post('/dash/_dash-update-component', json={
         'output': output,
@@ -220,12 +220,12 @@ def click(button, state=()):
                 part.split('.', 1) for part in output.strip('.').split('...')
             )
         ],
-        'inputs': [{'id': button, 'property': 'n_clicks', 'value': 1}],
-        'changedPropIds': [button + '.n_clicks'],
+        'inputs': [{'id': button, 'property': prop_name, 'value': 1}],
+        'changedPropIds': [button + '.' + prop_name],
         'state': [*state, {'id': 'session-store', 'property': 'data', 'value': session}],
     })
 
-listing = click('tokens-refresh-button')
+listing = click('tokens-refresh', prop_name='data')
 response = click('tokens-register-button', [
     {'id': 'tokens-name-input', 'property': 'value', 'value': 'team-read'},
     {'id': 'tokens-scopes-checklist', 'property': 'value', 'value': ['pipes:read']},

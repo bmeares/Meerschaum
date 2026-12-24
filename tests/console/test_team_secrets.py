@@ -169,6 +169,7 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
     server = credential_server
     db, team_id, other_id, launcher = _start(server)
     page = context.new_page()
+    page.emulate_media(color_scheme='dark')
     tab = Tab(page, server.base_url)
     tab.login(MANAGER, PASSWORD, path='/dash/teams')
     row = page.locator('#teams-table tr').filter(has=page.get_by_text(TEAM, exact=True))

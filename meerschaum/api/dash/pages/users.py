@@ -12,6 +12,7 @@ from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
+from meerschaum.api.dash import ui
 from meerschaum.api.dash.components import build_pages_navbar
 from meerschaum.api.dash.users import build_users_modals
 
@@ -48,31 +49,28 @@ def layout(pathname=None, href=None):
     """The Users & Teams page with the tab of its path."""
     tab = tab_of_path(pathname)
     search_box = dbc.Input(
-        id="search-users-input",
-        placeholder="Search users",
-        type="search",
+        id='search-users-input',
+        placeholder='Search users',
+        type='search',
         debounce=True,
         autoComplete='off',
+        class_name='mrsm-search',
     )
+    ### `render_users_page` hides the header and the tabs on one user's page, which has its own.
     return [
         build_pages_navbar(active='users'),
         dcc.Location(id='users-location'),
-        dbc.Container([
+        html.Main([
             html.Div(
-                [
-                    html.H3('Users & Teams'),
-                    html.Div(
-                        [
-                            dbc.Button('Add user', id='users-add-button', color='primary'),
-                            dbc.Button('New team', id='teams-new-button', color='primary'),
-                        ],
-                        id='users-add-button-div',
-                        hidden=True,
-                        className='console-page-actions',
-                    ),
-                ],
+                ui.page_header('Users & Teams', actions=html.Div(
+                    [
+                        dbc.Button('Add user', id='users-add-button', color='primary'),
+                        dbc.Button('New team', id='teams-new-button', color='primary'),
+                    ],
+                    id='users-add-button-div',
+                    hidden=True,
+                )),
                 id='users-header',
-                className='console-page-header',
             ),
             dbc.Tabs(
                 [
@@ -83,8 +81,10 @@ def layout(pathname=None, href=None):
                 active_tab=tab,
                 class_name='users-tabs',
             ),
-            html.Div(search_box, id='users-search-wrapper', className='console-search'),
+            ui.filters(search_box, id='users-search-wrapper',
+                       style=({'display': 'none'} if tab == 'teams' else {})),
             html.Div(id='users-alert-div'),
+            html.Div([], id='users-content-div'),
             dbc.Pagination(
                 id='users-pagination',
                 max_value=1,
@@ -92,11 +92,11 @@ def layout(pathname=None, href=None):
                 first_last=True,
                 previous_next=True,
                 fully_expanded=False,
+                class_name='mt-3',
                 style={'justify-content': 'center', 'display': 'none'},
             ),
-            html.Div([], id='users-content-div'),
             dcc.Store(id='users-refresh', data=0),
             dcc.Store(id='users-role-presets', data=role_presets()),
             *build_users_modals(),
-        ], class_name='console-page users-page'),
+        ], className='mrsm-page users-page'),
     ]

@@ -69,7 +69,7 @@
 :where(:root[data-mrsm-console]) :is(.form-control-sm, .form-select-sm, .custom-select-sm) { font-size: var(--mrsm-text-sm); }
 :where(:root[data-mrsm-console]) :is(.form-control, .form-select, .custom-select, textarea):focus { border-color: var(--mrsm-accent); box-shadow: 0 0 0 1px var(--mrsm-accent); }
 :where(:root[data-mrsm-console]) ::placeholder { color: var(--mrsm-muted) !important; opacity: 1; }
-:where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border-color: var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border: 1px solid var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-check-input:checked { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
 :where(:root[data-mrsm-console]) .input-group-text { color: var(--mrsm-muted); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-text { color: var(--mrsm-muted); }
@@ -98,8 +98,9 @@
 :where(:root[data-mrsm-console]) .dropdown-item:is(.disabled, :disabled) { color: var(--mrsm-muted); }
 :where(:root[data-mrsm-console]) .dropdown-item.text-danger:hover { background-color: var(--mrsm-bad-tint); }
 :where(:root[data-mrsm-console]) .dropdown-divider { border-color: var(--mrsm-border); }
-:where(:root[data-mrsm-console][data-mrsm-theme="dark"]) .btn-close { filter: invert(1) grayscale(1) brightness(1.6); }
-:where(:root[data-mrsm-console][data-mrsm-theme="light"]) .btn-close { filter: none; }
+:where(:root[data-mrsm-console]) .btn-close { filter: none; }
+/* The light theme draws it black in dialogs only. */
+:where(:root[data-mrsm-theme="light"]) :is(.alert, .offcanvas) .btn-close { filter: invert(1); }
 
 /* Alerts: a tinted surface with the state's color at its edge. */
 :where(:root[data-mrsm-console]) .alert { --edge: var(--mrsm-run); color: var(--mrsm-text); background-color: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-left: 3px solid var(--edge); border-radius: var(--mrsm-radius); overflow-wrap: anywhere; }
@@ -180,6 +181,10 @@
 .mrsm-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
 .mrsm-filters > .mrsm-search { flex: 1 1 240px; max-width: 420px; }
 
+/* A field of a form: its label above it. */
+.mrsm-field { min-width: 0; margin-bottom: 16px; }
+.mrsm-field-label { display: block; margin-bottom: 6px; color: var(--mrsm-text); font-size: var(--mrsm-text-sm); font-weight: 700; }
+
 /* A table in a frame that scrolls sideways when it must. */
 .mrsm-table-frame { width: 100%; overflow-x: auto; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
 .mrsm-table { width: 100%; margin: 0; border-collapse: collapse; color: var(--mrsm-text); font-size: var(--mrsm-text-md); }
@@ -189,6 +194,12 @@
 .mrsm-table tbody tr:hover { background: var(--mrsm-surface-2); }
 .mrsm-table .mrsm-num { text-align: right; font-variant-numeric: tabular-nums; }
 .mrsm-table .mrsm-cell-actions { width: 1%; text-align: right; white-space: nowrap; }
+
+/* A row's `⋮` menu. */
+.mrsm-row-menu .dropdown-toggle { min-width: 36px; padding: 4px 10px; color: var(--mrsm-text); font-size: var(--mrsm-text-lg); line-height: 1; text-decoration: none; }
+.mrsm-row-menu .dropdown-toggle::after { display: none; }
+/* An open row menu is not clipped by the frame, however short the table. */
+.mrsm-table-frame:has(.dropdown-menu.show) { overflow: visible; }
 
 /* A state: a dot and a word in the state's color, wherever a state is shown. */
 .mrsm-status { --state: var(--mrsm-idle); display: inline-flex; align-items: center; gap: 0.5em; color: var(--mrsm-text); white-space: nowrap; }
@@ -227,6 +238,18 @@
   .mrsm-page { padding-top: 14px; }
   .mrsm-page-actions { width: 100%; margin-left: 0; }
   .mrsm-page-actions > .btn { flex: 1 1 auto; }
-  .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link), .mrsm-theme-choice button { min-height: 44px; }
+  .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link), .mrsm-theme-choice button, .mrsm-row-menu .dropdown-toggle { min-width: 44px; min-height: 44px; }
   .mrsm-filters > .mrsm-search { max-width: none; }
+
+  /* A table as a list: a row's name and menu, then each filled cell under them with its label. */
+  .mrsm-table-list, .mrsm-table-list tbody { display: block; }
+  .mrsm-table-list thead { display: none; }
+  .mrsm-table-list tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 6px 0 10px; }
+  .mrsm-table-list tbody tr + tr { border-top: 1px solid var(--mrsm-border); }
+  .mrsm-table-list tbody tr > td { display: block; grid-column: 1 / -1; min-width: 0; padding: 2px 14px; border: 0; overflow-wrap: anywhere; }
+  .mrsm-table-list tbody tr > td:first-child { grid-column: 1; grid-row: 1; }
+  .mrsm-table-list tbody tr > td.mrsm-cell-actions { grid-column: 2; grid-row: 1; width: auto; padding: 0 4px; }
+  .mrsm-table-list tbody tr > td[data-label] { display: grid; grid-template-columns: 8rem minmax(0, 1fr); text-align: left; }
+  .mrsm-table-list tbody tr > td[data-label]::before { content: attr(data-label); color: var(--mrsm-muted); }
+  .mrsm-table-list tbody tr > td:empty { display: none; }
 }

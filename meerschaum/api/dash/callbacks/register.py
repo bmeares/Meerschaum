@@ -80,6 +80,7 @@ def validate_email(email):
     Output('register-alert-div', 'children'),
     Input('register-username-input', 'n_submit'),
     Input('register-password-input', 'n_submit'),
+    Input('register-email-input', 'n_submit'),
     Input('register-button', 'n_clicks'),
     State("register-username-input", "value"),
     State("register-password-input", "value"),
@@ -88,6 +89,7 @@ def validate_email(email):
 def register_button_click(
     username_submit,
     password_submit,
+    email_submit,
     n_clicks,
     username,
     password,
@@ -97,7 +99,7 @@ def register_button_click(
     Register the account (an administrator on an instance without users, else with the default
     role, if self-registration is on) and open the console signed in.
     """
-    if not n_clicks:
+    if not (n_clicks or username_submit or password_submit or email_submit):
         raise PreventUpdate
     from meerschaum.api.dash.registration import register_account, sign_in
     form_class = 'form-control'

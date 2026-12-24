@@ -420,21 +420,21 @@ def test_exec_sends_the_subaction_the_dashboard_shows(webterm_server, context):
 
 
 def test_dashboard_buttons_keep_their_rows_at_every_width(webterm_server, context):
-    """No label wraps or clips and the terminal button stays beside Exec, at every width."""
+    """No label wraps or clips and the output's tabs stay on one row, at every width."""
     tab = Tab(context.new_page(), webterm_server.base_url)
     tab.login()
     page = tab.page
     page.wait_for_selector('#go-button')
     measure = """() => {
         const box = id => document.getElementById(id).getBoundingClientRect();
-        const ids = ['go-button', 'show-webterm-button', 'get-pipes-button', 'get-jobs-button',
-                     'get-pipelines-button'];
-        const buttons = ids.map(id => document.getElementById(id));
+        const tabs = ['show-webterm-button', 'get-pipes-button', 'get-jobs-button',
+                      'get-pipelines-button'];
+        const buttons = ['go-button', ...tabs].map(id => document.getElementById(id));
         return {
             clipped: buttons.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.id),
-            heights: buttons.map(b => Math.round(b.getBoundingClientRect().height)),
-            exec_top: Math.round(box('go-button').top),
-            term_top: Math.round(box('show-webterm-button').top),
+            heights: tabs.map(id => Math.round(box(id).height)),
+            tops: tabs.map(id => Math.round(box(id).top)),
+            run_height: box('go-button').height,
             page_width: document.documentElement.scrollWidth,
             view_width: document.documentElement.clientWidth,
         };
@@ -445,7 +445,7 @@ def test_dashboard_buttons_keep_their_rows_at_every_width(webterm_server, contex
         layout = page.evaluate(measure)
         assert layout['clipped'] == [], (width, layout)
         assert len(set(layout['heights'])) == 1, (width, layout)
-        assert layout['exec_top'] == layout['term_top'], (width, layout)
+        assert len(set(layout['tops'])) == 1 and layout['run_height'] < 50, (width, layout)
         assert layout['page_width'] <= layout['view_width'], (width, layout)
     ### Plugins, Users and Runs are pages of the navigation now, not a "More" menu here.
     assert page.locator('#get-items-menu').count() == 0
@@ -885,7 +885,7 @@ def test_users_page_lists_the_users(server, tab):
     tab.goto('/dash/users', '#users-table')
     tab.page.wait_for_selector(f'#users-table tbody tr:has(a:text-is("{USERNAME}"))')
     row = tab.page.locator(f'#users-table tbody tr:has(a:text-is("{USERNAME}"))')
-    assert 'admin' in row.inner_text()
+    assert 'Admin' in row.inner_text()
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -897,7 +897,7 @@ def test_tokens_page_registers_a_token(server, tab):
     tab.page.click('#tokens-create-button')
     tab.page.wait_for_selector('.modal.show')
     tab.page.fill('.modal.show input[type=text]', 'w7-token')
-    tab.page.click('.modal.show button:text-is("Register")')
+    tab.page.click('.modal.show button:text-is("Create token")')
     _wait_text(tab.page, '.modal.show', 'Client Secret')
     shown = tab.page.inner_text('.modal.show')
     assert 'Client Secret' in shown and 'mrsm-key:' in shown

@@ -5,16 +5,6 @@
 :where(:root:not([data-mrsm-console])) .btn-link {
   color: var(--bs-light);
 }
-.content-div-right pre {
-  font-family: Consolas, Menlo, Monaco, Lucida Console, Liberation Mono, DejaVu Sans Mono, Bitstream Vera Sans Mono, Courier New, monospace, serif;
-  margin-bottom: 10px;
-  overflow: auto;
-  width: 100ch;
-  padding: 5px;
-  width: 650px!ie7;
-  padding-bottom: 20px!ie7;
-  max-height: 600px;
-}
 #console-div {
   overflow-y: scroll;
   max-height: 85vh;
@@ -145,11 +135,6 @@
   max-width: 36rem;
   margin: 0 auto;
 }
-.plugins-empty-icon {
-  font-size: 3.5rem;
-  line-height: 1;
-  margin-bottom: 0.5em;
-}
 .plugins-empty-state pre,
 .plugins-empty-state code {
   text-align: left;
@@ -157,96 +142,11 @@
 .job-card-text {
   font-family: Consolas, Menlo, Monaco, Lucida Console, Liberation Mono, DejaVu Sans Mono, Bitstream Vera Sans Mono, Courier New, monospace, serif;
 }
-.accordion {
-  /* background-color: var(--dark); */
-}
-#get-items-menu {
-  width: 100%;
-}
-/* The dashboard's action buttons: columns follow the card's width, never a label's wrap. */
-.console-actions-card {
-  container-type: inline-size;
-}
-.console-actions {
-  display: grid;
-  gap: 0.5rem;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.console-actions .btn {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.console-actions-exec {
-  width: 100%;
-}
-.console-actions-exec #go-button {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.console-actions-exec #show-webterm-button {
-  flex: 0 0 2.75rem;
-  padding-left: 0;
-  padding-right: 0;
-}
-.console-actions-more {
-  grid-column: 1 / -1;
-}
-@container (max-width: 28rem) {
-  .console-actions {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container (max-width: 13rem) {
-  .console-actions {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 .instance-select {
   background-color : var(--bs-secondary) !important;
   color: var(--mrsm-text);
   margin-top: 5px;
 }
-.input-text {
-  font-family: Consolas, Menlo, Monaco, Lucida Console, Liberation Mono, DejaVu Sans Mono, Bitstream Vera Sans Mono, Courier New, monospace, serif !important;
-}
-.pages-offcanvas-accordion div {
-  padding: 0 !important;
-}
-/* Page-navigation sidebar (offcanvas): theme-aware links with a subtle, full-row
-   hover highlight (no per-button box; works in both the dark and light themes).
-   Structure/borders/padding of the rows are left to Bootstrap. */
-#pages-offcanvas .btn {
-  background-color: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  color: inherit !important;
-  width: 100%;
-  text-align: left;
-}
-#pages-offcanvas .list-group-item {
-  background-color: transparent !important;
-}
-#pages-offcanvas .list-group-item:hover {
-  background-color: var(--mrsm-surface-2) !important;
-}
-/* Accordion group headers (e.g. "Settings") match the nav links, not a dark box. */
-#pages-offcanvas .accordion,
-#pages-offcanvas .accordion-item,
-#pages-offcanvas .accordion-button {
-  background-color: transparent !important;
-  color: inherit !important;
-  box-shadow: none !important;
-}
-#pages-offcanvas .accordion-button:hover {
-  background-color: var(--mrsm-surface-2) !important;
-}
-/* The current page is highlighted with a slightly darker "selected" shade. */
-#pages-offcanvas .sidebar-nav-active,
-#pages-offcanvas .sidebar-nav-active:hover {
-  background-color: var(--mrsm-selected) !important;
-}
-
 /* restyle radio items */
 .radio-group .form-check {
   padding-left: 0;
@@ -263,7 +163,7 @@
   margin-left: -1px;
 }
 
-/* The output of `Exec` and `Follow logs` on the dashboard (v5). */
+/* The Terminal page's output of `Follow logs` and a pipe's Manage menu. */
 #exec-view {
   overflow-y: scroll;
   max-height: 83vh;
@@ -280,7 +180,7 @@
 }
 .exec-header {
   padding: 0.25em 0.5em;
-  font-size: 0.9em;
+  font-size: var(--mrsm-text-sm);
 }
 
 /* A job's logs ("Logs" > "View"): opened at the end, following new lines while scrolled there. */
