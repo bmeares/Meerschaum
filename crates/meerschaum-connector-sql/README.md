@@ -341,8 +341,9 @@ With the `duckdb` feature, runtime queries execute UTC timestamp arithmetic thro
 naive UTC timestamps before restoring TIMESTAMPTZ, avoiding the ICU-dependent interval
 operator. The public v4 query renderer and its reference fixtures remain unchanged.
 
-SQLite staged updates index the temporary table’s COALESCE key expressions to avoid repeated
-full scans while preserving v4’s null-sentinel comparisons. `MRSM_CORE_TRACE=1` reports
+SQLite staged updates look each row up in the target’s own index. Where they must compare v4’s
+null sentinels instead, they index the temporary table’s COALESCE key expressions to avoid repeated
+full scans. `MRSM_CORE_TRACE=1` reports
 filtering and SQL update stage times.
 
 DuckDB pools share a single native database instance per canonical file path; connections

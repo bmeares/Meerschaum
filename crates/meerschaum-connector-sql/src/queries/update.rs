@@ -463,7 +463,7 @@ fn sqlite_affinity(dtype: &str) -> u8 {
 }
 
 /// Whether `get_update_queries(args)` renders the [`UpdateQueriesArgs::indexed_match`] update.
-fn indexed_match_applies(args: &UpdateQueriesArgs<'_>) -> bool {
+pub(crate) fn indexed_match_applies(args: &UpdateQueriesArgs<'_>) -> bool {
     args.indexed_match
         && !args.upsert
         && matches!(args.flavor, Flavor::Sqlite | Flavor::Geopackage)
