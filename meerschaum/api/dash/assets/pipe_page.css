@@ -1,0 +1,166 @@
+/* A pipe's page (`pipe_detail.py`): its header, tabs, dialogs and output, the Data tab
+   (`pipe_data.py`) and the Lineage graph (`pipe_lineage.py`). */
+
+.pipe-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pipe-detail-actions[hidden] { display: none; }
+.pipes-detail-page .mrsm-page-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pipes-access-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pipes-access-badges:empty { display: none; }
+.pipes-access-badge { font-weight: 400; }
+.pipes-badge-key { color: var(--mrsm-muted); font-weight: 400; }
+.pipes-lock-badge { font-size: var(--mrsm-text-md); }
+.pipes-detail-content { min-height: 200px; padding: 18px 0; }
+.pipes-detail-content .mrsm-section:first-child { margin-top: 0; }
+.pipes-editing .nav-tabs .nav-link.active { border-bottom-color: var(--mrsm-warn); }
+.pipes-detail-page .mrsm-table a, .pipes-detail-page .pipe-fact a { color: var(--mrsm-link); text-decoration: none; }
+.pipes-detail-page :is(.mrsm-table, .pipe-fact) a:hover { text-decoration: underline; }
+/* One filled button: Update is the main action while editing. */
+.pipes-editing #pipe-action-sync { color: var(--mrsm-text); background: var(--mrsm-surface-2); border-color: var(--mrsm-border); }
+.pipes-read-error { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Overview: the last sync, then what the pipe is. */
+.pipe-last-sync-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; min-height: 30px; }
+.pipe-last-sync-head > .btn { margin-left: auto; }
+.pipe-last-sync-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--mrsm-muted); font-variant-numeric: tabular-nums; }
+.pipe-last-sync-failed { border-left: 3px solid var(--mrsm-bad); }
+.pipe-last-sync-error { max-height: 60vh; margin: 12px 0 0; padding: 12px 14px; overflow: auto; font-size: var(--mrsm-text-sm); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--mrsm-bad-tint); border-radius: var(--mrsm-radius); }
+.pipe-facts { display: flex; flex-wrap: wrap; gap: 14px 40px; margin: 12px 0 0; }
+.pipe-fact { min-width: 0; }
+.pipe-fact dt { color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-weight: 400; }
+.pipe-fact dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 26px; margin: 2px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pipe-fact dd .btn-link { padding: 0; }
+.pipe-fact-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.pipe-column-dtype > .mrsm-tag { margin-left: 8px; color: var(--mrsm-muted); }
+
+/* The row under an editor: its choices, then the button that saves it. */
+.pipes-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0; }
+.pipes-editor-actions .form-check { margin: 0; }
+
+/* The Manage dialogs. */
+.pipes-dialog-field { margin-bottom: 14px; }
+.pipes-dialog-field > .form-label { margin: 0 0 4px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); }
+.pipes-dialog-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pipes-dialog-pair[hidden] { display: none; }
+.pipes-dialog .form-check { margin-bottom: 6px; }
+
+/* Output of Sync, Verify and the Manage actions. */
+.pipes-output-panel { margin: 16px 0; padding: 12px 16px; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
+.pipes-output-panel[hidden] { display: none; }
+.pipes-output-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pipes-output-command { overflow-wrap: anywhere; }
+.pipes-output-status { color: var(--mrsm-muted); }
+.pipes-output-running::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border: 2px solid var(--mrsm-accent); border-right-color: transparent; border-radius: 50%; animation: pipes-spin .8s linear infinite; }
+.pipes-output-finished { color: var(--mrsm-ok); }
+.pipes-output-disconnected { color: var(--mrsm-warn); }
+.pipes-output-header button { margin-left: auto; }
+.pipes-output { max-height: 50vh; overflow: auto; margin: 12px 0 0; font-size: var(--mrsm-text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+@keyframes pipes-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .pipes-output-running::before { animation: none; } }
+
+/* Data: the range and filters of both, the chart, the rows. */
+.pipe-data-scope { min-height: 32px; }
+.pipe-data-control { margin: 0; }
+.pipe-data-control .form-select { width: auto; }
+@media (min-width: 768px) {
+  .pipe-data-control :is(.form-select, .form-control:not(textarea)), .pipe-data-scope .btn, .pipe-data-controls .btn { min-height: 34px; }
+}
+.pipe-data-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pipe-data-custom[hidden] { display: none; }
+.pipe-data-drawn { color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-variant-numeric: tabular-nums; }
+.pipe-data-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pipe-data-chips:empty { display: none; }
+.pipe-data-chip { display: inline-flex; align-items: center; max-width: 320px; padding-left: 10px; font-size: var(--mrsm-text-sm); background: var(--mrsm-selected); border-radius: var(--mrsm-radius-pill); }
+.pipe-data-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipe-data-chip > button { min-width: 28px; min-height: 28px; color: var(--mrsm-muted); background: none; border: 0; border-radius: var(--mrsm-radius-pill); }
+.pipe-data-chip > button:hover { color: var(--mrsm-text); }
+
+/* A button that opens a panel over the page. */
+.pipe-data-menu { position: relative; }
+.pipe-data-menu > summary { list-style: none; }
+.pipe-data-menu > summary::-webkit-details-marker { display: none; }
+.pipe-data-panel { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; display: grid; gap: 8px; width: 280px; max-height: 60vh; padding: 12px; overflow: auto; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius); box-shadow: 0 8px 24px var(--mrsm-shadow); }
+.pipe-data-panel .form-select { width: 100%; }
+.mrsm-section-actions .pipe-data-panel { left: auto; right: 0; }
+.pipe-data-json[open] > summary { margin-bottom: 8px; }
+.pipe-data-json textarea { width: 100%; min-height: 110px; margin-bottom: 8px; font-family: var(--bs-font-monospace, monospace); font-size: var(--mrsm-text-sm); }
+
+.pipe-data-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pipe-data-wide { flex: 0 1 260px; min-width: 160px; }
+.pipe-data-wide .dash-dropdown { width: 100%; min-height: 34px; font-size: var(--mrsm-text-sm); border-radius: var(--mrsm-radius); }
+.pipe-data-kind { margin-left: auto; }
+.pipe-data-kind .form-check { margin: 0; padding: 0; }
+.pipe-data-kind .form-check + .form-check .btn { margin-left: -1px; }
+.pipe-data-kind .form-check:first-child .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.pipe-data-kind .form-check:last-child .btn { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.pipe-data-kind .btn-check:focus-visible + .btn { outline: 2px solid var(--mrsm-accent); outline-offset: 1px; }
+/* The chart keeps its height while it loads, and grows by a panel per column drawn. */
+.pipe-data-graph { width: 100%; height: 340px; }
+.pipe-data-chart[data-panels="2"] .pipe-data-graph { height: 480px; }
+.pipe-data-chart[data-panels="3"] .pipe-data-graph { height: 640px; }
+.pipe-data-chart:is([data-panels="4"], [data-panels="5"]) .pipe-data-graph { height: 900px; }
+.pipe-data-chart:is([data-panels="6"], [data-panels="7"], [data-panels="8"]) .pipe-data-graph { height: 1300px; }
+
+.pipe-data-frame { max-height: 70vh; overflow: auto; }
+.pipe-data-rows { font-size: var(--mrsm-text-sm); }
+.pipe-data-rows :is(th, td), #pipe-runs-table td { white-space: nowrap; }
+.pipe-data-rows td { vertical-align: top; }
+.pipe-data-rows thead th { position: sticky; z-index: 1; top: 0; background: var(--mrsm-surface); }
+.pipe-data-sort { display: inline-flex; align-items: center; vertical-align: middle; padding: 0; color: inherit; font-weight: 700; background: none; border: 0; }
+.pipe-data-sort::after { content: ''; display: inline-block; width: 1em; color: var(--mrsm-link); }
+/* Numbers end at the right edge, so their arrow comes first. */
+.mrsm-num > .pipe-data-sort { flex-direction: row-reverse; }
+[aria-sort="ascending"] > .pipe-data-sort::after { content: ' ↑'; }
+[aria-sort="descending"] > .pipe-data-sort::after { content: ' ↓'; }
+.pipe-data-time { font-variant-numeric: tabular-nums; }
+.pipe-data-null { color: var(--mrsm-muted); font-size: var(--mrsm-text-xs); }
+.pipe-data-long > summary { cursor: pointer; }
+.pipe-data-long > pre { max-width: 640px; max-height: 320px; margin: 6px 0 0; overflow: auto; font-size: var(--mrsm-text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pipe-data-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.pipe-data-summary { margin-right: auto; color: var(--mrsm-muted); font-variant-numeric: tabular-nums; }
+
+/* Lineage: boxes placed by the server over the lines that join them. */
+.pipe-lineage-actions { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+.pipe-lineage { overflow: auto; max-height: 75vh; padding: 24px; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
+.pipe-lineage-drawing { position: relative; margin: 0 auto; }
+.pipe-lineage-drawing > svg { position: absolute; inset: 0; }
+.pipe-lineage path { fill: none; stroke: var(--mrsm-border-strong); stroke-width: 1.5; }
+.pipe-lineage path.pipe-lineage-near { stroke: var(--mrsm-accent); }
+.pipe-lineage ul { margin: 0; padding: 0; list-style: none; }
+.pipe-lineage-item { position: absolute; width: 250px; height: 84px; }
+.pipe-lineage-item > * { display: flex; flex-direction: column; justify-content: center; gap: 6px; width: 100%; height: 100%; padding: 8px 12px; overflow: hidden; color: var(--mrsm-text); font-size: var(--mrsm-text-sm); text-decoration: none; background: var(--mrsm-bg); border: 1px solid var(--mrsm-border-strong); border-radius: var(--mrsm-radius); }
+.pipe-lineage-item > a:hover { color: var(--mrsm-text); text-decoration: none; border-color: var(--mrsm-accent); }
+.pipe-lineage-this > * { background: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+.pipe-lineage-rest > * { align-items: center; color: var(--mrsm-muted); border-style: dashed; }
+.pipe-lineage-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.pipe-lineage-instance { margin-left: 6px; color: var(--mrsm-muted); }
+
+/* Phones: the graph is a list, indented from parents to children; the rows keep their table. */
+@media (max-width: 767.98px) {
+  .pipes-detail-page .mrsm-page-actions, .pipe-detail-actions { width: 100%; }
+  .pipe-detail-actions > * { flex: 1 1 auto; }
+  .pipe-detail-actions .dropdown > .btn { width: 100%; }
+  .pipe-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .pipes-detail-page .btn { display: inline-flex; align-items: center; justify-content: center; }
+  .pipes-dialog .form-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+  .pipe-data-scope > .pipe-data-control, .pipe-data-scope > .pipe-data-menu { flex: 1 1 40%; }
+  .pipe-data-scope .form-select, .pipe-data-menu > summary { width: 100%; }
+  .pipe-data-chip > button { min-width: 44px; min-height: 44px; }
+  .pipe-data-wide { flex: 1 1 100%; }
+  .pipe-data-wide :is(.dash-dropdown, .dash-dropdown-focus-target) { min-height: 44px; }
+  .pipe-data-controls > .pipe-data-control:first-child { flex: 1 1 40%; }
+  .pipe-data-controls > .pipe-data-control:first-child .form-select { width: 100%; }
+  .pipe-data-sort { min-height: 44px; }
+  .pipe-data-long > summary { min-height: 32px; }
+  .pipe-data-chart { padding: 12px; }
+  .pipe-lineage { max-height: none; padding: 12px; }
+  .pipe-lineage-drawing { width: auto !important; height: auto !important; }
+  .pipe-lineage-drawing > svg { display: none; }
+  .pipe-lineage-item { position: static; width: auto; height: auto; margin-bottom: 8px; }
+  .pipe-lineage-item > * { min-height: 52px; }
+  .pipe-lineage-level-1 { margin-left: 14px; }
+  .pipe-lineage-level-2 { margin-left: 28px; }
+  .pipe-lineage-level-3 { margin-left: 42px; }
+  .pipe-lineage-level-4 { margin-left: 56px; }
+  .pipe-lineage-level-5 { margin-left: 70px; }
+  .pipe-lineage-level-6 { margin-left: 84px; }
+}

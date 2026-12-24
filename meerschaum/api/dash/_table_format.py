@@ -55,13 +55,12 @@ def docs_to_table(docs: List[Dict[str, Any]]) -> Any:
 
 
 def build_recent_data_table(pipe: Any, limit: int = 10, debug: bool = False) -> Any:
-    """Render the recent backtrack rows of `pipe` as a Bootstrap table without pandas."""
+    """Render the newest rows of `pipe` as a Bootstrap table without pandas."""
     from dash import html
 
     try:
-        docs = pipe.get_backtrack_data(
-            backtrack_minutes=10, limit=limit, as_docs=True, debug=debug,
-        )
+        ### Not the backtrack window: rows further apart than it would leave out all but one.
+        docs = pipe.get_data(order='desc', limit=limit, as_docs=True, debug=debug)
         if not docs:
             return html.P("No recent data.")
         return html.Div(docs_to_table(docs), style={'overflowX': 'auto'})
