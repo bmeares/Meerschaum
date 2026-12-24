@@ -187,7 +187,7 @@ assert.strictEqual(w.mrsmLiveRunStatuses()['i|c|m|None'], 'running');
 s.emit(ev(1, 'chunk_started', {chunk: 0, total: 3, source: 'window'}));
 s.emit(ev(2, 'chunk_finished', {chunk: 0, success: true, rows: 7, inserted: 7}));
 assert.strictEqual(w.mrsmChunkProgress('i|c|m|None'), 'chunk 1/3 · 7 rows');
-assert.strictEqual(badge.textContent, 'running · chunk 1/3 · 7 rows');
+assert.strictEqual(badge.textContent, 'Running · chunk 1/3 · 7 rows');
 const ticks = props.filter(p => p[0] === 'pipeline-run-tick').length;
 assert.ok(ticks >= 1, 'chunk_finished asks for a refresh');
 // Another run's events (a shared stream must never mix runs) are ignored.

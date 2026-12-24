@@ -36,8 +36,9 @@ def _visible_ref(ref, session) -> bool:
     return bool(ref) and access.ref_is_visible(
         access.resolve_viewer(session), str(ref),
     )
-from meerschaum.api.dash import engine as _engine
+from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui
 from meerschaum.api.dash.callbacks import pipeline_flush as _flush
+from meerschaum.api.dash.pipeline_canvas import GROUP_THRESHOLD, build_pipeline_canvas
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 _flush.register_callbacks(dash_app)
@@ -78,235 +79,25 @@ def _filters_from_search(search: Optional[str]) -> Dict[str, str]:
     return filters
 
 
-#: Above this many Pipes, a Pipeline's canvas starts grouped by connector.
-GROUP_THRESHOLD: int = 25
-
-
-def classify_nodes(graph: Dict[str, Any], targets: List[str]) -> Dict[str, str]:
-    """
-    Each node's role in a Pipeline: `explicit` (a member), or a traversal Pipe `upstream` (an
-    ancestor of a member) or `downstream`.
-    """
-    refs = {node['pipe_ref'] for node in graph['nodes']}
-    explicit = refs & set(targets) if targets else set(refs)
-    parents_of, children_of = {}, {}
-    for edge in graph['edges']:
-        parents_of.setdefault(edge['child'], set()).add(edge['parent'])
-        children_of.setdefault(edge['parent'], set()).add(edge['child'])
-    def reach(start, links):
-        found, frontier = set(), set(start)
-        while frontier:
-            frontier = {ref for current in frontier for ref in links.get(current, ())} - found - explicit
-            found |= frontier
-        return found
-    upstream = reach(explicit, parents_of)
-    downstream = reach(explicit, children_of) - upstream
-    return {ref: ('explicit' if ref in explicit else 'downstream' if ref in downstream else 'upstream')
-            for ref in refs}
+def scroll_table(header, rows, label: str, class_name: str = '', **kwargs) -> Any:
+    """A `ui.table()` whose frame scrolls, reachable and named for the keyboard."""
+    frame = ui.table(header, rows, **kwargs)
+    frame.className += f' pipeline-table-scroll {class_name}'.rstrip()
+    frame.tabIndex, frame.role = 0, 'region'
+    setattr(frame, 'aria-label', label)
+    return frame
 
 
 def build_plan_table(graph: Dict[str, Any], viewer: Any = None) -> Any:
     """The plan: dependency order, planned action, reason and sync window of every Pipe."""
     positions = _engine.canvas_positions(graph)
-    return html.Div(dbc.Table([html.Thead(html.Tr([html.Th('Pipe'), html.Th('Action'), html.Th('Reason'), html.Th('Window')])),
-        html.Tbody([html.Tr([html.Td(html.Code(_engine.ref_label(node['pipe_ref']))),
-            html.Td(_flush.plan_action_cell(node, viewer=viewer)), html.Td(node.get('reason', '')),
-            html.Td(node.get('bounds_text') or _engine.bounds_label(node.get('bounds'), node.get('backtrack')))])
-            for node in sorted(graph['nodes'], key=lambda node: positions.get(node['pipe_ref'], (0, 0)))])], size='sm'),
-        className='pipeline-table-scroll pipeline-plan-table', tabIndex=0, role='region', **{'aria-label': 'Plan'})
-
-
-def dependency_label(count: int) -> str:
-    """`1 dependency`, `3 dependencies`: the canvas's links between Pipes."""
-    return f"{count} dependenc{'y' if count == 1 else 'ies'}"
-
-
-def build_pipeline_canvas(
-    graph: Dict[str, Any],
-    targets: List[str],
-    expanded: Optional[Dict[str, bool]] = None,
-    definition: Optional[Dict[str, Any]] = None,
-    registry: Optional[str] = None,
-    read_only: bool = False,
-) -> List[Any]:
-    """
-    One Pipeline's canvas: its explicit members, with traversal Pipes collapsed into
-    "+N upstream" / "+N downstream" nodes until expanded; over `GROUP_THRESHOLD` Pipes it is
-    grouped by connector. Members on another instance than the registry carry its badge.
-    """
-    expanded = expanded or {}
-    roles = classify_nodes(graph, targets)
-    hidden = {ref for ref, role in roles.items()
-              if role != 'explicit' and not expanded.get(role) and not expanded.get('family')}
-    counts = {role: sum(1 for ref in hidden if roles[ref] == role) for role in ('upstream', 'downstream')}
-    nodes = [node for node in graph['nodes'] if node['pipe_ref'] not in hidden]
-    edges = [edge for edge in graph['edges'] if edge['parent'] not in hidden and edge['child'] not in hidden]
-    placeholders = {}
-    for role in ('upstream', 'downstream'):
-        if not counts[role]:
-            continue
-        key = f'__{role}__'
-        placeholders[key] = role
-        nodes.append({'pipe_ref': key, 'label': f'+{counts[role]} {role}'})
-        linked = set()
-        for edge in graph['edges']:
-            if role == 'upstream' and edge['parent'] in hidden and roles[edge['parent']] == role and edge['child'] not in hidden:
-                linked.add((key, edge['child']))
-            elif role == 'downstream' and edge['child'] in hidden and roles[edge['child']] == role and edge['parent'] not in hidden:
-                linked.add((edge['parent'], key))
-        edges.extend({'parent': parent, 'child': child} for parent, child in sorted(linked))
-    ### The members the viewer may not see: one card with their count (`engine.plan_graph`).
-    hidden_count = int(graph.get('hidden', 0) or 0)
-    if hidden_count:
-        from meerschaum.api.dash.access import hidden_label
-        placeholders['__hidden__'] = 'hidden'
-        nodes.append({'pipe_ref': '__hidden__', 'label': hidden_label(hidden_count)})
-    real = [node for node in nodes if node['pipe_ref'] not in placeholders]
-    if len(real) > GROUP_THRESHOLD:
-        by_connector = {}
-        for node in real:
-            by_connector.setdefault(_engine.split_ref(node['pipe_ref'])[1], set()).add(node['pipe_ref'])
-        groups = [(connector, refs) for connector, refs in sorted(by_connector.items())]
-        groups[0] = (groups[0][0], groups[0][1] | set(placeholders))
-    else:
-        groups = [('', {node['pipe_ref'] for node in nodes})]
-    cards, connections = [], []
-    offset, width = 0, 390
-    for name, refs in groups:
-        subset = {'nodes': [node for node in nodes if node['pipe_ref'] in refs],
-                  'edges': [edge for edge in edges if edge['parent'] in refs and edge['child'] in refs]}
-        positions = _engine.canvas_positions(subset) if subset['nodes'] else {}
-        group_width = (max(x for x, _ in positions.values()) * 380 + 390) if positions else 390
-        group_height = (max(y for _, y in positions.values()) * 190 + 240) if positions else 240
-        top = offset + (56 if name else 16)
-        if name:
-            cards.append(html.Div(html.Span(name, className='pipeline-group-title'),
-                className='pipeline-group', style={'left': '12px', 'top': f'{offset + 8}px',
-                'width': f'{group_width - 12}px', 'height': f'{group_height + 24}px'},
-                **{'data-group': name}))
-        for node in subset['nodes']:
-            ref = node['pipe_ref']
-            x, y = positions[ref]
-            key = json.dumps([name, ref])
-            style = {'left': f'{32 + x * 380}px', 'top': f'{top + y * 190}px'}
-            if ref in placeholders and placeholders[ref] == 'hidden':
-                cards.append(html.Div(
-                    html.Strong(node['label']),
-                    className='pipeline-stage pipeline-placeholder pipeline-hidden-members',
-                    title=node['label'],
-                    style={**style, '--stage-color': '#5a6773'},
-                    **{'data-ref': ref, 'data-node': key, 'aria-label': node['label']},
-                ))
-                continue
-            if ref in placeholders:
-                role = placeholders[ref]
-                cards.append(html.Button(html.Strong(node['label']),
-                    id={'type': 'pipeline-expand', 'index': role}, n_clicks=0,
-                    className='pipeline-stage pipeline-placeholder', title=f'Show {role} Pipes',
-                    style={**style, '--stage-color': '#71889c'},
-                    **{'data-ref': ref, 'data-node': key, 'aria-label': f"Show {node['label']} Pipes"}))
-                continue
-            instance = _engine.split_ref(ref)[0]
-            role = roles.get(ref, 'explicit')
-            related = bool(node.get('context'))
-            shared = node.get('shared_with') or []
-            ### A read-only card holds a link, so it is not itself a button.
-            card_type = (lambda children, **kwargs: html.Div(children, tabIndex=0, **{
-                key: value for key, value in kwargs.items() if key not in ('id', 'n_clicks')})) if read_only else html.Button
-            cards.append(card_type([
-                _engine.action_indicator(node.get('action', ''), failed=False),
-                *([] if read_only else [html.Span('▤', className='pipeline-node-output-icon', role='button', tabIndex=0,
-                          title='View Pipe output', **{'aria-label': 'View Pipe output'})]),
-                html.Code(node['label']),
-                *([html.Small(instance, className='pipeline-instance-badge')]
-                  if registry and instance != registry else []),
-                *([html.Small(role, className='pipeline-traversal-badge')] if role != 'explicit' else []),
-                *([html.Small('Not included', className='pipeline-context-badge')] if related else []),
-                *([html.Small('⚠ Shared', className='pipeline-shared-badge',
-                              title='Also in: ' + ', '.join(shared),
-                              **{'aria-label': 'Also in: ' + ', '.join(shared)})] if shared else []),
-                *([html.A('Open Pipe', href=_engine.pipe_href(ref), target='_blank', rel='noopener noreferrer',
-                          className='pipeline-stage-open')] if read_only else
-                  [html.Span('', className='pipeline-edge-handle pipeline-edit-only',
-                             title='Drag to a Pipe to make it a child', **{'aria-hidden': 'true'})]),
-            ], id={'type': 'pipeline-explore-stage' if read_only else 'pipeline-stage', 'index': key}, n_clicks=0,
-                className='pipeline-stage', title=node['label'],
-                style={**style, '--stage-color': _engine.STATUS_COLORS.get(node.get('status', ''), '#9aa5b1')},
-                **{'data-ref': ref, 'data-node': key, 'data-role': role,
-                   'data-context': str(related).lower(), 'data-grouped': 'true' if name else 'false',
-                   'aria-label': f"Inspect {node['label']}"}))
-        connections.extend({'parent': json.dumps([name, e['parent']]),
-                            'child': json.dumps([name, e['child']])} for e in subset['edges'])
-        width = max(width, group_width)
-        offset += group_height + (64 if name else 16)
-    node_keys = {}
-    for card in cards:
-        props = card.to_plotly_json()['props']
-        if props.get('data-ref'):
-            node_keys.setdefault(props['data-ref'], props['data-node'])
-    for edge in edges:
-        if edge['parent'] in node_keys and edge['child'] in node_keys:
-            pair = {'parent': node_keys[edge['parent']], 'child': node_keys[edge['child']]}
-            if pair not in connections:
-                connections.append(pair)
-    from meerschaum.api.dash.pipeline_management import count_label
-    collapsible = [role for role in ('upstream', 'downstream') if expanded.get(role)
-                   and any(value == role for value in roles.values())]
-    layout = (definition or {}).get('layout') or {}
-    return [
-        html.Div([
-            html.Div([
-                html.Span(f"{count_label(sum(not node.get('context') for node in real), 'Pipe')}"
-                          + (f" + {sum(bool(node.get('context')) for node in real)} related"
-                             if any(node.get('context') for node in real) else '')
-                          + f" · {dependency_label(len(graph['edges']))}"),
-                *([html.Small(count_label(definition['defaults']['workers'], 'worker'),
-                              className='pipeline-workers-badge', title='Saved worker limit')]
-                  if ((definition or {}).get('defaults') or {}).get('workers') is not None else []),
-                html.Div([
-                    dbc.Input(id='pipeline-canvas-search', placeholder='Find Pipe', type='search', size='sm'),
-                    *([] if read_only else [html.Button('Add Pipe', id='pipeline-add-node', className='pipeline-edit-only')]),
-                    html.Button('Fit', id='pipeline-fit', title='Fit to view'),
-                    html.Details([
-                        html.Summary('View options', **{'aria-controls': 'pipeline-view-options-panel'}),
-                        html.Div([
-                            *([] if read_only else [dbc.Checkbox(id='pipeline-show-related',
-                                label='Show related pipes', value=bool(expanded.get('family')))]),
-                            html.Div([
-                                html.Button('−', id='pipeline-zoom-out', title='Zoom out',
-                                            **{'aria-label': 'Zoom out'}),
-                                html.Button('+', id='pipeline-zoom-in', title='Zoom in',
-                                            **{'aria-label': 'Zoom in'}),
-                            ], className='pipeline-zoom-group', role='group', **{'aria-label': 'Zoom'}),
-                            html.Button('Center selected', id='pipeline-center'),
-                            *[html.Button(f'Collapse {role}', id={'type': 'pipeline-expand', 'index': role + '-collapse'},
-                                          n_clicks=0) for role in collapsible],
-                            html.Button('Collapse groups', id='pipeline-collapse-groups',
-                                        disabled=not any(name for name, _ in groups)),
-                            html.Select([html.Option(label, value=value) for label, value in [
-                                ('All statuses', ''), ('Queued', 'pending'), ('Running', 'running'),
-                                ('Succeeded', 'succeeded'), ('Failed', 'failed'), ('Skipped', 'skipped'),
-                                ('Blocked', 'upstream_failed'),
-                            ]], id='pipeline-canvas-status', **{'aria-label': 'Filter Pipe status'}),
-                        ], id='pipeline-view-options-panel', className='pipeline-view-options-body'),
-                    ], className='pipeline-view-options'),
-                    html.Button(build_icon('fullscreen'), id='pipeline-fullscreen', title='Toggle fullscreen',
-                                **{'aria-label': 'Toggle fullscreen'}),
-                ], className='pipeline-canvas-controls'),
-            ], className='pipeline-canvas-toolbar'),
-            html.Div(html.Div(cards, id='pipeline-canvas-world',
-                key=json.dumps([graph, targets, expanded, layout], sort_keys=True, default=str),
-                style={'width': f'{width}px', 'height': f'{offset}px'},
-                **{'data-edges': json.dumps(connections), 'data-focus': graph.get('focus', ''),
-                   'data-layout': json.dumps(layout),
-                   'data-pipeline': (definition or {}).get('name', ''),
-                   'data-registry': registry or ''}),
-                id='pipeline-canvas', tabIndex=0,
-            **{'aria-label': 'Pipeline canvas. Drag to pan, pinch with two fingers to zoom, or use the zoom controls.'}),
-        ], className='pipeline-canvas-shell'),
-        html.P('This Pipeline has no members.') if not real else None,
-        *[html.P(message, className='text-warning') for message in graph['warnings']],
-    ]
+    rows = [html.Tr([
+        html.Td(_runs.pipe_link(node['pipe_ref'], target='_blank')),
+        html.Td(_flush.plan_action_cell(node, viewer=viewer)),
+        html.Td(node.get('reason', '')),
+        html.Td(node.get('bounds_text') or _engine.bounds_label(node.get('bounds'), node.get('backtrack'))),
+    ]) for node in sorted(graph['nodes'], key=lambda node: positions.get(node['pipe_ref'], (0, 0)))]
+    return scroll_table(['Pipe', 'Action', 'Reason', 'Window'], rows, 'Plan', 'pipeline-plan-table')
 
 
 @dash_app.callback(
@@ -369,17 +160,15 @@ def inspect_stage(clicks, definition, close_clicks, session_data, edit=False, dr
     may_sync = visible is not None and access.can_edit_pipe(viewer, visible, instance=visible.instance_keys)
     dash.set_props('pipeline-inspector', {'hidden': False})
     import uuid
+    from meerschaum.api.dash.pipeline_management import field
     selection = {'ref': ref, 'token': uuid.uuid4().hex}
     dash.set_props('pipeline-selection', {'data': selection})
     current = draft if draft and draft.get('definition_id') == (definition or {}).get('id', (definition or {}).get('name')) else definition
     return [
-        html.Div([html.H4(html.Code(_engine.ref_label(ref))),
-                  html.Button('×', id='pipeline-inspector-close', n_clicks=0,
-                              title='Close pipe details')], className='pipeline-inspector-header'),
-        html.A(dbc.Card(dbc.CardBody([html.Span('Open Pipe'), html.Small(_engine.split_ref(ref)[0])]),
-                        className='pipeline-open-pipe-card'),
-               href=_engine.pipe_href(ref), target='_blank', rel='noopener noreferrer',
-               className='pipeline-open-pipe'),
+        html.Div([html.H2(html.Code(_engine.ref_label(ref)), className='mrsm-section-title'),
+                  html.Button(build_icon('x'), id='pipeline-inspector-close', n_clicks=0,
+                              title='Close pipe details', className='btn btn-secondary btn-sm',
+                              **{'aria-label': 'Close pipe details'})], className='pipeline-inspector-header'),
         html.Div([
             *([dbc.Button('Add to Pipeline', id='pipeline-add-related', size='sm',
                           class_name='pipeline-edit-only')]
@@ -387,27 +176,28 @@ def inspect_stage(clicks, definition, close_clicks, session_data, edit=False, dr
             dbc.Button('Sync this Pipe', id='pipeline-node-sync', size='sm',
                        style=(None if may_sync else {'display': 'none'})),
             dbc.Button('View output', id='pipeline-node-view-output', size='sm', color='secondary'),
+            html.A('Open Pipe', href=_engine.pipe_href(ref), target='_blank', rel='noopener noreferrer',
+                   className='btn btn-secondary btn-sm pipeline-open-pipe'),
         ], className='pipeline-node-actions'),
         html.Details([
             html.Summary('Sync options'),
-            dcc.Dropdown(id='pipeline-node-scope', value='this', clearable=False, options=[
+            field('Pipes', dcc.Dropdown(id='pipeline-node-scope', value='this', clearable=False, options=[
                 {'label': 'This Pipe only', 'value': 'this'},
                 {'label': 'Include all parents', 'value': 'parents'},
                 {'label': 'Include all children', 'value': 'children'},
-            ]),
-            dbc.Input(id='pipeline-node-begin', placeholder='Begin (default: last sync)', size='sm'),
-            dbc.Input(id='pipeline-node-end', placeholder='End (default: latest data)', size='sm'),
+            ])),
+            field('Begin', dbc.Input(id='pipeline-node-begin', placeholder='Last sync', size='sm')),
+            field('End', dbc.Input(id='pipeline-node-end', placeholder='Latest data', size='sm')),
         ], className='pipeline-sync-options'),
-        html.Label('Pipe details', htmlFor='pipeline-inspector-section'),
-        dbc.Select(id='pipeline-inspector-section', value='query', size='sm', class_name='dbc_dark custom-select custom-select-sm',
+        field('Pipe details', dbc.Select(id='pipeline-inspector-section', value='query', size='sm',
                    options=[{'label': label, 'value': value} for value, label in [
                        ('query', 'Query'), ('plan', 'Data / Plan'), ('relations', 'Dependencies'),
                        ('runs', 'Recent syncs'), ('parameters', 'Parameters')]
-                       + ([('edit', 'Edit dependencies and query')] if edit else [])]),
+                       + ([('edit', 'Edit dependencies and query')] if edit else [])])),
         ### The same words as a pipe's Definition tab (`pipes.build_sql_body`).
         dbc.Switch(id='pipeline-resolve-symlinks', label='Show resolved query', value=True),
         dbc.Button('Reload', id='pipeline-inspector-retry', size='sm', color='link'),
-        html.Div('Loading Pipe details…', id='pipeline-inspector-body', role='status'),
+        html.Div(id='pipeline-inspector-body', role='status'),
     ]
 
 
@@ -436,8 +226,7 @@ def load_inspector_section(selection, section, resolve, retry, session):
             body = [html.Pre(
                 html.Code(query), id='pipeline-query-view', tabIndex=0,
                 style={'maxHeight': '400px', 'overflow': 'auto'},
-            ) if query else html.P('This source uses a connector or plugin to fetch data.'),
-                    html.A('Open Pipe editor', href=_engine.pipe_href(ref), target='_blank')]
+            ) if query else html.P('This source uses a connector or plugin to fetch data.')]
         elif section == 'edit':
             from meerschaum.api.dash.pipeline_editing import fingerprint, raw_query
             parameters = dict(pipe.get_parameters(apply_symlinks=False))
@@ -478,7 +267,7 @@ def load_inspector_section(selection, section, resolve, retry, session):
     except Exception as exc:
         return {'token': selection['token'], 'section': section or 'query',
                 'resolve': True if resolve is None else resolve,
-                'children': html.P(f'Could not load this section: {exc}. Use Reload section to retry.')}
+                'children': html.P(f'Could not load this section: {exc}. Use Reload to try again.')}
 
 
 dash_app.clientside_callback(
@@ -591,92 +380,86 @@ def build_data_range(bounds, backtrack=None):
                     className='pipeline-data-range')
 
 
-def build_runs_table(runs: List[Dict[str, Any]], table_id='pipelines-runs-table', registry=None, pipeline=None) -> Any:
+def build_runs_table(runs: List[Dict[str, Any]], table_id='pipelines-runs-table', registry=None, pipeline=None,
+                     selected=None) -> Any:
     """
-    The runs table: each run's ID links to its timeline.
+    The runs table: each run's ID links to its timeline. `selected` marks the run shown under it.
     """
     if not runs:
-        return html.P("No runs match.")
+        return html.P('No runs match', className='pipeline-note')
     link_to_pipeline = table_id.startswith(('pipeline-card-history-', 'pipeline-row-history-'))
     rows = []
     for run in runs:
         record = run['run']
-        counts = _engine.counts_label(run.get('counts'))
+        run_id = record['run_id']
+        href = '/dash/pipelines/' + quote(pipeline or '', safe='') + '?' + urlencode(
+            {'run_id': run_id, **({'instance': registry} if registry else {})})
         rows.append(html.Tr([
-            html.Td(
-                html.A(
-                    record['run_id'],
-                    href=('/dash/pipelines/' + quote(pipeline or '', safe='') + '?' + urlencode({'run_id': record['run_id'], **({'instance': registry} if registry else {})})) if link_to_pipeline else '#',
-                    **({} if link_to_pipeline else {'data-run-id': record['run_id']}),
-                    className='pipeline-run-link', title=record['run_id'],
-                )
-            ),
-            html.Td(run.get('status', ''), className=f"run-status-{run.get('status', '')}"),
-            html.Td(str(record.get('started', ''))[:19].replace('T', ' ')),
-            html.Td(f"{float(run.get('duration_seconds') or 0.0):.1f}"),
-            html.Td(counts),
-            html.Td(record.get('message') or ''),
+            html.Td(html.A(run_id, href=href if link_to_pipeline else '#', className='pipeline-run-link', title=run_id,
+                           **({} if link_to_pipeline else {'data-run-id': run_id}))),
+            html.Td(ui.status(run.get('status'))),
+            html.Td(_runs.time_ago(record.get('started'))),
+            html.Td(_runs.duration_text(run.get('duration_seconds')), className='mrsm-num'),
+            html.Td(_engine.counts_label(run.get('counts'))),
+        ], **({'aria-current': 'true'} if run_id == selected else {})))
+    return scroll_table(
+        ['Run', 'Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Pipes'],
+        rows, 'Pipeline runs table', 'pipeline-runs-scroll', id=table_id,
+    )
+
+
+def build_nodes_table(detail: Dict[str, Any]) -> Any:
+    """The pipes of a run: state, duration, what changed, and why one did not sync."""
+    nodes = {node.get('pipe_ref'): node for node in detail.get('nodes') or []}
+    reasons = _runs.node_reasons(detail)
+    rows = []
+    for bar in detail.get('bars') or []:
+        ref, node = bar['pipe_ref'], nodes.get(bar['pipe_ref'], {})
+        start, end = _engine._parse_ts(bar.get('actual_start')), _engine._parse_ts(bar.get('actual_end'))
+        rows.append(html.Tr([
+            html.Td(_runs.pipe_link(ref, target='_blank', rel='noopener noreferrer')),
+            html.Td(ui.status('running' if start and not end else bar.get('status'))),
+            html.Td(_runs.time_ago(bar.get('actual_start')) or '—'),
+            html.Td(_runs.duration_text((end - start).total_seconds() if start and end else None),
+                    className='mrsm-num'),
+            html.Td(_runs.changes_text(node)),
+            html.Td(reasons.get(ref, ''), className='pipeline-stage-message'),
         ]))
-    return html.Div(dbc.Table(
-        [html.Thead(html.Tr([
-            html.Th('Run'), html.Th('Status'), html.Th('Started'),
-            html.Th('Duration (s)'), html.Th('Pipes'), html.Th('Message'),
-        ]))] + [html.Tbody(rows)],
-        hover=True,
-        size='sm',
-        id=table_id,
-    ), className='pipeline-table-scroll pipeline-runs-scroll', tabIndex=0, role='region',
-        **{'aria-label':'Pipeline runs table'})
+    return scroll_table(
+        ['Pipe', 'Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Changes', 'Message'],
+        rows, 'Execution stages table', 'pipeline-stages-scroll', id='pipelines-nodes-table')
 
 
 def build_gantt_children(detail: Optional[Dict[str, Any]]) -> List[Any]:
-    """
-    The Gantt figure of a run and its nodes table.
-    """
+    """The chosen run: its state, its timeline and the table of its pipes."""
     if not detail:
-        return [html.P("No run selected.")]
-    if not detail.get('bars'):
-        return [html.P('This run synced nothing.', className='text-muted')]
-    t = lambda text: (str(text)[11:23] if text else '')
-    rows = [
-        html.Tr([
-            html.Td(html.A(
-                html.Code(_engine.ref_label(bar['pipe_ref'])), href=_engine.pipe_href(bar['pipe_ref']),
-                className='pipe-link', target='_blank', rel='noopener noreferrer',
-            )),
-            html.Td('running' if bar.get('actual_start') and not bar.get('actual_end')
-                    else bar.get('status', '').replace('_', ' ')),
-            html.Td('Started' if bar.get('actual_start') else (
-                'Not run' if bar.get('status') in ('skipped', 'observed', 'upstream_failed', 'flush_pending', 'rebuild_pending')
-                else 'Waiting')),
-            html.Td(t(bar.get('actual_start'))),
-            html.Td(t(bar.get('actual_end'))),
-        ])
-        for bar in detail.get('bars', [])
-    ]
-    return [
-        html.Div([
-            html.Div([
-                html.Button('Timeline', **{'data-run-view': 'timeline', 'aria-selected': 'true'}, role='tab'),
-                html.Button('Table', **{'data-run-view': 'table', 'aria-selected': 'false'}, role='tab'),
-            ], className='pipeline-view-tabs', role='tablist', **{'aria-label': 'Execution view'}),
-            html.Div(dcc.Graph(
-                figure=_engine.gantt_figure(detail),
-                id='pipelines-gantt',
-                config={'displaylogo': False, 'displayModeBar': False, 'responsive': True, 'scrollZoom': False, 'doubleClick': False},
-                style={'minWidth': '1000px'},
-            ), className='pipeline-timeline-scroll', tabIndex=0, role='tabpanel', **{'aria-label':'Execution timeline'}),
-            html.Div(dbc.Table(
-                [html.Thead(html.Tr([
-                    html.Th('Pipe'), html.Th('Status'),
-                    html.Th('Progress'), html.Th('Started at'), html.Th('Ended at'),
-                ]))] + [html.Tbody(rows)],
-                hover=True,
-                size='sm',
-                id='pipelines-nodes-table',
-            ), className='pipeline-table-scroll pipeline-stages-scroll', tabIndex=0, role='tabpanel', **{'aria-label':'Execution stages table'}),
-        ], className='pipeline-run-detail', **{'data-run-view': 'timeline'}),
-    ]
+        return [html.P('No run selected', className='pipeline-note')]
+    run = (detail.get('summary') or {}).get('run') or {}
+    tab = lambda label, view, selected: html.Li(html.Button(
+        label, role='tab', className='nav-link' + (' active' if selected else ''),
+        **{'data-run-view': view, 'aria-selected': str(selected).lower()}), className='nav-item', role='presentation')
+    return [ui.section(
+        html.Span(['Run ', html.Code(run.get('run_id', ''))], id='pipeline-run-title'),
+        [html.P('This run synced nothing', className='pipeline-note')] if not detail.get('bars') else [html.Div([
+            html.Ul([tab('Timeline', 'timeline', True), tab('Table', 'table', False)], className='nav nav-tabs',
+                    role='tablist', **{'aria-label': 'Execution view'}),
+            _runs.figure_slot('pipelines-gantt', _engine.gantt_figure(detail), className='pipeline-timeline-scroll',
+                              tabIndex=0, role='tabpanel', **{'aria-label': 'Execution timeline'}),
+            build_nodes_table(detail),
+        ], className='pipeline-run-detail', **{'data-run-view': 'timeline'})],
+        actions=[html.Span(run_progress(detail), id='pipeline-run-status', role='status')],
+    )]
+
+
+def run_progress(detail: Dict[str, Any]) -> Any:
+    """The state of a run with how many of its pipes are done, or how long it took."""
+    summary = detail.get('summary') or {}
+    state, bars = summary.get('status', ''), detail.get('bars') or []
+    if state == 'running':
+        done = sum(value for key, value in (summary.get('counts') or {}).items() if key not in ('pending', 'running'))
+        return ui.status(state, f'Running · {done} of {len(bars)} pipes done')
+    took = _runs.duration_text(summary.get('duration_seconds'))
+    return ui.status(state, ui.state_label(state) + (f' in {took}' if took != '—' else ''))
 
 
 @dash_app.callback(
@@ -751,7 +534,9 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
                                           children=selection.get('children'))
                  if pipes else {'nodes': [], 'edges': [], 'warnings': []})
         key = f"{definition.get('registry')}|{definition.get('name')}"
-        expanded = (prefs or {}).get(key) or {}
+        ### What feeds a small Pipeline is shown until it is collapsed: a member may fail because of it.
+        small = len(graph['nodes']) <= GROUP_THRESHOLD
+        expanded = {'upstream': small, 'downstream': small, **((prefs or {}).get(key) or {})}
         members = {node['pipe_ref'] for node in graph['nodes']}
         if pipes and expanded.get('family'):
             graph = _engine.dependency_graph(instance, pipes, parents=True, children=True)
@@ -782,12 +567,9 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
                 for parent, child in edges if parent in visible and child in visible]]}
         graph_children = build_pipeline_canvas(graph, targets, expanded,
                                                definition, registry=str(instance))
-        dash.set_props('pipeline-visible-refs', {
-            'data': [node['pipe_ref'] for node in graph['nodes']],
-        })
     except Exception as e:
         warn(f"Could not load the pipeline graph: {e}", stack=False)
-        graph_children = [html.P(f"The dependency graph is unavailable: {e}")]
+        graph_children = [dbc.Alert(f"The dependency graph is unavailable: {e}", color='danger')]
 
     return graph_children
 
@@ -810,10 +592,12 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
     State('session-store', 'data'),
     Input('pipeline-run-tick', 'data'),
     State('pipeline-run-streams', 'data'),
+    Input('pipeline-view', 'data'),
 )
-def render_pipelines(pathname, search, definition, live_run, selected_run, node_execution_events, n_intervals, n_clicks, events_store, log_stage, session_data, run_tick=None, run_streams=None):
+def render_pipelines(pathname, search, definition, live_run, selected_run, node_execution_events, n_intervals, n_clicks, events_store, log_stage, session_data, run_tick=None, run_streams=None, view='runs'):
     """
-    Render run details and history independently of the canvas. A live selected run is followed
+    Read the runs: the states on the canvas and in the header always, the run's details and the
+    history only while Runs is the open view. A live selected run is followed
     over its event stream (`pipeline-run-follow`), whose events re-render this (`pipeline-run-tick`);
     without a stream the page polls every `FALLBACK_POLL_MS`.
     """
@@ -821,12 +605,16 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
         or str(pathname).rstrip('/').split('/')[-1] in ('new', 'explore')):
         raise PreventUpdate
 
-    session_id = (session_data or {}).get('session-id', None)
     if not _may_read(session_data):
         raise PreventUpdate
 
     filters = _filters_from_search(search)
     name = (definition or {}).get('name')
+    ### The page came with its last run (`opening_state`): nothing has happened since to read it again.
+    if (name and view != 'runs' and (events_store or {}).get('opened') == definition.get('revision', 0)
+            and not any((live_run, selected_run, node_execution_events, n_intervals, n_clicks, run_tick,
+                         *filters.values()))):
+        raise PreventUpdate
     try:
         instance = _engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
         runs = _engine.get_runs(
@@ -842,19 +630,17 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
     except Exception as e:
         warn(f"Could not read the engine state: {e}", stack=False)
         message = f"Runs are unavailable: {e}"
-        return (
-            [html.P("No run selected.")], [html.P("No runs match.")],
-            alert_from_success_tuple((False, message)),
-            {},
-        )
+        return [], [], alert_from_success_tuple((False, message)), {}
 
     live_matches = bool(live_run and live_run.get('pipeline') == name
         and (not (definition or {}).get('id') or live_run.get('pipeline_id') == definition['id'])
         and (not (definition or {}).get('registry') or live_run.get('registry') == definition['registry']))
     live_id = (live_run or {}).get('run_id') if live_matches else None
     if dash.ctx.triggered_id in ('pipeline-definition', 'pipelines-location'):
+        ### Writing the store runs this again, so only a selection which changes is written.
+        if selected_run is not None:
+            dash.set_props('pipeline-selected-run', {'data': None})
         selected_run = None
-        dash.set_props('pipeline-selected-run', {'data': None})
     selected_id = selected_run or filters['run_id'] or live_id or (
         runs[0]['run']['run_id'] if runs else (all_runs[0]['run']['run_id'] if all_runs else None)
     )
@@ -865,28 +651,16 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
         detail = None
 
     wrong_pipeline = bool(detail and name and not _engine.run_belongs_to_pipeline(detail.get('summary') or {}, name, definition))
-    if detail and name and not _engine.run_belongs_to_pipeline(detail.get('summary') or {}, name, definition):
+    if wrong_pipeline:
         detail = None
         selected_id = None
     stage_refs = {bar['pipe_ref'] for bar in (detail or {}).get('bars', [])}
     current_job = (live_run or {}).get('job') if live_matches and selected_id == live_id else None
-    member_refs = stage_refs | set((definition or {}).get('targets', []) if current_job else [])
-    dash.set_props('pipeline-current-run', {'data': (
-        {'run_id': selected_id, 'instance': str(instance), 'pipeline': name, 'job': current_job,
-         'labels': {ref: _engine.ref_label(ref) for ref in sorted(member_refs)}}
-        if name and selected_id and member_refs else None
-    )})
     if log_stage and log_stage not in stage_refs:
         dash.set_props('pipeline-log-stage', {'value': None})
 
     if dash.ctx.triggered_id == 'pipeline-definition':
         dash.set_props('pipeline-log-stage', {'value': None})
-        dash.set_props('pipeline-run-status', {'children': ''})
-        dash.set_props('pipeline-stage-statuses', {'data': {}})
-    dash.set_props('pipeline-log-stage', {'options': [
-        {'label': _engine.ref_label(bar['pipe_ref']), 'value': bar['pipe_ref']}
-        for bar in (detail or {}).get('bars', [])
-    ]})
     active = bool(detail and (detail.get('summary') or {}).get('status') == 'running')
     worker_stopped = False
     if live_matches and selected_id == live_id:
@@ -925,24 +699,15 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
             selected_id, instance, wait=(None if detail else NODE_RUN_STREAM_WAIT))}
         if active and selected_id else None
     )})
-    if not detail:
-        dash.set_props('pipeline-run-status', {'children': ''})
-        dash.set_props('pipeline-stage-statuses', {'data': {}})
-    if detail:
-        summary = detail.get('summary') or {}
-        counts = summary.get('counts') or {}
-        completed = sum(value for key, value in counts.items() if key not in ('pending', 'running'))
-        dash.set_props('pipeline-run-status', {'children':
-            f"{summary.get('status', '')} · {completed} of {len(detail.get('bars', []))} pipes done"})
-        stage_statuses = {}
-        for bar in detail.get('bars', []):
-            status = bar.get('status', '')
-            if status == 'pending' and bar.get('actual_start'):
-                status = 'running'
-            if worker_stopped and status in ('pending', 'running'):
-                status = 'stopped'
-            stage_statuses[bar['pipe_ref']] = status
-        dash.set_props('pipeline-stage-statuses', {'data': stage_statuses})
+    for component, props in _runs.run_props(
+        detail, selected_id, instance, name, job=current_job, stopped=worker_stopped,
+        targets=(definition or {}).get('targets') if current_job else None,
+    ).items():
+        dash.set_props(component, props)
+    if name and not filters['pipe'] and not filters['status']:
+        show_last_run(instance, runs, detail)
+    if view != 'runs':
+        return dash.no_update, dash.no_update, [], dash.no_update
     store = dict(events_store or {})
     if store.get('run_id') != selected_id:
         store = {'run_id': selected_id}
@@ -955,16 +720,51 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
     if not active and store.get('fingerprint') == fingerprint:
         return dash.no_update, dash.no_update, [], dash.no_update
     store['fingerprint'] = fingerprint
+    ### The same run and history again (a live run's tick): the figures and tables get new contents
+    ### in place, since replacing them would draw the figures from nothing each time.
+    shown_ids = [selected_id, [run['run']['run_id'] for run in runs]]
+    if detail and detail.get('bars') and store.get('shown') == shown_ids and events_store:
+        dash.set_props('pipelines-gantt-figure', {'data': _engine.gantt_figure(detail)})
+        dash.set_props('pipelines-nodes-table', {'children': build_nodes_table(detail).children.children})
+        dash.set_props('pipeline-run-status', {'children': run_progress(detail)})
+        dash.set_props('pipeline-runs-overview-figure', {'data': runs_overview_figure(runs)})
+        dash.set_props('pipelines-runs-table', {'children': build_runs_table(
+            runs, registry=str(instance), pipeline=name, selected=selected_id).children.children})
+        return dash.no_update, dash.no_update, [], store
+    store['shown'] = shown_ids if detail and detail.get('bars') else None
+    if detail:
+        shown = build_gantt_children(detail)
+    elif selected_id or wrong_pipeline:
+        shown = [html.P(f"Run '{selected_id or filters['run_id']}' belongs to another Pipeline on {instance}."
+                        if wrong_pipeline else f"Run '{selected_id}' is unavailable on {instance}."),
+                 dbc.Button('Show recent runs', id='pipeline-recent-runs', size='sm', color='secondary')]
+    else:
+        shown = [] if filters['pipe'] or filters['status'] else [ui.empty_state('No runs yet')]
     return (
-        (build_gantt_children(detail) if detail else [html.P(
-            (f"Run '{selected_id or filters['run_id']}' belongs to another Pipeline on {instance}." if wrong_pipeline
-             else f"Run '{selected_id}' is unavailable on {instance}." if selected_id
-             else 'No runs yet.')
-        ), dbc.Button('Show recent runs', id='pipeline-recent-runs', size='sm', color='secondary')]),
-        [build_runs_overview(runs), build_runs_table(runs, registry=str(instance), pipeline=name)],
+        shown,
+        ([build_runs_overview(runs)] if len(runs) > 1 else [])
+        + ([build_runs_table(runs, registry=str(instance), pipeline=name, selected=selected_id)]
+           if runs or not shown else []),
         [],
         store,
     )
+
+
+def show_last_run(instance: Any, runs: List[Dict[str, Any]], detail: Optional[Dict[str, Any]]) -> None:
+    """Show the state of the newest run in the page's header and, when it failed, why above the canvas."""
+    newest = runs[0] if runs else None
+    dash.set_props('pipeline-last-run', {'children': _runs.run_state(newest)})
+    if (newest or {}).get('status') == 'failed':
+        run_id = newest['run']['run_id']
+        if (((detail or {}).get('summary') or {}).get('run') or {}).get('run_id') != run_id:
+            try:
+                detail = _engine.get_run_detail(instance, run_id)
+            except Exception as e:
+                warn(f"Could not read run '{run_id}': {e}", stack=False)
+                detail = {'summary': newest}
+    else:
+        detail = None
+    dash.set_props('pipeline-failure', {'children': _runs.failure_notice(detail, str(instance))})
 
 
 @dash_app.callback(
@@ -974,13 +774,15 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
     Input('pipeline-log-stage', 'value'),
     State('pipelines-location', 'search'), State('session-store', 'data'),
     Input('pipeline-run-tick', 'data'),
+    Input('pipeline-view', 'data'),
 )
-def render_events(store, n_intervals, stage, search, session_data, run_tick=None):
+def render_events(store, n_intervals, stage, search, session_data, run_tick=None, view='runs'):
     """
-    The selected run's events, oldest first.
+    The selected run's events, oldest first, while Runs is the open view.
     """
+    if view != 'runs':
+        raise PreventUpdate
     run_id = (store or {}).get('run_id', None)
-    session_id = (session_data or {}).get('session-id', None)
     if not run_id or not _may_read(session_data):
         return ''
     try:
@@ -995,9 +797,10 @@ def render_events(store, n_intervals, stage, search, session_data, run_tick=None
 
 dash_app.clientside_callback(
     """
-    function(statuses, nodeStatuses) {
+    function(statuses, nodeStatuses, reasons) {
         const merged = {...(statuses || {}), ...(nodeStatuses || {})};
         window._mrsmPipelineStatuses = merged;
+        window._mrsmPipelineReasons = reasons || {};
         // Live runs' streamed statuses are newer than the persisted ones.
         const live = window.mrsmLiveRunStatuses ? window.mrsmLiveRunStatuses() : {};
         if (window.mrsmPaintPipelineStatuses) window.mrsmPaintPipelineStatuses({...merged, ...live});
@@ -1006,7 +809,7 @@ dash_app.clientside_callback(
     }
     """,
     Output('pipeline-stage-status-dummy', 'children'), Input('pipeline-stage-statuses', 'data'),
-    Input('pipeline-node-statuses', 'data'),
+    Input('pipeline-node-statuses', 'data'), Input('pipeline-stage-reasons', 'data'),
 )
 
 
@@ -1245,7 +1048,12 @@ def cancel_node_execution(clicks, pipeline_clicks, live_run, runs, selected, ses
 
 
 def build_runs_overview(runs):
-    """Observed intervals across runs; selecting a bar drills into its stages."""
+    """The runs over time; selecting a bar shows that run."""
+    return _runs.figure_slot('pipeline-runs-overview', runs_overview_figure(runs), className='pipeline-runs-overview')
+
+
+def runs_overview_figure(runs):
+    """A figure of the observed intervals of `runs`, in tokens."""
     from datetime import datetime, timezone
     bars = []
     for summary in runs:
@@ -1255,24 +1063,28 @@ def build_runs_overview(runs):
             continue
         end = _engine._parse_ts(record.get('finished')) or (datetime.now(timezone.utc) if start.tzinfo else datetime.now())
         bars.append((record['run_id'], start.isoformat(), max(1, (end-start).total_seconds()*1000), summary.get('status', '')))
-    figure = {'data': [{'type': 'bar', 'orientation': 'h',
-        'y': ['Runs'] * len(bars), 'base': [b[1] for b in bars], 'x': [b[2] for b in bars],
-        'customdata': [b[0] for b in bars],
-        'marker': {'color': [_engine.STATUS_COLORS.get(
-            {'succeeded': 'caught_up', 'running': 'root', 'stopped': 'observe', 'cancelled': 'observe'}.get(b[3], b[3]),
-            '#3486bd') for b in bars]},
-        'text': [b[3].replace('_', ' ') for b in bars],
-        'textposition': 'none',
-        'hovertemplate': '%{customdata}<br>%{text}<br>Started %{base}<br>%{x:.0f} ms<extra></extra>'}],
-        'layout': {'dragmode': False, 'xaxis': {'type': 'date', 'fixedrange': True},
-                   'yaxis': {'fixedrange': True, 'autorange': 'reversed', 'automargin': True},
-                   'height': 180, 'barmode': 'overlay', 'bargap': .4,
-                   'paper_bgcolor': 'rgba(0,0,0,0)', 'plot_bgcolor': 'rgba(0,0,0,0)',
-                   'font': {'color': '#d0d6dc'}, 'margin': {'l': 20, 'r': 20, 't': 20, 'b': 40}}}
-    figure['layout']['hoverlabel'] = {'bgcolor': '#17212b', 'bordercolor': '#607487',
-                                     'font': {'color': '#f1f5f9'}}
-    return dcc.Graph(id='pipeline-runs-overview', figure=figure,
-                     config={'displayModeBar': False, 'scrollZoom': False, 'doubleClick': False})
+    return {
+        'data': [{
+            'type': 'bar', 'orientation': 'h', 'y': ['Runs'] * len(bars),
+            'base': [bar[1] for bar in bars], 'x': [bar[2] for bar in bars],
+            'customdata': [bar[0] for bar in bars],
+            'marker': {'color': [_engine.state_color(bar[3]) for bar in bars]},
+            'text': [ui.state_label(bar[3]) for bar in bars], 'textposition': 'none',
+            'hovertemplate': '%{customdata}<br>%{text}<br>Started %{base}<br>%{x:.0f} ms<extra></extra>',
+        }],
+        'layout': {
+            'dragmode': False, 'height': 110, 'barmode': 'overlay', 'bargap': .3,
+            'margin': {'l': 0, 'r': 0, 't': 8, 'b': 28},
+            'xaxis': {'type': 'date', 'fixedrange': True},
+            'yaxis': {'fixedrange': True, 'visible': False},
+        },
+    }
+
+for _graph_id in ('pipelines-gantt', 'pipeline-runs-overview'):
+    dash_app.clientside_callback(
+        f"function(figure) {{ return window.mrsmDrawPipelineFigure('{_graph_id}', figure); }}",
+        Output(f'{_graph_id}-slot', 'children'), Input(f'{_graph_id}-figure', 'data'),
+    )
 
 
 @dash_app.callback(

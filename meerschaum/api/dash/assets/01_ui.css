@@ -242,8 +242,9 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
   .mrsm-page { padding-top: 14px; }
   .mrsm-page-actions { width: 100%; margin-left: 0; }
   .mrsm-page-actions > .btn { flex: 1 1 auto; }
-  .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link), .mrsm-theme-choice button, .mrsm-row-menu .dropdown-toggle { min-width: 44px; min-height: 44px; }
+  .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link, .dash-dropdown), .mrsm-theme-choice button, .mrsm-row-menu .dropdown-toggle { min-width: 44px; min-height: 44px; }
   .mrsm-filters > .mrsm-search { max-width: none; }
+  :where(.mrsm-page) .btn { display: inline-flex; align-items: center; justify-content: center; }
 
   /* A table as a list: a row's name and menu, then each filled cell under them with its label. */
   .mrsm-table-list, .mrsm-table-list tbody { display: block; }

@@ -1019,7 +1019,6 @@ def test_pipelines_page_graph_gantt_and_runs(server, tab):
     assert "Pipe(" in tab.page.inner_text('.pipeline-stage >> nth=0')
     tab.page.locator('.pipeline-stage').first.click()
     tab.page.wait_for_selector('#pipeline-query-view', timeout=30000)
-    ### The query also has an "Open Pipe editor" link; select the primary card explicitly.
     assert tab.page.locator('#pipeline-inspector .pipeline-open-pipe').count() == 1
     tab.page.locator('#pipeline-fit').click()
     assert tab.page.locator('#pipeline-canvas svg path').count() == 2
@@ -1028,12 +1027,12 @@ def test_pipelines_page_graph_gantt_and_runs(server, tab):
     ### The Gantt chart of the latest run, and its nodes.
     tab.page.wait_for_selector('#pipelines-gantt .barlayer .point', timeout=60000)
     assert tab.page.locator('#pipelines-gantt .barlayer .point').count() >= 1
-    assert tab.page.text_content('#pipelines-gantt .gtitle').startswith('Run ')
+    assert tab.page.text_content('#pipeline-run-title').startswith('Run ')
     assert tab.page.locator('#pipelines-nodes-table tbody tr').count() == 2
-    assert 'succeeded' in tab.page.inner_text('#pipelines-nodes-table tbody')
+    assert 'Succeeded' in tab.page.inner_text('#pipelines-nodes-table tbody')
     ### The runs table and the run's events.
     assert tab.page.locator('#pipelines-runs-table tbody tr').count() >= 1
-    assert 'succeeded' in tab.page.inner_text('#pipelines-runs-table tbody tr')
+    assert 'Succeeded' in tab.page.inner_text('#pipelines-runs-table tbody tr')
     _wait_text(tab.page, '#pipelines-events-pre', 'Run started', timeout=30000)
     events = tab.page.inner_text('#pipelines-events-pre')
     assert 'w7parent' in events and 'w7child' in events

@@ -30,7 +30,7 @@ assert any(getattr(node, 'id', None) == 'pipeline-explore-page' for node in page
 assert not any(getattr(node, 'id', None) == 'pipeline-saved-name' for node in pages._walk(layout))
 link = next(node for node in pages._walk(pipe_detail.lineage_tab(child)) if getattr(node, 'className', '') == 'btn btn-sm btn-secondary pipes-explore-link')
 assert link.href.startswith('/dash/pipelines/explore?pipe=') and '&instance=' in link.href
-canvas, title, save = pipeline_pages.render_explore('/dash/pipelines/explore', '?' + urlencode({'pipe': ref}), {})
+canvas, *actions = pipeline_pages.render_explore('/dash/pipelines/explore', '?' + urlencode({'pipe': ref}), {})
 text = str(canvas)
 assert 'rc16' in text and 'parent' in text and 'child' in text, text
 assert 'unavailable' not in text and "Pipeline('None')" not in text

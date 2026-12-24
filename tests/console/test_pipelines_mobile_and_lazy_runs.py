@@ -35,10 +35,11 @@ def _assert_dark(page, where):
 
 
 def test_pipelines_dropdowns_are_dark_on_a_phone(server, browser):
-    from tests.console.conftest import Tab
+    from tests.console.conftest import Tab, show_canvas
     setup = server.python(_save(('phone-test', [PARENT, CHILD])))
     assert setup.returncode == 0, setup.stderr[-2000:]
-    context = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+    context = browser.new_context(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True,
+                                  color_scheme='dark')
     try:
         tab = Tab(context.new_page(), server.base_url)
         tab.login()
@@ -53,6 +54,11 @@ def test_pipelines_dropdowns_are_dark_on_a_phone(server, browser):
         page.keyboard.press('Escape')
         tab.goto('/dash/pipelines/phone-test', '#pipelines-page')
         page.wait_for_function("document.getElementById('pipelines-page')?.dataset.loaded === 'true'", timeout=60000)
+        ### The stages come first, each opening its pipe.
+        page.locator('.pipeline-stage-list li').first.wait_for(timeout=60000)
+        assert page.locator('.pipeline-stage-list li').count() == 2
+        assert not page.locator('.pipeline-stage').first.is_visible()
+        show_canvas(page)
         page.wait_for_selector('.pipeline-stage', timeout=60000)
         page.locator('.pipeline-node-output-icon').first.tap()
         page.locator('#pipeline-output-tab').tap()
@@ -124,7 +130,7 @@ def test_expanding_runs_loads_in_place_without_flashing(server, tab):
     page.locator('.pipeline-list-entry[data-pipeline=lazy-c]').wait_for(timeout=60000)
     ### Expand the last card: the cards above it, the header and the list stay mounted, visible
     ### and in place, and the Runs swap into the card's placeholder.
-    page.evaluate(WATCH, ['.pipelines-list-header', '#pipelines-list',
+    page.evaluate(WATCH, ['.mrsm-page-header', '#pipelines-list',
                           '.pipeline-list-entry[data-pipeline=lazy-a]', '.pipeline-list-entry[data-pipeline=lazy-b]'])
     card = page.locator('.pipeline-list-entry[data-pipeline=lazy-c]')
     card.get_by_role('button', name='Details for lazy-c', exact=True).click()
@@ -142,7 +148,7 @@ def test_expanding_runs_loads_in_place_without_flashing(server, tab):
     page.wait_for_selector('#pipelines-runs-table', timeout=30000)
     page.wait_for_selector('#pipelines-gantt .barlayer .point', timeout=30000)
     page.evaluate("document.getElementById('pipeline-canvas-world')._mrsmTag = 'canvas'")
-    page.evaluate(WATCH, ['.pipeline-detail-header', '#pipelines-runs-table', '#pipelines-gantt'])
+    page.evaluate(WATCH, ['.mrsm-page-header', '#pipelines-runs-table', '#pipelines-gantt'])
     for _ in range(2):
         page.evaluate("window.dash_clientside.set_props('pipelines-interval', {n_intervals: Date.now()})")
         page.wait_for_timeout(1500)

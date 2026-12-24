@@ -6,7 +6,7 @@ The Pipelines pages, backed by the Syncing Engine:
 
 - `/dash/pipelines`: the Pipelines registered on the console's global instance (the registry);
 - `/dash/pipelines/new`: the New pipeline stepper (Name, Members, Traversal, Review);
-- `/dash/pipelines/explore?pipe=…`: the connected graph of one Pipe, read-only;
+- `/dash/pipelines/explore`: the connected graph of a Pipe chosen there (or by `?pipe=`), read-only;
 - `/dash/pipelines/<name>`: one Pipeline (Canvas and Runs, read-only until Edit).
 
 Each is built per request (`route`), so it carries its registry and name.
@@ -16,9 +16,10 @@ from urllib.parse import parse_qs, urlparse, unquote, urlencode, quote
 
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
-from meerschaum.api.dash.components import build_pages_navbar
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.components import build_icon, build_pages_navbar
 from meerschaum.api.dash.pipeline_management import (
-    build_member_panel, build_detail_header, build_manage_dialogs,
+    build_member_panel, build_detail_header, build_manage_dialogs, build_view_tabs, field, find_input,
 )
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
@@ -104,7 +105,7 @@ def route(pathname, href=None):
     elif rest == 'explore':
         layout = explore_layout(registry, query)
     else:
-        layout = detail_layout(unquote(rest.split('/', 1)[0]), registry)
+        layout = detail_layout(unquote(rest.split('/', 1)[0]), registry, query)
     return _with_instance_alert(layout, query)
 
 
@@ -115,8 +116,7 @@ def _with_instance_alert(layout, query):
     if not problem:
         return layout
     main = layout[-1]
-    main.children = [dbc.Alert(problem, color='danger', id='pipelines-instance-alert',
-                               className='pipelines-instance-alert')] + list(main.children)
+    main.children = [dbc.Alert(problem, color='danger', id='pipelines-instance-alert')] + list(main.children)
     return layout
 
 
@@ -130,35 +130,33 @@ def _may_register() -> bool:
 
 
 def list_layout(registry):
-    """The registry's runbook, with local search and sorting above its rows."""
+    """The registry's Pipelines: searched, filtered and sorted in the browser (`assets/pipeline_list.js`)."""
+    actions = [dcc.Link('Explore', href='/dash/pipelines/explore', className='btn btn-secondary')]
+    if _may_register():
+        actions.append(dbc.Button('New pipeline', href='/dash/pipelines/new', id='pipelines-new-button'))
     return [
         _navbar(registry),
         dcc.Location('pipelines-list-location', refresh=False),
-        html.Main([
-            html.Div([
-                html.H3('Pipelines'),
-                (dbc.Button('New pipeline', href='/dash/pipelines/new', size='sm', id='pipelines-new-button')
-                 if _may_register() else html.Span()),
-                dcc.Dropdown(id='pipelines-find-pipe', options=[], placeholder='Find Pipe',
-                             className='pipelines-find-pipe', clearable=True),
-            ], className='pipelines-list-header'),
+        ui.page('Pipelines', [
             html.Div(id='pipelines-list-alert'),
-            html.Div([
-                html.Label('Search Pipelines', htmlFor='pipelines-search', className='visually-hidden'),
-                dbc.Input(id='pipelines-search', type='search', placeholder='Search Pipelines'),
+            ui.filters(
+                find_input('pipelines-search', 'Search'),
+                html.Div(dcc.Dropdown(id='pipelines-find-pipe', options=[], placeholder='Any pipe', clearable=True),
+                         className='pipelines-find-pipe'),
                 html.Select([
                     html.Option('Name A to Z', value='name'),
                     html.Option('Name Z to A', value='name-desc'),
                     html.Option('Most recent run', value='recent'),
                     html.Option('Run status', value='status'),
                     html.Option('Most members', value='members'),
-                ], id='pipelines-sort', **{'aria-label': 'Sort Pipelines'}),
-                html.Span(id='pipelines-visible-count', role='status', **{'aria-live': 'polite'}),
-            ], className='pipelines-list-tools'),
+                ], id='pipelines-sort', className='form-select', **{'aria-label': 'Sort Pipelines'}),
+            ),
             ### Lazy row history never hides or replaces the runbook.
             dcc.Loading(html.Div(id='pipelines-list', className='pipelines-list'), type='dot',
                         target_components={'pipelines-list': 'children'}),
-        ], id='pipelines-list-page', className='pipeline-page', **{'data-registry': registry}),
+        ], actions=actions,
+            meta=html.Span(id='pipelines-visible-count', role='status', **{'aria-live': 'polite'}),
+            id='pipelines-list-page', **{'data-registry': registry}),
     ]
 
 
@@ -171,24 +169,26 @@ def _access_fields():
     except Exception:
         teams, team = [{'label': access.EVERYONE, 'value': access.EVERYONE}], access.EVERYONE
     return [
-        html.Div([
-            dbc.Label('Team', html_for='pipeline-new-team', size='sm'),
-            dbc.Select(id='pipeline-new-team', options=teams, value=team, size='sm',
-                       class_name='dbc_dark custom-select custom-select-sm'),
-        ], className='pipeline-new-field'),
-        html.Div([
-            dbc.Label('Visibility', html_for='pipeline-new-visibility', size='sm'),
-            dbc.Select(id='pipeline-new-visibility', size='sm', value='team',
-                       options=[{'label': label, 'value': value} for value, label in access.VISIBILITIES],
-                       class_name='dbc_dark custom-select custom-select-sm'),
-        ], className='pipeline-new-field'),
+        field('Team', dbc.Select(id='pipeline-new-team', options=teams, value=team)),
+        field('Visibility', dbc.Select(id='pipeline-new-visibility', value='team', options=[
+            {'label': label, 'value': value} for value, label in access.VISIBILITIES])),
     ]
+
+
+def _traversal_fields(kind):
+    """Whether the new Pipeline follows its members' parents (or children), and how far."""
+    return html.Div([
+        dbc.Checkbox(id=f'pipeline-new-{kind}', label=f'Include {kind}', value=False),
+        field('Levels', dbc.Input(id=f'pipeline-new-{kind}-depth', type='number', min=1, step=1,
+                                  placeholder='All')),
+    ], className='mrsm-panel pipeline-traversal')
 
 
 def new_layout(registry, query):
     """The New pipeline stepper; nothing is saved before Create."""
     members = [ref for value in query.get('members', []) for ref in value.split(',') if ref]
     steps = [('name', 'Name'), ('members', 'Members'), ('traversal', 'Traversal'), ('review', 'Review')]
+    step = lambda key, *children: html.Section(list(children), className='pipeline-new-step', **{'data-step': key})
     return [
         _navbar(registry),
         dcc.Location('pipeline-new-location', refresh=False),
@@ -196,13 +196,9 @@ def new_layout(registry, query):
         dcc.Store(id='pipeline-new-prefill', data={'members': members, 'registry': registry}),
         dcc.Store(id='pipeline-new-drafts', storage_type='local'),
         dcc.Store(id='pipeline-new-draft', data=None),
-        html.Main([
+        ui.page('New pipeline', [
             html.Div([
-                html.H3('New pipeline'),
-                dbc.Badge(registry, color='secondary', className='pipeline-registry-badge'),
-            ], className='pipelines-list-header'),
-            html.Div([
-                dbc.Button('Resume draft', id='pipeline-new-resume', size='sm', color='warning'),
+                dbc.Button('Resume draft', id='pipeline-new-resume', size='sm', color='secondary'),
                 dbc.Button('Start over', id='pipeline-new-start-over', size='sm', color='secondary'),
             ], id='pipeline-new-restore', className='pipeline-draft-restore', hidden=True),
             html.Ol([
@@ -210,58 +206,51 @@ def new_layout(registry, query):
                         **{'data-step': key})
                 for key, label in steps
             ], className='pipeline-stepper', id='pipeline-new-stepper'),
-            html.Section([
-                dbc.Input(id='pipeline-new-name', placeholder='Pipeline name', size='sm', debounce=False),
-                ### Who the new Pipeline belongs to: the viewer's primary team, visible to it.
-                html.Div(_access_fields(), className='pipeline-new-access'),
-            ], className='pipeline-new-step', **{'data-step': 'name'}),
-            html.Section([
-                build_member_panel('pipeline-new', registry, _instance_options()),
-            ], className='pipeline-new-step', **{'data-step': 'members'}),
-            html.Section([
-                dbc.Row([
-                    dbc.Col([dbc.Checkbox(id='pipeline-new-parents', label='Include parents', value=False),
-                             dbc.Input(id='pipeline-new-parents-depth', type='number', min=1, step=1,
-                                       placeholder='All levels', size='sm')], md=6),
-                    dbc.Col([dbc.Checkbox(id='pipeline-new-children', label='Include children', value=False),
-                             dbc.Input(id='pipeline-new-children-depth', type='number', min=1, step=1,
-                                       placeholder='All levels', size='sm')], md=6),
-                ], className='g-3'),
-            ], className='pipeline-new-step', **{'data-step': 'traversal'}),
-            html.Section([
-                dcc.Loading(html.Div(id='pipeline-new-review'), type='dot',
-                            target_components={'pipeline-new-review': 'children'}),
-            ], className='pipeline-new-step', **{'data-step': 'review'}),
             html.Div(id='pipeline-new-alert'),
+            step('name',
+                 field('Name', dbc.Input(id='pipeline-new-name', debounce=False, autoComplete='off')),
+                 ### Who the new Pipeline belongs to: the viewer's primary team, visible to it.
+                 html.Div(_access_fields(), className='pipeline-fields')),
+            step('members', build_member_panel('pipeline-new', registry, _instance_options())),
+            step('traversal', html.Div([_traversal_fields('parents'), _traversal_fields('children')],
+                                       className='pipeline-fields')),
+            step('review',
+                 dcc.Loading(html.Div(id='pipeline-new-review'), type='dot',
+                             target_components={'pipeline-new-review': 'children'}),
+                 dbc.Checkbox(id='pipeline-new-apply-tags', label='Apply these tags', value=True)),
             html.Div([
-                dbc.Button('Back', id='pipeline-new-back', size='sm', color='secondary'),
-                dbc.Button('Next', id='pipeline-new-next', size='sm'),
-                dbc.Checkbox(id='pipeline-new-apply-tags', label='Apply these tags', value=True,
-                             className='pipeline-new-review-only'),
-                dbc.Button('Create', id='pipeline-new-create', size='sm', color='success',
-                           className='pipeline-new-review-only'),
+                dbc.Button('Back', id='pipeline-new-back', color='secondary'),
+                dbc.Button('Next', id='pipeline-new-next'),
+                dbc.Button('Create', id='pipeline-new-create'),
             ], className='pipeline-new-actions'),
-        ], id='pipeline-new-page', className='pipeline-page', **{'data-step': 'name', 'data-registry': registry}),
+        ], narrow=True, back=('Pipelines', '/dash/pipelines'), id='pipeline-new-page',
+            **{'data-step': 'name', 'data-registry': registry}),
     ]
 
 
 def explore_layout(registry, query):
-    """One Pipe's connected graph, read-only, with Save as Pipeline."""
+    """One Pipe's connected graph, read-only, with Save as Pipeline. The Pipe is chosen here."""
+    from meerschaum.api.dash.engine import ref_label
     ref = (query.get('pipe') or [''])[0]
+    ### Shown with a graph (`render_explore`).
+    actions = [
+        dbc.Button('Open pipe', id='pipeline-explore-open', color='secondary', style={'display': 'none'}),
+        dbc.Button('Save as Pipeline', id='pipeline-explore-save', style={'display': 'none'}),
+    ]
     return [
         _navbar(registry),
         dcc.Location('pipeline-explore-location', refresh=False),
-        dcc.Store(id='pipeline-explore-ref', data=ref),
-        html.Main([
-            html.Div([
-                html.H3(id='pipeline-explore-title'),
-                dbc.Button('Save as Pipeline', id='pipeline-explore-save', size='sm', href='/dash/pipelines/new',
-                           style=(None if _may_register() else {'display': 'none'})),
-            ], className='pipelines-list-header'),
+        ui.page('Explore', [
+            ui.filters(html.Div(dcc.Dropdown(
+                id='pipeline-explore-pipe', value=ref or None, placeholder='Choose a pipe', clearable=False,
+                ### A value without its option would be dropped before the options arrive.
+                options=[{'label': ref_label(ref), 'value': ref}] if ref.count('|') == 3 else [],
+            ), className='pipeline-explore-pipe')),
             dcc.Loading(html.Div(id='pipeline-explore-graph', className='pipeline-workspace pipeline-explore'),
                         target_components={'pipeline-explore-graph': 'children'},
                         type='dot'),
-        ], id='pipeline-explore-page', className='pipeline-page', **{'data-registry': registry}),
+        ], actions=actions, back=('Pipelines', '/dash/pipelines'),
+            id='pipeline-explore-page', **{'data-registry': registry}),
     ]
 
 
@@ -274,123 +263,137 @@ def _pipeline_rights(name, registry):
         return {}
 
 
-def detail_layout(name, registry):
-    """One Pipeline: header, Canvas | Runs, Edit mode, output and Manage dialogs."""
+def _stores(state, view):
+    """The page's state, from what it opens with (`opening_state`)."""
+    from meerschaum.api.dash.pipeline_editing import initial_draft
+    dummies = ('pipeline-run-stream-dummy', 'pipeline-edit-mode-dummy', 'pipeline-inspector-guard',
+               'pipeline-current-run-dummy', 'pipeline-stage-status-dummy', 'pipeline-run-follow-dummy')
+    definition = state['definition']
+    of_run = lambda key, empty: dcc.Store(id=key, **state['props'].get(key, {'data': empty}))
+    return [
+        dcc.Store(id='pipelines-navigate'),
+        dcc.Interval(id='pipelines-interval', interval=(15 * 1000), n_intervals=0),
+        dcc.Store(id='pipeline-definition', data=definition),
+        dcc.Store(id='pipeline-draft', data=initial_draft(definition) if definition else None),
+        dcc.Store(id='pipeline-layout-draft'),
+        ### The tab shown (`assets/pipelines.js`): Runs is read only once it is open.
+        dcc.Store(id='pipeline-view', data=view),
+        dcc.Store(id='pipeline-live-run', data=None),
+        dcc.Store(id='pipeline-edit-mode', data=False),
+        dcc.Store(id='pipeline-edge-proposal', data=None),
+        dcc.Store(id='pipeline-canvas-prefs', storage_type='local'),
+        dcc.Store(id='pipeline-selection'),
+        dcc.Store(id='pipeline-selected-run'),
+        dcc.Store(id='pipeline-inspector-result'),
+        dcc.Store(id='pipeline-context'),
+        dcc.Store(id='pipeline-node-run'),
+        dcc.Store(id='pipeline-node-runs', data=[]),
+        dcc.Store(id='pipeline-node-events'),
+        ### The selected run of this Pipeline: its members' outputs are scoped to it.
+        of_run('pipeline-current-run', None),
+        dcc.Store(id='pipeline-member-output', data=None),
+        dcc.Store(id='pipeline-node-statuses', data={}),
+        dcc.Store(id='pipeline-analysis'),
+        of_run('pipeline-stage-statuses', {}),
+        of_run('pipeline-stage-reasons', {}),
+        dcc.Store(id='pipelines-events-store', data={} if state['opened'] is None else {'opened': state['opened']}),
+        ### Live runs: the run to follow over `/engine/runs/{run_id}/events/stream`, which
+        ### runs stream (`assets/pipeline_events.js`), and the refresh its events ask for.
+        dcc.Store(id='pipeline-run-follow', data=None),
+        dcc.Store(id='pipeline-run-streams', data={}),
+        dcc.Store(id='pipeline-run-tick', data=0),
+        *[html.Div(id=dummy, hidden=True) for dummy in dummies],
+    ]
+
+
+def _canvas_panel(registry, definition):
+    """The Canvas tab: the graph, the pipe chosen on it, Add Pipe and the output of a sync."""
+    definition = definition or {}
+    return html.Section(html.Div([
+        html.Details([
+            html.Summary('Add Pipe', title='Close'),
+            build_member_panel('pipeline', registry, _instance_options()),
+            dbc.Checkbox(id='pipeline-draft-parents', label='Include parents', value=bool(definition.get('parents'))),
+            dbc.Checkbox(id='pipeline-draft-children', label='Include children',
+                         value=bool(definition.get('children'))),
+        ], id='pipeline-draft-editor'),
+        html.Div(id='pipelines-graph-div'),
+        html.Aside(id='pipeline-inspector', hidden=True, **{'aria-label': 'Pipe'}),
+        html.Div([
+            html.Div([
+                dbc.Button('Cancel sync', id='pipeline-cancel-node-run', color='danger', outline=True,
+                           size='sm', style={'display': 'none'}),
+                html.Button(build_icon('x'), id='pipeline-output-close', title='Close output',
+                            className='btn btn-secondary btn-sm', **{'aria-label': 'Close output'}),
+            ], className='pipeline-output-header'),
+            html.Div([
+                dcc.Dropdown(id='pipeline-output-tab', options=[], placeholder='Pipe output',
+                             clearable=False),
+                html.Div(id='pipeline-node-run-label'),
+                html.Div(id='pipeline-cancel-alert'),
+                html.Div(id='pipeline-node-stream-dummy', hidden=True),
+                html.Pre(id='pipeline-node-output', className='mrsm-output', tabIndex=0),
+                html.Div(id='pipeline-node-alert'),
+            ], id='pipeline-pipe-output'),
+            html.Div([html.Div(id='pipeline-command-label'),
+                      html.Pre(id='pipeline-command-output', className='mrsm-output', tabIndex=0)],
+                     id='pipeline-whole-output'),
+        ], id='pipeline-output-dock', className='pipeline-output-empty'),
+    ], className='pipeline-workspace', id='pipeline-workspace',
+        **{'data-pane': 'graph', 'data-edit': 'false', 'data-dirty': 'false'}),
+        id='pipeline-workspace-panel', role='tabpanel', **{'aria-labelledby': 'pipeline-view-workspace'})
+
+
+def _runs_panel(options=None):
+    """The Runs tab: the history, then the chosen run's timeline or table and its output."""
+    return html.Section([
+        ui.filters(
+            find_input('pipelines-run-id-input', 'Run ID', type='text', debounce=True),
+            find_input('pipelines-pipe-input', 'Pipe', placeholder="Pipe('sql:main', 'counts')", type='text',
+                       debounce=True),
+            html.Div(dbc.Select(id='pipelines-status-select', options=STATUS_OPTIONS, value='any'),
+                     role='group', **{'aria-label': 'Run status'}),
+            dbc.Button('Filter', id='pipelines-filter-button', color='secondary'),
+        ),
+        html.Div(id='pipelines-runs-div', className='pipelines-runs'),
+        html.Div(id='pipelines-gantt-div'),
+        ui.section('Output', [
+            html.Pre('', id='pipelines-events-pre', className='mrsm-output pipeline-run-output', tabIndex=0),
+        ], actions=html.Div(dcc.Dropdown(
+            id='pipeline-log-stage', options=options or [], placeholder='All members', clearable=True,
+        ), className='pipeline-log-stage')),
+    ], id='pipeline-runs-panel', role='tabpanel', **{'aria-labelledby': 'pipeline-view-runs'})
+
+
+def detail_layout(name, registry, query=None):
+    """One Pipeline: header, why its last run failed, Canvas | Runs, Edit mode and Manage dialogs."""
+    from meerschaum.api.dash.pipeline_runs import opening_state, failure_notice, run_state
+    query = query or {}
+    view = ('runs' if query.get('tab') == ['runs'] or any(query.get(key) for key in ('run_id', 'status', 'pipe'))
+            else 'workspace')
+    state = opening_state(name, registry, view)
     return [
         _navbar(registry),
         dcc.Location('pipelines-location', refresh=False),
-        dcc.Store(id='pipelines-navigate'),
-        dcc.Interval(id='pipelines-interval', interval=(15 * 1000), n_intervals=0),
         html.Main(
             [
-                build_detail_header(name, registry, rights=_pipeline_rights(name, registry)),
+                build_detail_header(name, registry, rights=_pipeline_rights(name, registry), last_run=run_state(state['run'])),
                 html.Div(id='pipelines-alert-div'),
                 html.Div(id='pipeline-run-alert'),
                 html.Div(id='pipeline-manage-alert'),
                 html.Div(id='pipeline-edit-alert'),
+                html.Div(failure_notice(state['detail'], registry), id='pipeline-failure', className='pipeline-read-only'),
                 ### Compatibility: the selected Pipeline and its saved name, fixed by the path.
                 dcc.Dropdown(id='pipeline-saved-name', options=[{'label': name, 'value': name}],
                              value=name, clearable=False, style={'display': 'none'}),
                 dbc.Input(id='pipeline-name-input', value=name, type='hidden'),
-                dcc.Store(id='pipeline-definition', data=None),
-                dcc.Store(id='pipeline-definitions', data={}),
-                dcc.Store(id='pipeline-live-run', data=None),
-                html.Div(id='pipeline-run-stream-dummy', hidden=True),
-                dcc.Store(id='pipeline-edit-mode', data=False),
-                html.Div(id='pipeline-edit-mode-dummy', hidden=True),
-                dcc.Store(id='pipeline-edge-proposal', data=None),
-                dcc.Store(id='pipeline-canvas-prefs', storage_type='local'),
-                dcc.Store(id='pipeline-visible-refs', data=[]),
-                dcc.Store(id='pipeline-selection'),
-                dcc.Store(id='pipeline-selected-run'),
-                dcc.Store(id='pipeline-inspector-result'),
-                html.Div(id='pipeline-inspector-guard', hidden=True),
-                dcc.Store(id='pipeline-context'),
-                dcc.Store(id='pipeline-node-run'),
-                dcc.Store(id='pipeline-node-runs', data=[]),
-                dcc.Store(id='pipeline-node-events'),
-                ### The selected run of this Pipeline: its members' outputs are scoped to it.
-                dcc.Store(id='pipeline-current-run', data=None),
-                dcc.Store(id='pipeline-member-output', data=None),
-                html.Div(id='pipeline-current-run-dummy', hidden=True),
-                dcc.Store(id='pipeline-node-statuses', data={}),
-                dcc.Store(id='pipeline-analysis'),
-                dcc.Store(id='pipeline-stage-statuses', data={}),
-                html.Div(id='pipeline-stage-status-dummy', hidden=True),
-                ### Live runs: the run to follow over `/engine/runs/{run_id}/events/stream`, which
-                ### runs stream (`assets/pipeline_events.js`), and the refresh its events ask for.
-                dcc.Store(id='pipeline-run-follow', data=None),
-                dcc.Store(id='pipeline-run-streams', data={}),
-                dcc.Store(id='pipeline-run-tick', data=0),
-                html.Div(id='pipeline-run-follow-dummy', hidden=True),
-                html.Div([
-                    html.Div([
-                        html.Button('Canvas', id='pipeline-view-workspace', role='tab', **{'aria-selected': 'true'}),
-                        html.Button('Runs', id='pipeline-view-runs', role='tab', **{'aria-selected': 'false'}),
-                    ], className='pipeline-view-tabs', role='tablist', **{'aria-label': 'Pipeline views'}),
-                    dbc.Button('Output', id='pipeline-view-output', size='sm', color='secondary', disabled=True),
-                ], className='pipeline-tabs-row'),
-                html.Section([
-                    html.Div([
-                        html.Details([
-                            html.Summary('Add Pipe', title='Close'),
-                            build_member_panel('pipeline', registry, _instance_options()),
-                            dbc.Row([
-                                dbc.Col(dbc.Checkbox(id='pipeline-draft-parents', label='Include parents', value=False)),
-                                dbc.Col(dbc.Checkbox(id='pipeline-draft-children', label='Include children', value=False)),
-                            ]),
-                        ], id='pipeline-draft-editor'),
-                        dcc.Store(id='pipeline-draft'),
-                        dcc.Store(id='pipeline-layout-draft'),
-                        html.Div(id='pipelines-graph-div'),
-                        html.Aside(id='pipeline-inspector', hidden=True),
-                        html.Div([
-                            html.Div([
-                                dbc.Button('Cancel sync', id='pipeline-cancel-node-run', color='danger', outline=True,
-                                           size='sm', style={'display': 'none'}),
-                                html.Button('×', id='pipeline-output-close', title='Close output'),
-                            ], className='pipeline-output-header'),
-                            html.Div([
-                                dcc.Dropdown(id='pipeline-output-tab', options=[], placeholder='Pipe output',
-                                             clearable=False),
-                                html.Div(id='pipeline-node-run-label'),
-                                html.Div(id='pipeline-cancel-alert'),
-                                html.Div(id='pipeline-node-stream-dummy', hidden=True),
-                                html.Pre(id='pipeline-node-output', className='pipelines-events'),
-                                html.Div(id='pipeline-node-alert'),
-                            ], id='pipeline-pipe-output'),
-                            html.Div([html.Div(id='pipeline-command-label'),
-                                      html.Pre(id='pipeline-command-output', className='pipelines-events')],
-                                     id='pipeline-whole-output'),
-                        ], id='pipeline-output-dock', className='pipeline-output-empty pipeline-output-expanded'),
-                    ], className='pipeline-workspace', id='pipeline-workspace',
-                        **{'data-pane': 'graph', 'data-edit': 'false', 'data-dirty': 'false'}),
-                ], id='pipeline-workspace-panel', role='tabpanel', **{'aria-labelledby': 'pipeline-view-workspace'}),
-                html.Section([
-                    html.Details([html.Summary('Filters'), dbc.Card(dbc.CardBody(dbc.Row([
-                        dbc.Col(dbc.Input(id='pipelines-run-id-input', placeholder='Run ID', type='text',
-                                          debounce=True, size='sm'), md=4),
-                        dbc.Col(dbc.Input(id='pipelines-pipe-input', placeholder="Pipe('sql:main', 'counts')",
-                                          type='text', debounce=True, size='sm'), md=4),
-                        dbc.Col(dbc.Select(id='pipelines-status-select', options=STATUS_OPTIONS, value='any',
-                                           size='sm', class_name='dbc_dark custom-select custom-select-sm'), md=2),
-                        dbc.Col(dbc.Button('Filter runs', id='pipelines-filter-button', size='sm',
-                                           color='primary', style={'width': '100%'}), md=2),
-                    ], className='g-2')))], className='pipeline-run-filters'),
-                    html.Div(id='pipelines-runs-div'),
-                    html.Div(id='pipeline-run-status'),
-                    html.Div(id='pipelines-gantt-div'),
-                    html.Details([
-                        html.Summary('Output'),
-                        dcc.Dropdown(id='pipeline-log-stage', options=[], value='',
-                                     placeholder='All members', clearable=True),
-                        html.Pre('', id='pipelines-events-pre', className='pipelines-events'),
-                    ], className='pipeline-activity', open=True),
-                ], id='pipeline-runs-panel', role='tabpanel', **{'aria-labelledby': 'pipeline-view-runs'}),
-                dcc.Store(id='pipelines-events-store', data={}),
+                *_stores(state, view),
+                build_view_tabs(view),
+                _canvas_panel(registry, state['definition']),
+                _runs_panel(**state['props'].get('pipeline-log-stage', {})),
                 build_manage_dialogs(),
             ],
-            id='pipelines-page', className='pipeline-page pipeline-detail-page',
-            **{'data-view': 'workspace', 'data-pipeline': name, 'data-registry': registry},
+            id='pipelines-page', className='mrsm-page pipeline-detail-page',
+            **{'data-view': view, 'data-pipeline': name, 'data-registry': registry},
         ),
     ]

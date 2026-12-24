@@ -761,6 +761,13 @@ def context(browser):
     context.close()
 
 
+def show_canvas(page) -> None:
+    """Show a Pipeline's canvas; a phone opens with the list of stages."""
+    page.wait_for_selector('#pipeline-canvas-world[data-mounted=true]', state='attached', timeout=60000)
+    if page.locator('#pipeline-show-canvas').is_visible():
+        page.locator('#pipeline-show-canvas').click()
+
+
 class Tab:
     """A page that records its console errors, page errors and failed same-origin responses."""
 
