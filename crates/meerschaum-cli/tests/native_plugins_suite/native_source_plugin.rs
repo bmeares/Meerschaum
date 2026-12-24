@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use crate::native_examples::library;
+use crate::native_examples;
 
 const DEMO_SOURCE: &str = include_str!("../../../meerschaum-plugin/examples/native_demo.rs");
 const DEMO_DESCRIPTOR: &str = include_str!("../../../meerschaum-plugin/examples/plugin.toml");
@@ -232,7 +232,7 @@ fn without_cargo_the_source_plugin_is_skipped_and_prebuilt_plugins_load() {
     std::fs::create_dir_all(&prebuilt).unwrap();
     std::fs::write(prebuilt.join("plugin.toml"), DEMO_DESCRIPTOR).unwrap();
     std::fs::copy(
-        library("native_demo"),
+        native_examples::library("native_demo"),
         prebuilt.join(meerschaum_plugin::discovery::library_name("native_demo")),
     )
     .unwrap();
@@ -290,7 +290,7 @@ fn a_stale_shipped_library_loads_with_a_warning_when_there_is_no_cargo() {
         .path()
         .join("native_demo")
         .join(meerschaum_plugin::discovery::library_name("native_demo"));
-    std::fs::copy(library("native_demo"), &library).unwrap();
+    std::fs::copy(native_examples::library("native_demo"), &library).unwrap();
     // The shipped library is older than the sources.
     std::fs::File::options()
         .write(true)

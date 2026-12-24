@@ -2,7 +2,7 @@
 //! merge, actions, flags, and a sync from a native `plugin:` source into a SQLite instance.
 //! The plugin is the SDK example (`crates/meerschaum-plugin/examples/native_demo.rs`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use crate::native_examples::library;
