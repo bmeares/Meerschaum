@@ -429,16 +429,79 @@ def test_the_parameters_editor_keeps_what_was_saved_elsewhere(server, tab):
         _wait_text(tab.page, '#pipe-detail-content', 'tags')
         _wait_text(tab.page, '#pipe-detail-content', 'also changed elsewhere')
         assert parameters()['tags'] == ['first', 'second']
-        ### YAML shows the pipe as it is now, and what is changed there is saved.
-        tab.page.click('#pipe-detail-content button:text-is("YAML")')
-        tab.page.wait_for_function("document.querySelector('#pipe-detail-content .ace_editor').env.editor.getValue().includes('second')")
+        ### Opened again, it shows the pipe as it is now. YAML and JSON keep what was changed.
+        tab.goto(f'/dash/pipes/sql:w7console/{metric}?tab=parameters', '#pipe-edit-toggle')
+        tab.page.click('#pipe-edit-toggle')
+        update.wait_for()
+        shows = "text => document.querySelector('#pipe-detail-content .ace_editor').env.editor.getValue().includes(text)"
+        tab.page.wait_for_function(shows, arg='- second')
         _set_editor(tab.page, 'parameters-editor', json.dumps({**text, 'tags': []}))
+        tab.page.click('#pipe-detail-content button:text-is("YAML")')
+        tab.page.wait_for_function(shows, arg='tags: []')
+        tab.page.click('#pipe-detail-content button:text-is("JSON")')
+        tab.page.wait_for_function(shows, arg='"tags": []')
         update.click()
         _wait_text(tab.page, '#pipe-detail-content', 'Successfully edited')
         assert parameters()['tags'] == []
         assert _errors(tab) == [], _errors(tab)
     finally:
         server.python(f"import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console').delete()\n")
+
+
+def test_resolved_values_are_shown_but_not_saved(server, tab):
+    """
+    Show resolved values (and query) is a look at them: saving is refused, and the editor's own
+    text, with its changes, comes back.
+    """
+    metric = 'w7resolved'
+    note = 'MRSM{meerschaum:instance}'
+    parent = "{{ Pipe('sql:w7console', 'w7resolved_parent', instance='sql:w7console') }}"
+    parameters = {'note': note, 'tags': ['w7resolved'], 'sql': f'SELECT 1 AS id FROM {parent}'}
+    made = server.python(
+        "import meerschaum as mrsm\nassert mrsm.Pipe('sql:w7console', 'w7resolved_parent', instance='sql:w7console').register()[0]\n"
+        f"assert mrsm.Pipe('sql:w7console', {metric!r}, instance='sql:w7console', parameters={parameters!r}).register()[0]\n"
+    )
+    assert made.returncode == 0, made.stderr[-2000:]
+    page = tab.page
+    try:
+        tab.login()
+        tab.goto(f'/dash/terminal?connector_keys=sql:w7console&metric_keys={metric}', '#get-pipes-button')
+        page.click('#get-pipes-button')
+        for title, editor, label, reference, changed, text in (
+            ('Parameters', 'parameters-editor', 'Show resolved values', note, 'changed',
+             json.dumps({**parameters, 'tags': ['changed']})),
+            ('SQL Query', 'sql-editor', 'Show resolved query', parent, 'AS other', f'SELECT 2 AS other FROM {parent}'),
+        ):
+            page.locator('.accordion-button', has_text=title).first.click()
+            section = page.locator('.accordion-item', has=page.locator(f"[id*='{editor}']")).last
+            update = section.get_by_role('button', name='Update')
+            update.wait_for()
+            ace = f"""document.querySelector("[id*='{editor}']")"""
+            ace = f"({ace}.classList.contains('ace_editor') ? {ace} : {ace}.querySelector('.ace_editor')).env.editor"
+            shows, locked = f"text => {ace}.getValue().includes(text)", f"wanted => {ace}.getReadOnly() === wanted"
+            page.wait_for_function(shows, arg=reference)
+            _set_editor(page, editor, text)
+            page.wait_for_timeout(500)
+            switch = section.get_by_label(label)
+            switch.click()
+            page.wait_for_function(locked, arg=True)
+            page.wait_for_function(f"text => !({shows})(text)", arg=reference)
+            update.click()
+            section.get_by_text(f'Turn off {label}').wait_for()
+            switch.click()
+            page.wait_for_function(locked, arg=False)
+            assert page.evaluate(shows, reference) and page.evaluate(shows, changed)
+            update.click()
+            section.get_by_text('Successfully edited').wait_for()
+        saved = _pipe(server, metric)['parameters']
+        assert saved == {'note': note, 'tags': ['changed'], 'sql': text}, saved
+        assert _errors(tab) == [], _errors(tab)
+    finally:
+        server.python(
+            "import meerschaum as mrsm\n"
+            "for metric in ('w7resolved', 'w7resolved_parent'):\n"
+            "    mrsm.Pipe('sql:w7console', metric, instance='sql:w7console').delete()\n"
+        )
 
 
 def test_pipes_pages_fit_a_phone(server, browser):

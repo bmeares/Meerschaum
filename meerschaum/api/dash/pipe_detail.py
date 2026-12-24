@@ -618,8 +618,7 @@ def definition_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False) -
     definition = definition_of(pipe)
     if str(pipe.connector_keys).startswith('sql:') and (editing or definition['query']):
         ### As written (its `{{ Pipe(...) }}` references kept); Update saves exactly this.
-        return build_sql_body(pipe, read_only=not editing, resolve_symlinks=False,
-                              show_resolve=not editing)
+        return build_sql_body(pipe, read_only=not editing, show_resolve=not editing)
     plugin = definition['plugin']
     source = (
         _fact('Plugin', dcc.Link(plugin, href='/dash/plugins/installed/' + quote(plugin, safe='')))

@@ -800,7 +800,7 @@ def update_pipe_fetch(n_clicks, text, base_text, meta, session_data):
     if not allowed:
         return alert_from_success_tuple((False, reason)), dash.no_update
     pipe = _meta_pipe(meta, session_data)
-    fetch, message = new_pipe.parse_parameters_text(text)
+    fetch, message = new_pipe.parse_parameters_text(text, required=True)
     base, _ = new_pipe.parse_parameters_text(base_text)
     if fetch is None or base is None:
         message = message.replace('parameters', '`fetch` parameters') or "Reload the page to edit it."

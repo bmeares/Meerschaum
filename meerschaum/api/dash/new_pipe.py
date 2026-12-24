@@ -421,11 +421,15 @@ def preview_table(df: Any) -> Any:
 # Register
 # ------------------------------------------------------------------------------------------------
 
-def parse_parameters_text(text: Optional[str]) -> Tuple[Optional[Dict[str, Any]], str]:
-    """`(parameters, message)` from the Parameters editor (JSON or YAML; empty is `{}`)."""
+def parse_parameters_text(text: Optional[str], required: bool = False) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    `(parameters, message)` from the Parameters editor (JSON or YAML). A text that says nothing
+    (empty, comments, `null`) is `{}`, or refused when `required`, as it would delete them all.
+    """
+    nothing = (None, "Enter the parameters (`{}` for none).") if required else ({}, '')
     text = str(text or '').strip()
     if not text:
-        return {}, ''
+        return nothing
     try:
         if text.startswith('{'):
             value = json.loads(text)
@@ -435,7 +439,7 @@ def parse_parameters_text(text: Optional[str]) -> Tuple[Optional[Dict[str, Any]]
     except Exception as e:
         return None, f"The parameters are not valid JSON or YAML: {e}"
     if value is None:
-        return {}, ''
+        return nothing
     if not isinstance(value, dict):
         return None, "The parameters must be a dictionary."
     return value, ''

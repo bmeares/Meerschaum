@@ -341,6 +341,10 @@ out = {
     'nested': saved({'columns': {'datetime': 'ts'}}, {'columns': {'datetime': 'ts', 'id': 'id', 'x': 'x'}}),
     'both': saved({'fetch': {'x': 2}}, {'fetch': {'x': 3}}),
     'same': saved({'fetch': {'x': 2}}, {'fetch': {'x': 2}}),
+    ### `false`, `0` and `0.0` are not the same value.
+    'typed': saved({'fetch': {'x': 3}}, {'fetch': {'x': True}}),
+    'boolean': saved({'fetch': {'x': True}}),
+    'float': saved({'fetch': {'x': 1.0}}),
 }
 print('JSON:' + json.dumps(out))
 """))
@@ -352,6 +356,19 @@ print('JSON:' + json.dumps(out))
     success, message, now = out['both']
     assert not success and '`fetch:x`' in message and now == {**kept, 'fetch': {'x': 3}}, out['both']
     assert out['same'][0] and out['same'][2]['fetch'] == {'x': 2}
+    assert not out['typed'][0] and out['typed'][2]['fetch']['x'] is True, out['typed']
+    assert out['boolean'][0] and out['boolean'][2]['fetch']['x'] is True, out['boolean']
+    assert out['float'][0] and isinstance(out['float'][2]['fetch']['x'], float), out['float']
+
+
+def test_a_text_that_says_nothing_deletes_no_parameters(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + """
+from meerschaum.api.dash.new_pipe import parse_parameters_text
+texts = ('', '  ', 'null', '# nothing', '{}', 'a: 1')
+print('JSON:' + json.dumps([[parse_parameters_text(text, required=required)[0] for text in texts] for required in (True, False)]))
+"""))
+    assert out == [[None, None, None, None, {}, {'a': 1}], [{}, {}, {}, {}, {}, {'a': 1}]]
 
 
 def test_only_a_result_says_that_the_pipes_were_synced(sandbox):

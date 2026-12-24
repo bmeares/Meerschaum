@@ -871,10 +871,11 @@ def update_pipe_accordion(item, session_store_data):
     Input({'type': 'update-parameters-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     State({'type': 'parameters-base', 'index': MATCH}, 'data'),
+    State({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value', allow_optional=True),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, session_store_data):
+def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, resolved, session_store_data):
     """
     Save what was changed in the parameters editor (edit rights, access, locks and SQL checks:
     `pipe_writes`), which then shows what the next changes are made to.
@@ -894,11 +895,11 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, se
     if pipe is None:
         raise PreventUpdate
 
-    params, msg = parse_parameters_text(parameters_editor_text)
+    params, msg = parse_parameters_text(parameters_editor_text, required=True)
     base, _ = parse_parameters_text(base_text)
     success = False
-    if not str(parameters_editor_text or '').strip():
-        msg = "Enter the pipe's parameters (`{}` for none)."
+    if resolved:
+        msg = "Turn off Show resolved values to save the parameters."
     elif params is not None and base is None:
         msg = "Reload the page to edit the parameters."
     elif params is not None:
@@ -914,10 +915,11 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, se
     Output({'type': 'update-sql-success-div', 'index': MATCH}, 'children'),
     Input({'type': 'update-sql-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'sql-editor', 'index': MATCH}, 'value'),
+    State({'type': 'resolve-symlinks-switch', 'index': MATCH}, 'value', allow_optional=True),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_sql_click(n_clicks, sql_editor_text, session_store_data):
+def update_pipe_sql_click(n_clicks, sql_editor_text, resolved, session_store_data):
     """Save a pipe's SQL definition (`pipes:define_sql` and the SQL guard: `pipe_writes`)."""
     if not n_clicks:
         raise PreventUpdate
@@ -933,7 +935,9 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, session_store_data):
     if pipe is None:
         raise PreventUpdate
 
-    if sql_editor_text is None:
+    if resolved:
+        success, msg = False, "Turn off Show resolved query to save the definition."
+    elif sql_editor_text is None:
         success, msg = False, f"Unable to update SQL definition for {pipe}."
     else:
         try:
@@ -951,26 +955,39 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, session_store_data):
 
 @dash_app.callback(
     Output({'type': 'sql-editor', 'index': MATCH}, 'value'),
+    Output({'type': 'sql-editor', 'index': MATCH}, 'readOnly'),
+    Output({'type': 'sql-draft', 'index': MATCH}, 'data'),
     Input({'type': 'resolve-symlinks-switch', 'index': MATCH}, 'value'),
+    State({'type': 'sql-editor', 'index': MATCH}, 'value'),
+    State({'type': 'sql-editor', 'index': MATCH}, 'readOnly'),
+    State({'type': 'sql-draft', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def toggle_sql_symlinks(value, session_store_data):
-    triggered = dash.callback_context.triggered
-    if not triggered or triggered[0]['value'] is None:
-        raise PreventUpdate
+def toggle_sql_symlinks(resolved, text, read_only, draft, session_store_data):
+    """Show the pipe's saved SQL definition with its references resolved, or the editor's text."""
+    return resolved_view(
+        resolved, text, read_only, draft, session_store_data,
+        lambda pipe: get_pipe_query(pipe, apply_symlinks=True),
+    )
 
-    ### The pipe's SQL definition is not public.
+
+def resolved_view(resolved, text, read_only, draft, session_store_data, show):
+    """
+    `(text, read only, draft)` of an editor whose **Show resolved** switch changed: what `show`
+    makes of the pipe, which cannot be edited (saving it would replace the references with what
+    they are now), then the editor's own text again (`draft`, with what was changed in it).
+    """
+    if not resolved:
+        if not draft:
+            raise PreventUpdate
+        return draft['text'], draft['read_only'], None
+    ### The pipe's parameters and SQL definition are not public.
     from meerschaum.api.dash import access
-    if not access.resolve_viewer(session_store_data).can_read_pipes:
+    pipe = pipe_from_ctx(dash.callback_context.triggered, 'value')
+    if pipe is None or draft or not access.resolve_viewer(session_store_data).can_read_pipes:
         raise PreventUpdate
-
-    pipe = pipe_from_ctx(triggered, 'value')
-    if pipe is None:
-        raise PreventUpdate
-
-    query = get_pipe_query(pipe, apply_symlinks=value)
-    return query
+    return show(pipe), True, {'text': text, 'read_only': bool(read_only)}
 
 
 @dash_app.callback(
@@ -1182,45 +1199,52 @@ def sign_out_button_click(
 
 @dash_app.callback(
     Output({'type': 'parameters-editor', 'index': MATCH}, 'value'),
-    Output({'type': 'parameters-base', 'index': MATCH}, 'data', allow_duplicate=True),
     Input({'type': 'parameters-as-yaml-button', 'index': MATCH}, 'n_clicks'),
     Input({'type': 'parameters-as-json-button', 'index': MATCH}, 'n_clicks'),
-    Input({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value', allow_optional=True),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     prevent_initial_call=True,
 )
-def parameters_as_yaml_or_json_click(
-    yaml_n_clicks: Optional[int],
-    json_n_clicks: Optional[int],
-    resolve_symlinks_value: Optional[bool],
-    parameters_editor_text: str,
+def parameters_as_yaml_or_json_click(yaml_n_clicks, json_n_clicks, text):
+    """Write the parameters editor's text, with what was changed in it, as YAML or JSON."""
+    from meerschaum.api.dash.new_pipe import parse_parameters_text
+    triggered = dash.callback_context.triggered_id
+    if not triggered or not (yaml_n_clicks or json_n_clicks):
+        raise PreventUpdate
+    parameters, _ = parse_parameters_text(text, required=True)
+    if parameters is None:
+        raise PreventUpdate
+    return parameters_text(parameters, as_json=triggered['type'] == 'parameters-as-json-button')
+
+
+def parameters_text(parameters: Dict[str, Any], as_json: bool) -> str:
+    """A pipe's parameters as the parameters editor shows them."""
+    if not as_json:
+        return yaml.dump(parameters)
+    return json.dumps(parameters, indent=4, separators=(',', ': '), default=str)
+
+
+@dash_app.callback(
+    Output({'type': 'parameters-editor', 'index': MATCH}, 'value', allow_duplicate=True),
+    Output({'type': 'parameters-editor', 'index': MATCH}, 'readOnly'),
+    Output({'type': 'parameters-draft', 'index': MATCH}, 'data'),
+    Input({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value'),
+    State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
+    State({'type': 'parameters-editor', 'index': MATCH}, 'readOnly'),
+    State({'type': 'parameters-draft', 'index': MATCH}, 'data'),
+    State('session-store', 'data'),
     prevent_initial_call=True,
-):
-    """
-    When the `YAML` button is clicked under the parameters editor, switch the content to YAML.
-    """
-    triggered = dash.callback_context.triggered
-    if not triggered or triggered[0]['value'] is None:
-        raise PreventUpdate
+)
+def toggle_parameters_symlinks(resolved, text, read_only, draft, session_store_data):
+    """Show the pipe's saved parameters with their references resolved, or the editor's text."""
+    as_json = str(text or '').lstrip().startswith('{')
 
-    as_json = (
-        'json' in triggered[0]['prop_id']
-        or (
-            parameters_editor_text.lstrip().startswith('{')
-            and 'switch' in triggered[0]['prop_id']
-        )
-    )
-    pipe = pipe_from_ctx(triggered, 'n_clicks') or pipe_from_ctx(triggered, 'value')
-    if pipe is None:
-        raise PreventUpdate
+    def show(pipe):
+        parameters = dict(pipe.get_parameters(apply_symlinks=True, refresh=True))
+        ### Where the references were: not a parameter.
+        parameters.pop('_symlinks', None)
+        return parameters_text(parameters, as_json)
 
-    base = pipe.get_parameters(apply_symlinks=False, refresh=True)
-    parameters = pipe.get_parameters(apply_symlinks=True) if resolve_symlinks_value else base
-
-    if as_json:
-        return json.dumps(parameters, indent=4, separators=(',', ': '), sort_keys=True), yaml.dump(base)
-
-    return yaml.dump(parameters), yaml.dump(base)
+    return resolved_view(resolved, text, read_only, draft, session_store_data, show)
 
 
 @dash_app.callback(

@@ -282,8 +282,9 @@ def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple
     """
     `(failed, unknown, pipes)` of the pipes a job was started on, from their own records: a job
     which synced one of its pipes succeeds, whatever became of the others. `unknown` pipes have no
-    record that can be read, or none since the job's start (`since`, in seconds). Only pipes the
-    viewer may see are counted by what became of them.
+    record that can be read, or none since before the job began (`since`, in seconds); a later sync
+    by another job counts, as it is the pipe's latest result. Only pipes the viewer may see are
+    counted by what became of them.
     """
     from meerschaum.api.dash import engine, overview
     refs = {ref for ref in refs if isinstance(ref, str) and ref.count('|') >= 3}
@@ -300,7 +301,7 @@ def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple
         for ref in visible:
             status = statuses.get(ref) or {}
             at = pipes_table.parse_timestamp(status.get('last_attempt') or status.get('last_failure'))
-            if at is None or (since and at.timestamp() < float(since) - 1):
+            if at is None or (since and at.timestamp() < float(since)):
                 unknown += 1
             else:
                 failed += pipes_table.status_kind({'status': status}) == 'failing'

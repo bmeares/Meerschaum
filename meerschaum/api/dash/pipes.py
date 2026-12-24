@@ -625,7 +625,7 @@ def build_parameters_body(
 ) -> Any:
     """
     The Parameters section: the parameters editor (YAML or JSON; **Show resolved values** shows
-    them with their references resolved, unless not `show_resolve`), with Update for authenticated
+    them read-only with their references resolved, unless not `show_resolve`), with Update for authenticated
     sessions unless `read_only`, and its relatives' headers when `include_relatives`.
     """
     pipe_meta_str = _pipe_meta_str(pipe)
@@ -634,6 +634,7 @@ def build_parameters_body(
     parameters_div_children = [
         build_editor({'type': 'parameters-editor', 'index': pipe_meta_str}, text, read_only=read_only),
         dcc.Store(id={'type': 'parameters-base', 'index': pipe_meta_str}, data=text),
+        dcc.Store(id={'type': 'parameters-draft', 'index': pipe_meta_str}),
         _editor_actions(
             _format_button('YAML', {'type': 'parameters-as-yaml-button', 'index': pipe_meta_str}),
             _format_button('JSON', {'type': 'parameters-as-json-button', 'index': pipe_meta_str}),
@@ -721,24 +722,24 @@ def build_parameters_body(
 def build_sql_body(
     pipe: mrsm.Pipe,
     read_only: bool = False,
-    resolve_symlinks: bool = True,
     show_resolve: bool = True,
 ) -> Any:
     """
-    The SQL Query section: the pipe's SQL definition (with its `{{ Pipe(...) }}` references
-    resolved when `resolve_symlinks`) in an editor with Update (unless `read_only`) and the
-    **Show resolved query** switch (when `show_resolve`).
+    The SQL Query section: the pipe's SQL definition as written, in an editor with Update (unless
+    `read_only`) and **Show resolved query** (when `show_resolve`), which shows it read-only with
+    its `{{ Pipe(...) }}` references resolved.
     """
     pipe_meta_str = _pipe_meta_str(pipe)
     query = dedent((
-        get_pipe_query(pipe, apply_symlinks=resolve_symlinks, warn=False) or ""
+        get_pipe_query(pipe, apply_symlinks=False, warn=False) or ""
     )).lstrip().rstrip()
     return html.Div([
         build_editor({'type': 'sql-editor', 'index': pipe_meta_str}, query, mode='sql', read_only=read_only),
+        dcc.Store(id={'type': 'sql-draft', 'index': pipe_meta_str}),
         _editor_actions(
             (dbc.Switch(
                 label="Show resolved query",
-                value=resolve_symlinks,
+                value=False,
                 id={'type': 'resolve-symlinks-switch', 'index': pipe_meta_str},
             ) if show_resolve else None),
             main=(dbc.Button(
