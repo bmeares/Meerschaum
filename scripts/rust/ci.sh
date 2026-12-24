@@ -8,8 +8,9 @@
 #   setup        Ensure rustup/cargo exist (installs rustup non-interactively if ~/.cargo/bin/cargo
 #                is missing) and install the toolchain pinned by rust-toolchain.toml. On GitHub, adds
 #                $CARGO_HOME/bin to later steps' PATH (GITHUB_PATH), installed now or already present.
-#   disk-guard   Run `cargo clean` when free space on the target dir's filesystem is below
-#                MRSM_CI_MIN_FREE_GB (default 10). Self-hosted runner safety valve.
+#   disk-guard   Prune superseded workspace artifacts (>3 days outside newest 3 hashes per name) and
+#                leaked target/{parity-logs,build_py_wheel}.* (>2 days), then run `cargo clean` when
+#                free space on the target dir's filesystem is below MRSM_CI_MIN_FREE_GB (default 10).
 #   fmt          cargo fmt --all --check, then scripts/check_packaging.py (versions, extras, generated
 #                dependency tables).
 #   clippy       cargo clippy --all-targets -- -D warnings
@@ -64,7 +65,7 @@
 # them elsewhere, MRSM_CI_ACCEL=0 to disable; GitHub-hosted runners use Swatinem/rust-cache instead):
 #   sccache   RUSTC_WRAPPER with an on-disk cache shared by every runner of the host (one server per runner, on a
 #             port derived from RUNNER_NAME, because a runner kills the processes of its job when the job ends):
-#             SCCACHE_DIR=${MRSM_CI_CACHE:-$HOME/.cache/mrsm-ci}/sccache, SCCACHE_CACHE_SIZE=${MRSM_CI_SCCACHE_SIZE:-20G}.
+#             SCCACHE_DIR=${MRSM_CI_CACHE:-$HOME/.cache/mrsm-ci}/sccache, SCCACHE_CACHE_SIZE=${MRSM_CI_SCCACHE_SIZE:-80G}.
 #   mold      OPT-IN (MRSM_CI_MOLD=1): `-C link-arg=-fuse-ld=mold` appended to RUSTFLAGS. Measured on the debug
 #             `mrsm` (280 MB): rustc's default lld links in 1.3 s, mold in 0.45 s, GNU ld in 12 s. Rust >= 1.90
 #             already links with lld on x86_64 Linux, so the gain is under a second per binary, and the RUSTFLAGS
@@ -116,7 +117,7 @@ ci_accel() {
   if [ "${MRSM_CI_SCCACHE:-1}" != 0 ] && command -v sccache >/dev/null 2>&1; then
     export RUSTC_WRAPPER="$(command -v sccache)"
     export SCCACHE_DIR="${SCCACHE_DIR:-$CI_CACHE/sccache}"
-    export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-${MRSM_CI_SCCACHE_SIZE:-20G}}"
+    export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-${MRSM_CI_SCCACHE_SIZE:-80G}}"
     # One sccache server per runner: the runner kills the processes a job started when the job ends, which
     # would cut a server another runner's compile is using. The servers share the disk cache, not a port.
     # The port is below the kernel's ephemeral range (32768 up): a server cannot start on a port that some
@@ -186,8 +187,12 @@ free_gb() {
 }
 
 step_disk_guard() {
-  local min="${MRSM_CI_MIN_FREE_GB:-10}" free target
+  local min="${MRSM_CI_MIN_FREE_GB:-10}" free target py
   target="$(target_directory)"
+  py="$(command -v python3 || command -v python || true)"
+  if [ -n "$py" ] && [ -f "$REPO/scripts/ci/prune_target.py" ]; then
+    "$py" -I "$REPO/scripts/ci/prune_target.py" --repo "$REPO" --target "$target" || true
+  fi
   free="$(free_gb)"
   log "Free space: ${free} GiB (threshold ${min} GiB); $target is $(du -sh "$target" 2>/dev/null | cut -f1 || echo 0)"
   if [ "$free" -lt "$min" ]; then

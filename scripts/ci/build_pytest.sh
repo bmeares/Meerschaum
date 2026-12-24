@@ -31,4 +31,8 @@ fi
 if [ -n "${GITHUB_ENV:-}" ]; then
   echo "CI_ARTIFACT_DIR=$artifact_dir" >> "$GITHUB_ENV"
 fi
+if [ -n "${RUSTC_WRAPPER:-}" ] && [ -x "$RUSTC_WRAPPER" ]; then
+  printf '\n==> sccache statistics (cache %s, limit %s)\n' "${SCCACHE_DIR:-}" "${SCCACHE_CACHE_SIZE:-}" >&2
+  "$RUSTC_WRAPPER" --show-stats 2>&1 | grep -E "Compile requests|Cache hits|Cache misses|Cache hits rate|Cache size|Max cache" >&2 || true
+fi
 printf 'Test artifacts: %s\n' "$artifact_dir"
