@@ -1,0 +1,57 @@
+# `cargo check` on macOS after a merge that touches Rust code. Otherwise only nightly and release runs
+# compile for macOS, and an error found there costs a whole release candidate.
+#
+# Not on pull requests: the only Mac is often busy, and a check that cannot start would mark them as
+# failed. Nothing waits for this run; it takes its turn on the Mac whenever that is free.
+name: macos
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 1, persist-credentials: false, ref: '${{ github.sha }}' }
+      - id: changes
+        name: Does this change touch Rust code?
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/ci/changes.py --event push --before "$BEFORE" --after "$GITHUB_SHA"
+
+  # The self-hosted Mac when the repository variable MACOS_RUNNER is `self-hosted`.
+  check:
+    name: check (macos-latest)
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ${{ vars.MACOS_RUNNER == 'self-hosted' && fromJSON('["self-hosted","macOS","ARM64","mrsm-mac"]') || 'macos-latest' }}
+    timeout-minutes: 20
+    # A newer merge that touches Rust code replaces the check of an older one. On the job, not the
+    # workflow: a docs-only merge must not cancel a check that is still waiting for the Mac.
+    concurrency: { group: macos-check, cancel-in-progress: true }
+    steps:
+      - uses: actions/checkout@v7
+        with: { clean: false, persist-credentials: false, ref: '${{ github.sha }}' }
+      - name: Clean the workspace (keep target/)
+        run: git clean -ffdx -e /target
+      - uses: actions/setup-python@v7
+        # The self-hosted Mac keeps Python 3.13 on its runner PATH (setup-python cannot install there).
+        if: ${{ runner.environment == 'github-hosted' }}
+        with:
+          python-version: '3.13'
+      - name: Toolchain
+        run: scripts/rust/ci.sh setup
+      - name: cargo check --workspace
+        run: scripts/rust/ci.sh check

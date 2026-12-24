@@ -52,8 +52,9 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
-    # Normally seconds; up to 75 minutes while waiting for a release candidate of this commit.
-    timeout-minutes: 90
+    # Normally seconds; up to 2 hours while waiting for a release candidate of this commit (the
+    # slowest candidate run so far took 107 minutes).
+    timeout-minutes: 135
     outputs:
       pytest: ${{ steps.plan.outputs.pytest }}
       full: ${{ steps.plan.outputs.full }}
@@ -61,6 +62,7 @@ jobs:
       wheel_artifact: ${{ steps.plan.outputs.wheel_artifact }}
       binary_artifact: ${{ steps.plan.outputs.binary_artifact }}
       binary_profile: ${{ steps.plan.outputs.binary_profile }}
+      isolated_gate: ${{ steps.plan.outputs.isolated_gate }}
       reused: ${{ steps.reuse.outputs.reused }}
     steps:
       - uses: actions/checkout@v7
@@ -68,12 +70,14 @@ jobs:
       - id: reuse
         # A candidate already running at this commit is waited for on this hosted runner instead of
         # racing it for the self-hosted runners; reuse still needs the complete identical-tree proof.
+        # Without one, a push takes over the jobs a pull request run passed on the same tree.
         name: Reuse full checks only for the identical tree (waits for a running candidate)
         if: (github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python3 scripts/ci/candidates.py --head-sha "$HEAD_SHA" --wait-minutes 75 --github-output "$GITHUB_OUTPUT"
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+        run: python3 scripts/ci/candidates.py --head-sha "$HEAD_SHA" --head-ref "$HEAD_REF" --workflow pytest.yaml --wait-minutes 120 --github-output "$GITHUB_OUTPUT"
       - id: plan
         name: Select test lanes from the tested revision
         env:
@@ -84,9 +88,10 @@ jobs:
           SHARDS: ${{ inputs.shards }}
           ARTIFACTS_RUN: ${{ inputs.artifacts_run_id }}
           REUSED: ${{ steps.reuse.outputs.reused }}
+          PASSED_JOBS: ${{ steps.reuse.outputs.passed_jobs }}
         run: |
           if [ "$REUSED" = true ]; then
-            printf '%s\n' pytest=false full=false 'matrix={"include":[]}' wheel_artifact= binary_artifact= binary_profile= >> "$GITHUB_OUTPUT"
+            printf '%s\n' pytest=false full=false 'matrix={"include":[]}' wheel_artifact= binary_artifact= binary_profile= isolated_gate=false >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$PROFILE" = release ] && [ -z "$ARTIFACTS_RUN" ]; then
@@ -95,7 +100,19 @@ jobs:
           fi
           args=()
           if [ "$FULL" = true ]; then args+=(--full); fi
-          python scripts/ci/test_plan.py --event "$GITHUB_EVENT_NAME" --before "$BEFORE" --after "$GITHUB_SHA" --base "$BASE" --profile "$PROFILE" --shards "$SHARDS" "${args[@]}"
+          python scripts/ci/test_plan.py --event "$GITHUB_EVENT_NAME" --before "$BEFORE" --after "$GITHUB_SHA" --base "$BASE" --profile "$PROFILE" --shards "$SHARDS" --passed-jobs "$PASSED_JOBS" "${args[@]}"
+      # A later push of the same tree to `main` takes over the jobs this run passes: the artifact's name is
+      # the tree this run tests (the merge commit's), which the Actions API does not report.
+      - id: tree
+        name: Name the tested tree
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/checked-tree"
+          echo "tree=$(cat "$RUNNER_TEMP/checked-tree")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: ${{ steps.tree.outputs.tree != '' }}
+        continue-on-error: true
+        with: { name: 'checked-tree-${{ steps.tree.outputs.tree }}', path: '${{ runner.temp }}/checked-tree', overwrite: true, retention-days: 7 }
 
   artifacts:
     name: build test artifacts once
@@ -243,10 +260,22 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # One isolated team member's whole workflow, on this run's wheel and CLI (about two minutes, nothing
+  # compiled) when the change can affect it: scripts/ci/changes.py, `ISOLATED_GATE`. A release runs it
+  # from release.yaml on the shipping artifacts instead.
+  isolated-gate:
+    needs: [changes, artifacts]
+    if: ${{ needs.changes.outputs.isolated_gate == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: ./.github/workflows/isolated-gate.yaml
+    with:
+      profile: ci
+      artifacts_run_id: ${{ format('{0}', github.run_id) }}
+      local_attempt: ${{ needs.artifacts.outputs.local_attempt }}
+
   summary:
     name: summary
     if: ${{ !cancelled() }}
-    needs: [changes, artifacts, tests]
+    needs: [changes, artifacts, tests, isolated-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
