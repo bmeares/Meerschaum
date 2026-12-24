@@ -31,12 +31,38 @@
         if (!figure) return window.dash_clientside.no_update;
         figures[id] = figure;
         return {type: 'Graph', namespace: 'dash_core_components', props: {
-            id: id, figure: window.mrsmTheme.figure(figure), style: {height: figure.layout.height + 'px'},
+            id: id, figure: paintFigure(id, figure), style: {height: figure.layout.height + 'px'},
             config: {displayModeBar: false, scrollZoom: false, doubleClick: false}}};
     };
-    window.addEventListener('mrsm-theme-change', () => {
+    // As many times under it as fit side by side (Plotly turns more to fit); fewer than four could be none.
+    function paintFigure(id, figure) {
+        const painted = window.mrsmTheme.figure(figure);
+        const width = document.getElementById(id + '-slot')?.offsetWidth || Math.min(window.innerWidth, 1200);
+        const names = figure.layout.yaxis?.visible === false ? 0 : 6.5 * Math.max(0, ...(figure.data[0]?.y || []).map(name => String(name).length));
+        // Names that would take the width of the bars go above them.
+        const above = names > 0 && (width < 600 || names > width * .4);
+        if (above) {
+            painted.data = painted.data.map(trace => ({...trace, offset: 0, width: .42}));
+            // (As labels inside the axis they would hide the times under them.)
+            painted.layout.yaxis = {...painted.layout.yaxis, showticklabels: false};
+            painted.layout.annotations = figure.data[0].y.map(name => ({
+                text: name, y: name, x: 0, xref: 'paper', xanchor: 'left', yanchor: 'bottom', showarrow: false}));
+        }
+        const room = above ? width : width - names;
+        painted.layout.xaxis = {...painted.layout.xaxis, tickangle: 0, nticks: Math.max(4, Math.floor(room / 100))};
+        return painted;
+    }
+    function repaintFigures() {
         for (const [id, figure] of Object.entries(figures))
-            if (document.getElementById(id)) window.dash_clientside.set_props(id, {figure: window.mrsmTheme.figure(figure)});
+            if (document.getElementById(id)) window.dash_clientside.set_props(id, {figure: paintFigure(id, figure)});
+    }
+    window.addEventListener('mrsm-theme-change', repaintFigures);
+    let painting = 0, paintedWidth = window.innerWidth;
+    window.addEventListener('resize', () => {
+        if (window.innerWidth === paintedWidth) return;
+        paintedWidth = window.innerWidth;
+        clearTimeout(painting);
+        painting = setTimeout(repaintFigures, 200);
     });
     function page() { return document.getElementById('pipelines-page'); }
     function editing() { return page()?.dataset.edit === 'true'; }

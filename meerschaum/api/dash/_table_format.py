@@ -71,10 +71,14 @@ def build_recent_data_table(pipe: Any, limit: int = 10, debug: bool = False) -> 
 def docs_to_csv(
     docs: List[Dict[str, Any]],
     fallback_columns: Optional[List[str]] = None,
+    columns: Optional[List[str]] = None,
 ) -> str:
-    """Serialize row dicts to CSV text using stdlib `csv` (no pandas import)."""
+    """
+    Serialize row dicts to CSV text using stdlib `csv` (no pandas import): `columns` in their
+    order, else every column of the rows (`fallback_columns` without rows).
+    """
     buf = io.StringIO()
-    columns = _doc_columns(docs) or list(fallback_columns or [])
+    columns = list(columns or _doc_columns(docs) or fallback_columns or [])
     if columns:
         writer = csv.DictWriter(buf, fieldnames=columns, extrasaction='ignore')
         writer.writeheader()

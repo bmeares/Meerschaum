@@ -423,9 +423,9 @@ def indices_rows(pipe: mrsm.Pipe) -> List[Any]:
             index_columns = [index_columns]
         rows.append(html.Tr([
             html.Td(key),
-            html.Td(html.Code(column or ', '.join(str(name) for name in index_columns))),
-            html.Td(html.Code(index_names.get(key, None) or '')),
-            html.Td('Yes' if (column or key == 'unique') else 'No'),
+            ui.cell('Columns', html.Code(column or ', '.join(str(name) for name in index_columns))),
+            ui.cell('Name', html.Code(index_names.get(key, None) or '—')),
+            ui.cell('Identifies rows', 'Yes' if (column or key == 'unique') else 'No'),
         ]))
     return rows
 
@@ -433,7 +433,7 @@ def indices_rows(pipe: mrsm.Pipe) -> List[Any]:
 def build_indices_table(pipe: mrsm.Pipe) -> Any:
     """The pipe's indices (`indices_rows()`) as a table, or `None` when it declares none."""
     rows = indices_rows(pipe)
-    return ui.table(['Key', 'Columns', 'Name', 'Identifies rows'], rows) if rows else None
+    return ui.table(['Key', 'Columns', 'Name', 'Identifies rows'], rows, className='mrsm-table-list') if rows else None
 
 
 def build_keys_body(pipe: mrsm.Pipe) -> Any:

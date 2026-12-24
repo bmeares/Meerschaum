@@ -14,7 +14,6 @@ run on the server (`POST /execute`) and their output streams into the page (`ass
 
 from __future__ import annotations
 
-import json
 from urllib.parse import quote, urlencode
 
 import meerschaum as mrsm
@@ -384,7 +383,6 @@ def layout(
         dcc.Store(id='pipe-confirm-store', data=None),
         dcc.Store(id='pipes-follow-store', storage_type='session'),
         dcc.Store(id='pipes-navigate-store', data=None),
-        dcc.Download(id='download-dataframe-csv'),
         html.Div(id='pipe-detail-dummy', hidden=True),
         html.Main(
             alerts + [
@@ -500,15 +498,15 @@ def columns_table(pipe: mrsm.Pipe) -> Any:
     return ui.table(['Column', 'Role', 'Dtype', 'Database type'], [
         html.Tr([
             html.Td(html.Code(name)),
-            html.Td(', '.join(roles.get(name, []))),
-            html.Td([
+            ui.cell('Role', ', '.join(roles[name])) if name in roles else html.Td(),
+            ui.cell('Dtype', html.Span([
                 html.Code(str(dtypes[name])) if dtypes.get(name) else '',
                 ui.tag('declared') if name in declared else '',
-            ], className='pipe-column-dtype'),
-            html.Td(html.Code(str(db_types[name]).replace('_', ' ')) if name in db_types else '—'),
+            ], className='pipe-column-dtype')),
+            ui.cell('Database type', html.Code(str(db_types[name]).replace('_', ' ')) if name in db_types else '—'),
         ])
         for name in names
-    ], id='pipe-columns-table')
+    ], id='pipe-columns-table', className='mrsm-table-list')
 
 
 def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False) -> Any:
@@ -581,15 +579,11 @@ def data_tab(
     from meerschaum.api.dash import pipe_data
     from meerschaum.api.dash.pipes import build_sync_documents_body
     can_sync = allowed if can_sync is None else can_sync
-    download = dbc.Button(
-        'Download CSV', id={'type': 'pipe-download-csv-button', 'index': json.dumps(pipe.meta)},
-        size='sm', color='secondary',
-    ) if allowed else None
     footer = (
         ui.section('Sync rows', build_sync_documents_body(pipe, authenticated=True))
         if can_sync and edit else None
     )
-    return pipe_data.build_tab(pipe, view=view, download=download, footer=footer)
+    return pipe_data.build_tab(pipe, view=view, download=allowed, footer=footer)
 
 
 def parameters_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False) -> Any:
@@ -669,60 +663,28 @@ def lineage_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False, view
     ])
 
 
-def _run_pipeline_name(run: Dict[str, Any]) -> Optional[str]:
-    record = run.get('run') or {}
-    selection = record.get('selection')
-    if isinstance(selection, str):
-        try:
-            selection = json.loads(selection)
-        except ValueError:
-            selection = None
-    if isinstance(selection, dict):
-        for snapshot in selection.get('pipeline_definitions') or []:
-            if isinstance(snapshot, dict) and snapshot.get('name'):
-                return str(snapshot['name'])
-    return None
-
-
 def runs_tab(pipe: mrsm.Pipe) -> Any:
-    """The engine runs that selected or synced this pipe, newest first."""
-    from meerschaum.api.dash import engine
+    """
+    The engine runs that selected or synced this pipe, newest first. A run opens under them
+    (`callbacks/pipe_data.py`), whether or not a Pipeline ran it.
+    """
+    from meerschaum.api.dash import engine, pipeline_runs
     try:
         runs = engine.get_runs(pipe.instance_connector, pipe=pipe_ref(pipe), limit=RUNS_LIMIT)
     except Exception as e:
         return dbc.Alert(read_error(pipe, e), color='danger')
     if not runs:
         return ui.empty_state('No runs yet')
-    rows = []
-    for run in runs:
-        record = run.get('run') or {}
-        run_id = str(record.get('run_id', ''))
-        pipeline = _run_pipeline_name(run)
-        started = str(record.get('started', '') or '')
-        when = html.Span(pipes_table.time_ago(started) or started[:19].replace('T', ' ') or '—', title=started)
-        if pipeline:
-            when = dcc.Link(when, href='/dash/pipelines/' + quote(pipeline, safe='') + '?' + urlencode({
-                'run_id': run_id, 'instance': str(pipe.instance_keys),
-            }), title=run_id)
-        try:
-            duration = f"{float(run.get('duration_seconds') or 0.0):,.1f} s"
-        except (TypeError, ValueError):
-            duration = ''
-        rows.append(html.Tr([
-            html.Td(ui.status(run.get('status'))),
-            html.Td(when),
-            html.Td(duration, className='mrsm-num'),
-            html.Td(', '.join(
-                f"{value:,} {key.replace('_', ' ')}"
-                for key, value in (run.get('counts') or {}).items() if value
-            )),
-            html.Td(pipeline or ''),
-            html.Td(html.Code(run_id)),
-        ]))
-    return ui.table(
-        ['Status', 'Started', html.Th('Duration', className='mrsm-num'), 'Stages', 'Pipeline', 'Run'],
-        rows, id='pipe-runs-table',
-    )
+    return html.Div([
+        dcc.Store(id='pipe-run-selected', data=None),
+        pipeline_runs.build_runs_table(
+            runs, table_id='pipe-runs-table', registry=str(pipe.instance_keys), show_pipelines=True,
+        ),
+        dcc.Loading(
+            html.Div(id='pipe-run-detail'), type='dot', delay_show=400,
+            target_components={'pipe-run-detail': 'children'},
+        ),
+    ])
 
 
 def unregistered_state(pipe: mrsm.Pipe, can_register: bool = False) -> Any:

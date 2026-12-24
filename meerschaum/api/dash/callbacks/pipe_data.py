@@ -5,11 +5,12 @@
 Callbacks of a pipe page's Data tab (`pipe_data.py`, `pipe_rows.py`). The controls are read in
 the browser (`assets/pipe_data.js`), which asks for a chart and a page of rows; each request is
 checked here again: who asks, whether they may see this registered pipe, and every column named.
-Also whether the page's Runs and Definition tabs show, and where Lineage opens.
+Also the run chosen in the Runs tab, whether the page's Runs and Definition tabs show, and where Lineage opens.
 """
 
 from typing import Any, Dict, Optional
 
+from dash import dcc, no_update
 from dash.dependencies import ClientsideFunction, Input, Output, State
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
@@ -66,6 +67,35 @@ def load_pipe_data_table(query, meta, session_data):
     )
 
 
+def download_pipe_data(clicks, query, meta, session_data):
+    """The rows the table shows, all pages of them, as a CSV; and what the caps left out of it."""
+    ### Dash also runs this when the tab arrives, with the new button's `n_clicks`.
+    if isinstance(clicks, bool) or not isinstance(clicks, int) or clicks < 1 or not query:
+        raise PreventUpdate
+    pipe = readable_pipe(meta, session_data)
+    try:
+        csv = pipe_rows.read_csv(pipe, query)
+    except Exception as e:
+        return no_update, _problem(pipe, e)
+    notice = dbc.Alert(csv['notice'], color='warning', dismissable=True) if csv['notice'] else []
+    return dcc.send_string(csv['content'], csv['filename']), notice
+
+
+def load_pipe_run(run_id, meta, session_data):
+    """The run chosen in the Runs tab: its timeline and its pipes, those the viewer may see named."""
+    from meerschaum.api.dash import engine, pipeline_runs
+    if not run_id or not isinstance(run_id, str):
+        raise PreventUpdate
+    pipe = readable_pipe(meta, session_data)
+    try:
+        detail = engine.get_run_detail(
+            pipe.instance_connector, run_id, viewer=access.resolve_viewer(session_data),
+        )
+    except Exception as e:
+        return _problem(pipe, e)
+    return pipeline_runs.build_gantt_children(detail) if detail else ui.empty_state('This run is not available')
+
+
 def show_runs_tab(meta, session_data):
     """Runs appears only on instances that keep engine runs."""
     pipe = readable_pipe(meta, session_data)
@@ -115,6 +145,17 @@ def register_callbacks(app: Any) -> None:
         prevent_initial_call=True,
     )(load_pipe_data_table)
 
+    app.callback(
+        Output('pipe-data-csv', 'data'),
+        Output('pipe-data-download-alert', 'children'),
+        Input('pipe-data-download', 'n_clicks'),
+        State('pipe-data-table-query', 'data'),
+        State('pipe-detail-meta', 'data'),
+        State('session-store', 'data'),
+        prevent_initial_call=True,
+        running=[(Output('pipe-data-download', 'disabled'), True, False)],
+    )(download_pipe_data)
+
     ### One reader of the controls: it writes both queries, the view (kept across tabs and in the
     ### URL) and whether Begin and End show.
     app.clientside_callback(
@@ -123,6 +164,7 @@ def register_callbacks(app: Any) -> None:
         Output('pipe-data-table-query', 'data'),
         Output('pipe-data-custom', 'hidden'),
         Output('pipe-data-view', 'data'),
+        Output('pipe-data-zoom-out', 'style'),
         Input('pipe-data-y', 'value', allow_optional=True),
         Input('pipe-data-split', 'value', allow_optional=True),
         Input('pipe-data-agg', 'value', allow_optional=True),
@@ -136,6 +178,18 @@ def register_callbacks(app: Any) -> None:
         Input('pipe-data-page', 'data'),
         State('pipe-data-chart-query', 'data'),
         State('pipe-data-table-query', 'data'),
+    )
+
+    ### A drag across the chart is a Custom range, and Zoom out is the range before it: the three
+    ### controls change together, so the rows are read once.
+    app.clientside_callback(
+        ClientsideFunction('mrsmPipeData', 'zoom'),
+        Output('pipe-data-range', 'value'),
+        Output('pipe-data-begin', 'value'),
+        Output('pipe-data-end', 'value'),
+        Input('pipe-data-graph', 'relayoutData'),
+        Input('pipe-data-zoom-out', 'n_clicks'),
+        prevent_initial_call=True,
     )
 
     ### The filters as chips and as the JSON of the Filter menu.
@@ -165,6 +219,36 @@ def register_callbacks(app: Any) -> None:
         Input('pipe-data-next', 'n_clicks'),
         State('pipe-data-table-query', 'data'),
         prevent_initial_call=True,
+    )
+
+    ### The run chosen (or the URL's, `?tab=runs&run_id=`), marked in the table and shown under it.
+    app.clientside_callback(
+        ClientsideFunction('mrsmPipeData', 'openedRun'),
+        Output('pipe-run-selected', 'data'),
+        Input('pipe-runs-table', 'id'),
+    )
+    app.clientside_callback(
+        ClientsideFunction('mrsmPipeData', 'markRun'),
+        Output('pipe-runs-table', 'data-run'),
+        Input('pipe-run-selected', 'data'),
+    )
+    app.callback(
+        Output('pipe-run-detail', 'children'),
+        Input('pipe-run-selected', 'data'),
+        State('pipe-detail-meta', 'data'),
+        State('session-store', 'data'),
+        prevent_initial_call=True,
+    )(load_pipe_run)
+    app.clientside_callback(
+        ClientsideFunction('mrsmPipeData', 'showRun'),
+        Output('pipe-run-detail', 'data-shown'),
+        Input('pipe-run-detail', 'children'),
+        prevent_initial_call=True,
+    )
+    app.clientside_callback(
+        ClientsideFunction('mrsmPipeData', 'leaveRuns'),
+        Output('pipe-detail-dummy', 'title'),
+        Input('pipe-detail-tabs', 'active_tab'),
     )
 
     app.callback(

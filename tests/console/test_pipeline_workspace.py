@@ -216,8 +216,9 @@ def test_pipeline_page_views_and_stage_table_fit_the_viewport(server, tab, width
     assert stages.is_visible()
     assert stages.get_attribute('tabindex') == '0'
     assert page.locator('#pipelines-nodes-table tbody tr').count() == 2
+    ### Beside the page it scrolls in its frame; on a phone it is a list, with nothing cut off.
     if width < 1000:
-        assert stages.evaluate('(node) => node.scrollWidth > node.clientWidth')
+        assert stages.evaluate('(node) => node.scrollWidth > node.clientWidth') is (width >= 768)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     assert page.locator('#pipeline-runs-panel').get_by_role('button', name=re.compile('download', re.I)).count() == 0
     assert page.locator('#pipelines-gantt .modebar').count() == 0

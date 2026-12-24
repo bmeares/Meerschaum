@@ -13,10 +13,9 @@ from tests.api_host._helpers import SIGN_IN, run_python, extract_json
 
 def test_data_tab_downloads_csv_only_on_a_click(sandbox):
     """
-    The Data tab is a layout chunk holding Download CSV while `download-dataframe-csv` stays in
-    the page skeleton, so the renderer runs the download callback when the tab opens (inputs of a
-    new chunk whose outputs lie outside it count as changed, whatever `prevent_initial_call`
-    says). That request carries the button's rendered `n_clicks`; only a click downloads.
+    Download CSV arrives with a layout chunk (the Data tab, a pipe's card), so the renderer may
+    run its callback when that opens, whatever `prevent_initial_call` says (a card's output lies
+    outside its chunk). That request carries the button's rendered `n_clicks`; only a click downloads.
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SIGN_IN + '''
@@ -34,43 +33,48 @@ assert pipe.register()[0]
 assert pipe.sync([{'ts': '2026-11-01 00:00:00', 'v': 1}, {'ts': '2026-11-01 01:00:00', 'v': 2}])[0]
 pipe = mrsm.Pipe('rc25', 'csv', instance=instance)
 
-button = next(
-    node for node in pages._walk(pipe_detail.data_tab(pipe, allowed=True))
-    if isinstance(getattr(node, 'id', None), dict) and node.id.get('type') == 'pipe-download-csv-button'
-)
-output, registered = next(
-    (key, value) for key, value in dash_app.callback_map.items()
-    if key.startswith('download-dataframe-csv.data')
-)
+button = next(node for node in pages._walk(pipe_detail.data_tab(pipe, allowed=True))
+              if getattr(node, 'id', None) == 'pipe-data-download')
+card = {'type': 'pipe-download-csv-button', 'index': json.dumps(pipe.meta)}
 endpoint = next(str(rule) for rule in dash_app.server.url_map.iter_rules()
                 if str(rule).endswith('/_dash-update-component'))
-### The renderer's JSON for a dict ID: sorted keys, no spaces.
-prop_id = json.dumps(button.id, sort_keys=True, separators=(',', ':')) + '.n_clicks'
 
-def fire(clicks):
+def fire(download, outputs, inputs, state, prop_id):
+    output = next(key for key in dash_app.callback_map if f'{download}.data' in key)
     response = dash_app.server.test_client().post(endpoint, json={
-        'output': output,
-        'outputs': {'id': 'download-dataframe-csv', 'property': 'data'},
-        'inputs': [[{'id': button.id, 'property': 'n_clicks', 'value': clicks}]],
-        'state': [{'id': 'session-store', 'property': 'data', 'value': session}],
+        'output': output, 'outputs': outputs, 'inputs': inputs,
+        'state': [*state, {'id': 'session-store', 'property': 'data', 'value': session}],
         'changedPropIds': [prop_id],
     })
     body = response.get_json(silent=True) or {}
-    data = (body.get('response') or {}).get('download-dataframe-csv', {}).get('data') or {}
+    data = (body.get('response') or {}).get(download, {}).get('data') or {}
     return {'status': response.status_code, 'filename': data.get('filename'), 'content': data.get('content')}
 
-print('JSON:' + json.dumps({
-    'opened': fire(getattr(button, 'n_clicks', None)),
-    'zero': fire(0),
-    'clicked': fire(1),
-}))
+def tab(clicks):
+    return fire('pipe-data-csv', [
+        {'id': 'pipe-data-csv', 'property': 'data'}, {'id': 'pipe-data-download-alert', 'property': 'children'},
+    ], [{'id': button.id, 'property': 'n_clicks', 'value': clicks}], [
+        {'id': 'pipe-data-table-query', 'property': 'data', 'value': {'range': 'all'}},
+        {'id': 'pipe-detail-meta', 'property': 'data', 'value': pipe_detail.meta_of(pipe)},
+    ], button.id + '.n_clicks')
+
+def on_card(clicks):
+    ### The renderer's JSON for a dict ID: sorted keys, no spaces.
+    return fire('download-dataframe-csv', {'id': 'download-dataframe-csv', 'property': 'data'},
+                [[{'id': card, 'property': 'n_clicks', 'value': clicks}]], [],
+                json.dumps(card, sort_keys=True, separators=(',', ':')) + '.n_clicks')
+
+print('JSON:' + json.dumps({name: {
+    'opened': download(None), 'rendered': download(getattr(button, 'n_clicks', None)),
+    'zero': download(0), 'clicked': download(1),
+} for name, download in {'tab': tab, 'card': on_card}.items()}))
 '''))
-    assert out['opened']['status'] == 204, out['opened']
-    assert out['zero']['status'] == 204, out['zero']
-    clicked = out['clicked']
-    assert clicked['status'] == 200, clicked
-    assert clicked['filename'].startswith('rc25_csv ') and clicked['filename'].endswith('.csv')
-    assert 'ts,v' in clicked['content']
+    for name, answers in out.items():
+        assert [answers[key]['status'] for key in ('opened', 'rendered', 'zero')] == [204] * 3, (name, answers)
+        assert answers['clicked']['status'] == 200, (name, answers)
+        assert 'ts,v' in answers['clicked']['content'], (name, answers)
+    assert out['tab']['clicked']['filename'] == 'rc25_csv.csv'
+    assert out['card']['clicked']['filename'].startswith('rc25_csv ')
 
 
 def test_performance_names_pipes_as_python_writes_them(sandbox):

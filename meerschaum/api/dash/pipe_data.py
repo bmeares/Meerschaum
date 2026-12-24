@@ -80,7 +80,7 @@ _EPOCH = datetime(1970, 1, 1)
 # The view: what the URL and the browser ask for
 # ------------------------------------------------------------------------------------------------
 
-def _texts(value: Any, most: int = MAX_COLUMNS) -> List[str]:
+def _texts(value: Any, most: Optional[int] = MAX_COLUMNS) -> List[str]:
     values = value if isinstance(value, (list, tuple)) else ([] if value in (None, '') else [value])
     return list(dict.fromkeys(str(item) for item in values if item not in (None, '')))[:most]
 
@@ -223,8 +223,10 @@ def _flag(value: Any) -> Any:
     return ('_' if negated else '') + flag
 
 
-def _chosen(facts: Dict[str, Any], names: Any, allowed: List[str], what: str) -> List[str]:
-    chosen = _texts(names)
+def _chosen(
+    facts: Dict[str, Any], names: Any, allowed: List[str], what: str, most: Optional[int] = MAX_COLUMNS,
+) -> List[str]:
+    chosen = _texts(names, most)
     unknown = [name for name in chosen if name not in allowed]
     if unknown:
         raise ValueError(f'{unknown[0]!r} is not {what} of this pipe.')
@@ -348,6 +350,11 @@ def choose_step(span: float, points: int, spacing: float = 0.0, time: bool = Tru
         power = 10 ** math.floor(math.log10(wanted))
         return next(int(power * factor) for factor in (1, 2, 5, 10) if power * factor >= wanted)
     return next((step for step in _STEPS if _step_seconds(step) >= wanted), 'year')
+
+
+def step_after(start: float, step: Any) -> float:
+    """The start of the bucket after the one that starts at `start`."""
+    return floor_to_step(start + _step_seconds(step), step) if isinstance(step, str) else start + step
 
 
 def floor_to_step(number: float, step: Any) -> float:
@@ -568,6 +575,8 @@ def _figure(
         'legend': {
             'orientation': 'h', 'x': 0, 'y': 0, 'yref': 'container', 'yanchor': 'bottom', 'title': {'text': ''},
         },
+        ### Dragging across the chart chooses a range (`assets/pipe_data.js`): of time only.
+        'dragmode': 'zoom',
         'xaxis': {
             'anchor': 'y' if len(panels) == 1 else f'y{len(panels)}',
             'automargin': True,
@@ -587,6 +596,7 @@ def _figure(
             'domain': [max(0.0, top - height), top],
             'anchor': 'x',
             'automargin': True,
+            'fixedrange': True,
             'nticks': 6 if len(panels) == 1 else 4,
             **({'rangemode': 'tozero'} if kind == 'bar' else {}),
         }
@@ -616,6 +626,16 @@ def _figure(
                 trace.update({'type': 'bar', 'marker': {
                     'color': color, **({'pattern': {'shape': '/'}} if slot >= 6 else {}),
                 }})
+                if data['step'] is not None:
+                    ### Over the bucket it counts, not centered on its start: a drag across bars
+                    ### chooses their rows.
+                    beside = 1 if layout['barmode'] == 'stack' else len(data['splits'])
+                    unit = 1000 if facts['time'] else 1
+                    lengths = [(step_after(x, data['step']) - x) * unit for x, _ in points]
+                    trace['width'] = [0.85 * length / beside for length in lengths]
+                    trace['offset'] = [
+                        length * (0.075 + 0.85 * (0 if beside == 1 else index) / beside) for length in lengths
+                    ]
             else:
                 trace.update({
                     'type': 'scatter',
@@ -743,10 +763,13 @@ def range_options(shown: Optional[str] = None, time: bool = True) -> List[Tuple[
 def build_tab(
     pipe: mrsm.Pipe,
     view: Optional[Dict[str, Any]] = None,
-    download: Any = None,
+    download: bool = False,
     footer: Any = None,
 ) -> Any:
-    """The tab's controls, filled in from `view`; the chart and the rows load by callback."""
+    """
+    The tab's controls, filled in from `view`; the chart and the rows load by callback. `download`
+    offers the rows as a CSV.
+    """
     facts = read_facts(pipe)
     if not facts['columns'] or not pipe.exists():
         return html.Div([ui.empty_state('No rows yet', id='pipe-data-empty'), footer], id='pipe-data')
@@ -779,12 +802,16 @@ def build_tab(
                 'pipe-data-y', numeric_columns(facts), view['y'], 'Rows', multi=True), 'pipe-data-wide'),
             _labelled('Split by', dropdown(
                 'pipe-data-split', split_columns(facts), view['split'], 'Split by', clearable=True), 'pipe-data-wide'),
-            dbc.RadioItems(
-                id='pipe-data-kind', value=view['chart'], inline=True,
-                options=[{'label': label, 'value': value} for value, label in CHART_KINDS],
-                class_name='pipe-data-kind btn-group', input_class_name='btn-check',
-                label_class_name='btn btn-sm btn-outline-secondary',
-            ),
+            html.Div([
+                dbc.Button('Zoom out', id='pipe-data-zoom-out', size='sm', color='secondary', n_clicks=0,
+                           style={'display': 'none'}),
+                dbc.RadioItems(
+                    id='pipe-data-kind', value=view['chart'], inline=True,
+                    options=[{'label': label, 'value': value} for value, label in CHART_KINDS],
+                    class_name='pipe-data-kind btn-group', input_class_name='btn-check',
+                    label_class_name='btn btn-sm btn-outline-secondary',
+                ),
+            ], className='pipe-data-chart-actions'),
         ], className='pipe-data-controls'),
         html.Div(id='pipe-data-chart-alert'),
         dcc.Loading(
@@ -793,7 +820,7 @@ def build_tab(
                 id='pipe-data-graph', responsive=True,
                 figure={'data': [], 'layout': {'xaxis': {'visible': False}, 'yaxis': {'visible': False},
                                                'paper_bgcolor': 'transparent', 'plot_bgcolor': 'transparent'}},
-                config={'displayModeBar': False, 'displaylogo': False},
+                config={'displayModeBar': False, 'displaylogo': False, 'doubleClick': False, 'showTips': False},
             ), className='pipe-data-graph'),
             type='dot', delay_show=400, target_components={'pipe-data-chart-result': 'data'},
             overlay_style={'visibility': 'visible', 'opacity': 0.5},
@@ -804,6 +831,7 @@ def build_tab(
         ### What the chart's callbacks write to, for a pipe with nothing to draw over.
         chart = html.Div([html.Div(id=id) for id in (
             'pipe-data-custom', 'pipe-data-drawn', 'pipe-data-chart', 'pipe-data-graph', 'pipe-data-chart-alert',
+            'pipe-data-zoom-out',
         )], hidden=True)
     names = list(facts['columns'])
     chooser = _menu('Columns', [dbc.Checklist(
@@ -821,12 +849,16 @@ def build_tab(
             overlay_style={'visibility': 'visible', 'opacity': 0.5},
         ),
         html.Div(id='pipe-data-table-alert'),
+        html.Div(id='pipe-data-download-alert'),
         html.Div([
             html.Span(id='pipe-data-summary', className='pipe-data-summary', role='status'),
             dbc.Button('Previous', id='pipe-data-previous', size='sm', color='secondary', disabled=True, n_clicks=0),
             dbc.Button('Next', id='pipe-data-next', size='sm', color='secondary', disabled=True, n_clicks=0),
         ], className='pipe-data-pager'),
-    ], actions=[chooser, *([download] if download is not None else [])], className='pipe-data-table-section')
+    ], actions=[chooser, *([
+        dbc.Button('Download CSV', id='pipe-data-download', size='sm', color='secondary', n_clicks=0),
+        dcc.Download(id='pipe-data-csv'),
+    ] if download else [])], className='pipe-data-table-section')
     return html.Div([
         dcc.Store(id='pipe-data-params', data=view['params']),
         dcc.Store(id='pipe-data-sort', data=view['sort']),
