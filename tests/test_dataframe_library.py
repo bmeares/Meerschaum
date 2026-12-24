@@ -282,6 +282,7 @@ def _synced_pipe(conn, metric: str):
 
 @pytest.mark.parametrize('flavor', get_flavors())
 @pytest.mark.parametrize('setting', ['polars', 'pandas'])
+@pytest.mark.database_independent
 def test_reads_follow_the_setting(flavor, setting, monkeypatch):
     monkeypatch.setenv('MRSM_DATAFRAME', setting)
     pipe = _synced_pipe(conns[flavor], 'reads')
@@ -322,6 +323,7 @@ def test_reads_follow_the_setting(flavor, setting, monkeypatch):
 
 @pytest.mark.parametrize('flavor', get_flavors())
 @pytest.mark.parametrize('setting', ['polars', 'pandas'])
+@pytest.mark.database_independent
 def test_fetch_and_chunk_hooks_follow_the_setting(flavor, setting, monkeypatch):
     monkeypatch.setenv('MRSM_DATAFRAME', setting)
     conn = conns[flavor]
@@ -384,6 +386,7 @@ def test_plugin_fetch_and_chunk_hooks_follow_the_setting(setting, monkeypatch, p
 
 @pytest.mark.parametrize('flavor', get_flavors())
 @pytest.mark.parametrize('setting', ['polars', 'pandas'])
+@pytest.mark.database_independent
 def test_transforms_return_the_library_they_were_given(flavor, setting, monkeypatch):
     pd = pytest.importorskip('pandas')
     pl = pytest.importorskip('polars')
@@ -431,6 +434,7 @@ def test_plan_to_dataframe_follows_the_setting(setting, monkeypatch):
 
 @pytest.mark.parametrize('flavor', [f for f in get_flavors() if f not in ('api', 'valkey')])
 @pytest.mark.parametrize('setting', ['polars', 'pandas'])
+@pytest.mark.database_independent
 def test_sql_read_follows_the_setting(flavor, setting, monkeypatch):
     monkeypatch.setenv('MRSM_DATAFRAME', setting)
     conn = conns[flavor]

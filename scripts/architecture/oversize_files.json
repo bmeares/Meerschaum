@@ -33,7 +33,7 @@
  "tests/test_api_connector.py": 1272,
  "tests/test_native_sync.py": 1592,
  "tests/test_pipe_methods_native.py": 1361,
- "tests/test_pipes_dtypes.py": 1461,
- "tests/test_sync.py": 1564,
+ "tests/test_pipes_dtypes.py": 1460,
+ "tests/test_sync.py": 1561,
  "tests/test_upgrade_postgres.py": 1277
 }

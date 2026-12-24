@@ -12,6 +12,7 @@ from tests.connectors import conns, get_flavors
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_filter_existing_none_df(flavor: str):
     """filter_existing(None) returns three empty DataFrames with correct columns."""
     conn = conns[flavor]
@@ -33,6 +34,7 @@ def test_filter_existing_none_df(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_filter_existing_empty_df(flavor: str):
     """filter_existing of an empty DataFrame returns three references to the same empty df."""
     pd = mrsm.attempt_import('pandas')

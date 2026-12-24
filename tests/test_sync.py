@@ -1,7 +1,3 @@
-#! /usr/bin/env python
-# -*- coding: utf-8 -*-
-# vim:fenc=utf-8
-
 import sys
 import warnings
 from datetime import datetime, timedelta, timezone
@@ -163,6 +159,7 @@ def test_target_mutable(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.smoke
 def test_sync_new_columns(flavor: str):
     """
     Test that new columns are added.
@@ -193,19 +190,13 @@ def test_sync_new_columns(flavor: str):
     assert len(df) == 1
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
-def test_temporary_pipes(flavor: str):
+def test_temporary_pipes(tmp_path):
     """
     Verify that `temporary=True` will not create instance tables.
     """
     pytest.importorskip('sqlalchemy')
-    from meerschaum.utils.misc import generate_password
     from meerschaum.utils.sql import table_exists
-    if flavor != 'sqlite':
-        return
-    session_id = generate_password(6)
-    db_path = '/tmp/' + session_id + '.db'
-    conn = mrsm.get_connector('sql', session_id, flavor='sqlite', database=db_path) 
+    conn = mrsm.get_connector('sql', 'temporary_pipes', flavor='sqlite', database=str(tmp_path / 'temporary.db'))
     pipe = Pipe('foo', 'bar', instance=conn, temporary=True, columns={'id': 'id'})
     _ = pipe.parameters
     _ = pipe.id
@@ -268,6 +259,7 @@ def test_id_index_col(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_sync_generators(flavor: str):
     """
     Verify that we are able to sync generators of chunks.
@@ -663,6 +655,7 @@ def test_sync_inplace_no_datetime(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_nested_chunks(flavor: str):
     """
     Sync nested chunk generators.
@@ -692,6 +685,7 @@ def test_nested_chunks(flavor: str):
 
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="requires python3.10 or higher")
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_sync_dask_dataframe(flavor: str):
     """
     Dask DataFrames are rejected with a pointer to the migration guide (D20).
@@ -726,6 +720,7 @@ def test_sync_dask_dataframe(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_sync_polars_dataframe(flavor: str):
     """Sync eager, lazy, and chunked Polars frames and request Polars output."""
     pl = pytest.importorskip('polars')
@@ -851,6 +846,7 @@ def test_sync_null_indices(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.smoke
 def test_upsert_sync(flavor: str):
     """
     Test that setting `upsert` to `True` is able to sync successfully.
@@ -1551,6 +1547,7 @@ def test_parametrized_sync_time(flavor: str):
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.database_independent
 def test_sync_names_a_plugin_that_is_not_installed(flavor: str):
     """
     Syncing a pipe whose plugin is not installed says so instead of "No data were fetched".

@@ -16,6 +16,7 @@ from meerschaum.actions import actions
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.smoke
 def test_verify_backfill_simple(flavor: str):
     """
     Test that simple verification syncs will fill gaps.
