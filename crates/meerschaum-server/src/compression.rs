@@ -1,7 +1,7 @@
 //! Compressed responses (zstd or gzip, by `Accept-Encoding`) for the two kinds of response that
 //! gain from it. Everything else leaves the server as its handler wrote it.
 //!
-//! **Assets** ([`Class::Asset`]): the static files (`/static/*`), the console's scripts and styles
+//! **Assets** (`Class::Asset`): the static files (`/static/*`), the console's scripts and styles
 //! (`/dash/assets/*`, `/dash/_dash-component-suites/*`, the plugin pages' Plotly.js), its callback
 //! list and the API docs. The
 //! body is read whole and named by its content (`ETag: "<hash>"`, `"<hash>-zstd"`,
@@ -9,7 +9,7 @@
 //! itself. The compressed bytes are kept in memory by that hash, so each file is compressed once
 //! per coding, whoever serves it (this server or the Python API host).
 //!
-//! **Data** ([`Class::Data`]): the JSON and CSV of `/pipes`, `/pipelines` and `/engine` and the
+//! **Data** (`Class::Data`): the JSON and CSV of `/pipes`, `/pipelines` and `/engine` and the
 //! console's entry page (`/dash`, `/dash/login`, whose text no request can influence), with the
 //! codings' fastest levels, and only when the body is already complete in memory: a streamed body
 //! is never held back. A client on this machine gets data as it is (compressing for a loopback
