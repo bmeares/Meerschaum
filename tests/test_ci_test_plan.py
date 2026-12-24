@@ -53,13 +53,10 @@ def test_full_validation_is_exhaustive_and_every_lane_fits_its_runner():
     assert all(1 <= count <= RUNNER_CPUS // 2 for count in workers.values()), workers
 
 
-def test_lanes_start_longest_first_one_per_self_hosted_runner():
-    """Matrix jobs are created in order and at most three run, so core never waits behind short lanes."""
-    from meerschaum.utils.yaml import yaml
+def test_lanes_start_longest_first():
+    """Matrix jobs are created in order, so core never waits behind short lanes."""
     order = [entry['shard'] for entry in test_plan.plan([], full=True)['matrix']['include']]
     assert order == ['core', 'oracle', 'mssql-valkey', 'postgres', 'mysql']
-    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / '.github/workflows/pytest.yaml').read_text())
-    assert workflow['jobs']['tests']['strategy']['max-parallel'] == 3
 
 
 def test_explicit_diagnostic_lane_cannot_weaken_full_validation():

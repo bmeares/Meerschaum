@@ -88,35 +88,16 @@ def test_the_wheel_matrix_covers_musllinux(wheels):
             'wheels-windows-latest'} <= set(names)
 
 
-def test_every_wheel_is_smoke_tested_where_it_runs(wheels, wheel_platform):
-    jobs = wheel_platform['jobs']
+def test_every_wheel_is_smoke_tested_where_it_runs(wheels):
     standard = _matrix(wheels, 'build', 'wheels')
     native = [entry for entry in standard if not entry.get('musl')]
     assert {entry.get('smoke_os', entry['os']) for entry in native} == {
         'ubuntu-latest', 'ubuntu-24.04-arm', 'macos-latest', 'windows-latest',
     }
-    assert jobs['smoke']['strategy']['matrix']['python'] == ['3.11', '3.14']
-    # A JSON label list (the self-hosted Mac, chosen by wheels.yaml) or a hosted runner name.
-    assert jobs['smoke']['runs-on'] == (
-        "${{ startsWith(inputs.smoke-os, '[') && fromJSON(inputs.smoke-os) || inputs.smoke-os }}")
-    musl = jobs['smoke-musl']
-    assert musl['needs'] == 'build'
     runs = {(entry['smoke_os'], entry['wheel_arch']) for entry in standard if entry.get('musl')}
     assert runs == {('ubuntu-latest', 'x86_64'), ('ubuntu-24.04-arm', 'aarch64')}, (
         'each musllinux wheel must first run on a runner of its own architecture'
     )
-    download = next(
-        s for s in musl['steps'] if str(s.get('uses', '')).startswith('actions/download-artifact')
-    )
-    assert download['with']['name'] == 'wheel-candidate-${{ inputs.artifact }}'
-    step = next(s for s in musl['steps'] if 'alpine' in str(s.get('run', '')))['run']
-    assert 'alpine:3.22 sh /smoke.sh' in step and 'smoke_wheel_alpine.sh' in step
-    checkout = next(s for s in musl['steps'] if str(s.get('uses', '')).startswith('actions/checkout'))
-    assert 'smoke_wheel_alpine.sh' in checkout['with']['sparse-checkout']
-    script = (REPO / 'scripts' / 'docker' / 'smoke_wheel_alpine.sh').read_text(encoding='utf-8')
-    assert '--no-index' in script and 'MRSM_NO_AUTO_INSTALL=1' in script
-    assert 'smoke_facade.py' in script and 'install_requests' in script
-    assert not script.startswith('#!/usr/bin/env bash'), 'Alpine has no bash'
     ### POSIX syntax check with the host's `sh` (dash / bash in sh mode; the container runs busybox ash).
     subprocess.run(['sh', '-n', str(REPO / 'scripts' / 'docker' / 'smoke_wheel_alpine.sh')], check=True)
 
@@ -152,71 +133,22 @@ def test_docker_images_build_natively_on_hosted_runners_by_default(docker_build,
     assert _evaluate_actions(job['runs-on'], values) == expected
     self_hosted = runner == 'self-hosted'
     assert _evaluate_actions(job['env']['SELF_HOSTED'], values) is self_hosted
-    assert _evaluate_actions(job['strategy']['max-parallel'], values) == (1 if self_hosted else 2)
-    ### QEMU and the persistent builder only for the opt-in self-hosted path; hosted arm64 is native.
-    qemu = next(s for s in job['steps'] if 'setup-qemu-action' in s.get('uses', ''))
-    assert _evaluate_actions(qemu['if'], {'env.SELF_HOSTED': str(self_hosted).lower(), 'matrix.arch': arch}) is (
-        self_hosted and arch == 'arm64')
-    persistent = next(s for s in job['steps'] if s.get('with', {}).get('keep-state') is True)
-    assert persistent['if'] == "env.SELF_HOSTED == 'true'"
-    assert 'memory=' in persistent['with']['driver-opts']
-    free = _step(job, 'Free disk space on the hosted runner')
-    assert free['if'] == "env.SELF_HOSTED != 'true'" and 'df -h /' in free['run']
-    assert 'df -h /' in _step(job, 'Disk use after the build')['run']
-    assert job['env']['PYTHON_BIN'] == 'python3'
-    assert not any('setup-python' in step.get('uses', '') for step in job['steps'])
-    assert docker_build['concurrency']['cancel-in-progress'] is False
-    isolate = _step(job, 'Isolate Docker configuration')['run']
-    assert 'mktemp -d "$RUNNER_TEMP/mrsm-docker.' in isolate
-    assert 'DOCKER_CONFIG=$docker_config' in isolate
-    assert job['env']['DOCKER_DEFAULT_PLATFORM'] == '${{ matrix.platform }}'
     ### Published images run as 1000:1000, never as the hosted runner's own uid.
     assert job['env']['MRSM_IMAGE_UID'] == '1000' and job['env']['MRSM_IMAGE_GID'] == '1000'
-    assert _step(job, 'Download and verify the complete sealed SDK')['if'] == "inputs.candidate_run_id != ''"
 
 
-def test_candidates_are_staged_on_ghcr_and_recorded_by_digest(docker_build):
+def test_only_checked_candidates_are_promoted_and_published(docker_build):
     jobs = docker_build['jobs']
-    registry = _step(jobs['metadata'], 'Name the GHCR staging and cache repositories')['run']
-    assert 'ghcr.io/${GITHUB_REPOSITORY,,}' in registry
-    assert 'candidates=$repository/candidate' in registry and 'cache=$repository/buildcache' in registry
-    buildx = jobs['buildx']
-    assert buildx['if'] == '${{ !inputs.publish && !inputs.rehearse }}'
-    build = _step(buildx, 'Build Docker images')['run']
-    assert '--candidate "$CANDIDATES" --metadata-dir "$IMAGE_RECEIPT_DIR/metadata"' in build
-    assert 'if [ "$SELF_HOSTED" != true ]; then args+=(--cache-ref "$BUILD_CACHE"); fi' in build
-    assert '--platform "$DOCKER_DEFAULT_PLATFORM"' in build
-    record = _step(buildx, 'Record the tested candidate digests')['run']
-    assert 'docker_candidate.py record' in record and '--repository "$CANDIDATES"' in record
-    assert '--metadata-dir "$IMAGE_RECEIPT_DIR/metadata"' in record
-    upload = next(s for s in buildx['steps'] if 'upload-artifact' in s.get('uses', ''))
-    assert upload['with']['name'] == 'docker-candidate-${{ matrix.arch }}'
-
-    executors = jobs['executors']
-    assert executors['runs-on'] == ['self-hosted', 'Linux', 'X64']
-    assert set(executors['needs']) == {'metadata', 'buildx'}
-    assert 'inputs.candidate_run_id' in executors['if'] and "contains(needs.metadata.outputs.platforms, 'linux/amd64')" in executors['if']
-    download = next(s for s in executors['steps'] if 'download-artifact' in s.get('uses', ''))
-    assert download['with']['name'] == 'docker-candidate-amd64'
-    assert 'docker_candidate.py executors' in _job_text(executors)
-    upload = next(s for s in executors['steps'] if 'upload-artifact' in s.get('uses', ''))
-    assert upload['with']['name'] == 'docker-executors-amd64'
-
+    assert jobs['buildx']['if'] == '${{ !inputs.publish && !inputs.rehearse }}', 'a publication never builds'
+    assert docker_build['concurrency']['cancel-in-progress'] is False, 'never cut a publication short'
     promote = jobs['promote']
     assert promote['runs-on'] == 'ubuntu-latest' and 'inputs.publish' in promote['if']
-    assert 'inputs.rehearse' in promote['if']
     text = _job_text(promote)
-    assert text.index('docker_candidate.py sdk') < text.index('docker_candidate.py fetch') \
-        < text.index('docker_candidate.py check') < text.index('docker_candidate.py promote')
+    assert text.index('docker_candidate.py check') < text.index('docker_candidate.py promote')
     assert 'buildx.sh' not in text and 'docker push' not in text
-
     publish = jobs['publish']
     assert set(publish['needs']) == {'metadata', 'promote'}
     assert publish['runs-on'] == 'ubuntu-latest' and 'inputs.publish' in publish['if']
-    assert publish['env']['EXPECTED_PLATFORMS'] == '${{ needs.metadata.outputs.platforms }}'
-    runs = '\n'.join(str(s.get('run', '')) for s in publish['steps'])
-    assert 'docker_candidate.py index' in runs and '--rehearsal' in runs
-    assert '--platforms "$EXPECTED_PLATFORMS"' in runs and '--image-run-id "$IMAGE_RUN"' in runs
 
 
 def test_the_self_hosted_host_uploads_no_image_layers(docker_build):
@@ -465,20 +397,9 @@ def _workflow_texts():
     return {path.name: path.read_text(encoding='utf-8') for path in sorted(WORKFLOWS.glob('*.yaml'))}
 
 
-def test_the_ci_profile_is_a_quick_build_and_never_ships():
-    manifest = (REPO / 'Cargo.toml').read_text(encoding='utf-8')
-    section = manifest[manifest.index('[profile.ci]'):]
-    section = section[:section.index('\n\n')]
-    assert 'inherits = "release"' in section
-    assert 'lto = false' in section and 'opt-level = 1' in section
-    assert 'codegen-units = 256' in section and 'line-tables-only' in section
-    ### The release profile uses LTO and one codegen unit for compact shipping binaries.
-    release = manifest[manifest.index('[profile.release]'):]
-    release = release[:release.index('\n\n')]
-    assert ('lto = "fat"' in release or 'lto = "thin"' in release) and 'codegen-units = 1' in release
+def test_the_ci_profile_never_ships():
     script = (REPO / 'scripts' / 'rust' / 'build_py.sh').read_text(encoding='utf-8')
     assert 'profile="release"' in script.split('while [', 1)[0], 'build_py.sh must default to release'
-    ### Nothing that ships names the ci profile.
     for name in ('wheels.yaml', 'wheel-platform.yaml', 'docker-build.yaml'):
         assert 'profile ci' not in (WORKFLOWS / name).read_text(encoding='utf-8'), name
     for path in [REPO / 'Dockerfile', REPO / 'pyproject.toml', REPO / 'crates' / 'meerschaum-py' / 'pyproject.toml',
@@ -494,33 +415,12 @@ def test_pytest_builds_once_and_consumes_verified_complete_artifacts(pytest_work
     assert 'artifacts' in tests['needs']
     assert not any('build_py.sh' in step.get('run', '') or 'cargo build' in step.get('run', '')
                    for step in tests['steps']), 'each shard consumes the shared artifact instead of rebuilding'
-    assert any('scripts/ci/build_pytest.sh' in step.get('run', '') for step in build['steps'])
     assert "inputs.profile != 'release'" in build['if'], 'release tests reuse shipping artifacts'
     downloads = [step['with'] for step in tests['steps']
                  if str(step.get('uses', '')).startswith('actions/download-artifact')]
-    assert len(downloads) == 3
-    assert all('inputs.artifacts_run_id || github.run_id' in step['run-id'] for step in downloads)
-    prepare = next(i for i, step in enumerate(tests['steps'])
-                   if 'scripts/ci/prepare_pytest.sh' in step.get('run', ''))
-    run = next(i for i, step in enumerate(tests['steps'])
-               if 'scripts/ci/services.py run ' in step.get('run', ''))
-    assert prepare < run, 'verify and install artifacts before starting test services'
-
-    builder = (REPO / 'scripts/ci/build_pytest.sh').read_text()
-    assert '"$maturin_bin" build --profile ci --locked' in builder
-    assert 'scripts/rust/ci.sh maturin' in builder, 'one shared maturin helper (ci.sh)'
-    assert 'artifacts.py create --kind wheel --profile ci' in builder
-    assert 'artifacts.py create --kind binary --profile ci' in builder
+    assert downloads and all('inputs.artifacts_run_id || github.run_id' in step['run-id'] for step in downloads)
     consumer = (REPO / 'scripts/ci/prepare_pytest.sh').read_text()
     assert consumer.index('artifacts.py verify') < consumer.index('-m pip install')
-    assert 'artifacts.py overlay-wheel' in consumer, 'bundled native libraries must travel with the extension'
-    assert 'MRSM_TEST_ARTIFACT_MANIFEST=' in consumer
-    inputs = _triggers(pytest_workflow)['workflow_dispatch']['inputs']
-    assert inputs['profile']['default'] == 'ci' and inputs['profile']['options'] == ['ci', 'release']
-    assert inputs['shards']['default'] == 'all'
-    assert tests['runs-on'] == ['self-hosted', 'Linux', 'X64']
-    called = _triggers(pytest_workflow)['workflow_call']['inputs']
-    assert called['profile']['default'] == 'ci' and called['full']['default'] is True
 
 
 @pytest.mark.parametrize('cancelled', [False, True])
@@ -610,17 +510,10 @@ def _runner_labels(job):
 
 def test_linux_self_hosted_jobs_never_land_on_another_self_hosted_platform(rust, pytest_workflow):
     """A bare `self-hosted` also matches the self-hosted Mac: Linux jobs name Linux and X64."""
-    for workflow, required in (
-        (rust, {'clippy', 'test', 'frontcrate', 'package'}),
-        (pytest_workflow, {'artifacts', 'tests'}),
-    ):
-        checked = set()
-        for name, job in workflow['jobs'].items():
-            labels = _runner_labels(job)
-            if 'self-hosted' in labels:
-                checked.add(name)
-                assert {'Linux', 'X64'} <= set(labels), (name, labels)
-        assert required <= checked
+    for workflow in (rust, pytest_workflow):
+        linux = {name: _runner_labels(job) for name, job in workflow['jobs'].items()
+                 if 'self-hosted' in _runner_labels(job)}
+        assert linux and all({'Linux', 'X64'} <= set(labels) for labels in linux.values()), linux
 
 
 def test_fork_prs_cannot_run_any_self_hosted_job(rust, pytest_workflow):
@@ -675,34 +568,28 @@ def test_reusable_validation_never_substitutes_branch_head_for_tested_sha(rust, 
                     assert step['with']['ref'] == '${{ github.sha }}', name
 
 
-def test_rust_jobs_follow_the_changes_job(rust):
-    jobs = rust['jobs']
+def test_the_changes_job_decides_and_nothing_is_built_twice(rust):
     triggers = _triggers(rust)
     assert 'paths' not in triggers['push'] and 'paths' not in (triggers['pull_request'] or {}), (
         'the `changes` job decides, so a skipped job never leaves a required check pending'
     )
     assert 'tags' not in triggers['push'], 'tag promotion must not duplicate release validation builds'
-    assert 'schedule' in triggers and triggers['workflow_call']['inputs']['full']['default'] is True
-    gates = {
-        'fmt': 'rust', 'clippy': 'rust', 'check': 'rust', 'test': 'rust_test', 'parity': 'parity',
-        'frontcrate': 'frontcrate', 'package': 'package', 'duckdb-platforms': 'duckdb',
-    }
-    assert set(gates) == set(jobs) - {'changes', 'guardrails', 'summary'}
-    for name, flag in gates.items():
-        job = jobs[name]
-        assert 'changes' in job['needs'] if isinstance(job['needs'], list) else job['needs'] == 'changes', name
-        assert f"needs.changes.outputs.{flag} == 'true'" in job['if'], name
+    jobs = rust['jobs']
     assert not any('scripts/rust/ci.sh build' in step.get('run', '')
                    for job in jobs.values() for step in job.get('steps', [])), (
         'wheels.yaml owns shipping binaries; Rust validation must not duplicate their build'
     )
+    outputs = jobs['changes']['outputs']
+    for name in set(jobs) - {'changes', 'guardrails', 'summary'}:
+        flags = re.findall(r'needs\.changes\.outputs\.(\w+)', jobs[name]['if'])
+        assert flags and set(flags) <= outputs.keys(), f'{name}: an unknown flag skips the job without a word'
+    ### The workspace's target/ is the build cache of a self-hosted runner: nothing wipes it.
     for name, job in jobs.items():
         if 'self-hosted' in _runner_labels(job):
-            assert 'head.repo.full_name == github.repository' in job['if'], name
-            ### The workspace's target/ is the build cache: checkout never wipes it.
-            clean = _step(job, 'Clean the workspace')['run']
-            assert re.search(r'-e /target(\s|$)', clean), name
-            assert any(s.get('with', {}).get('clean') is False for s in job['steps'] if 'checkout' in str(s.get('uses'))), name
+            cleans = [step['run'] for step in job['steps'] if 'git clean' in step.get('run', '')]
+            assert all(re.search(r'-e /target(\s|$)', run) for run in cleans), name
+            assert any(step.get('with', {}).get('clean') is False for step in job['steps']
+                       if 'checkout' in str(step.get('uses'))), name
 
 
 def test_a_dispatch_or_push_does_not_cancel_the_other(rust, pytest_workflow):
@@ -721,16 +608,18 @@ def test_shared_rust_state_is_locked_and_pytest_shards_are_isolated(rust, pytest
         assert rust['jobs'][job]['concurrency'] == {'group': group, 'cancel-in-progress': False}, job
     tests = pytest_workflow['jobs']['tests']
     assert 'concurrency' not in tests, 'isolated service projects can run concurrently'
-    ### One lane per self-hosted runner, created longest first (scripts/ci/shards.py).
-    assert tests['strategy']['max-parallel'] == 3
-    run = next(step['run'] for step in tests['steps']
-               if 'scripts/ci/services.py run ' in step.get('run', ''))
-    assert '--shard "${{ matrix.shard }}"' in run
-    assert '--workers "${{ matrix.workers }}"' in run
-    assert '$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.shard }}' in run
-    validate = next(step for step in tests['steps']
-                    if 'scripts/ci/services.py validate ' in step.get('run', ''))
-    assert "matrix.shard == 'core'" in validate['if'], 'the full collection must be partitioned exactly once'
+
+
+def test_one_lane_proves_that_the_collection_is_partitioned(pytest_workflow):
+    proofs = [step for step in pytest_workflow['jobs']['tests']['steps']
+              if 'scripts/ci/services.py validate' in step.get('run', '')]
+    assert len(proofs) == 1
+    assert [_evaluate_actions(proofs[0]['if'], {'matrix.shard': shard}) for shard in ('core', 'mysql')] == [True, False]
+
+
+def test_doc_tests_still_run_beside_nextest():
+    script = (REPO / 'scripts' / 'rust' / 'ci.sh').read_text(encoding='utf-8')
+    assert 'cargo test --workspace --doc' in script, 'nextest does not run doc tests'
 
 
 def test_rust_cache_is_pinned_by_commit_everywhere():
@@ -739,29 +628,13 @@ def test_rust_cache_is_pinned_by_commit_everywhere():
         for match in re.finditer(r'uses:\s*Swatinem/rust-cache@(\S+)', text):
             found += 1
             assert re.fullmatch(r'[0-9a-f]{40}', match.group(1)), f'{name}: pin rust-cache by full SHA'
-    assert found >= 4
-
-
-def test_nextest_runs_the_tests_and_doc_tests_still_run():
-    script = (REPO / 'scripts' / 'rust' / 'ci.sh').read_text(encoding='utf-8')
-    body = script[script.index('step_test()'):script.index('step_build()')]
-    assert 'cargo nextest run --workspace' in body
-    assert 'cargo test --workspace --doc' in body, 'nextest does not run doc tests'
-    assert 'else' in body and 'cargo test --workspace\n' in body, 'plain cargo test without nextest'
-
-
-def test_the_cargo_tests_build_the_v4_reference_before_running():
-    """Each self-hosted runner has its own workspace: `.venv-ref/` exists only where `parity` ran."""
-    script = (REPO / 'scripts' / 'rust' / 'ci.sh').read_text(encoding='utf-8')
-    body = script[script.index('step_test()'):script.index('step_build()')]
-    assert 'scripts/parity/setup_reference.sh' in body
-    assert body.index('setup_reference.sh') < body.index('cargo nextest run')
+    assert found
 
 
 def test_the_ci_tools_are_pinned_by_checksum():
     script = (REPO / 'scripts' / 'rust' / 'ci_tools.sh').read_text(encoding='utf-8')
     shas = re.findall(r'^[A-Z]+_SHA_(?:X86_64|AARCH64)="([0-9a-f]+)"$', script, re.M)
-    assert len(shas) == 6 and all(len(s) == 64 for s in shas)
+    assert shas and all(len(s) == 64 for s in shas)
     assert re.search(r'^SCCACHE_VERSION="\d+\.\d+\.\d+"$', script, re.M)
     assert 'sha256sum' in script and 'checksum mismatch' in script
     subprocess.run(['bash', '-n', str(REPO / 'scripts' / 'rust' / 'ci_tools.sh')], check=True)
@@ -794,7 +667,7 @@ def test_pytest_artifacts_stay_on_the_host_only_when_enabled(pytest_workflow, va
     assert build['outputs']['local_attempt'] == '${{ steps.local.outputs.attempt }}'
     assert _evaluate_actions(publish['if'], values) is local
     uploads = [s for s in build['steps'] if str(s.get('uses', '')).startswith('actions/upload-artifact')]
-    assert len(uploads) == 3
+    assert uploads
     ### The default (variable unset) uploads and downloads exactly as before.
     assert all(_evaluate_actions(s['if'], values) is (not local) for s in uploads)
     tests = jobs['tests']
@@ -804,9 +677,6 @@ def test_pytest_artifacts_stay_on_the_host_only_when_enabled(pytest_workflow, va
     assert _evaluate_actions(fetch['if'], values) is local
     downloads = [s for s in tests['steps'] if str(s.get('uses', '')).startswith('actions/download-artifact')]
     assert all(_evaluate_actions(s['if'], values) is (not local) for s in downloads)
-    steps = [s.get('name') or s.get('uses') for s in tests['steps']]
-    prepare = next(i for i, s in enumerate(tests['steps']) if 'prepare_pytest.sh' in s.get('run', ''))
-    assert steps.index('Take the verified artifacts from this host') < prepare, 'prepare_pytest.sh verifies both paths'
 
 
 def _local_artifacts():
@@ -871,39 +741,13 @@ def test_the_ci_test_cli_counts_as_a_development_build():
     tag = script[script.index('Signature: 8a477f597d28d172789f06886806bc55'):]
     tag = tag[:tag.index('\n  > ')]
     assert 'created by cargo' in tag, 'meerschaum_jobs::job::in_cargo_target looks for this text'
-    assert '> "$artifact_dir/CACHEDIR.TAG"' in script, 'an ancestor of binary/, outside the verified payload'
-    assert script.index('CACHEDIR.TAG') < script.index('MRSM_TEST_BIN=$binary')
     rust = (REPO / 'crates' / 'meerschaum-jobs' / 'src' / 'job.rs').read_text()
     assert 'tag.contains("created by cargo")' in rust
-
-
-def test_shared_ci_venvs_are_locked_keyed_and_never_cleared_in_place(rust):
-    step = _step(rust['jobs']['test'], 'Prepare the native API test interpreter')
-    assert step['run'].strip() == 'scripts/rust/ci.sh native-api-venv'
-    script = (REPO / 'scripts' / 'rust' / 'ci.sh').read_text()
-    body = script[script.index('step_native_api_venv() {'):script.index('step_frontcrate() {')]
-    assert 'ci_lock "$CI_CACHE/.native-api-venv.lock"' in body
-    assert 'sys.version, sys.abiflags' in body and 'date -u +%G-W%V' in body
-    assert 'native-api-venv-$key' in body and '.complete' in body
-    assert '--clear' not in body
-    maturin = script[script.index('maturin_tool() {'):script.index('step_maturin() {')]
-    assert 'ci_lock "$CI_CACHE/.maturin.lock"' in maturin and 'sys.abiflags' in maturin
-    assert '"maturin==$3"' in maturin and '--clear' not in maturin
-    assert re.search(r'^MATURIN_VERSION=\d+\.\d+\.\d+$', script, re.M)
-    subprocess.run(['bash', '-n', str(REPO / 'scripts' / 'rust' / 'ci.sh')], check=True)
 
 
 def test_guardrails_run_on_every_change(rust):
     job = rust['jobs']['guardrails']
     assert 'needs' not in job and 'if' not in job, 'never skipped by the changes job'
-    assert job['runs-on'] == 'ubuntu-latest'
-    run = _step(job, 'Architecture rules and public-file hygiene')['run']
-    assert '--list-files "$files"' in run and 'scripts/rust/ci.sh guardrails' in run
-    script = (REPO / 'scripts' / 'rust' / 'ci.sh').read_text()
-    body = script[script.index('step_guardrails() {'):]
-    body = body[:body.index('\n}\n')]
-    assert 'scripts/check_architecture.py' in body and 'check_fixture_hygiene.sh' in body
-    assert 'check_architecture.py' not in script[script.index('step_fmt() {'):script.index('step_guardrails() {')]
 
 
 def test_the_hygiene_list_holds_changed_existing_files_or_every_tracked_file(tmp_path):

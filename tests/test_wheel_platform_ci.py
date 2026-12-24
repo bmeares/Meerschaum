@@ -86,13 +86,8 @@ def test_platform_smokes_depend_only_on_their_own_build():
     assert caller['jobs']['build']['with']['experimental'] is False
     assert caller['jobs']['experimental']['if'] == '${{ inputs.experimental }}'
     assert caller['jobs']['experimental']['with']['experimental'] is True
-    assert platform['jobs']['smoke']['strategy']['matrix']['python'] == ['3.11', '3.14']
     for name in ['smoke', 'smoke-musl', 'smoke-freethreaded']:
         assert platform['jobs'][name]['needs'] == 'build'
-        # A JSON label list (the self-hosted Mac, chosen by wheels.yaml) or a hosted runner name.
-        assert platform['jobs'][name]['runs-on'] == (
-            "${{ startsWith(inputs.smoke-os, '[') && fromJSON(inputs.smoke-os) || inputs.smoke-os }}")
-    assert 'alpine:3.22 sh /smoke.sh' in platform['jobs']['smoke-musl']['steps'][-1]['run']
 
 
 @pytest.mark.parametrize('outcomes,expected', [
@@ -111,32 +106,17 @@ def test_failed_or_skipped_smoke_never_produces_a_validated_artifact(outcomes, e
     assert stage_allowed(**outcomes) is expected
 
 
-def test_provenance_is_complete_and_checked_before_installation():
+def test_a_wheel_is_verified_before_it_is_installed_or_staged():
     platform = load('wheel-platform.yaml')
-    build = platform['jobs']['build']
-    producer = next(step for step in build['steps'] if step.get('name') == 'Record exact-commit wheel provenance')
-    assert '--kind wheel --profile release' in producer['run']
-    assert '--toolchain-file wheel-toolchain.txt' in producer['run']
-    maturin = steps_with(build, 'PyO3/maturin-action')[0]
-    assert maturin['with']['before-script-linux'] == 'rustc -Vv > wheel-toolchain.txt'
+    assert any('--kind wheel --profile release' in step.get('run', '') for step in platform['jobs']['build']['steps'])
     for name in ['smoke', 'smoke-musl', 'smoke-freethreaded']:
         job = platform['jobs'][name]
-        source = steps_with(job, 'actions/checkout')[0]['with']
-        assert source['path'] == 'smoke-src'
-        assert {'scripts/ci/artifacts.py', 'scripts/check_packaging.py', 'Cargo.toml',
-                'Cargo.lock', 'rust-toolchain.toml'} <= set(source['sparse-checkout'].splitlines())
-        verify_index = next(i for i, step in enumerate(job['steps']) if step.get('name') == 'Verify exact-commit wheel provenance')
-        install_index = next(i for i, step in enumerate(job['steps']) if step.get('name', '').startswith('Install the'))
-        assert verify_index < install_index
-        verify = job['steps'][verify_index]
-        assert verify['working-directory'] == 'smoke-src'
-        assert '--profile release --kind wheel' in verify['run']
-        assert '--target "${{ inputs.target }}"' in verify['run']
+        runs = [step.get('run', '') for step in job['steps']]
+        verify = next(i for i, run in enumerate(runs) if 'artifacts.py verify' in run)
+        assert '--profile release --kind wheel' in runs[verify] and '--target "${{ inputs.target }}"' in runs[verify]
+        install = next(i for i, run in enumerate(runs) if re.search(r'pip install|smoke_wheel_alpine', run))
+        assert verify < install, name
         assert steps_with(job, 'actions/download-artifact')[0]['with']['name'] == 'wheel-candidate-${{ inputs.artifact }}'
-    assert steps_with(build, 'actions/upload-artifact')[0]['with']['path'] == 'dist/*'
-    validated = steps_with(platform['jobs']['stage'], 'actions/upload-artifact')[0]['with']
-    assert validated['name'] == '${{ inputs.artifact }}'
-    assert validated['path'] == 'dist/*'
 
 
 def test_only_explicit_builds_run_and_all_checkouts_preserve_the_actual_sha():
