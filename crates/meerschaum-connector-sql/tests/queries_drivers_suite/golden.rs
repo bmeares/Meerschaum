@@ -700,6 +700,8 @@ fn run(func: &str, a: &Value) -> Outcome {
             args.null_indices = b(a, "null_indices");
             args.cast_columns = b(a, "cast_columns");
             args.db_version = db_version.as_deref();
+            // v4's statement: `530-SQLITE-INDEXED-UPDATE` in `PARITY.md`.
+            args.indexed_match = false;
             ok(v_list(get_update_queries(&args)))
         }
         "wrap_query_with_cte" => res(

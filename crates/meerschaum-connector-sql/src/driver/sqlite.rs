@@ -22,6 +22,12 @@ pub(crate) struct SqliteBackend;
 /// connection changed it (see [`refresh_schema_on_acquire`]).
 const SCHEMA_REFRESH: &str = "SELECT 1 FROM sqlite_master LIMIT 1";
 
+/// How many pages a transaction may change in memory before SQLite writes some of them to the
+/// file (256 MiB of 4 KiB pages). That early write locks out every reader until the commit, the
+/// API's own credential check included; SQLite's default is the 2 MiB page cache. Not a multiple
+/// of 256: SQLite 3.51 takes the low byte for the pragma's on / off switch as well.
+const CACHE_SPILL_PAGES: &str = "65535";
+
 pub(crate) fn connect_options(spec: &ConnectionSpec) -> Result<SqliteConnectOptions> {
     let resolved = spec.resolved_database()?;
     let database = resolved.as_deref().unwrap_or(":memory:");
@@ -37,7 +43,8 @@ pub(crate) fn connect_options(spec: &ConnectionSpec) -> Result<SqliteConnectOpti
     Ok(opts
         .row_buffer_size(1024)
         .foreign_keys(false)
-        .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete))
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Delete)
+        .pragma("cache_spill", CACHE_SPILL_PAGES))
 }
 
 /// Diagnostic connections must not create a file or change an existing journal mode.
@@ -374,6 +381,107 @@ mod tests {
 
     use super::super::{Pool, SqlDriver};
     use crate::uri::ConnectionSpec;
+
+    /// A driver of two connections on a new database file in `root`.
+    async fn two_connections(root: &std::path::Path) -> SqlDriver {
+        let mut spec = ConnectionSpec::from_uri(
+            &format!("sqlite:///{}", root.join("two.db").display()),
+            Some("two"),
+            None,
+        )
+        .unwrap();
+        spec.pool_size = 2;
+        spec.max_overflow = 0;
+        SqlDriver::connect(&spec).await.unwrap()
+    }
+
+    /// Other connections read while a transaction has written more than the page cache holds.
+    #[tokio::test]
+    async fn a_large_transaction_does_not_lock_out_readers() {
+        let root = tempfile::tempdir().unwrap();
+        let driver = two_connections(root.path()).await;
+        driver
+            .exec("CREATE TABLE users (name TEXT); INSERT INTO users VALUES ('ada')")
+            .await
+            .unwrap();
+        let limit = driver.value("PRAGMA cache_spill").await.unwrap();
+        assert_eq!(
+            limit.and_then(|v| v.as_i64()),
+            Some(65535),
+            "no limit at all is 0"
+        );
+        let mut tx = driver.begin_write().await.unwrap();
+        tx.exec(
+            "CREATE TABLE big AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n \
+             WHERE i < 3000) SELECT i, hex(randomblob(2000)) AS v FROM n",
+        )
+        .await
+        .unwrap();
+        let begin = std::time::Instant::now();
+        let name = driver.value("SELECT name FROM users").await.unwrap();
+        assert!(format!("{name:?}").contains("ada"), "{name:?}");
+        assert!(begin.elapsed() < std::time::Duration::from_secs(3));
+        tx.commit().await.unwrap();
+    }
+
+    /// The indexed update writes what v4's statement writes, `NULL` keys included, and searches
+    /// the key's index.
+    #[tokio::test]
+    async fn the_indexed_update_writes_what_v4s_does() {
+        use crate::queries::update::{UpdateQueriesArgs, get_update_queries};
+        let root = tempfile::tempdir().unwrap();
+        let driver = two_connections(root.path()).await;
+        let keys = vec!["ts".to_string(), "id".to_string()];
+        let mut args = UpdateQueriesArgs::new("t", "p", keys, crate::flavor::Flavor::Sqlite);
+        args.datetime_col = Some("ts");
+        args.target_cols_types = [("ts", "TIMESTAMP"), ("id", "TEXT"), ("v", "FLOAT")]
+            .into_iter()
+            .map(|(name, dtype)| (name.to_string(), dtype.to_string()))
+            .collect();
+        args.patch_cols_types = args.target_cols_types.clone();
+        let mut stored = Vec::new();
+        for indexed_match in [false, true] {
+            driver
+                .exec(
+                    "DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS p; \
+                     CREATE TABLE t (ts TIMESTAMP, id TEXT, v FLOAT); \
+                     CREATE INDEX ix ON t (ts, id); \
+                     INSERT INTO t VALUES ('2026-01-01', 'a', 1), ('2026-01-01', NULL, 2), \
+                     ('2026-01-02', 'a', 3), (NULL, 'a', 4), ('2026-01-03', '1', 5), \
+                     ('2025-01-01', 'a', 6); \
+                     CREATE TABLE p (ts TIMESTAMP, id TEXT, v FLOAT); \
+                     INSERT INTO p VALUES ('2026-01-01', 'a', 10), ('2026-01-01', NULL, 20), \
+                     (NULL, 'a', 40), ('2026-01-03', 1, NULL), ('2026-01-03', 'b', 60)",
+                )
+                .await
+                .unwrap();
+            args.indexed_match = indexed_match;
+            let queries = get_update_queries(&args);
+            assert_eq!(queries.len(), 1);
+            if indexed_match {
+                let plan = driver
+                    .read(&format!("EXPLAIN QUERY PLAN {}", queries[0]))
+                    .await
+                    .unwrap();
+                let plan = format!("{plan:?}");
+                assert!(plan.contains("INDEX ix (ts=? AND id=?)"), "{plan}");
+            }
+            driver.exec(&queries[0]).await.unwrap();
+            stored.push(format!(
+                "{:?}",
+                driver
+                    .value(
+                        "SELECT group_concat(coalesce(ts, '-') || coalesce(id, '-') || \
+                         coalesce(v, '-'), ' ') FROM (SELECT * FROM t ORDER BY rowid)"
+                    )
+                    .await
+                    .unwrap()
+            ));
+        }
+        assert_eq!(stored[0], stored[1]);
+        assert!(stored[1].contains("2026-01-01a10"), "{}", stored[1]);
+        assert!(stored[1].contains("2026-01-01-20"), "{}", stored[1]);
+    }
 
     /// A pooled connection that loaded a table's layout before another connection added a column
     /// to it, and has run nothing since, still reads the new column under its name.

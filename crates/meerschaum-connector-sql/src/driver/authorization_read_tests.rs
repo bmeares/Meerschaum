@@ -103,6 +103,7 @@ async fn locked_read_pin_survives_real_cache_spill_and_expires_with_its_transact
     let scope = transaction.authorization_read_scope().unwrap();
     // Fixture-only: force an actual early spill without disabling SQLite's locking behavior.
     transaction.exec("PRAGMA cache_size=8").await.unwrap();
+    transaction.exec("PRAGMA cache_spill=8").await.unwrap();
     transaction.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096) INSERT INTO payloads SELECT i, hex(zeroblob(2048)) FROM n").await.unwrap();
     let pending = tokio::spawn(async move { probe.value("SELECT COUNT(*) FROM payloads").await });
     tokio::time::sleep(Duration::from_millis(100)).await;

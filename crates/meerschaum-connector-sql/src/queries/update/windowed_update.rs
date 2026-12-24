@@ -17,28 +17,6 @@ fn unknown() -> String {
     "The native update's exact matching-key/assignment contract is unavailable for this window; no unguarded update is allowed.".into()
 }
 
-// SQLite column affinity must agree. Staged columns then use the same native affinity as
-// the real assignment; a generic CAST(?,type) is not a substitute for that proof.
-fn affinity(dtype: &str) -> u8 {
-    let dtype = dtype.to_ascii_uppercase();
-    if dtype.contains("INT") {
-        0
-    } else if ["CHAR", "CLOB", "TEXT"]
-        .iter()
-        .any(|part| dtype.contains(part))
-    {
-        1
-    } else if dtype.is_empty() || dtype.contains("BLOB") {
-        2
-    } else if ["REAL", "FLOA", "DOUB"]
-        .iter()
-        .any(|part| dtype.contains(part))
-    {
-        3
-    } else {
-        4
-    }
-}
 fn compact(value: &str) -> String {
     let mut result = String::new();
     let mut quote = None;
@@ -142,8 +120,10 @@ pub(crate) fn compile_guarded_update(
     if columns.is_empty() || columns.len() > 64 {
         return Err(unknown());
     }
+    // SQLite column affinity must agree. Staged columns then use the same native affinity as
+    // the real assignment; a generic CAST(?,type) is not a substitute for that proof.
     for (column, target_type) in &columns {
-        if affinity(target_type) != affinity(&args.patch_cols_types[*column]) {
+        if sqlite_affinity(target_type) != sqlite_affinity(&args.patch_cols_types[*column]) {
             return Err(unknown());
         }
     }
@@ -152,14 +132,14 @@ pub(crate) fn compile_guarded_update(
             .target_cols_types
             .get(axis)
             .zip(args.patch_cols_types.get(axis))
-            .is_none_or(|(target, patch)| affinity(target) != affinity(patch))
+            .is_none_or(|(target, patch)| sqlite_affinity(target) != sqlite_affinity(patch))
     {
         return Err(unknown());
     }
     if let Some(axis) = window_axis {
         let target_type = args.target_cols_types.get(axis).ok_or_else(unknown)?;
         match args.patch_cols_types.get(axis) {
-            Some(patch_type) if affinity(target_type) == affinity(patch_type) => {}
+            Some(patch_type) if sqlite_affinity(target_type) == sqlite_affinity(patch_type) => {}
             Some(_) => return Err(unknown()),
             // UPDATE preserves an omitted axis. An INSERT branch of UPSERT may
             // receive a database-generated value; finite windows cannot assume it.
@@ -171,7 +151,9 @@ pub(crate) fn compile_guarded_update(
         .iter()
         .map(|(column, dtype)| {
             let name = q(column);
-            if args.null_indices {
+            if args.null_indices && indexed_match_applies(args) {
+                format!("f.{name} IS p.{name}")
+            } else if args.null_indices {
                 let null = get_null_replacement(dtype, Some(Flavor::Sqlite));
                 format!("COALESCE(f.{name},{null})=COALESCE(p.{name},{null})")
             } else {
