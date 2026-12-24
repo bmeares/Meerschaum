@@ -871,11 +871,11 @@ def update_pipe_accordion(item, session_store_data):
     Input({'type': 'update-parameters-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     State({'type': 'parameters-base', 'index': MATCH}, 'data'),
-    State({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value', allow_optional=True),
+    State({'type': 'parameters-draft', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, resolved, session_store_data):
+def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, draft, session_store_data):
     """Save what was changed in the parameters editor (its checks: `pipe_writes`)."""
     if not n_clicks:
         raise PreventUpdate
@@ -891,7 +891,7 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, re
     if pipe is None:
         raise PreventUpdate
 
-    if resolved:
+    if draft:  ### Resolved values are shown, even if the switch is off by now.
         refused = (False, "Turn off Show resolved values to save the parameters.")
         return alert_from_success_tuple(refused), dash.no_update, dash.no_update
     result, text, base = editors.save_parameters_text(pipe, parameters_editor_text, base_text, viewer)
@@ -902,11 +902,11 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, re
     Output({'type': 'update-sql-success-div', 'index': MATCH}, 'children'),
     Input({'type': 'update-sql-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'sql-editor', 'index': MATCH}, 'value'),
-    State({'type': 'resolve-symlinks-switch', 'index': MATCH}, 'value', allow_optional=True),
+    State({'type': 'sql-draft', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_sql_click(n_clicks, sql_editor_text, resolved, session_store_data):
+def update_pipe_sql_click(n_clicks, sql_editor_text, draft, session_store_data):
     """Save a pipe's SQL definition (`pipes:define_sql` and the SQL guard: `pipe_writes`)."""
     if not n_clicks:
         raise PreventUpdate
@@ -922,7 +922,7 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, resolved, session_store_dat
     if pipe is None:
         raise PreventUpdate
 
-    if resolved:
+    if draft:
         success, msg = False, "Turn off Show resolved query to save the definition."
     elif sql_editor_text is None:
         success, msg = False, f"Unable to update SQL definition for {pipe}."

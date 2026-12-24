@@ -48,9 +48,12 @@ def save_parameters_text(
         success, message = pipe_writes.replace_parameters(pipe, whole(edited), whole(base), viewer=viewer)
         if not success:
             return (False, message), no_update, no_update
-        saved = pipe.get_parameters(apply_symlinks=False, refresh=True) or {}
     except Exception as e:
         return (False, str(e)), no_update, no_update
+    try:
+        saved = pipe.get_parameters(apply_symlinks=False, refresh=True) or {}
+    except Exception:
+        return (True, f"{message} Reload the page to edit the {name} again."), no_update, no_update
     saved = saved if key is None else saved.get(key) or {}
     if pipe_writes.same(edited, saved):
         return (True, message), no_update, text

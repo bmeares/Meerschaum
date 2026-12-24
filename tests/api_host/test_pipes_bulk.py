@@ -418,14 +418,18 @@ some = {
 }
 ### A pipe the job's run skipped, or held back, has no newer record: the run says what became of it.
 from meerschaum.api.dash import engine
-def run(ago, **stages):
-    nodes = [{'pipe_ref': REFS[name], 'status': status} for name, status in stages.items()]
-    engine.get_runs = lambda instance, pipe=None, **kw: [{'run': {'run_id': 'r', 'started': stamp(ago)}}]
-    engine.get_run_detail = lambda instance, run_id, viewer=None: {'nodes': nodes}
-run(50, every='skipped', ops='upstream_failed')
+def ran(*runs):
+    engine.get_runs = lambda instance, **kw: [{'run': {'run_id': i, 'started': stamp(ago)}} for i, (ago, _) in enumerate(runs)]
+    engine.get_run_detail = lambda instance, run_id, viewer=None: {
+        'nodes': [{'pipe_ref': REFS[name], 'status': status} for name, status in runs[run_id][1].items()],
+    }
+ran((50, dict(every='skipped', ops='upstream_failed')))
 some['stages'] = counted('admin', {'data': good(5), 'every': good(500)})
-run(500, every='skipped', ops='upstream_failed')
+ran((500, dict(every='skipped', ops='upstream_failed')))
 some['old_run'] = counted('admin', {'data': good(5), 'every': good(500)})
+### The latest run that names a pipe says what became of it.
+ran((20, dict(every='upstream_failed')), (50, dict(every='skipped', ops='skipped')))
+some['two_runs'] = counted('admin', {'data': good(5), 'every': good(500)})
 ### Records that cannot be read say nothing: the job's own result is not every pipe's.
 def unreadable(instance):
     raise RuntimeError('down')
@@ -455,7 +459,7 @@ print('JSON:' + json.dumps({
     assert out['another'] == 'prevented'
     assert out['some'] == {
         'all': [0, 0, 3], 'one': [1, 1, 3], 'before': [0, 2, 3], 'hidden': [1, 2, 3], 'unreadable': [0, 1, 1],
-        'stages': [1, 0, 3], 'old_run': [0, 2, 3],
+        'stages': [1, 0, 3], 'old_run': [0, 2, 3], 'two_runs': [1, 0, 3],
     }
     assert out['unread'] == ['warning', True, False, True]
 

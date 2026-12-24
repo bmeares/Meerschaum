@@ -18,8 +18,8 @@ html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHEC
 #: The changes of a pipe's sync, in the order they read.
 CHANGES = ('inserted', 'updated', 'upserted', 'deleted')
 
-#: Pipes whose runs `unsynced_stages` asks for, one by one.
-MAX_SELECTED_LOOKS: int = 10
+#: The runs since a job began that `unsynced_stages` reads.
+MAX_UNSYNCED_RUNS: int = 20
 
 
 #: A run's ID: its name, when it started and what makes it unique (the engine's `new_named_run_id()`).
@@ -80,26 +80,24 @@ def first_failure(detail: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 def unsynced_stages(instance: Any, refs: Iterable[str], since: float, viewer: Any = None) -> Dict[str, str]:
     """
-    How the latest run since `since` (in seconds) left the pipes of `refs` which it did not sync:
+    How the latest run since `since` (in seconds) left each pipe of `refs` which it did not sync:
     `skipped` (nothing to sync) or `upstream_failed`. The others are left out.
     """
     from meerschaum.api.dash.overview import parse_timestamp
-    left, seen, found = set(refs), set(), {}
+    left, found = set(refs), {}
+    if not left:
+        return found
     try:
-        ### The pipes of one job share its run: the first look finds nearly all of them.
-        for ref in sorted(left)[:MAX_SELECTED_LOOKS]:
-            if ref not in left:
-                continue
-            for summary in _engine.get_runs(instance, pipe=ref, limit=3, viewer=viewer):
-                run = summary.get('run') or {}
-                started = parse_timestamp(run.get('started'))
-                if started is None or started.timestamp() < since or run['run_id'] in seen:
-                    continue
-                seen.add(run['run_id'])
-                for node in (_engine.get_run_detail(instance, run['run_id'], viewer=viewer) or {}).get('nodes') or []:
-                    if node['pipe_ref'] in left and node.get('status') in ('skipped', 'upstream_failed'):
-                        found[node['pipe_ref']] = node['status']
-                        left.discard(node['pipe_ref'])
+        ### Newest first: the first run that names a pipe is its latest.
+        for summary in _engine.get_runs(instance, limit=MAX_UNSYNCED_RUNS, viewer=viewer):
+            run = summary.get('run') or {}
+            started = parse_timestamp(run.get('started'))
+            if not left or started is None or started.timestamp() < since:
+                break
+            for node in (_engine.get_run_detail(instance, run['run_id'], viewer=viewer) or {}).get('nodes') or []:
+                if node['pipe_ref'] in left and node.get('status') in ('skipped', 'upstream_failed'):
+                    found[node['pipe_ref']] = node['status']
+                    left.discard(node['pipe_ref'])
     except Exception:
         pass
     return found

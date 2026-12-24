@@ -520,8 +520,23 @@ def test_resolved_values_are_shown_but_not_saved(server, tab):
             page.wait_for_function(f"text => !({shows})(text)", arg=reference)
             update.click()
             section.get_by_text(f'Turn off {label}').wait_for()
+            ### Nor when the editor's own text did not come back, with the switch off.
+            unanswered = []
+            page.route('**/_dash-update-component*', lambda route: (
+                (unanswered.append(1), route.fulfill(status=204))
+                if not unanswered and 'resolve-symlinks' in route.request.post_data else route.continue_()
+            ))
+            section.locator('.alert .btn-close').first.click()
+            section.get_by_text(f'Turn off {label}').wait_for(state='detached')
+            switch.click()
+            assert not switch.is_checked()
+            update.click()
+            section.get_by_text(f'Turn off {label}').wait_for()
+            assert unanswered and page.evaluate(locked, True)
+            switch.click()
             switch.click()
             page.wait_for_function(locked, arg=False)
+            page.unroute('**/_dash-update-component*')
             assert page.evaluate(shows, reference) and page.evaluate(shows, changed)
             update.click()
             section.get_by_text('Successfully edited').wait_for()
