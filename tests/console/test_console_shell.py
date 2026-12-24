@@ -50,43 +50,116 @@ def test_overview_tiles_link_to_their_pages(server, tab):
     assert int(page.inner_text('#overview-pipes-total').replace(',', '')) >= 2
     ### The pipes by sync status, each linked to the Pipes page filtered by it.
     page.wait_for_selector('#overview-pipes-ok')
-    assert int(page.inner_text('#overview-pipes-ok .overview-job-count')) >= 2
-    assert page.get_attribute('#overview-pipes-failing', 'href') == '/dash/pipes?status=failing'
-    ### The latest syncs link to their pipes, and each connector to the pipes it feeds.
-    page.wait_for_selector('#overview-pipes-latest .overview-pipe-link')
-    assert page.get_attribute('#overview-pipes-latest .overview-pipe-link', 'href').startswith('/dash/pipes/')
-    chips = page.locator('#overview-pipes-connectors a:not(.overview-chip-more)')
-    assert chips.count() >= 1
-    assert all(href.startswith('/dash/pipes?connector_keys=') for href in chips.evaluate_all(
-        'links => links.map(link => link.getAttribute("href"))'))
-    ### The saved Pipelines by their last run, without a list of them; the run is in Recent runs.
+    assert int(page.inner_text('#overview-pipes-ok').split()[0].replace(',', '')) >= 2
+    assert page.get_attribute('#overview-pipes-ok a', 'href') == '/dash/pipes?status=ok'
+    ### The saved Pipelines by their last run; the run itself is in Recent runs.
     ### The session's server is shared with other files' tests, whose Pipelines count too.
     page.wait_for_function(
-        "() => parseInt(document.querySelector('#overview-pipelines-succeeded .overview-job-count')"
+        "() => parseInt(document.querySelector('#overview-pipelines-succeeded')"
         "?.textContent.replace(/,/g, '') || '0', 10) >= 1",
         timeout=30000,
     )
-    assert page.locator('#overview-pipelines-list').count() == 0
-    _wait_text(page, '#overview-pipelines-runs', 'run')
-    assert page.locator('#overview-pipelines-history .overview-hour').count() == 24
-    _wait_text(page, '#overview-pipelines-last-success', 'overview-line')
     _wait_text(page, '#overview-runs-list', "'overview-line'")
     page.wait_for_selector('#overview-jobs-total')
     for state in ('running', 'stalled', 'failing', 'stopped'):
-        assert page.locator(f'#overview-jobs-{state}').count() == 1, state
-    assert page.get_attribute('#overview-jobs-stalled', 'href') == '/dash/jobs?status=stalled'
-    ### Not an empty instance: the tiles, not the empty state.
+        link = page.locator(f'#overview-jobs-{state} a')
+        assert not link.count() or link.get_attribute('href') == f'/dash/jobs?status={state}', state
+    ### The last day: a bar per hour, linked to Performance.
+    assert page.locator('#overview-hours .overview-hour').count() == 24
+    assert page.locator('#overview-hours .overview-hour-ok').count() >= 1
+    assert page.locator('#overview-activity h2 a').get_attribute('href') == '/dash/performance'
+    ### Not an empty instance: the numbers, not the empty state.
     assert not page.locator('#overview-empty').is_visible()
 
-    ### Each tile opens its page; the last success opens its Pipeline on that run.
-    link = page.locator('#overview-pipelines-last-success a')
+    ### A run opens its Pipeline on that run; a panel's title opens its page.
+    link = page.locator('#overview-runs-list a', has_text="'overview-line'")
     assert 'run_id=overview-line-' in link.get_attribute('href')
     link.click()
     page.wait_for_function("location.pathname === '/dash/pipelines/overview-line'")
     page.click('#logo-img')
     page.wait_for_selector('#overview-pipes-total')
-    page.click('#overview-pipes .overview-tile-title')
+    page.click('#overview-pipes h2 a')
     page.wait_for_function("location.pathname === '/dash/pipes'")
+    assert _errors(tab) == [], _errors(tab)
+
+
+#: A pipe whose query fails until `FIX_FAILING` makes the table it reads.
+FAILING_PIPE = """
+import meerschaum as mrsm
+pipe = mrsm.Pipe('sql:w7console', 'w7broken', instance='sql:w7console', parameters={
+    'sql': 'SELECT * FROM w7_not_there_yet', 'columns': {'datetime': 'ts'}})
+if pipe.get_id() is None:
+    assert pipe.register()[0]
+assert not pipe.sync()[0]
+"""
+FIX_FAILING = """
+import meerschaum as mrsm
+conn = mrsm.get_connector('sql:w7console')
+conn.exec('CREATE TABLE IF NOT EXISTS w7_not_there_yet (ts TIMESTAMP, id INTEGER)')
+conn.exec("INSERT INTO w7_not_there_yet VALUES ('2026-01-01 00:00:00', 1)")
+"""
+
+
+def test_a_failing_pipe_is_retried_from_its_row(server, tab):
+    """
+    Needs attention: the error opens in place and stays open while its row is drawn again; Retry
+    says what became of the sync, and a pipe that synced leaves the list.
+    """
+    setup = server.python(FAILING_PIPE)
+    assert setup.returncode == 0, setup.stderr[-2000:]
+    try:
+        tab.login(path='/dash')
+        page = tab.page
+        row = page.locator('#overview-attention-table tr', has_text="'w7broken'")
+        row.wait_for()
+        assert row.locator('.overview-name a').get_attribute('href').startswith('/dash/pipes/sql%3Aw7console/w7broken')
+        assert row.locator('.overview-state').inner_text() == 'Failing'
+        error = row.locator('details.overview-error')
+        assert not error.locator('pre').is_visible()
+        error.locator('summary').click()
+        assert error.locator('pre').is_visible()
+
+        failures = int(row.locator('.mrsm-num').inner_text())
+        row.get_by_role('button', name='Retry').click()
+        row.locator('.overview-state', has_text='Syncing').wait_for()
+        assert row.get_by_role('button', name='Retry').count() == 0
+        row.locator('.overview-state', has_text='Failed again').wait_for(timeout=60000)
+        assert int(row.locator('.mrsm-num').inner_text()) == failures + 1
+        assert error.locator('pre').is_visible(), 'A redrawn row closed what the reader opened.'
+
+        fixed = server.python(FIX_FAILING)
+        assert fixed.returncode == 0, fixed.stderr[-2000:]
+        row.get_by_role('button', name='Retry').click()
+        row.locator('.overview-state', has_text='Synced').wait_for(timeout=60000)
+        assert row.get_by_role('button', name='Retry').count() == 0
+        page.reload()
+        page.wait_for_selector('#overview-pipes-total')
+        assert row.count() == 0
+        assert _errors(tab) == [], _errors(tab)
+    finally:
+        server.python("import meerschaum as mrsm\nmrsm.Pipe('sql:w7console', 'w7broken', instance='sql:w7console').delete()\n"
+                      "mrsm.get_connector('sql:w7console').exec('DROP TABLE IF EXISTS w7_not_there_yet')")
+
+
+@pytest.mark.parametrize('path, link, shown', [
+    ('/dash', '#logo-img', '#overview-pipes-total'),
+    ('/dash/performance', '#console-nav-performance', '#performance-body .performance-stat'),
+])
+def test_coming_back_before_another_page_loaded_draws_the_page_again(server, tab, path, link, shown):
+    """The page is then updated in place: what its stores say was drawn is not there any more."""
+    setup = server.python(SHELL_SETUP)
+    assert setup.returncode == 0, setup.stderr[-2000:]
+    tab.login(path='/dash')
+    tab.goto(path, shown)
+    page = tab.page
+    page.wait_for_load_state('networkidle')
+    page.evaluate("""([link, shown]) => {
+        document.querySelector(shown).dataset.before = 'yes';
+        document.querySelector('#console-nav-pipelines').click();
+        setTimeout(() => document.querySelector(link).click(), 5);
+    }""", [link, shown])
+    page.wait_for_function("shown => !document.querySelector(shown)?.dataset.before", arg=shown)
+    page.locator(shown).first.wait_for(timeout=15000)
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -95,20 +168,19 @@ def test_overview_of_an_empty_instance_offers_new_pipe(server, tab):
     tab.goto('/dash?instance=sql:w7empty', '#overview-page')
     page = tab.page
     page.wait_for_selector('#overview-empty', state='visible')
-    assert page.inner_text('#overview-empty .overview-empty-title') == 'No pipes yet'
+    assert page.inner_text('#overview-empty').splitlines()[0] == 'No pipes yet'
     assert page.get_attribute('#overview-new-pipe', 'href') == '/dash/pipes/new'
     ### `server` runs `--no-webterm`: no Open terminal.
     assert page.locator('#overview-open-terminal').count() == 0
-    ### The empty state takes the Pipes tile's place only: the server's jobs and the instance's
-    ### Pipelines and runs keep their tiles.
-    assert page.locator('#overview-pipes #overview-empty').count() == 1
-    assert not page.locator('#overview-pipes-body').is_visible()
+    ### The server's jobs and the instance's Pipelines and runs keep their places.
     page.wait_for_selector('#overview-jobs-total')
-    _wait_text(page, '#overview-runs-body', 'No recent runs')
+    _wait_text(page, '#overview-runs-body', 'No runs yet')
     for tile in ('#overview-pipelines', '#overview-jobs', '#overview-runs'):
         assert page.locator(tile).is_visible(), tile
+    ### Without pipes nothing is said to run.
+    assert page.locator('#overview-calm').count() == 0
     ### No captions: a title and the actions.
-    assert page.locator('#overview-empty p').count() == 0
+    assert page.locator('#overview-empty p').all_inner_texts() == ['No pipes yet']
     assert page.locator('#pages-instance-select').input_value() == 'sql:w7empty'
     assert _errors(tab) == [], _errors(tab)
 
@@ -237,21 +309,19 @@ def test_overview_and_connectors_fit_a_phone(server, browser):
         tab.login(path='/dash')
         page = tab.page
         page.wait_for_selector('#overview-pipes-total')
-        _wait_text(page, '#overview-pipelines-last-success', 'overview-line')
         _wait_text(page, '#overview-runs-list', "'overview-line'")
         page.wait_for_selector('#overview-jobs-total')
-        page.wait_for_selector('#overview-pipes-latest')
         ### Nothing is wider than the phone.
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         ### An opened run of several pipes lists its pipes' links (the markup of
-        ### `overview.build_runs_body`, which this server's runs do not need).
+        ### `overview.build_runs`, which this server's runs do not need).
         page.evaluate("""() => {
             const details = document.createElement('details');
-            details.className = 'overview-run-pipes';
+            details.className = 'overview-details';
             details.open = true;
-            details.innerHTML = '<summary>2 pipes</summary><ul class="overview-run-targets">'
-                + '<li><a class="overview-pipe-link" href="#"><code>Pipe(1, 2)</code></a></li></ul>';
-            document.querySelector('#overview-runs-list .overview-run-what').appendChild(details);
+            details.innerHTML = '<summary>2 pipes</summary><ul>'
+                + '<li><a class="console-name-link" href="#"><code>Pipe(1, 2)</code></a></li></ul>';
+            document.querySelector('#overview-runs-list .overview-what').appendChild(details);
         }""")
         small = page.evaluate(SMALL_TARGETS, '#overview-page')
         assert small == [], small
@@ -342,28 +412,24 @@ def test_overview_shows_next_runs_and_whole_pipeline_names(server, tab):
         page.wait_for_selector('#overview-jobs-total')
         ### The tiles refresh every 30 s: reload until the job's first lap has ended.
         for _ in range(12):
-            if page.locator('#overview-next-runs .overview-next-job', has_text=name).count():
+            if page.locator('#overview-next-runs li', has_text=name).count():
                 break
             page.wait_for_timeout(2500)
             page.reload()
             page.wait_for_selector('#overview-jobs-total')
-        row = page.locator('#overview-next-runs .overview-next-run', has_text=name)
+        row = page.locator('#overview-next-runs li', has_text=name)
         assert row.count() == 1
         assert row.locator('a').get_attribute('href') == f'/dash/jobs/{name}'
-        assert row.locator('.overview-when').inner_text() in ('in 9 min', 'in 10 min')
-        assert 'UTC' in row.locator('.overview-when').get_attribute('title')
+        assert row.locator('span').inner_text() in ('in 9 min', 'in 10 min')
+        assert 'UTC' in row.locator('span').get_attribute('title')
 
         ### Recent runs: the whole name, wrapped, not cut off.
         _wait_text(page, '#overview-runs-list', LONG_PIPELINE)
-        link = page.locator('#overview-runs-list .overview-pipeline-link', has_text=LONG_PIPELINE)
+        link = page.locator('#overview-runs-list a', has_text=LONG_PIPELINE)
         assert link.count() == 1
         clipped = link.evaluate('el => el.scrollWidth > el.clientWidth + 1')
         assert not clipped
         assert link.evaluate('el => getComputedStyle(el).textOverflow') != 'ellipsis'
-        ### The last success names its Pipeline in full too.
-        _wait_text(page, '#overview-pipelines-last-success', LONG_PIPELINE)
-        fact = page.locator('#overview-pipelines-last-success .overview-fact-name')
-        assert not fact.evaluate('el => el.scrollWidth > el.clientWidth + 1')
         shots = os.environ.get('MRSM_TEST_CONSOLE_SHOTS')
         if shots:
             pathlib.Path(shots).mkdir(parents=True, exist_ok=True)

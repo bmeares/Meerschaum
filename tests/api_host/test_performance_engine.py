@@ -75,8 +75,8 @@ assert [(n['pipe_ref'], n['status']) for n in health['nodes']] == [(broken_ref, 
 section = performance.build_engine(health)
 text = str(section)
 for label in ('Engine', 'Runs', 'Failed runs', 'Unfinished runs', 'P95 run duration', 'Pipes failing',
-              'Never synced', 'Longest since success', 'Children behind', 'Runs by outcome',
-              'Run duration', 'Freshness', 'Backlog', 'Nodes', 'Behind parents', 'Pending ranges',
+              'Never synced', 'Longest since success', 'Children behind', 'Run duration (seconds)',
+              'Freshness', 'Backlog', 'Nodes', 'Behind parents', 'Pending ranges',
               'Planner reason', 'Failed', 'Never', '/dash/pipes/sql%3Aapihosttest/broken?instance=sql%3Aapihosttest',
               'Failures in a row', 'no parents in this run'):
     assert label in text, label
@@ -85,10 +85,12 @@ run_id = next(r['run_id'] for r in runs['recent'] if r['name'] == 'engine-demo')
 assert '/dash/pipelines/engine-demo?run_id=' + run_id.replace(':', '%3A') in text, text
 assert text.count('/dash/pipelines/') == 1
 figures = performance.engine_figures(health, 'scope')
-bars = figures['engine-runs'].to_dict()['data']
+bars = figures['engine-runs']['data']
 assert [trace['name'] for trace in bars] == ['Succeeded', 'Failed', 'Unfinished']
 assert sum(sum(trace['y']) for trace in bars) == 3
-assert figures['engine-duration'].to_dict()['layout']['yaxis']['title']['text'] == 'Seconds / run'
+# Colors are tokens, resolved in the reader's theme (`mrsmTheme.figure`), and one run is one bar.
+assert [trace['marker']['color'] for trace in bars] == ['token:ok', 'token:bad', 'token:warn'], bars
+assert figures['engine-duration']['data'][0]['type'] == 'bar'
 
 # The Pipe filter narrows every part to that pipe; a Pipeline filter to its runs' pipes.
 one = performance.engine_health(performance.metrics(str(c), admin, '24h', pipe=broken_ref), '24h')

@@ -3,16 +3,12 @@
 # vim:fenc=utf-8
 
 """
-The Overview (`/dash`): the console's home page. Tiles for the instance's pipes (by sync status,
-the latest syncs and their connectors), the jobs (running, stalled, failing, stopped), its saved
-Pipelines (by their last run, and their runs over the last day) and the recent runs (failures
-first), each linked to its page. On a wide screen the Pipes tile spans two columns beside Jobs,
-and Recent runs spans two beside Pipelines. On an instance without pipes the Pipes tile shows New
-pipe and Open terminal instead of its numbers; the other tiles stay (the server's jobs are not the
-instance's).
+The Overview (`/dash`): the console's home page. Whether everything is OK, and if not, what fails,
+why, and Retry; then the pipes, Pipelines and jobs by state, the recent runs, the last day's syncs
+and the next runs. On an instance without pipes it also shows New pipe and Open terminal.
 
 The page is built per request (`route`) for its instance: the console's global instance, or a
-`?instance=` link's. The tiles load after the page (`callbacks/overview.py`) and refresh every
+`?instance=` link's. Its parts load after the page (`callbacks/overview.py`) and refresh every
 `OVERVIEW_REFRESH_MS`.
 """
 
@@ -26,46 +22,15 @@ from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.attention import RETRY_REFRESH_MS
 from meerschaum.api.dash.components import build_pages_navbar, get_nav_state
 from meerschaum.api.dash.overview import OVERVIEW_REFRESH_MS
 
-#: The tiles, in order: `(key, title, path)`.
-TILES = (
-    ('pipes', 'Pipes', '/dash/pipes'),
-    ('jobs', 'Jobs', '/dash/jobs'),
-    ('pipelines', 'Pipelines', '/dash/pipelines'),
-    ('runs', 'Recent runs', None),
-)
 
-
-def _placeholder() -> Any:
-    return html.Div(
-        [html.Div(className='overview-skeleton-line'), html.Div(className='overview-skeleton-line short')],
-        className='overview-skeleton',
-        role='status',
-        **{'aria-label': 'Loading'},
-    )
-
-
-def build_tile(key: str, title: str, href: Optional[str], extra: Any = None) -> Any:
-    """
-    An empty tile (its body is filled by `callbacks/overview.py`); `extra` follows the body (the
-    Pipes tile's empty state).
-    """
-    heading = (
-        dcc.Link(title, href=href, className='overview-tile-title')
-        if href else html.Span(title, className='overview-tile-title')
-    )
-    return html.Section(
-        [
-            html.H2(heading, className='overview-tile-heading'),
-            html.Div(_placeholder(), id=f'overview-{key}-body', className='overview-tile-body'),
-        ]
-        + ([extra] if extra is not None else [])
-        + [dcc.Store(id=f'overview-{key}-digest', data=None)],
-        id=f'overview-{key}',
-        className=f'overview-tile overview-tile-{key}',
-    )
+def _part(key: str) -> Any:
+    """Where `callbacks/overview.py` draws a part of the page (`PARTS`)."""
+    return html.Div(id=f'overview-{key}-body', className=f'overview-part overview-part-{key}')
 
 
 def _can_register_pipes(session_id: Optional[str]) -> bool:
@@ -76,65 +41,51 @@ def _can_register_pipes(session_id: Optional[str]) -> bool:
 
 
 def build_empty_state(state: dict) -> Any:
-    """
-    What the Pipes tile of an instance without pipes shows: a short title, New pipe and Open
-    terminal (each for a user who may use it).
-    """
+    """An instance without pipes: New pipe and Open terminal (each for a user who may use it)."""
     actions: List[Any] = []
-    if _can_register_pipes(state.get('session_id', None)):
-        actions.append(dbc.Button('New pipe', href='/dash/pipes/new', color='primary', id='overview-new-pipe'))
     if state.get('terminal', False):
         actions.append(dbc.Button(
             'Open terminal', href='/dash/terminal', color='secondary', id='overview-open-terminal',
         ))
-    return html.Div(
-        [
-            html.H3('No pipes yet', className='overview-empty-title'),
-            html.Div(actions, className='overview-empty-actions'),
-        ],
-        id='overview-empty',
-        className='overview-empty',
-        hidden=True,
-    )
+    if _can_register_pipes(state.get('session_id', None)):
+        actions.append(dbc.Button('New pipe', href='/dash/pipes/new', color='primary', id='overview-new-pipe'))
+    return ui.empty_state('No pipes yet', actions, id='overview-empty', className='mrsm-panel', hidden=True)
 
 
 def route(pathname: Optional[str] = None, href: Optional[str] = None) -> List[Any]:
     """The Overview of the requested (`?instance=`) or global instance."""
     from meerschaum.api.dash.engine import page_instance
-    from meerschaum.api.dash.performance import build_overview_card
     query = parse_qs(urlparse(href or '').query)
     requested = (query.get('instance', None) or [None])[0] or None
     instance_keys, problem, _ = page_instance(requested)
-    state = get_nav_state()
-    performance = build_overview_card()
     return [
         build_pages_navbar(instance_keys=instance_keys),
         dcc.Store(
             id='overview-store',
             data={'instance': instance_keys, 'query': (instance_keys if requested else None)},
         ),
+        ### Empty, not left out: coming back before another page was drawn updates this one in place,
+        ### where a store without `data` keeps its old value, which says that nothing changed.
+        dcc.Store(id='overview-digests', data={}),
+        ### The rows of Needs attention that were retried (`start_retry`).
+        dcc.Store(id='overview-retries', data={}),
         dcc.Interval(id='overview-interval', interval=OVERVIEW_REFRESH_MS, n_intervals=0),
-        html.Main(
-            [
-                html.H1('Overview', className='overview-title'),
-                (
-                    dbc.Alert(problem, color='danger', id='overview-instance-alert')
-                    if problem else html.Div(id='overview-instance-alert')
-                ),
-                html.Div(
-                    [
-                        build_tile(
-                            key, title, path,
-                            build_empty_state(state) if key == 'pipes' else None,
-                        )
-                        for key, title, path in TILES
-                    ] + ([performance] if performance is not None else []),
-                    id='overview-tiles',
-                    className='overview-grid',
-                ),
-            ],
-            id='overview-page',
-            className='overview-page',
-            **{'data-instance': instance_keys},
-        ),
+        dcc.Interval(id='overview-retry-interval', interval=RETRY_REFRESH_MS, disabled=True),
+        ui.page('Overview', [
+            (
+                dbc.Alert(problem, color='danger', id='overview-instance-alert')
+                if problem else html.Div(id='overview-instance-alert')
+            ),
+            ### The parts appear together, so none of them pushes another one down.
+            html.Div(dbc.Spinner(size='sm'), id='overview-loading', role='status', **{'aria-label': 'Loading'}),
+            build_empty_state(get_nav_state()),
+            html.Div([
+                _part('attention'),
+                html.Div([_part('pipes'), _part('pipelines'), _part('jobs')], className='overview-numbers'),
+                html.Div([
+                    _part('runs'),
+                    html.Div([_part('activity'), _part('next')], className='overview-side'),
+                ], className='overview-recent'),
+            ], id='overview-content', hidden=True),
+        ], id='overview-page', class_name='overview-page', **{'data-instance': instance_keys}),
     ]

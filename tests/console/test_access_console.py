@@ -246,7 +246,7 @@ def test_each_role_gets_its_pages_and_pipes_and_nothing_hidden_leaks(access_serv
         else:
             assert 'hidden pipe' not in facts, (username, facts)
         tab.goto('/dash', '#overview-page')
-        page.wait_for_selector('#overview-pipes-body', timeout=30000)
+        page.wait_for_selector('#overview-pipes-total', timeout=30000)
         page.wait_for_timeout(1500)
         ### Nothing a page or a callback sent names a pipe this viewer may not see.
         hidden = ALL_PIPES - SEES[username]

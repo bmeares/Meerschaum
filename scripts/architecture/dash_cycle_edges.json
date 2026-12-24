@@ -37,7 +37,6 @@
  "meerschaum.api.dash.callbacks.login -> meerschaum.api.dash.registration": 1,
  "meerschaum.api.dash.callbacks.overview -> meerschaum.api.dash": 1,
  "meerschaum.api.dash.callbacks.performance -> meerschaum.api.dash": 1,
- "meerschaum.api.dash.callbacks.performance -> meerschaum.api.dash.callbacks.overview": 1,
  "meerschaum.api.dash.callbacks.pipeline_management -> meerschaum.api.dash": 1,
  "meerschaum.api.dash.callbacks.pipeline_management -> meerschaum.api.dash.callbacks.pipelines": 1,
  "meerschaum.api.dash.callbacks.pipeline_pages -> meerschaum.api.dash": 1,

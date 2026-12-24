@@ -1,662 +1,79 @@
-/* The Overview (`/dash`, `pages/overview.py`). */
+/* The Overview (`/dash`, `pages/overview.py`): what needs attention, the numbers in one row, then the recent runs beside the last
+   day and the next runs. Every row is a flexbox whose parts grow, so a missing part leaves no gap. */
+#overview-loading { padding: 24px 0; color: var(--mrsm-muted); }
+#overview-loading[hidden], #overview-content [hidden], #overview-empty[hidden] { display: none; }
+#overview-empty { margin-bottom: 16px; }
+.overview-part:empty { display: none; }
+.overview-part-attention .mrsm-section { margin-top: 0; }
+.overview-part-attention { margin-bottom: 20px; }
+.overview-calm { margin: 0; font-size: var(--mrsm-text-lg); }
+.overview-more { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 10px; }
 
-.overview-page {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 16px 20px 32px;
-}
-.overview-title {
-  font-size: var(--mrsm-text-xl);
-  font-weight: 600;
-  margin: 4px 0 16px;
-}
+/* A failing pipe, Pipeline or job. */
+.mrsm-table.overview-attention td { vertical-align: top; }
+.overview-attention td:not(.overview-what) { white-space: nowrap; }
+.overview-attention .overview-what { width: 100%; max-width: 0; }
+.overview-attention .mrsm-cell-actions .btn { margin: -4px 0; }
+.overview-name { overflow-wrap: anywhere; }
+.overview-name .overview-job { color: var(--mrsm-muted); }
+.overview-details { min-width: 0; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); }
+.overview-name + .overview-details { margin-top: 3px; }
+.overview-details > summary { width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; border-radius: var(--mrsm-radius); }
+.overview-details > summary:hover { color: var(--mrsm-text); }
+.overview-details > ul { margin: 6px 0 4px; padding-left: 18px; overflow-wrap: anywhere; }
+.overview-details > pre { max-height: 320px; margin: 6px 0 8px; overflow: auto; }
+.overview-note > summary { color: var(--mrsm-bad); }
 
-/*
- * Tiles. Desktop: 6-column grid so normal overview is Pipes (4) beside Jobs (2), then Pipelines
- * (2) beside Recent runs (4), then Performance (6). When an instance has no saved Pipelines (or no
- * pipes), quiet empty tiles rebalance cleanly instead of leaving tall empty voids. Tablets: two
- * columns. Phones: one.
- */
-.overview-grid {
-  display: grid;
-  gap: 16px;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-}
-.overview-tile {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 16px 18px;
-  background: var(--mrsm-surface);
-  border: 1px solid var(--mrsm-border);
-  border-radius: var(--mrsm-radius-lg);
-}
-@media (min-width: 992px) {
-  .overview-tile-pipes,
-  .overview-tile-runs {
-    grid-column: span 4;
-  }
-  .overview-tile-jobs,
-  .overview-tile-pipelines {
-    grid-column: span 2;
-  }
-  /* No pipes yet: balance the Pipes empty state evenly beside Jobs. */
-  .overview-grid:has(.overview-tile-pipes > #overview-empty:not([hidden])) .overview-tile-pipes,
-  .overview-grid:has(.overview-tile-pipes > #overview-empty:not([hidden])) .overview-tile-jobs {
-    grid-column: span 3;
-  }
-  /* No saved Pipelines, with recent runs: compact full-width Pipelines strip above full-width Recent runs. */
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-tile-pipelines,
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-tile-runs {
-    grid-column: 1 / -1;
-  }
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-tile-pipelines {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 20px;
-  }
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-tile-pipelines > .overview-tile-heading {
-    margin: 0;
-  }
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-tile-pipelines > .overview-tile-body {
-    flex-direction: row;
-    align-items: center;
-    min-height: 0;
-  }
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-pipelines-empty {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    width: 100%;
-  }
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):not(:has(.overview-tile-runs .overview-none)) .overview-pipelines-empty .overview-tile-action {
-    align-self: center;
-  }
-  /* No saved Pipelines and no recent runs: share a balanced 50/50 row (or 3-up with quiet Performance). */
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):has(.overview-tile-runs .overview-none) .overview-tile-pipelines,
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):has(.overview-tile-runs .overview-none) .overview-tile-runs {
-    grid-column: span 3;
-  }
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):has(.overview-tile-runs .overview-none):has(.overview-tile-performance .overview-performance-empty) .overview-tile-pipelines,
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):has(.overview-tile-runs .overview-none):has(.overview-tile-performance .overview-performance-empty) .overview-tile-runs,
-  .overview-grid:has(.overview-tile-pipelines .overview-pipelines-empty):has(.overview-tile-runs .overview-none):has(.overview-tile-performance .overview-performance-empty) .overview-tile-performance {
-    grid-column: span 2;
-  }
-}
-.overview-tile-heading {
-  margin: 0 0 4px;
-  font-size: var(--mrsm-text-md);
-  font-weight: 600;
-}
-.overview-tile-title {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  color: var(--mrsm-text);
-  text-decoration: none;
-}
-a.overview-tile-title:hover,
-a.overview-tile-title:focus-visible {
-  color: var(--mrsm-text);
-  text-decoration: underline;
-}
-/* The body fills the tile, so a chart (the Pipelines' history) can take the row's height. */
-.overview-tile-body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 64px;
-}
-.overview-tile-body[hidden] { display: none; }
+/* How many pipes, Pipelines and jobs, by state. */
+.overview-numbers { display: flex; flex-wrap: wrap; gap: 12px; }
+.overview-numbers > .overview-part { flex: 1 1 280px; min-width: 0; }
+.overview-panel { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; height: 100%; padding-block: 12px; }
+.overview-panel h2 { margin: 0; font-size: var(--mrsm-text-md); }
+.overview-panel h2 a, .overview-states a:hover { color: var(--mrsm-text); }
+.overview-total { margin-right: 0.35em; font-size: var(--mrsm-text-xl); font-variant-numeric: tabular-nums; }
+.overview-states { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; }
 
-/* The number, with a short fact beside it. */
-.overview-headline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 14px;
-}
-.overview-stat-link,
-.overview-stat-link:hover {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  text-decoration: none;
-}
-.overview-stat-value {
-  color: var(--mrsm-text);
-  font-size: var(--mrsm-text-num);
-  font-weight: 600;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-.overview-aside {
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-  white-space: nowrap;
-}
-.overview-tile-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  align-self: flex-start;
-  margin-left: 0;
-  min-height: 36px;
-}
-.overview-pipelines-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-}
+/* What ran, beside the last day. */
+.overview-recent { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.overview-part-runs { flex: 2 1 560px; min-width: 0; }
+.overview-side { flex: 1 1 320px; min-width: 0; }
+.overview-runs td:not(.overview-what) { white-space: nowrap; }
+.overview-runs .overview-what { width: 100%; overflow-wrap: anywhere; }
+.overview-runs .overview-details { color: var(--mrsm-text); font-size: inherit; }
+.overview-none { margin: 0; color: var(--mrsm-muted); }
+.overview-activity dl { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 0 0 14px; }
+.overview-activity dt { color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-weight: 400; }
+.overview-activity dd { margin: 0; font-size: var(--mrsm-text-lg); font-weight: 700; font-variant-numeric: tabular-nums; }
+.overview-hours { display: flex; align-items: stretch; gap: 2px; height: 72px; border-bottom: 1px solid var(--mrsm-border-strong); }
+.overview-hour { display: flex; flex: 1 1 0; flex-direction: column; justify-content: flex-end; min-width: 0; }
+.overview-hour:hover { background: var(--mrsm-surface-2); }
+.overview-hour > span { min-height: 2px; }
+.overview-hour > span:first-child { border-radius: 2px 2px 0 0; }
+.overview-hour-ok { background: var(--mrsm-chart-1); }
+.overview-hour-failed { background: var(--mrsm-bad); }
+.overview-axis { display: flex; justify-content: space-between; margin-top: 4px; color: var(--mrsm-muted); font-size: var(--mrsm-text-xs); }
+.overview-next { margin: 0; padding-block: 8px; list-style: none; }
+.overview-next li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.overview-next a { min-width: 0; overflow-wrap: anywhere; }
+.overview-next span { color: var(--mrsm-muted); white-space: nowrap; }
 
-/* A bar split by state, each part as wide as its share. */
-.overview-bar {
-  display: flex;
-  gap: 2px;
-  height: 8px;
-  margin: 6px 0 4px;
-  overflow: hidden;
-  border-radius: var(--mrsm-radius);
-  background: var(--mrsm-surface-2);
-}
-.overview-bar-part {
-  flex-basis: 0;
-  min-width: 4px;
-}
-
-/* State colors: bars, the history's columns and the dots before each state. */
-.overview-dot {
-  flex: 0 0 auto;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--mrsm-idle);
-}
-.overview-bar-ok,
-.overview-bar-succeeded,
-.overview-bar-running,
-.overview-dot-ok,
-.overview-dot-succeeded,
-.overview-dot-running { background: var(--mrsm-ok); }
-.overview-bar-failing,
-.overview-bar-failed,
-.overview-dot-failing,
-.overview-dot-failed { background: var(--mrsm-bad); }
-.overview-bar-stalled,
-.overview-dot-stalled { background: var(--mrsm-warn); }
-.overview-bar-paused,
-.overview-dot-paused { background: var(--mrsm-paused); }
-.overview-bar-stopped,
-.overview-dot-stopped { background: var(--mrsm-idle); }
-.overview-bar-unrecorded,
-.overview-bar-none { background: var(--mrsm-idle); }
-/* A Pipeline run in progress is blue, as in Recent runs (a running job is green). */
-.overview-tile-pipelines .overview-bar-running,
-.overview-tile-pipelines .overview-dot-running { background: var(--mrsm-run); }
-
-/* Lists inside tiles (states, latest syncs, runs): 44px rows. */
-.overview-list {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-}
-.overview-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  border-top: 1px solid var(--mrsm-border);
-}
-.overview-pipeline-link,
-.overview-pipe-link {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-decoration: none;
-}
-.overview-pipeline-link:hover .mrsm-repr-name { text-decoration: underline; }
-.overview-pipe-link code,
-.overview-run-targets code {
-  color: var(--mrsm-text);
-  font-size: var(--mrsm-text-sm);
-}
-.overview-pipe-link:hover code { text-decoration: underline; }
-.overview-when {
-  margin-left: auto;
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-  white-space: nowrap;
-}
-.overview-more {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-}
-.overview-none {
-  margin: 8px 0 0;
-  color: var(--mrsm-muted);
-}
-.overview-error {
-  margin-top: 8px;
-  padding: 8px 10px;
-  color: var(--mrsm-bad);
-  background: var(--mrsm-bad-tint);
-  border-radius: var(--mrsm-radius);
-  overflow-wrap: anywhere;
-}
-
-/* Run statuses. */
-.overview-status {
-  flex: 0 0 auto;
-  padding: 2px 8px;
-  border-radius: var(--mrsm-radius-pill);
-  font-size: var(--mrsm-text-xs);
-  font-weight: 600;
-  text-transform: capitalize;
-  color: var(--mrsm-text);
-  background: var(--mrsm-surface-2);
-  white-space: nowrap;
-}
-.overview-status-succeeded { color: var(--mrsm-on-status); background: var(--mrsm-ok); }
-.overview-status-failed,
-.overview-status-error,
-.overview-status-upstream_failed { color: var(--mrsm-text); background: var(--mrsm-bad); }
-.overview-status-running { color: var(--mrsm-on-status); background: var(--mrsm-run); }
-.overview-status-stopped,
-.overview-status-none { color: var(--mrsm-text); background: var(--mrsm-surface-2); }
-
-/* States (pipes, Pipelines, jobs): a dot, the state and the count, linked to the filtered page. */
-.overview-job-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 44px;
-  color: var(--mrsm-text);
-  text-decoration: none;
-}
-a.overview-job-link:hover { color: var(--mrsm-text); }
-a.overview-job-link:hover .overview-job-state { text-decoration: underline; }
-.overview-job-count {
-  margin-left: auto;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-/* Beside a taller tile, the jobs' rows share its height (up to 64px each) instead of leaving a gap. */
-.overview-tile-jobs .overview-tile-body > .overview-job-states {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-}
-.overview-tile-jobs .overview-job-states > .overview-row {
-  flex: 1 1 44px;
-  align-items: stretch;
-  max-height: 64px;
-}
-/* No recorded sync, never run: a ring, not a color. */
-.overview-dot-unrecorded,
-.overview-dot-none {
-  background: transparent;
-  box-shadow: inset 0 0 0 2px var(--mrsm-border-strong);
-}
-
-/* Pipes: the states beside the latest syncs (or beside Connectors when no syncs are recorded yet). */
-.overview-pipes-layout {
-  display: grid;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  column-gap: 28px;
-}
-.overview-pipes-layout-balanced {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.overview-pipes-layout-single,
-.overview-pipes-layout:not(:has(.overview-pipes-detail)) {
-  grid-template-columns: minmax(0, 1fr);
-}
-.overview-pipes-detail {
-  padding-left: 28px;
-  border-left: 1px solid var(--mrsm-border);
-}
-.overview-pipes-detail,
-.overview-pipes-detail > .overview-pipes-section,
-#overview-pipes-latest {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-}
-/* The latest syncs share the column's height like the jobs' rows. */
-#overview-pipes-latest > .overview-row {
-  flex: 1 1 44px;
-  max-height: 64px;
-}
-.overview-pipes-section + .overview-pipes-section { margin-top: 14px; }
-.overview-pipes-connectors { margin-top: 10px; }
-.overview-pipes-detail > .overview-pipes-connectors { margin-top: 0; }
-.overview-pipes-detail .overview-chips {
-  margin-top: 6px;
-  align-content: flex-start;
-}
-.overview-subheading {
-  display: flex;
-  align-items: center;
-  min-height: 32px;
-  margin: 0;
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-  font-weight: 600;
-}
-.overview-pipes-section .overview-list { margin-top: 0; }
-/* Next runs (Jobs tile): each waiting job and when its next lap is due. */
-.overview-jobs-section { margin-top: 14px; }
-.overview-jobs-section .overview-list { margin-top: 0; }
-.overview-next-job {
-  min-width: 0;
-  color: var(--mrsm-text);
-  font-size: var(--mrsm-text-sm);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-.overview-next-job:hover { text-decoration: underline; }
-.overview-latest-pipe {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-}
-.overview-latest-pipe .overview-pipe-link { display: block; }
-.overview-latest-failing .overview-when { color: var(--mrsm-bad); }
-.overview-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.overview-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 0 10px;
-  color: var(--mrsm-text);
-  background: var(--mrsm-surface-2);
-  border: 1px solid var(--mrsm-border);
-  border-radius: var(--mrsm-radius);
-  text-decoration: none;
-}
-.overview-chip code {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--mrsm-text);
-  font-size: var(--mrsm-text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.overview-chip-count {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.overview-chip:hover,
-.overview-chip:focus-visible {
-  color: var(--mrsm-text);
-  background: var(--mrsm-surface-2);
-}
-
-/* Pipelines: their states in two columns, then their runs over the last day, hour by hour (the chart takes the row's spare height). */
-#overview-pipelines-states {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 24px;
-}
-.overview-history {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  margin-top: 14px;
-}
-.overview-history-bars {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: stretch;
-  gap: 3px;
-  min-height: 56px;
-  max-height: 140px;
-}
-.overview-hour {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column-reverse;
-  gap: 1px;
-  min-width: 0;
-  border-bottom: 2px solid var(--mrsm-border);
-}
-.overview-hour-part {
-  min-height: 3px;
-  border-radius: 2px 2px 0 0;
-}
-.overview-hour-unread { border-bottom-style: dotted; border-bottom-color: var(--mrsm-border); }
-.overview-history-axis {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 4px;
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-xs);
-}
-.overview-facts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin: 12px 0 0;
-}
-.overview-fact { min-width: 0; }
-.overview-fact dt {
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-  font-weight: 400;
-}
-.overview-fact dd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 8px;
-  min-width: 0;
-  margin: 0;
-}
-.overview-fact-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  color: var(--mrsm-text);
-  font-weight: 600;
-  text-decoration: none;
-}
-.overview-fact-link:hover,
-.overview-fact-link:focus-visible {
-  color: var(--mrsm-text);
-  text-decoration: underline;
-}
-.overview-fact-name {
-  min-width: 0;
-  max-width: 100%;
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-  overflow-wrap: anywhere;
-}
-.overview-fact-none {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  color: var(--mrsm-muted);
-}
-#overview-pipelines-last-failure .overview-fact-link { color: var(--mrsm-bad); }
-
-/* Recent runs: status, what ran, when, how long, what changed. */
-.overview-run {
-  display: grid;
-  grid-template-columns: 7rem minmax(0, 1fr) 5.5rem 4.5rem minmax(0, 11rem);
-  gap: 12px;
-}
-.overview-run .overview-when { margin-left: 0; text-align: right; }
-.overview-run .overview-status { justify-self: start; }
-.overview-run-what {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.overview-repeat {
-  flex: 0 0 auto;
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-}
-.overview-failures { color: var(--mrsm-bad); }
-.overview-duration,
-.overview-counts {
-  color: var(--mrsm-muted);
-  font-size: var(--mrsm-text-sm);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.overview-run-what { min-width: 0; overflow: hidden; }
-.overview-run-what > a,
-.overview-run-what > details { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.overview-run-pipes summary {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  cursor: pointer;
-}
-.overview-run-targets {
-  list-style: none;
-  padding: 0 0 6px 12px;
-  margin: 0;
-}
-.overview-run-failed .overview-run-what { font-weight: 600; }
-/* Recent runs show what ran in full: a long Pipeline or pipe name wraps instead of being cut. */
-.overview-run-what > .overview-pipeline-link,
-.overview-run-what > .overview-pipe-link,
-.overview-run-what > .overview-hidden-pipe {
-  overflow: visible;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-overflow: clip;
-}
-.overview-run-what > .overview-pipeline-link .mrsm-pipeline-repr { overflow-wrap: anywhere; }
-
-/* Loading: two pulsing lines. */
-.overview-skeleton-line {
-  height: 14px;
-  margin: 12px 0;
-  border-radius: var(--mrsm-radius);
-  background: var(--mrsm-surface-2);
-  animation: overview-pulse 1.4s ease-in-out infinite;
-}
-.overview-skeleton-line.short { width: 55%; }
-@keyframes overview-pulse {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .overview-skeleton-line { animation: none; }
-}
-
-/* An instance without pipes: the Pipes tile's title and actions (the other tiles stay). */
-.overview-empty {
-  padding: 4px 0 2px;
-}
-.overview-empty-title {
-  margin: 4px 0 16px;
-  font-size: var(--mrsm-text-xl);
-  font-weight: 600;
-}
-.overview-empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.overview-empty-actions .btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  min-width: 9rem;
-}
-
-@media (min-width: 576px) and (max-width: 991.98px) {
-  .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .overview-tile-pipes,
-  .overview-tile-runs { grid-column: 1 / -1; }
-  /* Pair quiet empty tiles side-by-side without creating single-column orphan rows. */
-  .overview-grid:has(.overview-tile-pipes > #overview-empty:not([hidden])) .overview-tile-pipes {
-    grid-column: auto;
-  }
-  .overview-grid:has(.overview-tile-pipes > #overview-empty:not([hidden])):has(.overview-tile-runs .overview-none) .overview-tile-runs {
-    grid-column: auto;
-  }
-  .overview-grid:has(.overview-tile-pipes > #overview-empty:not([hidden])):not(:has(.overview-tile-runs .overview-none)) .overview-tile-pipelines {
-    grid-column: 1 / -1;
-  }
-  .overview-grid:not(:has(.overview-tile-pipes > #overview-empty:not([hidden]))):has(.overview-tile-runs .overview-none):has(.overview-tile-performance .overview-performance-empty) .overview-tile-runs,
-  .overview-grid:not(:has(.overview-tile-pipes > #overview-empty:not([hidden]))):has(.overview-tile-runs .overview-none):has(.overview-tile-performance .overview-performance-empty) .overview-tile-performance {
-    grid-column: auto;
-  }
-}
-/* Recent runs on a narrow screen: the status and when, then what ran, then how long and what changed. */
+/* A phone: each table row is a card: its state and action, its name, then its facts by label. */
 @media (max-width: 767.98px) {
-  .overview-run {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "status . when"
-      "what what what"
-      "duration counts counts";
-    row-gap: 0;
-    padding: 6px 0;
-  }
-  .overview-run .overview-status { grid-area: status; }
-  .overview-run .overview-when { grid-area: when; }
-  .overview-run .overview-run-what { grid-area: what; }
-  .overview-run .overview-duration { grid-area: duration; }
-  .overview-run .overview-counts { grid-area: counts; }
+  :is(.overview-attention, .overview-runs) thead { display: none; }
+  :is(.overview-attention, .overview-runs), :is(.overview-attention, .overview-runs) tbody { display: block; }
+  :is(.overview-attention, .overview-runs) tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; padding: 10px 14px; }
+  .mrsm-table:is(.overview-attention, .overview-runs) td { padding: 0; border: 0; text-align: left; }
+  :is(.overview-attention, .overview-runs) tr + tr { border-top: 1px solid var(--mrsm-border); }
+  :is(.overview-attention, .overview-runs) .overview-state { flex: 1 1 auto; order: 1; }
+  .overview-attention .mrsm-cell-actions { width: auto; order: 2; }
+  .overview-attention .mrsm-cell-actions .btn { margin: 0; }
+  :is(.overview-attention, .overview-runs) .overview-what { flex: 1 1 100%; order: 3; max-width: 100%; }
+  :is(.overview-attention, .overview-runs) td[data-label] { order: 4; font-size: var(--mrsm-text-sm); }
+  :is(.overview-attention, .overview-runs) td[data-label]::before { content: attr(data-label) ' '; color: var(--mrsm-muted); }
+  .overview-runs td:empty { display: none; }
 }
-@media (max-width: 575.98px) {
-  .overview-page {
-    padding: 12px 16px 24px;
-  }
-  .overview-grid { grid-template-columns: minmax(0, 1fr); }
-  .overview-tile-pipes,
-  .overview-tile-runs,
-  .overview-tile-performance { grid-column: auto; }
-  .overview-pipes-layout,
-  .overview-pipes-layout-balanced { grid-template-columns: minmax(0, 1fr); }
-  .overview-pipes-detail {
-    margin-top: 14px;
-    padding: 0;
-    border-left: 0;
-  }
-}
-/* Phones, narrow windows and touch screens: every link and button of the tiles is a 44px target. */
 @media (max-width: 767.98px), (pointer: coarse) {
-  .overview-tile-title { min-height: 44px; }
-  .overview-pipeline-link,
-  .overview-pipe-link {
-    display: block;
-    line-height: 44px;
-  }
-  .overview-run-what > .overview-pipeline-link,
-  .overview-run-what > .overview-pipe-link {
-    display: flex;
-    align-items: center;
-    min-height: 44px;
-    line-height: 1.35;
-  }
-  .overview-tile-action {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
-  }
-  .overview-chip,
-  .overview-fact-link,
-  .overview-fact-none { min-height: 44px; }
+  .overview-details > summary { min-height: 44px; line-height: 44px; }
+  .overview-details + .overview-details { margin-top: -8px; }
+  .overview-page a:not(.btn) { display: inline-flex; align-items: center; min-height: 44px; }
 }

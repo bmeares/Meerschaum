@@ -324,13 +324,14 @@ def test_mobile_hamburger_stays_in_place_during_open_and_close(inspection_server
 
 @pytest.mark.parametrize('width', [390, 1440])
 def test_performance_plots_real_measurements_without_hidden_pipes(inspection_server,browser,width):
+    dark = width == 390  # Each theme once.
     def luminance(color):
         channels = [float(value) / 255 for value in color.removeprefix('rgb(').removesuffix(')').split(',')]
         linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
                   for value in channels]
         return sum(value * weight for value, weight in zip(linear, (0.2126, 0.7152, 0.0722)))
 
-    context = browser.new_context(viewport={'width':width,'height':844})
+    context = browser.new_context(viewport={'width':width,'height':844},color_scheme='dark' if dark else 'light')
     try:
         tab = Tab(context.new_page(),inspection_server.base_url)
         tab.login('rc16-ops',INSPECTION_PASSWORD,path='/dash')
@@ -358,14 +359,22 @@ def test_performance_plots_real_measurements_without_hidden_pipes(inspection_ser
             assert tooltip['background'] and tooltip['text'], tooltip
 
             background = luminance(tooltip['background'])
-            assert background < 0.1, tooltip
+            assert (background < 0.1) if dark else (background > 0.7), tooltip
             for text in tooltip['text']:
-                assert (luminance(text['color']) + 0.05) / (background + 0.05) >= 4.5, tooltip
+                shades = sorted((luminance(text['color']), background))
+                assert (shades[1] + 0.05) / (shades[0] + 0.05) >= 4.5, tooltip
             if chart == 'results':
                 assert any('Succeeded' in item['value'] for item in tooltip['text']), tooltip
                 assert any('Failed' in item['value'] for item in tooltip['text']), tooltip
             plot.screenshot(path=str(artifacts()/f'performance-{chart}-hover-{width}.png'))
             plot.evaluate('graph => Plotly.Fx.unhover(graph)')
+        ### Another theme draws the mounted charts again.
+        color = "graph => getComputedStyle(graph.querySelector('.barlayer .point path')).fill"
+        plot = tab.page.locator('#performance-results .js-plotly-plot')
+        shown = plot.evaluate(color)
+        tab.page.evaluate(f"window.mrsmTheme.set('{'light' if dark else 'dark'}')")
+        tab.page.wait_for_function(f"color => ({color})(document.querySelector('#performance-results .js-plotly-plot')) !== color",arg=shown)
+        tab.page.evaluate(f"window.mrsmTheme.set('{'dark' if dark else 'light'}')")
         body = tab.page.inner_text('#performance-body')
         assert 'rc16_parent' in body and 'rc16_failure' in body
         assert 'HIDDEN_RC16_METRIC' not in tab.page.content()
