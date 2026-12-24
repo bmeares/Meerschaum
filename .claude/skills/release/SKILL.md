@@ -86,7 +86,7 @@ NEW_CARGO=5.1.2      NEW_PEP=5.1.2          # a pre-release: 5.2.0-rc.1 and 5.2.
    git grep -nF -e "$OLD_CARGO" -e "$OLD_PEP" -- . \
      ':!scripts/bench/results' ':!CHANGELOG.md' ':!docs/zensical/changelog' ':!Cargo.lock' \
      ':!scripts/check_packaging.py' ':!crates/meerschaum-py/src/build_info.rs' ':!docs/design/v5.0.0.md' \
-     ':!.agents' ':!.claude' ':!docs/zensical/llms-full.txt'
+     ':!.agents' ':!.claude'
    ```
 
    Expect `"meerschaum_version"` literals in native example and test plugins, and prose that states the
@@ -96,7 +96,7 @@ NEW_CARGO=5.1.2      NEW_PEP=5.1.2          # a pre-release: 5.2.0-rc.1 and 5.2.
    new minor version and `Development Status :: 5 - Production/Stable` for finals and patch releases. Also re-read `requires-python` (`>=3.11`), the `Programming Language :: Python :: 3.x`
    classifiers (3.11 to 3.15; the smoke matrix covers 3.11 and 3.14), and `license = "Apache-2.0"` with
    `license-files` (PEP 639; `twine check` validates it).
-3. **Changelog.** Edit `docs/zensical/changelog/v5.md` (source of truth) following `.claude/skills/docs/SKILL.md`: brief 1–2 sentence bullets with bold lead-ins, short code/CLI examples where helpful, concise upgrade callouts, and links to reference pages instead of long prose walls. Collapse older minor series under `<details markdown="1">`. Then run `python3 scripts/generate_changelog.py` and `python3 scripts/gen_llms_txt.py` (or `./scripts/docs.sh`) so root `CHANGELOG.md` and `docs/zensical/llms*.txt` are regenerated and committed.
+3. **Changelog.** Edit `docs/zensical/changelog/v5.md` (source of truth) following `.claude/skills/docs/SKILL.md`: brief 1–2 sentence bullets with bold lead-ins, short code/CLI examples where helpful, concise upgrade callouts, and links to reference pages instead of long prose walls. Collapse older minor series under `<details markdown="1">`. Then run `python3 scripts/generate_changelog.py` (or `./scripts/docs.sh`) and commit the regenerated root `CHANGELOG.md`.
 4. **Local checks.**
 
    ```bash
@@ -113,7 +113,8 @@ NEW_CARGO=5.1.2      NEW_PEP=5.1.2          # a pre-release: 5.2.0-rc.1 and 5.2.
    released sqlx, so do it before step 5.5.
 5. Commit (`🦀 v5.1.2: ...`) and push the branch: **[needs explicit user authorization to push]**. Open the PR
    to `main` (gitmoji title, changelog-verbatim body); after review and green CI, merge it and run 5.2 on the
-   merged commit.
+   merged commit. Keep fixes in ordinary PRs: a PR with only the version bump, changelog and docs runs
+   the packaging and docs checks, not the Rust and Python suites, which the candidate runs in full.
 
 ## 5.2 CI on the release commit
 
@@ -127,9 +128,11 @@ gh run list --workflow release.yaml --limit 3 --json databaseId,status,conclusio
 ```
 
 Do not cancel the push/PR checks of this commit for runner capacity: their hosted `changes` job
-sees the running candidate, waits for it and then reuses it (no self-hosted time), so they finish
-green right after the candidate. Only a run that had already started its ordinary checks before
-the dispatch existed needs `gh run cancel` + `gh run rerun`. A push run superseded by its PR run
+sees the running candidate, waits for it (up to 2 hours) and then reuses it (no self-hosted time), so
+they finish green right after the candidate. They look for it for 45 seconds after the push. Only a
+run that had already started its ordinary checks before the dispatch existed needs `gh run cancel` +
+`gh run rerun`. If the candidate fails, the push still takes over the jobs that the merged PR's run
+passed on the identical tree. A push run superseded by its PR run
 (shared concurrency group) can be re-run any time after the candidate; it reuses it in a minute.
 
 For a final release use `--ref main` after its reviewed PR merge. The candidate runs reusable

@@ -18,8 +18,9 @@ Coding conventions are in `CODING_STANDARDS.md`; crate layering and crates.io pu
 
 Build the website locally with `bash scripts/docs.sh --site-only`. It uses a cached, isolated
 tool environment from `docs/requirements.txt`; the caller's Zensical installation is unchanged.
-Without the flag, the script also regenerates API/MCP/llms/changelog output using a scratch
-configuration and empty plugins directory for framework imports.
+Without the flag, the script also regenerates API/MCP/changelog output using a scratch
+configuration and empty plugins directory for framework imports. `llms.txt` and `llms-full.txt` are
+site output: `scripts/docs.sh` and `docs.yaml` generate them before each site build, and git ignores them.
 
 Prereleases retain Linux x86_64 glibc/musl wheels, one standalone CLI and the sdist. Finals add
 Linux arm64, macOS arm64 and Windows x86_64: six ABI3 wheels and four binaries (5.3.0 was the last
@@ -31,6 +32,9 @@ receives a publishable artifact name only after its own free-threaded smoke succ
 
 `scripts/ci/changes.py` classifies the actual checkout diff. PRs retain their synthetic merge
 revision; artifacts never substitute the branch head. Unknown diffs choose full validation.
+A version bump alone (the workspace version in `Cargo.toml`, `Cargo.lock` and `_version.py`, compared
+by content) selects only the `package` job, which checks that the versions agree. Any other edit to
+those files, such as a dependency bump, selects what it always did, and release runs never read a diff.
 Non-Rust fixtures run tests/reference regeneration without unnecessary formatting and lint jobs.
 Documentation changes build the docs without compiling the runtime.
 
@@ -72,6 +76,15 @@ the same repository, a successful release workflow, every mandatory gate and an 
 artifact catalog. A changed base, expired payload or unavailable proof runs the ordinary checks.
 Shipping artifacts still require the exact commit, profile and every payload digest.
 
+A push without such a candidate takes over the jobs a pull request run passed on the identical tree,
+which is the usual case after a squash merge. Each same-repository PR run names the tree it tests
+(its merge commit's) in an artifact, `checked-tree-<tree>`, kept for 7 days. `candidates.py` accepts
+it only from a finished, successful `pull_request` run of the same workflow in this repository, never
+from a fork, and passes on the names of the jobs that succeeded. `changes.py` and `test_plan.py` still
+select jobs from the push's own diff and drop only those. The macOS DuckDB leg, which PRs skip, runs
+on the push, and so does everything when the PR run failed or had not finished. The hosted
+`cargo check` cache is then saved by the nightly run instead of by each merge.
+
 With the repository variable `CI_LOCAL_ARTIFACTS=true`, `pytest.yaml` hands the verified test wheel
 and CLI from the `artifacts` job to the test jobs through `$MRSM_CI_CACHE/pytest-artifacts/`
 (`scripts/ci/local_artifacts.py`) instead of a GitHub artifact round trip (about 178 MiB each way
@@ -80,11 +93,13 @@ directory. Reused artifacts (`artifacts_run_id`) and the `release` profile alway
 artifacts, and `prepare_pytest.sh` verifies both paths identically. Unset, nothing changes.
 
 When a candidate for the same commit is already queued or running, the hosted `changes` job of
-`rust.yaml` and `pytest.yaml` waits for it (at most 75 minutes; the job's timeout is 90) instead
-of competing with it for the self-hosted runners, then applies the same proof. A failed,
-cancelled or late candidate, or any API error, runs the ordinary checks. Only a candidate that
-exists when `changes` starts is waited for, so dispatch it right after the push. A PR whose merge
-tree differs from its head commit's tree cannot reuse that candidate and does not wait.
+`rust.yaml` and `pytest.yaml` waits for it (at most 120 minutes; the job's timeout is 135, and the
+slowest candidate run so far took 107) instead of competing with it for the self-hosted runners. It
+reads each run it waited for directly until the result is set, because the list of runs can lag
+behind, then applies the same proof. A failed, cancelled or late candidate, or five API errors in a
+row, runs the ordinary checks; the log says why a candidate was not reused. Pushes and PRs from
+`release/*` branches look for a first candidate for 45 seconds, so dispatch it right after the push.
+A PR whose merge tree differs from its head commit's tree cannot reuse that candidate and does not wait.
 
 ### Isolated backend lanes
 

@@ -28,8 +28,11 @@ BACKENDS = {
 }
 
 
-def plan(files: list[str], *, full: bool = False, requested: str = '') -> dict:
-    """Keep ordinary PRs on core/Postgres plus affected drivers; unknown inputs fail closed."""
+def plan(files: list[str], *, full: bool = False, requested: str = '', passed: list[str] = ()) -> dict:
+    """Keep ordinary PRs on core/Postgres plus affected drivers; unknown inputs fail closed.
+
+    `passed` names the jobs a pull request run already passed on this exact tree: their lanes are dropped.
+    """
     flags = changes.classify(files)
     enabled = full or flags['pytest']
     selected = set(LANES) if full else ({'core', 'postgres'} if enabled else set())
@@ -64,6 +67,9 @@ def plan(files: list[str], *, full: bool = False, requested: str = '') -> dict:
             raise ValueError('Full validation must include every test lane.')
         selected = explicit
         enabled = True
+    if passed and not full:
+        selected = {lane for lane in selected if f'tests ({lane})' not in passed}
+        enabled = bool(selected)
     matrix = {'include': [{'shard': lane, 'workers': count} for lane, count in LANES.items() if lane in selected]}
     # An empty matrix is rejected by Actions even when the consumer is skipped.
     if not matrix['include']:
@@ -79,17 +85,21 @@ def main() -> int:
     parser.add_argument('--base', default='')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--shards', default='')
+    parser.add_argument('--passed-jobs', default='', help='push: a JSON list of jobs that passed on this tree')
     parser.add_argument('--files', help='Read paths from a file, or - for stdin')
     parser.add_argument('--profile', choices=('ci', 'release'), default='ci')
     args = parser.parse_args()
     full = args.full or args.event in ('schedule', 'workflow_call')
+    passed = []
     try:
         if args.files:
             files = (sys.stdin.read() if args.files == '-' else Path(args.files).read_text()).splitlines()
         elif args.event in ('workflow_dispatch', 'schedule', 'workflow_call'):
             files = []
         else:
-            files = changes.changed_files(args.base if args.event == 'pull_request' else args.before, args.after)
+            before = args.base if args.event == 'pull_request' else args.before
+            files = changes.without_version_bump(changes.changed_files(before, args.after), before, args.after)
+        passed = changes.parse_passed_jobs(args.passed_jobs, args.event)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f'Cannot determine the diff ({exc}); choosing full validation.', file=sys.stderr)
         files, full = [], True
@@ -97,7 +107,7 @@ def main() -> int:
     if args.event == 'workflow_dispatch' and args.shards in ('', 'all'):
         full = True
     try:
-        result = plan(files, full=full, requested=args.shards)
+        result = plan(files, full=full, requested=args.shards, passed=passed)
     except ValueError as exc:
         parser.exit(2, f'{exc}\n')
     version = tomllib.loads((REPO / 'Cargo.toml').read_text())['workspace']['package']['version']

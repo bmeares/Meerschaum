@@ -73,3 +73,15 @@ def test_explicit_diagnostic_lane_cannot_weaken_full_validation():
 ])
 def test_credentials_use_the_service_backed_browser_lane(path):
     assert 'mssql-valkey' in shards(test_plan.plan([path]))
+
+
+def test_a_push_drops_the_lanes_a_pull_request_run_passed():
+    files = ['crates/meerschaum-connector-sql/src/driver/mysql.rs']
+    passed = ['build test artifacts once', 'tests (core)', 'tests (postgres)']
+    assert shards(test_plan.plan(files, passed=passed)) == {'mysql'}
+    done = test_plan.plan(files, passed=[*passed, 'tests (mysql)'])
+    assert done['pytest'] is False and done['matrix']['include'], 'Actions rejects an empty matrix'
+    assert shards(test_plan.plan(files, full=True, passed=passed)) == set(test_plan.LANES)
+    from meerschaum.utils.yaml import yaml
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / '.github/workflows/pytest.yaml').read_text())
+    assert workflow['jobs']['tests']['name'] == 'tests (${{ matrix.shard }})'

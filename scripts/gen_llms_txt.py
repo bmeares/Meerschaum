@@ -4,8 +4,8 @@
 Generate `llms.txt` (link index) and `llms-full.txt` (concatenated docs) from the
 zensical nav, so agents/IDEs get a digestible map instead of the full 14k-line docs.
 
-Run via `scripts/docs.sh`; reads `docs/zensical.toml`, writes into `docs/zensical/`
-(zensical copies them to the site root).
+Run by `scripts/docs.sh` and docs.yaml before each site build; reads `docs/zensical.toml`, writes into
+`docs/zensical/` (zensical copies them to the site root). Both files are ignored by git.
 """
 from __future__ import annotations
 import re
