@@ -449,14 +449,35 @@ fn encoded(parts: &mut response::Parts, coding: Coding) {
     );
 }
 
-/// Whether the client itself is on this machine (a reverse proxy here names its client in
-/// `X-Forwarded-For` or `Forwarded`).
+/// Whether the client itself is on this machine. A reverse proxy here connects from a loopback
+/// address too, but it names its client in `X-Forwarded-For` or `Forwarded`, or passes on the
+/// `Host` its client asked for. A client can write these headers itself: the answer may only
+/// decide whether a body is compressed, never what a request is allowed to do.
 fn is_local(req: &Request) -> bool {
     req.extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .is_some_and(|peer| peer.0.ip().to_canonical().is_loopback())
         && !req.headers().contains_key("x-forwarded-for")
         && !req.headers().contains_key(header::FORWARDED)
+        && req.headers().get(header::HOST).is_none_or(names_loopback)
+}
+
+/// Whether a `Host` value is this machine's own name for itself: `localhost` or a loopback
+/// address, with or without a port.
+fn names_loopback(host: &HeaderValue) -> bool {
+    let Some(authority) = host
+        .to_str()
+        .ok()
+        .and_then(|host| host.parse::<axum::http::uri::Authority>().ok())
+    else {
+        return false;
+    };
+    let host = authority.host();
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// The prefix of the tags made here, so that they are told from the API host's own.
@@ -512,6 +533,26 @@ mod tests {
             assert_eq!(Coding::negotiate(&accepting(accept)), expected, "{accept}");
         }
         assert_eq!(Coding::negotiate(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn a_loopback_host_is_told_from_a_public_one() {
+        for (host, local) in [
+            ("localhost", true),
+            ("LOCALHOST:8000", true),
+            ("127.0.0.1:8000", true),
+            ("127.1.2.3", true),
+            ("[::1]:8000", true),
+            ("[::ffff:127.0.0.1]", true),
+            ("mrsm.example.com", false),
+            ("localhost.example.com:8000", false),
+            ("192.0.2.7:8000", false),
+            ("[2001:db8::1]", false),
+            ("", false),
+        ] {
+            let host = HeaderValue::from_static(host);
+            assert_eq!(names_loopback(&host), local, "{host:?}");
+        }
     }
 
     #[test]

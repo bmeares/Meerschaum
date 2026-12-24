@@ -5,6 +5,7 @@ Hosting Meerschaum behind NGINX is a great way set up TLS/SSL with Let's Encrypt
 1. Proxy pass requests to your internal Meerschaum API instance (e.g. [http://localhost:8000](http://localhost:8000)).
 2. Set upgrade headers for requests to locations ending in `/ws` or `/websocket`.
 3. Increase the `client_max_body_size` limit (so larger chunks may be synced).
+4. Forward the client's address in `X-Forwarded-For`, so that data is compressed for clients on other machines and rate limits count each client separately.
 
 ## Add a Subdomain
 
@@ -27,6 +28,7 @@ server {
 
     location / {
         proxy_pass http://localhost:8000;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location ~* /(ws|websocket)(/|$) {
@@ -36,6 +38,7 @@ server {
         proxy_set_header Connection "Upgrade";
         proxy_read_timeout 86400;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_cache_bypass $http_upgrade;
     }
 }
@@ -65,6 +68,7 @@ server {
 
     location / {
         proxy_pass http://localhost:8000;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location ~* /(ws|websocket)(/|$) {
@@ -74,6 +78,7 @@ server {
         proxy_set_header Connection "Upgrade";
         proxy_read_timeout 86400;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_cache_bypass $http_upgrade;
     }
 

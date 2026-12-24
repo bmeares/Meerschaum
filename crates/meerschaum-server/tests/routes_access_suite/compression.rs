@@ -241,7 +241,17 @@ async fn pipe_data_is_compressed_for_other_machines_only() {
             assert_eq!(decoded(&small), plain.body);
         }
         // A client on this machine, and one behind a reverse proxy on this machine.
-        for (forwarded, coding) in [(PLAIN, ""), (&[("x-forwarded-for", "192.0.2.7")], "gzip")] {
+        for (forwarded, coding) in [
+            (PLAIN, ""),
+            (&[("host", "localhost:8000")], ""),
+            (&[("host", "[::1]:8000")], ""),
+            (&[("host", "mrsm.example.com")], "gzip"),
+            (&[("x-forwarded-for", "192.0.2.7")], "gzip"),
+            (
+                &[("host", "localhost:8000"), ("x-forwarded-for", "192.0.2.7")],
+                "gzip",
+            ),
+        ] {
             let mut request = with("GET", &uri, &[auth, GZIP, forwarded]);
             let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
             request.extensions_mut().insert(ConnectInfo(peer));
