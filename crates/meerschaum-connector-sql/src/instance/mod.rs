@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use meerschaum_connector::{ConnectorError, ConnectorResult, InstanceProvider};
 use meerschaum_core::pipe::PipeDefaults;
 use meerschaum_core::{Config, Pipe, static_config};
@@ -199,8 +199,8 @@ impl InstanceSettings {
 
 #[derive(Debug, Default)]
 struct State {
-    /// `_in_memory_temp_tables`: temporary table → ready to drop.
-    temp_tables: IndexMap<String, bool>,
+    /// `_in_memory_temp_tables`: the temporary tables that are ready to drop.
+    temp_tables: IndexSet<String>,
     /// Those of `temp_tables` without a row in `mrsm_temp_tables`: their owner drops them at once,
     /// and only the ones it cannot drop are written down for a later sync.
     unlogged_temp_tables: HashSet<String>,
@@ -1046,7 +1046,11 @@ impl SqlConnector {
     pub(crate) fn record_temp_tables(&self, tables: &[String], ready_to_drop: bool) {
         let mut st = self.state.lock().expect("state");
         for t in tables {
-            st.temp_tables.insert(t.clone(), ready_to_drop);
+            if ready_to_drop {
+                st.temp_tables.insert(t.clone());
+            } else {
+                st.temp_tables.shift_remove(t);
+            }
         }
     }
 
@@ -1055,7 +1059,7 @@ impl SqlConnector {
     pub(crate) fn stage_temp_tables_for_drop(&self, tables: &[String]) {
         let mut st = self.state.lock().expect("state");
         for t in tables {
-            st.temp_tables.insert(t.clone(), true);
+            st.temp_tables.insert(t.clone());
             st.unlogged_temp_tables.insert(t.clone());
         }
     }
@@ -1064,13 +1068,7 @@ impl SqlConnector {
     /// that have no row in `mrsm_temp_tables`.
     pub(crate) fn take_ready_temp_tables(&self) -> (Vec<String>, HashSet<String>) {
         let mut st = self.state.lock().expect("state");
-        let ready: Vec<String> = st
-            .temp_tables
-            .iter()
-            .filter(|(_, ready)| **ready)
-            .map(|(t, _)| t.clone())
-            .collect();
-        st.temp_tables.retain(|_, ready| !*ready);
+        let ready = std::mem::take(&mut st.temp_tables).into_iter().collect();
         (ready, std::mem::take(&mut st.unlogged_temp_tables))
     }
 

@@ -538,3 +538,62 @@ async fn a_reused_name_is_as_old_as_its_newest_record() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+/// Nor for the old record of a table whose name differs only past the flavor's limit.
+#[tokio::test]
+async fn a_shortened_name_that_a_running_sync_uses_is_not_dropped() {
+    let (uris, files) = databases();
+    for uri in uris {
+        let conn = SqlConnector::from_uri("rs_shortened", &uri).await.unwrap();
+        assert!(conn.ensure_instance_tables(true).await);
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        // Names that a flavor with a short limit makes the same.
+        let name = |end: &str| format!("mrsm_{}{}{end}", &tag[..12], "x".repeat(110));
+        let (old, live) = (name("a"), name("b"));
+        let schema = conn.internal_schema().map(str::to_string);
+        let table = |name: &str| sql_item_name(name, conn.flavor(), schema.as_deref());
+        let shared = table(&old) == table(&live);
+        let create = format!("CREATE TABLE {} (a INTEGER)", table(&live));
+        assert!(conn.exec(&create).await.is_some(), "{create}");
+        assert!(
+            conn.log_temporary_tables_creation(std::slice::from_ref(&old), false, true)
+                .await
+                .0
+        );
+        age_records(&conn, &old, chrono::Duration::days(2)).await;
+        assert!(
+            conn.log_temporary_tables_creation(std::slice::from_ref(&live), false, true)
+                .await
+                .0
+        );
+
+        for running in [true, false] {
+            if !running {
+                age_records(&conn, &live, chrono::Duration::days(2)).await;
+            }
+            let next = SqlConnector::from_uri("rs_shortened", &uri).await.unwrap();
+            assert!(next.drop_old_temporary_tables(false).await.0);
+            assert_eq!(
+                conn.value(&format!("SELECT COUNT(*) FROM {}", table(&live)))
+                    .await
+                    .is_some(),
+                running,
+                "{}",
+                conn.flavor()
+            );
+            // The old record waits for the other one's end where they share a name.
+            let records = count_records(&conn, &tag[..12]).await;
+            let expected = if !running {
+                0
+            } else if shared {
+                2
+            } else {
+                1
+            };
+            assert_eq!(records, Some(expected), "{}", conn.flavor());
+        }
+    }
+    for path in files {
+        let _ = std::fs::remove_file(path);
+    }
+}
