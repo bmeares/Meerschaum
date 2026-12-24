@@ -334,6 +334,7 @@ impl SqlConnector {
                     false,
                 ),
                 new_special_cols: special,
+                keep_stored: Vec::new(),
                 session_id: uuid::Uuid::new_v4().simple().to_string(),
             };
             let (queries, dtypes) = self.alter_columns_queries_for(&plan.pipe, &alter);

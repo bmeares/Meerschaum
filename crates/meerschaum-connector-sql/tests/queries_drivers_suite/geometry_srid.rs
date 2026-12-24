@@ -195,11 +195,10 @@ geo_flavor_tests!(
         );
         c.delete(&inferred).await;
 
-        // PARITY: v4 alters a `geography[Point, 4326]` column to TEXT on the pipe's second sync
-        // (the frame's detected `geometry[Point, 4326]` differs from the configured geography
-        // type, `_pipes.py`, `get_alter_columns_queries`), then updates the row from an SRID-0
-        // staging column with `CAST(p."geom" AS TEXT)` and appends plain WKB text. The row
-        // left untouched keeps the geography's EWKB text (SRID 4326).
+        // A declared `geography[Point, 4326]` column keeps its type, so every row has its SRID.
+        // PARITY: v4 alters it to TEXT on the pipe's second sync (the frame's detected
+        // `geometry[Point, 4326]` differs from the configured geography type, `_pipes.py`,
+        // `get_alter_columns_queries`), and rows written after that lose their SRID.
         let geog = c.pipe(
             "geo",
             "geog",
@@ -208,15 +207,16 @@ geo_flavor_tests!(
         );
         sync_insert_update(&c, &geog, None, POINTS).await;
         let (typ, srids) = postgis_srids(&c, &geog).await;
-        assert_eq!(typ, "text");
-        assert_eq!(
-            srids,
-            vec![
-                (1, "0".to_string()),
-                (2, "4326".to_string()),
-                (3, "0".to_string())
-            ]
-        );
+        assert_eq!(typ, "geography(Point,4326)");
+        assert!(all_srids(&srids, "4326"), "{srids:?}");
+        let table = table_of(&c, &geog);
+        let points = pairs(
+            &c,
+            &format!("SELECT id, ST_AsText(geom) FROM {table} ORDER BY id"),
+        )
+        .await;
+        let points: Vec<&str> = points.iter().map(|(_, wkt)| wkt.as_str()).collect();
+        assert_eq!(points, ["POINT(11 2)", "POINT(3 4)", "POINT(5 6)"]);
         c.delete(&geog).await;
     }
 );

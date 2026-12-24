@@ -4,8 +4,9 @@
 //! autotime, capturing new special columns) for callers that hold raw rows.
 
 mod in_tx;
+mod mssql_indices;
 mod postgres_patch;
-mod schema;
+pub(in crate::instance) mod schema;
 pub mod snapshot;
 mod to_sql;
 mod upsert;
@@ -62,6 +63,9 @@ pub struct AlterColumnsInput {
     pub explicit_dtypes: IndexMap<String, String>,
     /// `pipe._get_cached_value('new_special_cols')`.
     pub new_special_cols: IndexMap<String, String>,
+    /// Declared columns whose stored type holds what the pipe's own definition yields: they are
+    /// not altered to their declared type.
+    pub keep_stored: Vec<String>,
     /// `generate_password(3)` (the SQLite rebuild's temporary table suffix).
     pub session_id: String,
 }
@@ -391,7 +395,11 @@ impl SqlConnector {
             ..Default::default()
         };
         let result = self.sync_pipe_impl(pipe, df, &opts, internal).await;
+        // A temporary `mrsm` pipe is an engine table: its first write already installed the policy
+        // (`upgrade_engine_hypertable_policy`). Again after every write, the policy's `ALTER TABLE`
+        // would make each next write read the catalog again.
         if result.success
+            && !pipe.temporary
             && pipe.connector_keys() == "mrsm"
             && pipe.param("compress").is_some_and(|v| v.truthy())
         {
@@ -588,6 +596,7 @@ impl SqlConnector {
                 pipe_dtypes: ready.dtypes.clone(),
                 explicit_dtypes: ready.explicit_dtypes.clone(),
                 new_special_cols: internal.new_special_cols.clone().unwrap_or_default(),
+                keep_stored: Vec::new(),
                 session_id: String::new(),
             };
             if !self
@@ -686,6 +695,7 @@ impl SqlConnector {
                     pipe_dtypes: state.dtypes.clone(),
                     explicit_dtypes: state.explicit_dtypes.clone(),
                     new_special_cols: special_conversions,
+                    keep_stored: Vec::new(),
                     session_id: "window-read-only-plan".into(),
                 };
                 if let Some(add) = &add_columns {

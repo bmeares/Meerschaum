@@ -539,6 +539,17 @@ async fn edited_user_compression_policy_and_chunk_width_reach_the_catalog() {
             .unwrap()
     };
     let schema = conn.schema().unwrap();
+    // The policy of another table has an interval, which is no number.
+    for query in [
+        format!("CREATE TABLE \"{schema}\".interval_policy (ts TIMESTAMPTZ NOT NULL)"),
+        format!("SELECT public.create_hypertable('\"{schema}\".interval_policy', 'ts')"),
+        format!("ALTER TABLE \"{schema}\".interval_policy SET (timescaledb.enable_columnstore)"),
+        format!(
+            "CALL public.add_columnstore_policy('\"{schema}\".interval_policy', after => INTERVAL '7 days')"
+        ),
+    ] {
+        assert!(conn.exec(&query).await.is_some(), "{query}");
+    }
     for days in [30, 7] {
         let pipe = build(days);
         let result = conn

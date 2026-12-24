@@ -14,8 +14,8 @@ use crate::ident::sql_item_name;
 use crate::pipe::SqlPipe;
 use crate::queries::metadef::Bound;
 use crate::queries::table::{
-    ColumnTypeRow, CreateTableOptions, QueryOrDtypes, cols_types_from_rows,
-    get_create_schema_if_not_exists_queries, get_create_table_queries, get_table_cols_types_query,
+    CreateTableOptions, QueryOrDtypes, get_create_schema_if_not_exists_queries,
+    get_create_table_queries,
 };
 use crate::queries::templates::has_update_query;
 use crate::queries::update::{
@@ -35,6 +35,7 @@ const TEMP_TABLE_ROOTS: [&str; 6] = ["backtrack", "new", "delta", "joined", "uns
 pub use meerschaum_connector::InplaceObserver;
 
 mod sqlite_storage;
+mod staged;
 
 use sqlite_storage::{sqlite_canonical_updates, sqlite_repair_window_query, untyped};
 
@@ -77,70 +78,6 @@ async fn session_execute(
 }
 
 impl SqlConnector {
-    /// `get_table_cols_types(table, connectable=session, schema, database)` inside an open
-    /// transaction (the temporary tables are not visible to other connections yet).
-    async fn tx_table_cols_types(
-        &self,
-        tx: &mut Option<SqlTransaction>,
-        table: &str,
-        schema: Option<&str>,
-    ) -> IndexMap<String, String> {
-        let Some(t) = tx.as_mut() else {
-            return IndexMap::new();
-        };
-        let query = get_table_cols_types_query(table, self.flavor);
-        let Ok(df) = t.read_frame(&query).await else {
-            return IndexMap::new();
-        };
-        let rows: Vec<ColumnTypeRow> = frame_docs(&df)
-            .iter()
-            .filter_map(|d| {
-                Some(ColumnTypeRow {
-                    database: kv_str(d.get("database")),
-                    schema: kv_str(d.get("schema")),
-                    table: kv_str(d.get("table")),
-                    column: kv_str(d.get("column"))?,
-                    type_: kv_str(d.get("type")).unwrap_or_default(),
-                    numeric_precision: kv_int(d.get("numeric_precision")),
-                    numeric_scale: kv_int(d.get("numeric_scale")),
-                })
-            })
-            .collect();
-        let database = match self.flavor {
-            Flavor::Sqlite | Flavor::Geopackage | Flavor::Duckdb | Flavor::Oracle => None,
-            _ => self.database(),
-        };
-        // NOTE: Check for PostGIS GEOMETRY columns. Only where PostGIS is installed: the lookup
-        // fails without its views, and a failed statement aborts the sync's transaction.
-        let mut geometry = IndexMap::new();
-        if self.flavor.driver_family() == DriverFamily::Postgres
-            && crate::queries::table::needs_postgis_lookup(&rows)
-            && Box::pin(self.postgis_catalog(tx.as_mut())).await
-        {
-            let ischema = crate::queries::table::introspection_schema(self.flavor, schema);
-            if let Ok(q) = crate::queries::table::get_postgis_geo_columns_types_query(
-                table,
-                ischema.as_deref(),
-            ) && let Some(t) = tx.as_mut()
-                && let Ok(gdf) = t.read_frame(&q).await
-            {
-                let geo_rows: Vec<(String, String, String, Option<i64>)> = frame_docs(&gdf)
-                    .iter()
-                    .filter_map(|d| {
-                        Some((
-                            kv_str(d.get("column"))?,
-                            kv_str(d.get("func"))?,
-                            kv_str(d.get("type")).unwrap_or_default(),
-                            kv_int(d.get("srid")),
-                        ))
-                    })
-                    .collect();
-                geometry = crate::queries::table::postgis_geo_columns_types_from_rows(&geo_rows);
-            }
-        }
-        cols_types_from_rows(&rows, self.flavor, schema, database, &geometry)
-    }
-
     /// Create the native range partitions (PostgreSQL, PostGIS) that the rows of `staged` (a
     /// table this transaction staged, so read in it) need in the pipe's partitioned table.
     /// The partitions are created on their own connection and kept, as the frame path creates
@@ -1145,10 +1082,11 @@ impl SqlConnector {
                 .map(|(c, _)| c.clone())
                 .collect(),
             df_cols_types: migration_cols,
-            db_cols_types: table_cols_types,
             pipe_dtypes: state.dtypes.clone(),
             explicit_dtypes: state.explicit_dtypes.clone(),
             new_special_cols: IndexMap::new(),
+            keep_stored: self.numeric_floats(&sp, &table_cols_types),
+            db_cols_types: table_cols_types,
             session_id: meerschaum_core::users::generate_password(3)
                 .unwrap_or_else(|_| "000".into()),
         };
@@ -1194,6 +1132,31 @@ impl SqlConnector {
                 Err(e) => fail!(e.to_string()),
             };
         }
+
+        // The definition may yield another type than the declared one the column has (`val` is
+        // text in the source and `int` in `dtypes`). PostgreSQL does not compare the two, so the
+        // staged rows take the declared type; a value that cannot be cast fails the sync.
+        let new_cols_types = if is_static {
+            new_cols_types.clone()
+        } else {
+            let staged = &names[new_root];
+            match Box::pin(self.convert_staged(
+                &mut tx,
+                staged,
+                new_cols_types.clone(),
+                &sp,
+                &state,
+            ))
+            .await
+            {
+                Ok(converted) => converted,
+                Err(e) => fail!(e),
+            }
+        };
+        let new_cols: IndexMap<String, String> = new_cols_types
+            .iter()
+            .map(|(c, t)| (c.clone(), get_pd_type_from_db_type(t, true)))
+            .collect();
 
         // Native range partitions (PostgreSQL, PostGIS) for the staged rows, as the frame path
         // creates them before it writes: in this transaction (the staged table is visible only
