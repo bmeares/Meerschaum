@@ -8,7 +8,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
+
+use crate::native_examples;
 
 const DEMO_SOURCE: &str = include_str!("../../../meerschaum-plugin/examples/native_demo.rs");
 const DEMO_DESCRIPTOR: &str = include_str!("../../../meerschaum-plugin/examples/plugin.toml");
@@ -44,34 +45,6 @@ fn write_source_plugin(plugins: &Path, dir: &str, name: &str, package: &str, sou
         std::fs::write(path.join("Cargo.lock"), lock).unwrap();
     }
     std::fs::write(path.join("src/lib.rs"), source).unwrap();
-}
-
-fn demo_library() -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-p",
-                "meerschaum-plugin",
-                "--example",
-                "native_demo",
-            ])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}native_demo.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
 }
 
 struct Home {
@@ -259,7 +232,7 @@ fn without_cargo_the_source_plugin_is_skipped_and_prebuilt_plugins_load() {
     std::fs::create_dir_all(&prebuilt).unwrap();
     std::fs::write(prebuilt.join("plugin.toml"), DEMO_DESCRIPTOR).unwrap();
     std::fs::copy(
-        demo_library(),
+        native_examples::library("native_demo"),
         prebuilt.join(meerschaum_plugin::discovery::library_name("native_demo")),
     )
     .unwrap();
@@ -317,7 +290,7 @@ fn a_stale_shipped_library_loads_with_a_warning_when_there_is_no_cargo() {
         .path()
         .join("native_demo")
         .join(meerschaum_plugin::discovery::library_name("native_demo"));
-    std::fs::copy(demo_library(), &library).unwrap();
+    std::fs::copy(native_examples::library("native_demo"), &library).unwrap();
     // The shipped library is older than the sources.
     std::fs::File::options()
         .write(true)

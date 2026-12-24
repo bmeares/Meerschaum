@@ -652,39 +652,51 @@ export_plugin!(Weather);
         .parent()
         .unwrap()
         .to_path_buf();
-    let library = root.path().join(format!(
-        "{}weather.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ));
-    // Several builds may leave rlibs of the SDK in the shared deps directory: the newest that
-    // links is this test's.
+    // Several builds may leave rlibs of the SDK in the shared deps directory, also of other
+    // versions: the newest that links and carries this version is this test's.
     let mut errors = Vec::new();
-    let built = rlibs(&deps, "meerschaum_plugin").iter().take(4).any(|sdk| {
-        let output = Command::new("rustc")
-            .args([
-                "--edition=2024",
-                "--crate-type=cdylib",
-                "--crate-name=my_weather",
-            ])
-            .arg(&source)
-            .arg("--extern")
-            .arg(format!("meerschaum_plugin={}", sdk.display()))
-            .arg("-L")
-            .arg(format!("dependency={}", deps.display()))
-            .arg("-o")
-            .arg(&library)
-            // What Cargo sets for a package `my-weather` at 2.3.4.
-            .env("CARGO_PKG_NAME", "my-weather")
-            .env("CARGO_PKG_VERSION", "2.3.4")
-            .output()
-            .unwrap();
-        errors.push(String::from_utf8_lossy(&output.stderr).into_owned());
-        output.status.success()
-    });
-    assert!(built, "{}", errors.join("\n"));
-    // SAFETY: the fixture above is trusted code built with this SDK.
-    let plugin = unsafe { LoadedPlugin::load(&library) }.unwrap();
+    let plugin = rlibs(&deps, "meerschaum_plugin")
+        .iter()
+        .take(16)
+        .enumerate()
+        .find_map(|(i, sdk)| {
+            let library = root.path().join(format!(
+                "{}weather_{i}.{}",
+                std::env::consts::DLL_PREFIX,
+                std::env::consts::DLL_EXTENSION
+            ));
+            let output = Command::new("rustc")
+                .args([
+                    "--edition=2024",
+                    "--crate-type=cdylib",
+                    "--crate-name=my_weather",
+                ])
+                .arg(&source)
+                .arg("--extern")
+                .arg(format!("meerschaum_plugin={}", sdk.display()))
+                .arg("-L")
+                .arg(format!("dependency={}", deps.display()))
+                .arg("-o")
+                .arg(&library)
+                // What Cargo sets for a package `my-weather` at 2.3.4.
+                .env("CARGO_PKG_NAME", "my-weather")
+                .env("CARGO_PKG_VERSION", "2.3.4")
+                .output()
+                .unwrap();
+            if !output.status.success() {
+                errors.push(String::from_utf8_lossy(&output.stderr).into_owned());
+                return None;
+            }
+            // SAFETY: the fixture above is trusted code built with this SDK.
+            let plugin = unsafe { LoadedPlugin::load(&library) }.unwrap();
+            let version = &plugin.manifest["meerschaum_version"];
+            if version != env!("CARGO_PKG_VERSION") {
+                errors.push(format!("{} is version {version}", sdk.display()));
+                return None;
+            }
+            Some(plugin)
+        });
+    let plugin = plugin.unwrap_or_else(|| panic!("{}", errors.join("\n")));
     assert_eq!(plugin.name, "my-weather");
     assert_eq!(plugin.version, "2.3.4");
     assert_eq!(

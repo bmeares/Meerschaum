@@ -63,6 +63,12 @@ async fn sqlite_first_user_is_registered_once_across_connectors() {
 /// Password hashing leaves the async worker available to advance other registrations.
 #[tokio::test(flavor = "current_thread")]
 async fn hashing_a_first_users_password_never_stalls_the_runtime() {
+    // The hash must take long enough to measure: undo a test run's lower rounds.
+    // SAFETY: nextest runs this test in its own process; `cargo test` leaves the variable unset.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::remove_var("MRSM_TEST_HASH_ROUNDS")
+    };
     let (path, a, _b) = sqlite_pair("first_hash").await;
     let started = Instant::now();
     meerschaum_core::users::hash_password("calibration", None, None).unwrap();
