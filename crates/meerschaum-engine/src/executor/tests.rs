@@ -1261,7 +1261,7 @@ async fn slow_fan_out(took: Duration) -> (Vec<u128>, usize) {
         workers: 4,
         ..ExecutorOptions::default()
     };
-    let sub = Pipeline::new(Selection::filter(Default::default()))
+    let sub = Pipeline::new(Selection::filter(Default::default()).with_graph(true))
         .resolve(&h.graph)
         .unwrap();
     let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
@@ -1320,8 +1320,8 @@ async fn connector_limits_add_one_write_to_a_scheduling_pass() {
     let records = (0..100)
         .map(|i| {
             PipeRecord::new(
-                &format!("sql:c{:02}", i / 2),
                 "sql:main",
+                &format!("sql:c{:02}", i / 2),
                 &format!("m{i:03}"),
                 None,
             )
