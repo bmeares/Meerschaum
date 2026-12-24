@@ -74,6 +74,12 @@
 #quick-search mark { padding: 0; color: inherit; background: none; font-weight: 700; text-decoration: underline; text-decoration-color: var(--mrsm-accent); text-underline-offset: 3px; }
 #quick-search-status:not(:empty) { padding: 12px 16px; border-top: 1px solid var(--mrsm-border); color: var(--mrsm-muted); }
 
+#quick-search [role="option"] .mrsm-status { flex: 1 0 auto; justify-content: flex-end; margin-left: 12px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); }
+
+@media (min-width: 1500px) {
+  #console-nav-search::after { content: 'Ctrl K' / ''; padding: 1px 6px; font-size: var(--mrsm-text-xs); border: 1px solid var(--mrsm-border-strong); border-radius: var(--mrsm-radius); }
+  :root[data-mrsm-mac] #console-nav-search::after { content: '⌘K' / ''; }
+}
 @media (min-width: 1200px) {
   #console-nav-search span:not(.mrsm-icon) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }

@@ -172,9 +172,12 @@ def row_menu(items: List[Any], label: str = 'Actions', **kwargs: Any) -> Any:
     )
 
 
-def empty_state(title: Any, actions: Any = None, **kwargs: Any) -> Any:
-    """What a page or a table shows when it has nothing: a short title and what to do next."""
-    children = [html.P(title, className='mrsm-empty-title')]
+def empty_state(title: Any, actions: Any = None, heading: bool = False, **kwargs: Any) -> Any:
+    """
+    What a page or a table shows when it has nothing: a short title and what to do next. The
+    title is the page's `h1` with `heading`.
+    """
+    children = [(html.H1 if heading else html.P)(title, className='mrsm-empty-title')]
     if _listed(actions):
         children.append(html.Div(_listed(actions), className='mrsm-empty-actions'))
     class_name = kwargs.pop('className', None)

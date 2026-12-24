@@ -153,9 +153,12 @@ def ranked(query):
     return [item['label'] for item in qs.matching_pipes(rows, qs.query_words(query))[0]]
 many = [row('sql:main', f'm{i}') for i in range(400)]
 items, matching = qs.matching_pipes(many, ['sql:main'])
+failing = {rows[2]['ref'], rows[3]['ref']}
+found = qs.matching_pipes(rows, ['failing', 'daily'], failing)[0]
 print('JSON:' + json.dumps({
     'daily': ranked('daily'), 'rain': ranked('RAIN'), 'two': ranked('noaa daily'), 'none': ranked('daily nothing'),
-    'bounded': [len(items), matching], 'words': len(qs.query_words('a ' * 500)),
+    'failing': [[item['label'], item['state'], item['kind']] for item in found],
+    'keys': [items[0]['keys'], 'state' in items[0]], 'bounded': [len(items), matching], 'words': len(qs.query_words('a ' * 500)),
 }))
 '''))
     assert out['daily'] == [
@@ -163,4 +166,7 @@ print('JSON:' + json.dumps({
     ]
     assert out['rain'] == ['sql:main / rainfall_daily', 'sql:main / drain']
     assert out['two'] == ['plugin:noaa / weather / daily_gauge'] and out['none'] == []
+    ### The state is found like the pipe's own words.
+    assert out['failing'] == [['plugin:noaa / weather / daily_gauge', 'Failed', 'bad']]
+    assert out['keys'] == [['sql:main', 'm0'], False]
     assert out['bounded'] == [20, 400] and out['words'] == 8

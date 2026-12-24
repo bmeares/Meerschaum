@@ -49,13 +49,13 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
 :where(:root[data-mrsm-console]) :is(.btn-primary, .btn-info, .btn-success):is(:hover, :focus, :active, .active, :disabled) { color: var(--mrsm-on-primary); background-color: var(--mrsm-primary-hover); border-color: var(--mrsm-primary-hover); }
 :where(:root[data-mrsm-console]) :is(.btn-secondary, .btn-dark, .btn-light, .btn-warning) { color: var(--mrsm-text); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border); }
 :where(:root[data-mrsm-console]) :is(.btn-secondary, .btn-dark, .btn-light, .btn-warning):is(:hover, :focus, :active, .active, .show, :disabled) { color: var(--mrsm-text); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
-:where(:root[data-mrsm-console]) .btn-danger { color: #fff; background-color: var(--mrsm-danger-fill); border-color: var(--mrsm-danger-fill); }
-:where(:root[data-mrsm-console]) .btn-danger:is(:hover, :focus, :active, :disabled) { color: #fff; background-color: var(--mrsm-danger-fill-hover); border-color: var(--mrsm-danger-fill-hover); }
+:where(:root[data-mrsm-console]) .btn-danger { color: var(--mrsm-on-primary); background-color: var(--mrsm-danger-fill); border-color: var(--mrsm-danger-fill); }
+:where(:root[data-mrsm-console]) .btn-danger:is(:hover, :focus, :active, :disabled) { color: var(--mrsm-on-primary); background-color: var(--mrsm-danger-fill-hover); border-color: var(--mrsm-danger-fill-hover); }
 :where(:root[data-mrsm-console]) :is(.btn-outline-secondary, .btn-outline-light, .btn-outline-primary, .btn-outline-info) { color: var(--mrsm-text); background-color: transparent; border-color: var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) :is(.btn-outline-secondary, .btn-outline-light, .btn-outline-primary, .btn-outline-info):is(:hover, :active, .active) { color: var(--mrsm-text); background-color: var(--mrsm-selected); border-color: var(--mrsm-accent); }
 :where(:root[data-mrsm-console]) .btn-check:checked + .btn { color: var(--mrsm-text); background-color: var(--mrsm-selected); border-color: var(--mrsm-accent); }
 :where(:root[data-mrsm-console]) .btn-outline-danger { color: var(--mrsm-bad); border-color: var(--mrsm-border-strong); background-color: transparent; }
-:where(:root[data-mrsm-console]) .btn-outline-danger:is(:hover, :focus, :active) { color: #fff; background-color: var(--mrsm-danger-fill); border-color: var(--mrsm-danger-fill); }
+:where(:root[data-mrsm-console]) .btn-outline-danger:is(:hover, :focus, :active) { color: var(--mrsm-on-primary); background-color: var(--mrsm-danger-fill); border-color: var(--mrsm-danger-fill); }
 :where(:root[data-mrsm-console]) .btn-link { color: var(--mrsm-link); text-decoration: none; }
 :where(:root[data-mrsm-console]) .btn-link:hover { color: var(--mrsm-link); text-decoration: underline; }
 :where(:root[data-mrsm-console]) .btn:focus-visible { box-shadow: 0 0 0 2px var(--mrsm-bg), 0 0 0 4px var(--mrsm-accent); }
@@ -73,7 +73,7 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
 :where(:root[data-mrsm-console]) ::placeholder { color: var(--mrsm-muted) !important; opacity: 1; }
 :where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border: 1px solid var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-switch .form-check-input:not(:checked) { background-image: radial-gradient(circle closest-side, var(--mrsm-muted) 65%, transparent 75%); background-size: 1em 1em; }
-:where(:root[data-mrsm-console]) .form-check-input:checked { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
+:where(:root[data-mrsm-console]) .form-check-input:is(:checked, :indeterminate) { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
 :where(:root[data-mrsm-console]) .input-group-text { color: var(--mrsm-muted); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
 :where(:root[data-mrsm-console]) .form-text { color: var(--mrsm-muted); }
 
@@ -188,7 +188,7 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
 
 /* A field of a form: its label above it. */
 .mrsm-field { min-width: 0; margin-bottom: 16px; }
-.mrsm-field-label { display: block; margin-bottom: 6px; color: var(--mrsm-text); font-size: var(--mrsm-text-sm); font-weight: 700; }
+.mrsm-field-label { display: block; margin-bottom: 4px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); }
 
 /* A table in a frame that scrolls sideways when it must. */
 .mrsm-table-frame { width: 100%; overflow-x: auto; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
@@ -237,6 +237,7 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
 .mrsm-theme-choice button { min-height: 32px; padding: 0 10px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); background: none; border: 0; border-radius: 4px; }
 .mrsm-theme-choice button:hover { color: var(--mrsm-text); }
 .mrsm-theme-choice button[aria-pressed="true"] { color: var(--mrsm-text); background: var(--mrsm-surface-2); box-shadow: 0 1px 2px var(--mrsm-shadow); }
+:root[data-mrsm-theme="light"] .mrsm-theme-choice button[aria-pressed="true"] { background: var(--mrsm-surface); }
 
 @media (max-width: 767.98px) {
   :root { --mrsm-gutter: 14px; }
@@ -245,6 +246,10 @@ html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):h
   .mrsm-page-actions > .btn { flex: 1 1 auto; }
   .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link, .dash-dropdown), .mrsm-theme-choice button, .mrsm-row-menu .dropdown-toggle { min-width: 44px; min-height: 44px; }
   .mrsm-filters > .mrsm-search { max-width: none; }
+  /* Five tabs fit; the edge of a longer strip is shaded while more follow (the first two layers
+     scroll with the tabs and cover the shades at either end). */
+  :where(:root[data-mrsm-console]) .nav-tabs { gap: 0; background: linear-gradient(90deg, var(--mrsm-bg) 40%, transparent) left / 28px 100% local no-repeat, linear-gradient(270deg, var(--mrsm-bg) 40%, transparent) right / 28px 100% local no-repeat, linear-gradient(90deg, var(--mrsm-border-strong), transparent) left / 14px 100% scroll no-repeat, linear-gradient(270deg, var(--mrsm-border-strong), transparent) right / 14px 100% scroll no-repeat; }
+  :where(:root[data-mrsm-console]) .nav-tabs .nav-link { padding-inline: 0.5rem; }
   :where(.mrsm-page) .btn { display: inline-flex; align-items: center; justify-content: center; }
 
   /* A table as a list: a row's name and menu, then each filled cell under them with its label. */

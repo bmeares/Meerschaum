@@ -14,10 +14,12 @@ the browser's copy of it must agree.
 
 from __future__ import annotations
 
+from typing import Set
 from urllib.parse import quote
 
 from meerschaum.utils.typing import Any, Callable, Dict, List, Optional, Tuple
 from meerschaum.utils.warnings import warn
+from meerschaum.api.dash import ui
 
 #: Pipes the first answer may hold.
 MAX_LOCAL_PIPES: int = 500
@@ -34,6 +36,9 @@ OPENING_MAX_AGE_SECONDS: float = 5.0
 TYPING_MAX_AGE_SECONDS: float = 60.0
 
 SEPARATORS: str = ' /:_-.|'
+
+#: What finds the pipes whose last sync failed (`FAILING` in `assets/quick_search.js`).
+FAILING_WORDS: str = 'failing failed'
 
 
 def query_words(query: Optional[str]) -> List[str]:
@@ -64,25 +69,43 @@ def score(label: str, also: str, words: List[str]) -> Optional[int]:
     return total
 
 
-def _pipe_item(row: Dict[str, Any]) -> Dict[str, Any]:
-    keys = [row['ck'], row['mk']] + ([row['lk']] if row['lk'] is not None else [])
-    return {
+def _pipe_item(row: Dict[str, Any], failing: Set[str]) -> Dict[str, Any]:
+    keys = [str(key) for key in (row['ck'], row['mk'], row['lk']) if key is not None]
+    item = {
         'group': 'Pipes',
-        'label': ' / '.join(str(key) for key in keys),
+        'label': ' / '.join(keys),
+        'keys': keys,
         'also': row['search'],
         'href': row['href'],
     }
+    if row['ref'] in failing:
+        item.update(also=f"{row['search']} {FAILING_WORDS}", state='Failed', kind=ui.state_kind('failed'))
+    return item
 
 
-def matching_pipes(rows: List[Dict[str, Any]], words: List[str]) -> Tuple[List[Dict[str, Any]], int]:
+def _failing_refs(instance: Any) -> Set[str]:
+    """The pipes whose last sync failed (one read, kept for a few seconds); empty when unknown."""
+    from meerschaum.api.dash import pipes_table
+    try:
+        statuses = pipes_table.get_sync_statuses(instance)
+    except Exception:
+        return set()
+    return {ref for ref, status in statuses.items() if pipes_table.status_kind({'status': status}) == 'failing'}
+
+
+def matching_pipes(
+    rows: List[Dict[str, Any]],
+    words: List[str],
+    failing: Set[str] = frozenset(),
+) -> Tuple[List[Dict[str, Any]], int]:
     """The best `MAX_MATCHES` pipes for `words`, and how many match."""
     ranked = []
     for row in rows:
         ### The Pipes page finds the same pipes: `row['search']` holds the keys, target,
-        ### team and tags.
-        if not all(word in row['search'] for word in words):
+        ### team and tags; `failing` is its status filter.
+        item = _pipe_item(row, failing)
+        if not all(word in item['also'] for word in words):
             continue
-        item = _pipe_item(row)
         ranked.append((score(item['label'], item['also'], words) or 0, len(item['label']), item['label'], item))
     ranked.sort(key=lambda entry: entry[:3])
     return [entry[3] for entry in ranked[:MAX_MATCHES]], len(ranked)
@@ -99,12 +122,17 @@ def _pipelines(viewer: Any, instance: Any) -> List[Dict[str, Any]]:
 
 def _jobs(viewer: Any) -> List[Dict[str, Any]]:
     from meerschaum.api.dash.access import filter_jobs
-    from meerschaum.api.dash.jobs import get_job_snapshots, is_automatic_job
-    return [
-        {'label': str(name), 'href': '/dash/jobs/' + quote(str(name), safe='')}
-        for name, job in sorted(filter_jobs(viewer, get_job_snapshots()).items())
-        if not is_automatic_job(job)
-    ]
+    from meerschaum.api.dash.jobs import get_job_snapshots, is_automatic_job, job_state
+    items = []
+    for name, job in sorted(filter_jobs(viewer, get_job_snapshots()).items()):
+        if is_automatic_job(job):
+            continue
+        state = job_state(job)
+        item = {'label': str(name), 'href': '/dash/jobs/' + quote(str(name), safe=''), 'also': state}
+        if state != 'stopped':
+            item.update(state=ui.state_label(state), kind=ui.state_kind(state))
+        items.append(item)
+    return items
 
 
 def _connectors(viewer: Any) -> List[Dict[str, Any]]:
@@ -215,17 +243,18 @@ def answer(
             warn(f"Quick search could not read the pipes: {e}", stack=False)
             failed.append('Pipes')
 
+    failing = _failing_refs(instance) if rows else set()
     result: Dict[str, Any] = {'instance': instance_keys, 'failed': failed}
     if words:
-        result['items'], result['matching'] = matching_pipes(rows, words)
+        result['items'], result['matching'] = matching_pipes(rows, words, failing)
         return result
 
     complete = len(rows) <= MAX_LOCAL_PIPES
     if complete:
-        pipes = [_pipe_item(row) for row in rows]
+        pipes = [_pipe_item(row, failing) for row in rows]
     else:
         wanted = {str(href) for href in (recent or [])[:MAX_RECENT]}
-        pipes = [_pipe_item(row) for row in rows if row['href'] in wanted]
+        pipes = [_pipe_item(row, failing) for row in rows if row['href'] in wanted]
     result['complete'] = complete
     result['items'] = [
         *pipes,

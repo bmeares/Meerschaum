@@ -258,7 +258,9 @@ def route(pathname: Optional[str] = None, href: Optional[str] = None) -> List[An
     else:
         try:
             children = [
-                ui.filters(dbc.Input(
+                ui.filters(ui.html.Label(
+                    'Filter connectors', htmlFor='connectors-filter', className='visually-hidden',
+                ), dbc.Input(
                     id='connectors-filter',
                     type='search',
                     placeholder='Filter connectors',

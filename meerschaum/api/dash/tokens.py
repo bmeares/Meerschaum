@@ -387,6 +387,7 @@ def build_tokens_register_input_modal(
             ),
         ),
         dbc.ModalFooter([
+            dbc.Button('Cancel', color='secondary', id='tokens-register-cancel-button'),
             dbc.Button('Create token', color='primary', id='tokens-register-button'),
         ]),
     ]

@@ -61,7 +61,10 @@ def build_webterm_extra_keys_row() -> Any:
 
 
 def _control_button(icon: Any, button_id: str, title: str) -> Any:
-    return dbc.Button(icon, color='link', size='sm', id=button_id, title=title)
+    return dbc.Button(
+        [*(icon if isinstance(icon, list) else [icon]), html.Span(title, className='visually-hidden')],
+        color='link', size='sm', id=button_id, title=title,
+    )
 
 
 def webterm_enabled() -> bool:

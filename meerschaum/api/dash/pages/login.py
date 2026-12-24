@@ -24,13 +24,13 @@ dash_endpoint = endpoints['dash']
 
 
 def build_login_form(registration: bool = False) -> Any:
-    """The username and password, Login, and Create account when visitors may register."""
+    """The username and password, Sign in, and Create account when visitors may register."""
     return build_account_card('Meerschaum', [
         build_account_input('Username', 'username-input', type='text', autoComplete='username',
                             autoFocus=True),
         build_account_input('Password', 'password-input', type='password',
                             autoComplete='current-password'),
-        dbc.Button('Login', id='login-button', n_clicks=0, color='primary'),
+        dbc.Button('Sign in', id='login-button', n_clicks=0, color='primary'),
         ### Below the button: a refused login moves nothing the visitor is about to use again.
         html.Div(id='login-alert-div', role='alert'),
         html.Div(

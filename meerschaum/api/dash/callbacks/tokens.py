@@ -99,6 +99,18 @@ def create_tokens_button_click(
     return True, _register_form(session_data, agent=False)
 
 
+@dash_app.callback(
+    Output('tokens-register-input-modal', 'is_open', allow_duplicate=True),
+    Input('tokens-register-cancel-button', 'n_clicks'),
+    prevent_initial_call=True,
+)
+def cancel_new_token(n_clicks: Optional[int]):
+    """Close the New token form."""
+    if not n_clicks:
+        raise PreventUpdate
+    return False
+
+
 def _register_form(session_data: Optional[Dict[str, Any]], agent: bool) -> Any:
     """The New token (or New agent token) form for the session's user, if there is one."""
     from meerschaum.api.dash.access import resolve_viewer

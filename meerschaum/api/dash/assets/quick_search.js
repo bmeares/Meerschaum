@@ -13,6 +13,7 @@
     const MAX_RECENT = 6;
     const PER_GROUP = 6;
     const DEBOUNCE_MS = 150;
+    const FAILING = ['fail', 'failing', 'failed'];
     const SEPARATORS = ' /:_-.|';
     const GROUPS = ['Pipes', 'Pipelines', 'Jobs', 'Connectors', 'Plugins', 'Pages', 'Commands'];
 
@@ -93,6 +94,21 @@
         return nodes;
     }
 
+    /* A pipe reads as everywhere else (`Pipe('sql:main', 'temperature')`); it is ranked by its label. */
+    function title(item, words) {
+        if (!item.keys) return marked(item.label, words);
+        const kinds = ['connector', 'metric', 'location'];
+        const nodes = ['Pipe('];
+        item.keys.forEach((key, index) => {
+            if (index) nodes.push(', ');
+            nodes.push(el('span', {class: 'mrsm-repr-' + kinds[index]}, ["'"].concat(marked(key, words), "'")));
+        });
+        return [el('span', {class: 'mrsm-pipe-repr'}, nodes.concat(')'))];
+    }
+
+    /* A state worth a look: a failure, a running job. */
+    const stateOf = (item) => (item.state ? [' ', el('span', {class: 'mrsm-status mrsm-status-' + item.kind}, [item.state])] : []);
+
     /* `[{name, items}]` to show for the words typed. */
     function results(words) {
         if (!words.length) {
@@ -112,10 +128,15 @@
             if (!found.length) continue;
             const items = found.slice(0, PER_GROUP).map((entry) => entry.item);
             const total = remote && state.answered === words.join(' ') ? state.matching : found.length;
-            if (name === 'Pipes' && total > items.length) items.push({
-                group: '', label: 'All ' + total.toLocaleString() + ' matching pipes',
-                href: '/dash/pipes?' + new URLSearchParams({q: words.join(' '), instance: state.instance}),
-            });
+            if (name === 'Pipes' && total > items.length) {
+                /* The word for a state is the table's status filter. */
+                const failing = words.some((word) => FAILING.includes(word));
+                const link = new URLSearchParams({instance: state.instance});
+                const rest = words.filter((word) => !FAILING.includes(word)).join(' ');
+                if (rest) link.set('q', rest);
+                if (failing) link.set('status', 'failing');
+                items.push({group: '', label: 'All ' + total.toLocaleString() + ' matching pipes', href: '/dash/pipes?' + link});
+            }
             groups.push({name: name, items: items, score: found[0].score});
         }
         /* The best match first: Enter takes it. */
@@ -140,7 +161,7 @@
             const options = group.items.map((item) => {
                 shown.push(item);
                 return el('div', {role: 'option', id: 'quick-search-option-' + (shown.length - 1), 'aria-selected': 'false'},
-                    [el('span', {}, marked(item.label, item.group ? words : []))]);
+                    [el('span', {}, title(item, item.group ? words : []))].concat(stateOf(item)));
             });
             return el('div', {role: 'group', 'aria-labelledby': name},
                 [el('div', {id: name, class: 'quick-search-group'}, [group.name])].concat(options));
@@ -295,6 +316,7 @@
     }
 
     const button = () => document.getElementById('console-nav-search');
+    if (/Mac|iPhone|iPad/.test(window.navigator.platform)) document.documentElement.setAttribute('data-mrsm-mac', '');
 
     document.addEventListener('click', (event) => {
         if (event.target.closest && event.target.closest('#console-nav-search')) open();

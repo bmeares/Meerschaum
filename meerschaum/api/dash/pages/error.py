@@ -19,6 +19,7 @@ def _notice(title, title_id):
             ui.empty_state(
                 ui.html.Span(title, id=title_id),
                 dbc.Button('Overview', href=endpoints['dash'], color='primary'),
+                heading=True,
             ),
             className='mrsm-page',
         ),

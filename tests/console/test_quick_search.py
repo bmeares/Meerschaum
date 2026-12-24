@@ -22,10 +22,10 @@ if conn.get_user_id(viewer) is None:
     assert conn.register_user(viewer)[0]
 """
 
-OPTIONS = "[...document.querySelectorAll('#quick-search [role=option]')].map(option => option.textContent)"
+OPTIONS = "[...document.querySelectorAll('#quick-search [role=option]')].map(option => option.firstElementChild.textContent)"
 ACTIVE = (
-    "(document.getElementById(document.getElementById('quick-search-input')"
-    ".getAttribute('aria-activedescendant')) || {}).textContent"
+    "document.getElementById(document.getElementById('quick-search-input')"
+    ".getAttribute('aria-activedescendant'))?.firstElementChild.textContent"
 )
 
 
@@ -59,7 +59,7 @@ def test_it_finds_and_opens_with_the_keyboard(server, tab):
     field = page.locator('#quick-search-input')
     assert field.get_attribute('role') == 'combobox' and field.get_attribute('aria-expanded') == 'true'
     assert page.evaluate("document.activeElement.id") == 'quick-search-input'
-    _search(page, 'w7PARENT', 'sql:w7console / w7parent')
+    _search(page, 'w7PARENT', "Pipe('sql:w7console', 'w7parent')")
     assert page.locator('#quick-search mark').first.inner_text() == 'w7parent'
     ### One request for the opening; a small instance is searched in the browser.
     assert len(asked) == 1
@@ -74,7 +74,7 @@ def test_it_finds_and_opens_with_the_keyboard(server, tab):
     page.fill('#quick-search-input', 'nothing is called this')
     page.wait_for_function("document.getElementById('quick-search-status').textContent === 'No matches'")
 
-    _search(page, 'w7parent', 'sql:w7console / w7parent')
+    _search(page, 'w7parent', "Pipe('sql:w7console', 'w7parent')")
     page.keyboard.press('Enter')
     page.wait_for_selector('#pipe-detail-title', timeout=30000)
     assert page.url.split('?')[0].endswith('/dash/pipes/sql%3Aw7console/w7parent')
@@ -83,7 +83,7 @@ def test_it_finds_and_opens_with_the_keyboard(server, tab):
     ### The last choice comes first; Escape closes.
     page.locator('#pipe-detail-title').click()
     _open(page, '/')
-    assert page.evaluate(OPTIONS)[0] == 'sql:w7console / w7parent'
+    assert page.evaluate(OPTIONS)[0] == "Pipe('sql:w7console', 'w7parent')"
     page.keyboard.press('Escape')
     page.locator('#quick-search').wait_for(state='hidden')
 
@@ -145,3 +145,19 @@ def test_it_is_a_full_screen_sheet_on_a_phone(server, browser):
         assert _errors(tab) == [], _errors(tab)
     finally:
         context.close()
+
+
+def test_the_tab_is_named_after_its_page_and_the_keyboard_skips_the_navigation(server, tab):
+    tab.login()
+    tab.goto('/dash/pipes', '#pipes-page')
+    page = tab.page
+    page.wait_for_function("document.title === 'Pipes · Meerschaum'", timeout=30000)
+    assert page.locator('[aria-current=page]').all_inner_texts() == ['Pipes']
+    page.evaluate('document.body.focus()')
+    page.keyboard.press('Tab')
+    assert page.evaluate('document.activeElement.id') == 'console-skip-link'
+    page.keyboard.press('Enter')
+    assert page.evaluate('document.activeElement.id') == 'pipes-page'
+    page.evaluate("mrsmNavigate('/dash/nope')")
+    page.wait_for_function("document.title === 'Page not found · Meerschaum'", timeout=30000)
+    assert page.locator('h1').count() == 1

@@ -459,3 +459,8 @@
   justify-content: center;
   min-width: 36px;
 }
+
+/* Shown when the keyboard reaches it. */
+#console-skip-link { position: absolute; top: 8px; left: 8px; z-index: 1100; padding: 8px 14px; color: var(--mrsm-on-primary); background: var(--mrsm-primary); border-radius: var(--mrsm-radius); transform: translateY(-200%); }
+#console-skip-link:focus { transform: none; }
+main:focus { outline: 0; }

@@ -86,6 +86,7 @@
   .pipes-col-pipe a { display: inline-flex; align-items: center; }
   .pipes-job { display: inline-flex; min-height: 32px; margin-right: 12px; }
   .pipes-bulk-bar { justify-content: space-between; width: 100%; }
-  .pipes-bulk-actions { order: 3; width: 100%; }
-  .pipes-bulk-actions > .btn { flex: 1 1 40%; }
+  .pipes-bulk-bar { gap: 0 10px; padding: 0 4px 8px 12px; }
+  .pipes-bulk-actions { order: 3; display: grid; grid-template-columns: 2fr 2fr 3fr 4fr; width: 100%; padding-right: 8px; }
+  .pipes-bulk-actions > .btn { padding-inline: 4px; white-space: nowrap; }
 }

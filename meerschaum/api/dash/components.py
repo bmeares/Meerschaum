@@ -780,6 +780,8 @@ def build_pages_navbar(
         dbc.Navbar(
             dbc.Container(
                 [
+                    ### `assets/page.js` moves the focus.
+                    html.A('Skip to content', href='#', id='console-skip-link'),
                     build_logo_link(paths),
                     dbc.NavbarToggler(id="navbar-toggler", n_clicks=0),
                     dbc.Collapse(

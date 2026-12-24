@@ -13,7 +13,7 @@
   --mrsm-field: #11161b;
   --mrsm-backdrop: rgb(4 8 12 / 62%);
   --mrsm-border: #2f3944;
-  --mrsm-border-strong: #56646f;
+  --mrsm-border-strong: #63727f;
   --mrsm-shadow: rgb(0 0 0 / 42%);
 
   /* Text. */
@@ -24,7 +24,7 @@
   /* Actions: `accent` marks what is selected or focused, `primary` fills the main button. */
   --mrsm-accent: #58a9ee;
   --mrsm-primary: #2b6cab;
-  --mrsm-primary-hover: #347cc1;
+  --mrsm-primary-hover: #3277ba;
   --mrsm-on-primary: #ffffff;
   --mrsm-brand: #f2a33a;
 
@@ -89,7 +89,7 @@
   --mrsm-field: #ffffff;
   --mrsm-backdrop: rgb(20 30 40 / 42%);
   --mrsm-border: #d5dce3;
-  --mrsm-border-strong: #8996a2;
+  --mrsm-border-strong: #7d8a96;
   --mrsm-shadow: rgb(30 45 60 / 16%);
   --mrsm-text: #1a232c;
   --mrsm-muted: #566471;
