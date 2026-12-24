@@ -5,3 +5,8 @@ self-hosted-runner:
   labels:
     - windows-11-arm
     - mrsm-ci
+paths:
+  .github/workflows/rust.yaml:
+    ignore:
+      # A documented GitHub option (`single` or `max`) that actionlint 1.7.7 does not know.
+      - 'unexpected key "queue" for "concurrency" section'

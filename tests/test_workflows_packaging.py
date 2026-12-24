@@ -603,9 +603,10 @@ def test_a_dispatch_or_push_does_not_cancel_the_other(rust, pytest_workflow):
 
 
 def test_shared_rust_state_is_locked_and_pytest_shards_are_isolated(rust, pytest_workflow):
-    ### A dispatched release run waits for these instead of racing a push or pull request run.
-    for job, group in (('test', 'mrsm-rust-test'), ('parity', 'mrsm-rust-parity')):
-        assert rust['jobs'][job]['concurrency'] == {'group': group, 'cancel-in-progress': False}, job
+    ### Every waiting run keeps its place: by default GitHub cancels all but the newest.
+    assert rust['jobs']['test']['concurrency'] == {'group': 'mrsm-rust-test', 'queue': 'max'}
+    ### Parity runs on a hosted runner with its own Valkey: there is nothing to take turns for.
+    assert 'concurrency' not in rust['jobs']['parity'] and rust['jobs']['parity']['runs-on'] == 'ubuntu-latest'
     tests = pytest_workflow['jobs']['tests']
     assert 'concurrency' not in tests, 'isolated service projects can run concurrently'
 
