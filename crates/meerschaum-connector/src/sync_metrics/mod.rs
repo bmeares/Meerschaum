@@ -365,11 +365,11 @@ impl MetricSummary {
         self.retries = self.retries.saturating_add(other.retries);
         self.chunks = self.chunks.saturating_add(other.chunks);
         self.duration_seconds += other.duration_seconds;
-        self.success_rate = (self.syncs > 0).then(|| self.succeeded as f64 / self.syncs as f64);
+        self.success_rate = (self.syncs > 0).then_some(self.succeeded as f64 / self.syncs as f64);
         self.avg_duration_seconds =
-            (self.syncs > 0).then(|| self.duration_seconds / self.syncs as f64);
+            (self.syncs > 0).then_some(self.duration_seconds / self.syncs as f64);
         self.rows_per_second =
-            (self.duration_seconds > 0.0).then(|| self.rows as f64 / self.duration_seconds);
+            (self.duration_seconds > 0.0).then_some(self.rows as f64 / self.duration_seconds);
         self.last_sync = self.last_sync.max(other.last_sync);
         self.last_success = self.last_success.max(other.last_success);
         self.last_failure = self.last_failure.max(other.last_failure);
@@ -398,7 +398,7 @@ impl MetricSummary {
         self.success_rate = Some(self.succeeded as f64 / self.syncs as f64);
         self.avg_duration_seconds = Some(self.duration_seconds / self.syncs as f64);
         self.rows_per_second =
-            (self.duration_seconds > 0.0).then(|| self.rows as f64 / self.duration_seconds);
+            (self.duration_seconds > 0.0).then_some(self.rows as f64 / self.duration_seconds);
         self.last_sync = self.last_sync.max(Some(metric.ts));
         if metric.success {
             self.last_success = self.last_success.max(Some(metric.ts));

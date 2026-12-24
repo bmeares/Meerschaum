@@ -167,44 +167,6 @@ pub fn request_digest(
         .map(|byte| format!("{byte:02x}"))
         .collect())
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn actual_request_bytes_and_all_dml_query_fields_are_bound_without_header_credentials() {
-        let reference = "sql:main|manual:fixture|native|None";
-        let query = vec![
-            ("replace".into(), "False".into()),
-            ("params".into(), r#"{"id":1}"#.into()),
-        ];
-        let body = br#"[{"id":1}]"#;
-        let original = request_digest(reference, "data", &query, body).unwrap();
-        let mut changed = query.clone();
-        changed[0].1 = "True".into();
-        assert_ne!(
-            request_digest(reference, "data", &changed, body).unwrap(),
-            original
-        );
-        changed = query.clone();
-        changed.push(("replace".into(), "True".into()));
-        assert_ne!(
-            request_digest(reference, "data", &changed, body).unwrap(),
-            original
-        );
-        assert_ne!(
-            request_digest(reference, "data", &query, br#"[{"id":2}]"#).unwrap(),
-            original
-        );
-        assert_ne!(
-            request_digest("sql:main|manual:fixture|other|None", "data", &query, body).unwrap(),
-            original
-        );
-        assert_ne!(
-            request_digest(reference, "source_replace", &query, body).unwrap(),
-            original
-        );
-    }
-}
 
 /// Main's process-local outcome of claiming an exact native data request.
 /// No request/body/environment may deserialize this enum.
@@ -266,5 +228,44 @@ impl NativeBatchReceipt {
     /// Actual native receipt digest, not a source-provided completion claim.
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actual_request_bytes_and_all_dml_query_fields_are_bound_without_header_credentials() {
+        let reference = "sql:main|manual:fixture|native|None";
+        let query = vec![
+            ("replace".into(), "False".into()),
+            ("params".into(), r#"{"id":1}"#.into()),
+        ];
+        let body = br#"[{"id":1}]"#;
+        let original = request_digest(reference, "data", &query, body).unwrap();
+        let mut changed = query.clone();
+        changed[0].1 = "True".into();
+        assert_ne!(
+            request_digest(reference, "data", &changed, body).unwrap(),
+            original
+        );
+        changed = query.clone();
+        changed.push(("replace".into(), "True".into()));
+        assert_ne!(
+            request_digest(reference, "data", &changed, body).unwrap(),
+            original
+        );
+        assert_ne!(
+            request_digest(reference, "data", &query, br#"[{"id":2}]"#).unwrap(),
+            original
+        );
+        assert_ne!(
+            request_digest("sql:main|manual:fixture|other|None", "data", &query, body).unwrap(),
+            original
+        );
+        assert_ne!(
+            request_digest(reference, "source_replace", &query, body).unwrap(),
+            original
+        );
     }
 }

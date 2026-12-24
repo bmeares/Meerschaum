@@ -234,8 +234,9 @@ step_guardrails() {
   printf '%s\0' "${scanned[@]}" | xargs -0 "$REPO/$scanner" --public
 }
 step_clippy() {
-  log "cargo clippy --all-targets -- -D warnings"
-  cargo clippy --all-targets -- -D warnings
+  log "cargo clippy --all-targets --keep-going -- -D warnings"
+  # `--keep-going`: report every crate's errors in one run, not only the first.
+  cargo clippy --all-targets --keep-going -- -D warnings
   # Here the registry is warm, so the dependency rules that need `cargo tree` cannot be skipped.
   python3 -I "$REPO/scripts/check_architecture.py" --require-cargo
 }

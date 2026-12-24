@@ -247,55 +247,6 @@ impl Response {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn request_cannot_carry_definitions_and_preserves_typed_bounds() {
-        let pipe = Pipe::builder("sql:source", "metric")
-            .instance("sql:main")
-            .build()
-            .unwrap();
-        let request = Request::for_pipe(
-            "sql:source",
-            &pipe,
-            &DataQuery {
-                begin: Some(DateBound::Int(1)),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(request.data_query().unwrap().begin, Some(DateBound::Int(1)));
-        assert_eq!(request.data_query().unwrap().limit, None);
-        let limited = Request::for_pipe(
-            "sql:source",
-            &pipe,
-            &DataQuery {
-                limit: Some(7),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(limited.limit, Some(7));
-        assert_eq!(limited.row_limit, MAX_ROWS);
-        assert_eq!(limited.data_query().unwrap().limit, Some(7));
-        let mut encoded = serde_json::to_value(&request).unwrap();
-        encoded["definition"] = "SELECT * FROM private".into();
-        assert!(serde_json::from_value::<Request>(encoded).is_err());
-        let mut wrong = request.clone();
-        wrong.source_keys = "sql:other".into();
-        assert!(wrong.validate().is_err());
-        let response = Response {
-            version: VERSION,
-            rows: Vec::new(),
-            dtypes: IndexMap::new(),
-            complete: false,
-        };
-        assert!(response.validate(&request).is_err());
-    }
-}
-
 /// Snapshot paging is a distinct protocol: a complete page is not a complete source result.
 pub const PAGE_VERSION: u32 = 1;
 /// Maximum rows buffered while the native snapshot is encoded.
@@ -403,5 +354,54 @@ impl PageResponse {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_cannot_carry_definitions_and_preserves_typed_bounds() {
+        let pipe = Pipe::builder("sql:source", "metric")
+            .instance("sql:main")
+            .build()
+            .unwrap();
+        let request = Request::for_pipe(
+            "sql:source",
+            &pipe,
+            &DataQuery {
+                begin: Some(DateBound::Int(1)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(request.data_query().unwrap().begin, Some(DateBound::Int(1)));
+        assert_eq!(request.data_query().unwrap().limit, None);
+        let limited = Request::for_pipe(
+            "sql:source",
+            &pipe,
+            &DataQuery {
+                limit: Some(7),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(limited.limit, Some(7));
+        assert_eq!(limited.row_limit, MAX_ROWS);
+        assert_eq!(limited.data_query().unwrap().limit, Some(7));
+        let mut encoded = serde_json::to_value(&request).unwrap();
+        encoded["definition"] = "SELECT * FROM private".into();
+        assert!(serde_json::from_value::<Request>(encoded).is_err());
+        let mut wrong = request.clone();
+        wrong.source_keys = "sql:other".into();
+        assert!(wrong.validate().is_err());
+        let response = Response {
+            version: VERSION,
+            rows: Vec::new(),
+            dtypes: IndexMap::new(),
+            complete: false,
+        };
+        assert!(response.validate(&request).is_err());
     }
 }

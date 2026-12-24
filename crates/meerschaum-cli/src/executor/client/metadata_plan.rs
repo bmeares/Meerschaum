@@ -24,239 +24,6 @@ fn unavailable() -> String {
     "The Pipeline's original source, registered members or native metadata are unavailable. Refresh the plan after checking its permissions.".into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderMap;
-    use meerschaum_core::users::User;
-
-    fn map(value: serde_json::Value) -> Map {
-        Value::from_json_str(&value.to_string()).unwrap().to_map()
-    }
-
-    #[tokio::test]
-    async fn reader_plan_never_imports_plugins_or_creates_state_and_fresh_revocation_refuses() {
-        let root = tempfile::tempdir().unwrap();
-        let plugin = root.path().join("plugins/unimported.py");
-        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
-        let marker = root.path().join("plugin-imported");
-        std::fs::write(
-            &plugin,
-            format!(
-                "from pathlib import Path\nPath({:?}).write_text('unsafe')\n",
-                marker.display().to_string()
-            ),
-        )
-        .unwrap();
-        let database = root.path().join("planner.db");
-        let instance = Arc::new(
-            meerschaum_connector_sql::SqlConnector::from_uri(
-                "main",
-                &format!("sqlite:///{}", database.display()),
-            )
-            .await
-            .unwrap(),
-        );
-        let mut user = User::new("reader", Some("synthetic-plan-pass"));
-        user.user_type = Some("regular".into());
-        user.attributes = Some(map(
-            serde_json::json!({"role":"custom", "scopes":["pipes:read"]}),
-        ));
-        assert!(instance.register_user(&mut user).await.success);
-        let first = Pipe::builder("sql:main", "parent")
-            .instance("sql:main")
-            .parameters(map(
-                serde_json::json!({"columns":{"datetime":"id"},"dtypes":{"id":"int64"}}),
-            ))
-            .build()
-            .unwrap();
-        let second = Pipe::builder("sql:main", "child")
-            .instance("sql:main")
-            .parameters(map(
-                serde_json::json!({"columns":{"datetime":"id"},"dtypes":{"id":"int64"},
-                "parents":[{"connector":"sql:main", "metric":"parent"}]}),
-            ))
-            .build()
-            .unwrap();
-        assert!(instance.register_pipe(&first).await.success);
-        assert!(instance.register_pipe(&second).await.success);
-        let saved = Pipe::builder("mrsm", "pipeline")
-            .location(Some("reader-plan"))
-            .instance("sql:main")
-            .parameters(map(
-                serde_json::json!({"pipeline":{"id":Uuid::new_v4().to_string(),"name":"reader-plan",
-                "targets":[first.pipe_ref(),second.pipe_ref()],"graph":true}}),
-            ))
-            .build()
-            .unwrap();
-        assert!(instance.register_pipe(&saved).await.success);
-        let unknown = Pipe::builder("plugin:unimported", "unclassified")
-            .instance("sql:main")
-            .build()
-            .unwrap();
-        assert!(instance.register_pipe(&unknown).await.success);
-        let unknown_selection=Pipe::builder("mrsm","pipeline").location(Some("unclassified")).instance("sql:main")
-            .parameters(map(serde_json::json!({"pipeline":{"id":Uuid::new_v4().to_string(),"targets":[unknown.pipe_ref()]}}))).build().unwrap();
-        assert!(instance.register_pipe(&unknown_selection).await.success);
-        let mut options = ConfigOptions::with_env(vec![
-            ("MRSM_ROOT_DIR".into(), root.path().display().to_string()),
-            (
-                "MRSM_PLUGINS_DIR".into(),
-                plugin.parent().unwrap().display().to_string(),
-            ),
-        ]);
-        options.allow_writes = false;
-        options.home = root.path().into();
-        let snapshot = map(
-            serde_json::json!({"meerschaum":{"instance":"sql:main","connectors":{"sql":{"main":{"flavor":"sqlite","database":database}}}}}),
-        );
-        let controller = Arc::new(Controller::new(
-            root.path().into(),
-            instance.clone(),
-            options,
-            snapshot,
-        ));
-        let state = meerschaum_server::AppState::builder(
-            meerschaum_server::ServerConfig::for_root("sql:main", root.path()),
-            instance.clone(),
-        )
-        .secret(b"synthetic-reader-plan-secret-01234567890123456789".to_vec())
-        .build()
-        .unwrap();
-        controller.bind_state(&state).unwrap();
-        let fingerprint = meerschaum_server::auth::user_credential(&state, &user)
-            .await
-            .unwrap()
-            .unwrap();
-        let credential = meerschaum_server::auth::jwt_encode(
-            &map(serde_json::json!({
-                "sub": user.username.clone(),
-                "mrsm_principal": "user",
-                "mrsm_credential": fingerprint.clone(),
-                "scopes": ["pipes:read"],
-                "exp": chrono::Utc::now().timestamp() + 120,
-            })),
-            state.secret(),
-        );
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "authorization",
-            format!("Bearer {credential}").parse().unwrap(),
-        );
-        let caller = Arc::new(
-            meerschaum_server::access::resolve(&state, &headers)
-                .await
-                .unwrap(),
-        );
-        assert!(caller.has("pipes:read"));
-        assert!(!caller.has("actions:execute") && !caller.has("jobs:execute"));
-        let tables_before = meerschaum_connector::pipe_ops::frame_to_docs(
-            &instance
-                .read("SELECT name, sql FROM sqlite_master ORDER BY name")
-                .await
-                .unwrap(),
-        );
-        let registrations_before = instance
-            .registered_pipes(&Default::default())
-            .await
-            .unwrap();
-        let planned = context::scope(
-            Some(caller.clone()),
-            controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            planned["plan"]["nodes"].as_array().unwrap().len(),
-            2,
-            "{planned}"
-        );
-        assert!(
-            !marker.exists(),
-            "Reader planning imported executable plugin source"
-        );
-        assert_eq!(
-            meerschaum_connector::pipe_ops::frame_to_docs(
-                &instance
-                    .read("SELECT name, sql FROM sqlite_master ORDER BY name")
-                    .await
-                    .unwrap()
-            ),
-            tables_before,
-            "Reader planning created an engine/cache table"
-        );
-        assert_eq!(
-            instance
-                .registered_pipes(&Default::default())
-                .await
-                .unwrap(),
-            registrations_before,
-            "Reader planning registered extra internal pipes"
-        );
-        let unknown = context::scope(
-            Some(caller.clone()),
-            controller.plan_metadata("unclassified", "sql:main", &PlanOptions::default()),
-        )
-        .await;
-        assert!(
-            matches!(unknown, Err(PlanError::MetadataUnavailable(_))),
-            "An unclassified extension source was silently treated as a batch: {unknown:?}"
-        );
-        assert!(
-            !marker.exists(),
-            "Missing classification imported plugin source in the reader"
-        );
-        // The original authenticated request cannot adopt permissions changed during its work.
-        user.attributes = Some(map(
-            serde_json::json!({"role":"custom","scopes":["logs:read"]}),
-        ));
-        user.password.clear();
-        assert!(instance.edit_user(&user).await.success);
-        assert_eq!(
-            meerschaum_server::auth::user_credential(&state, &user)
-                .await
-                .unwrap(),
-            Some(fingerprint.clone())
-        );
-        assert!(
-            context::scope(
-                Some(caller.clone()),
-                controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default())
-            )
-            .await
-            .is_err()
-        );
-        user.attributes = Some(map(
-            serde_json::json!({"role":"custom","scopes":["pipes:read"]}),
-        ));
-        assert!(instance.edit_user(&user).await.success);
-        context::scope(
-            Some(caller.clone()),
-            controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default()),
-        )
-        .await
-        .unwrap();
-        user.password = "synthetic-replacement-plan-pass".into();
-        user.password_hash = None;
-        assert!(instance.edit_user(&user).await.success);
-        assert_ne!(
-            meerschaum_server::auth::user_credential(&state, &user)
-                .await
-                .unwrap(),
-            Some(fingerprint)
-        );
-        assert!(
-            context::scope(
-                Some(caller),
-                controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default())
-            )
-            .await
-            .is_err()
-        );
-        assert!(!marker.exists());
-    }
-}
-
 /// Own proof cleanup even if a client drops a request halfway through a database read.
 struct Proof {
     state: meerschaum_server::AppState,
@@ -795,5 +562,238 @@ impl Controller {
         // diagnostics remain useful; global registration warnings stay on privileged tools.
         plan.warnings.clear();
         Ok(serde_json::json!({ "plan": plan, "text": plan.to_string(), "warnings": plan.warnings }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use meerschaum_core::users::User;
+
+    fn map(value: serde_json::Value) -> Map {
+        Value::from_json_str(&value.to_string()).unwrap().to_map()
+    }
+
+    #[tokio::test]
+    async fn reader_plan_never_imports_plugins_or_creates_state_and_fresh_revocation_refuses() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = root.path().join("plugins/unimported.py");
+        std::fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+        let marker = root.path().join("plugin-imported");
+        std::fs::write(
+            &plugin,
+            format!(
+                "from pathlib import Path\nPath({:?}).write_text('unsafe')\n",
+                marker.display().to_string()
+            ),
+        )
+        .unwrap();
+        let database = root.path().join("planner.db");
+        let instance = Arc::new(
+            meerschaum_connector_sql::SqlConnector::from_uri(
+                "main",
+                &format!("sqlite:///{}", database.display()),
+            )
+            .await
+            .unwrap(),
+        );
+        let mut user = User::new("reader", Some("synthetic-plan-pass"));
+        user.user_type = Some("regular".into());
+        user.attributes = Some(map(
+            serde_json::json!({"role":"custom", "scopes":["pipes:read"]}),
+        ));
+        assert!(instance.register_user(&mut user).await.success);
+        let first = Pipe::builder("sql:main", "parent")
+            .instance("sql:main")
+            .parameters(map(
+                serde_json::json!({"columns":{"datetime":"id"},"dtypes":{"id":"int64"}}),
+            ))
+            .build()
+            .unwrap();
+        let second = Pipe::builder("sql:main", "child")
+            .instance("sql:main")
+            .parameters(map(
+                serde_json::json!({"columns":{"datetime":"id"},"dtypes":{"id":"int64"},
+                "parents":[{"connector":"sql:main", "metric":"parent"}]}),
+            ))
+            .build()
+            .unwrap();
+        assert!(instance.register_pipe(&first).await.success);
+        assert!(instance.register_pipe(&second).await.success);
+        let saved = Pipe::builder("mrsm", "pipeline")
+            .location(Some("reader-plan"))
+            .instance("sql:main")
+            .parameters(map(
+                serde_json::json!({"pipeline":{"id":Uuid::new_v4().to_string(),"name":"reader-plan",
+                "targets":[first.pipe_ref(),second.pipe_ref()],"graph":true}}),
+            ))
+            .build()
+            .unwrap();
+        assert!(instance.register_pipe(&saved).await.success);
+        let unknown = Pipe::builder("plugin:unimported", "unclassified")
+            .instance("sql:main")
+            .build()
+            .unwrap();
+        assert!(instance.register_pipe(&unknown).await.success);
+        let unknown_selection=Pipe::builder("mrsm","pipeline").location(Some("unclassified")).instance("sql:main")
+            .parameters(map(serde_json::json!({"pipeline":{"id":Uuid::new_v4().to_string(),"targets":[unknown.pipe_ref()]}}))).build().unwrap();
+        assert!(instance.register_pipe(&unknown_selection).await.success);
+        let mut options = ConfigOptions::with_env(vec![
+            ("MRSM_ROOT_DIR".into(), root.path().display().to_string()),
+            (
+                "MRSM_PLUGINS_DIR".into(),
+                plugin.parent().unwrap().display().to_string(),
+            ),
+        ]);
+        options.allow_writes = false;
+        options.home = root.path().into();
+        let snapshot = map(
+            serde_json::json!({"meerschaum":{"instance":"sql:main","connectors":{"sql":{"main":{"flavor":"sqlite","database":database}}}}}),
+        );
+        let controller = Arc::new(Controller::new(
+            root.path().into(),
+            instance.clone(),
+            options,
+            snapshot,
+        ));
+        let state = meerschaum_server::AppState::builder(
+            meerschaum_server::ServerConfig::for_root("sql:main", root.path()),
+            instance.clone(),
+        )
+        .secret(b"synthetic-reader-plan-secret-01234567890123456789".to_vec())
+        .build()
+        .unwrap();
+        controller.bind_state(&state).unwrap();
+        let fingerprint = meerschaum_server::auth::user_credential(&state, &user)
+            .await
+            .unwrap()
+            .unwrap();
+        let credential = meerschaum_server::auth::jwt_encode(
+            &map(serde_json::json!({
+                "sub": user.username.clone(),
+                "mrsm_principal": "user",
+                "mrsm_credential": fingerprint.clone(),
+                "scopes": ["pipes:read"],
+                "exp": chrono::Utc::now().timestamp() + 120,
+            })),
+            state.secret(),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {credential}").parse().unwrap(),
+        );
+        let caller = Arc::new(
+            meerschaum_server::access::resolve(&state, &headers)
+                .await
+                .unwrap(),
+        );
+        assert!(caller.has("pipes:read"));
+        assert!(!caller.has("actions:execute") && !caller.has("jobs:execute"));
+        let tables_before = meerschaum_connector::pipe_ops::frame_to_docs(
+            &instance
+                .read("SELECT name, sql FROM sqlite_master ORDER BY name")
+                .await
+                .unwrap(),
+        );
+        let registrations_before = instance
+            .registered_pipes(&Default::default())
+            .await
+            .unwrap();
+        let planned = context::scope(
+            Some(caller.clone()),
+            controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            planned["plan"]["nodes"].as_array().unwrap().len(),
+            2,
+            "{planned}"
+        );
+        assert!(
+            !marker.exists(),
+            "Reader planning imported executable plugin source"
+        );
+        assert_eq!(
+            meerschaum_connector::pipe_ops::frame_to_docs(
+                &instance
+                    .read("SELECT name, sql FROM sqlite_master ORDER BY name")
+                    .await
+                    .unwrap()
+            ),
+            tables_before,
+            "Reader planning created an engine/cache table"
+        );
+        assert_eq!(
+            instance
+                .registered_pipes(&Default::default())
+                .await
+                .unwrap(),
+            registrations_before,
+            "Reader planning registered extra internal pipes"
+        );
+        let unknown = context::scope(
+            Some(caller.clone()),
+            controller.plan_metadata("unclassified", "sql:main", &PlanOptions::default()),
+        )
+        .await;
+        assert!(
+            matches!(unknown, Err(PlanError::MetadataUnavailable(_))),
+            "An unclassified extension source was silently treated as a batch: {unknown:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "Missing classification imported plugin source in the reader"
+        );
+        // The original authenticated request cannot adopt permissions changed during its work.
+        user.attributes = Some(map(
+            serde_json::json!({"role":"custom","scopes":["logs:read"]}),
+        ));
+        user.password.clear();
+        assert!(instance.edit_user(&user).await.success);
+        assert_eq!(
+            meerschaum_server::auth::user_credential(&state, &user)
+                .await
+                .unwrap(),
+            Some(fingerprint.clone())
+        );
+        assert!(
+            context::scope(
+                Some(caller.clone()),
+                controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default())
+            )
+            .await
+            .is_err()
+        );
+        user.attributes = Some(map(
+            serde_json::json!({"role":"custom","scopes":["pipes:read"]}),
+        ));
+        assert!(instance.edit_user(&user).await.success);
+        context::scope(
+            Some(caller.clone()),
+            controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default()),
+        )
+        .await
+        .unwrap();
+        user.password = "synthetic-replacement-plan-pass".into();
+        user.password_hash = None;
+        assert!(instance.edit_user(&user).await.success);
+        assert_ne!(
+            meerschaum_server::auth::user_credential(&state, &user)
+                .await
+                .unwrap(),
+            Some(fingerprint)
+        );
+        assert!(
+            context::scope(
+                Some(caller),
+                controller.plan_metadata("reader-plan", "sql:main", &PlanOptions::default())
+            )
+            .await
+            .is_err()
+        );
+        assert!(!marker.exists());
     }
 }
