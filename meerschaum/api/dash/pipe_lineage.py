@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
-from meerschaum.api.dash import pipes_table, ui
+from meerschaum.api.dash import pipes_table, pipes_table_html, ui
 
 #: The most pipes drawn, this one included; the rest are counted.
 MAX_NODES: int = 60
@@ -216,7 +216,7 @@ def lineage_html(pipe: mrsm.Pipe, lineage: Dict[str, Any]) -> str:
             )
             continue
         instance, connector, metric, location = pipes_table.split_ref(node['ref'])
-        title = pipes_table.pipe_title_html(connector, metric, location)
+        title = pipes_table_html.pipe_title_html(connector, metric, location)
         if instance != str(pipe.instance_keys):
             title += f'<span className="pipe-lineage-instance">{esc(instance)}</span>'
         state, label = _state(states.get(node['ref'])) if node['kind'] == 'pipe' else ('none', 'Not registered')
