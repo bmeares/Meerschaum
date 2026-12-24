@@ -437,7 +437,6 @@ def update_actions(action: str, subaction: str):
     """
     if not action:
         action, subaction = 'show', 'pipes'
-        trigger = None
     _omitted_actions = omit_actions()
     _actions_options = sorted([
         {
