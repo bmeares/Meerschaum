@@ -486,15 +486,15 @@ trigger('pipes-sort-select.value', 'sync_time:asc')
 out['sort_select'] = callbacks.sort_pipes(None, 'sync_time:asc', {'column': 'pipe', 'ascending': True})[0]
 ### Filters become the URL; an unchanged URL does not update.
 trigger('pipes-tags-dropdown.value', ['a'])
-out['search'] = callbacks.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, '', {'instance': 'x', 'global': 'x'})
+out['search'] = callbacks._pipes_filters.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, '', {'instance': 'x', 'global': 'x'})
 try:
-    callbacks.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, out['search'], {'instance': 'x', 'global': 'x'})
+    callbacks._pipes_filters.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, out['search'], {'instance': 'x', 'global': 'x'})
     out['unchanged'] = 'updated'
 except PreventUpdate:
     out['unchanged'] = 'prevented'
-out['deep_link'] = callbacks.update_location_on_pipes_filter_change([], [], [], [], 'failing', None, None, '', {'instance': 'sql:b', 'global': 'sql:a'})
+out['deep_link'] = callbacks._pipes_filters.update_location_on_pipes_filter_change([], [], [], [], 'failing', None, None, '', {'instance': 'sql:b', 'global': 'sql:a'})
 ### The owner filter is in the URL too.
-out['scope_link'] = callbacks.update_location_on_pipes_filter_change([], [], [], [], 'any', None, 'mine', '', {'instance': 'x', 'global': 'x'})
+out['scope_link'] = callbacks._pipes_filters.update_location_on_pipes_filter_change([], [], [], [], 'any', None, 'mine', '', {'instance': 'x', 'global': 'x'})
 ### Preview runs the query with the connector's credentials: only for those who may register pipes.
 previewed = []
 with mock.patch.object(access.Viewer, 'can_register_pipes', return_value=(False, 'Registering is off here.')), \
@@ -710,9 +710,9 @@ out['search'] = search
 out['q'] = pt.filters_from_search(search)['q']
 ### The filters keep the search box's text in the URL; Clear all drops it.
 trigger('pipes-tags-dropdown.value', ['retail'])
-out['with_text'] = callbacks.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', None, None, '', meta, 'store_1')
+out['with_text'] = callbacks._pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', None, None, '', meta, 'store_1')
 trigger('pipes-clear-all-button.n_clicks', 1)
-out['cleared'] = callbacks.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', 1, 'mine', out['with_text'], meta, 'store_1')
+out['cleared'] = callbacks._pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', 1, 'mine', out['with_text'], meta, 'store_1')
 ### A shared link fills the search box.
 layout = pages.layout('/dash/pipes', 'http://localhost/dash/pipes?q=store_1')
 out['box'] = next(node for node in pages._walk(layout) if getattr(node, 'id', None) == 'pipes-search').value

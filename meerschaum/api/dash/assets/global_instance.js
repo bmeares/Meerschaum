@@ -38,6 +38,7 @@
         if (replace) window.history.replaceState({}, '', url);
         else window.history.pushState({}, '', url);
         window.dispatchEvent(new CustomEvent('_dashprivate_pushstate'));
+        window.dispatchEvent(new CustomEvent('mrsm-navigate'));
         window.scrollTo(0, 0);
     };
 

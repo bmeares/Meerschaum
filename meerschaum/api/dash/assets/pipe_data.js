@@ -53,7 +53,7 @@
         const chart = graph ? {...scope, y: y || [], split: split || null, agg: agg, chart: kind, width: Math.round(width)} : null;
         const view = {
             ...(graph ? {y: chart.y, split: chart.split, agg: agg, chart: kind} : {}),
-            ...scope, columns: allColumns(columns) ? null : table.columns, sort: table.sort,
+            ...scope, columns: urlColumns(table.columns), sort: table.sort,
             page: table.page > 1 ? table.page : null,
         };
         writeUrl(view);
@@ -64,10 +64,12 @@
         return [same(chart, chartNow) ? no : chart, same(table, tableNow) ? no : table, !custom, view];
     }
 
-    /* Whether the chosen columns are all of them (then the URL need not list them). */
-    function allColumns(columns) {
+    /* The columns in the URL: none for a pipe that opens with all of them (`DEFAULT_COLUMNS` in
+       `pipe_data.py`), and `*` for all of a wide pipe's. */
+    function urlColumns(columns) {
         const boxes = document.querySelectorAll('#pipe-data-columns input[type=checkbox]');
-        return boxes.length > 0 && (columns || []).length === boxes.length;
+        if (!boxes.length || columns.length !== boxes.length) return columns;
+        return boxes.length > 20 ? ['*'] : null;
     }
 
     const component = (type, props, namespace) => ({namespace: namespace || 'dash_html_components', type: type, props: props});

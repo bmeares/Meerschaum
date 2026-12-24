@@ -268,6 +268,7 @@ print('JSON:' + json.dumps({
     'cron': shown('0 6 * * 1'),
     'zone': shown('daily and mon-fri starting 09:00 tz America/New_York'),
     'never': shown('jan & feb'),
+    'jitter': len(shown('daily and mon-fri starting 09:00 tz America/New_York jitter 30')),
     'bad': shown('every 10 lightyears'),
     'empty': shown(' '),
     'form': [build_new_job_sysargs(action='show version', repeat='schedule', schedule=s, omitted=frozenset())[0]
@@ -279,6 +280,7 @@ print('JSON:' + json.dumps({
     assert out['cron'] == ['Mon 02 Nov 06:00 UTC', 'Mon 09 Nov 06:00 UTC', 'Mon 16 Nov 06:00 UTC']
     assert out['zone'][0] == 'Tue 27 Oct 09:00 UTC-0400' and out['zone'][-1] == 'Thu 29 Oct 09:00 UTC-0400'
     assert out['never'] == 'No next run'
+    assert out['jitter'] == 3
     assert out['bad'].startswith("Invalid interval 'lightyears'")
     assert out['empty'] == []
     assert out['form'] == [['show', 'version', '-s', '0 6 * * 1'], None]

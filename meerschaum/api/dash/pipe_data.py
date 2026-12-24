@@ -644,6 +644,8 @@ def first_view(pipe: mrsm.Pipe, facts: Dict[str, Any], view: Optional[Dict[str, 
     asked = dict(view or {})
     known = facts['columns']
     numeric = numeric_columns(facts)
+    if _texts(asked.get('columns')) == ['*'] and '*' not in known:
+        asked['columns'] = list(known)
     out: Dict[str, Any] = {
         'columns': [name for name in _texts(asked.get('columns')) if name in known] or list(known)[:DEFAULT_COLUMNS],
         'sort': asked['sort'] if str(asked.get('sort') or '').lstrip('-') in known else '',

@@ -68,6 +68,12 @@ def scheduled_jobs(name, registry, jobs) -> List[str]:
     return schedules
 
 
+#: The list reads this many of the newest runs once, then looks up at most `LIST_LOOKUPS`
+#: Pipelines with none among them.
+LIST_RUNS: int = 100
+LIST_LOOKUPS: int = 25
+
+
 def build_list_cards(registry: str, viewer: Any = None) -> List[Any]:
     """
     One runbook entry per visible Pipeline. Keep one bulk registry / recent-runs read;
@@ -80,10 +86,11 @@ def build_list_cards(registry: str, viewer: Any = None) -> List[Any]:
     definitions = access.visible_pipelines(instance, viewer=viewer, registry_parameters=registry_parameters)
     if not definitions:
         return []
+    missing, looked_up = 'Never run', 0
     try:
-        runs = _engine.get_runs(instance, limit=100, viewer=viewer)
+        runs = _engine.get_runs(instance, limit=LIST_RUNS, viewer=viewer)
     except Exception:
-        runs = []
+        runs, missing = [], 'Unavailable'
     try:
         from meerschaum.jobs import get_jobs
         jobs = get_jobs()
@@ -92,11 +99,21 @@ def build_list_cards(registry: str, viewer: Any = None) -> List[Any]:
     rows = []
     for name, definition in sorted(definitions.items()):
         latest = next((run for run in runs if _engine.run_belongs_to_pipeline(run, name, definition)), None)
+        never = missing
+        if latest is None and len(runs) >= LIST_RUNS:
+            ### Its last run may be older than the runs read above.
+            looked_up += 1
+            try:
+                latest = _runs.last_run(instance, name, definition, viewer=viewer) if looked_up <= LIST_LOOKUPS else None
+                never = missing if looked_up <= LIST_LOOKUPS else 'No recent run'
+            except Exception:
+                never = 'Unavailable'
         complete = not definition.get('hidden_members')
         may_edit = access.can_edit_pipe(viewer, registry_parameters.get(name, {}), instance=instance)
         rows.append(build_list_entry(
             name, definition, registry, latest, scheduled_jobs(name, registry, jobs),
             may_sync=complete and viewer.can('pipes:write'),
+            never=never,
             manage=[
                 (action, label) for action, label in LIST_ACTIONS
                 if may_edit and (complete or action in ('rename', 'delete'))
@@ -112,7 +129,7 @@ LIST_ACTIONS = (
 )
 
 
-def build_list_entry(name, definition, registry, latest, schedules, may_sync=False, manage=()):
+def build_list_entry(name, definition, registry, latest, schedules, may_sync=False, manage=(), never='Never run'):
     """One Pipeline's row, and the details its first button opens: its members and recent runs."""
     from meerschaum.api.dash import access
     targets = definition.get('targets', [])
@@ -146,7 +163,7 @@ def build_list_entry(name, definition, registry, latest, schedules, may_sync=Fal
                             **{'aria-expanded': 'false', 'aria-label': f'Details for {name}'}),
                 html.A(name, href=pipeline_path(name, instance=registry), className='pipe-link'),
             ]), className='pipeline-list-name'),
-            html.Td(_runs.run_state(latest), className='pipeline-list-last-run'),
+            html.Td(_runs.run_state(latest, never), className='pipeline-list-last-run'),
             html.Td(' · '.join(facts), className='pipeline-list-members'),
             html.Td(', '.join(schedules), className='pipeline-list-schedule'),
             html.Td(html.Div([

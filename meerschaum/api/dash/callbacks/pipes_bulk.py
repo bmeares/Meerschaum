@@ -7,7 +7,7 @@ Callbacks of the Pipes table's selection: Select all, Sync, Verify, Add tag and 
 """
 
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 import dash
@@ -35,8 +35,14 @@ def _selection(rows_store: Any, selection: Any, session_data: Any):
 
 def _alert(result: Dict[str, Any], message: Any, running: bool = False) -> Any:
     """What an action did, and each pipe it refused."""
-    refused = pipes_bulk.refusal_lines(result['refused'])
     refused_count = len(result['refused'])
+    return _alert_lines(
+        message, pipes_bulk.refusal_lines(result['refused']), refused_count,
+        'info' if running else 'danger' if not result['success'] else 'warning' if refused_count else 'success',
+    )
+
+
+def _alert_lines(message: Any, refused: List[str], refused_count: int, color: str) -> Any:
     return dbc.Alert(
         [
             html.Div(message, className='pipes-bulk-message'),
@@ -48,7 +54,7 @@ def _alert(result: Dict[str, Any], message: Any, running: bool = False) -> Any:
                 open=refused_count <= 3,
             ) if refused else None,
         ],
-        color='info' if running else 'danger' if not result['success'] else 'warning' if refused else 'success',
+        color=color,
         dismissable=True,
     )
 
@@ -88,29 +94,58 @@ def run_on_selected_pipes(sync_clicks, verify_clicks, selection, rows_store, ses
         pipes_table.clear_cache()
         return {'action': action, 'at': time.time()}, _alert(result, f"{done} {count}.")
     return (
-        {'action': action, 'job': job, 'stream': result['stream'], 'count': result['count'], 'at': time.time()},
+        {
+            'action': action, 'job': job, 'stream': result['stream'], 'count': result['count'], 'at': time.time(),
+            ### The alert of the end names them again.
+            'refused': pipes_bulk.refusal_lines(result['refused']), 'refused_count': len(result['refused']),
+        },
         _alert(result, [ui.status('running', f"{running} {count}"), _output_link(job)], running=True),
     )
 
 
-def finish_selected_pipes(finished, started, session_data):
-    """Say how the job ended (the table reads its pipes again: `load_pipes_rows`)."""
+def finish_selected_pipes(check, started, session_data):
+    """
+    Say how the job ended, once it has (the table then reads its pipes again:
+    `load_pipes_rows`). `(alert, finished, wait)`: a job still running, or one whose result is not
+    written yet, is asked about again (`wait`, `assets/pipes.js`).
+    """
     viewer = access.resolve_viewer(session_data)
-    if not finished or not isinstance(started, dict) or not started.get('job') or not viewer.can_read_pipes:
+    if (
+        not isinstance(check, dict) or not isinstance(started, dict) or not viewer.can_read_pipes
+        or not started.get('job') or check.get('job') != started['job']
+    ):
         raise PreventUpdate
     from meerschaum.api.dash.jobs import get_job_snapshots
     name = str(started['job'])
-    job = access.filter_jobs(viewer, get_job_snapshots(max_age=0)).get(name)
-    success = job is None or job.result[0]
-    done = pipes_bulk.ACTION_LABELS.get(started.get('action'), ('', 'Finished'))[1]
+    try:
+        attempt = max(0, int(check.get('attempt') or 0))
+    except (TypeError, ValueError, OverflowError):
+        attempt = 0
+    try:
+        job = access.filter_jobs(viewer, get_job_snapshots(max_age=0)).get(name)
+    except Exception:
+        job = None
+    success = pipes_bulk.job_success(job)
+    if success is None and ((job is not None and job.status != 'stopped') or attempt < pipes_bulk.RESULT_ATTEMPTS):
+        ### A job seen running resets the attempts: only a missing result runs out of them.
+        running = job is not None and job.status != 'stopped'
+        return dash.no_update, dash.no_update, {
+            'job': name, 'attempt': 0 if running else attempt + 1, 'checks': int(check.get('checks') or 0) + 1,
+        }
+    action = str(started.get('action') or '')
+    done = pipes_bulk.ACTION_LABELS.get(action, ('', 'Finished'))[1]
     count = pipes_bulk.count_text(int(started.get('count') or 0))
-    return _alert(
-        {'success': success, 'refused': []},
-        [
-            ui.status('succeeded', f"{done} {count}") if success
-            else ui.status('failed', f"Could not {started.get('action')} every pipe"),
-            _output_link(name),
-        ],
+    message = (
+        ui.status('succeeded', f"{done} {count}") if success
+        else ui.status('failed', f"Could not {action} every pipe") if success is False
+        else ui.status(None, "The job's result is not available")
+    )
+    refused = [str(line) for line in started.get('refused') or []]
+    color = 'danger' if success is False else 'warning' if refused or success is None else 'success'
+    return (
+        _alert_lines([message, _output_link(name)], refused, int(started.get('refused_count') or 0), color),
+        time.time(),
+        dash.no_update,
     )
 
 
@@ -133,7 +168,10 @@ def open_tag_dialog(tag_clicks, untag_clicks, selection, rows_store, session_dat
         ('Remove tag' if remove else 'Add tag'),
         ('remove' if remove else 'add'),
         [html.Option(value=tag) for tag in known],
-        ("These pipes have no tags to remove." if remove and not tags else ''),
+        (
+            f"Select at most {pipes_bulk.count_text(pipes_bulk.MAX_TAGGED)}." if len(refs) > pipes_bulk.MAX_TAGGED
+            else "These pipes have no tags to remove." if remove and not tags else ''
+        ),
     )
 
 
@@ -188,7 +226,9 @@ def register_callbacks(app: Any) -> None:
 
     app.callback(
         Output('pipes-bulk-alert', 'children', allow_duplicate=True),
-        Input('pipes-bulk-finished', 'data'),
+        Output('pipes-bulk-finished', 'data'),
+        Output('pipes-bulk-wait', 'data'),
+        Input('pipes-bulk-check', 'data'),
         State('pipes-bulk-job', 'data'),
         State('session-store', 'data'),
         prevent_initial_call=True,
@@ -238,7 +278,7 @@ def register_callbacks(app: Any) -> None:
 
     ### The selection and the active filters are the browser's (`assets/pipes.js`).
     app.clientside_callback(
-        "function(answer) { if (answer && window.mrsmPipes) window.mrsmPipes.select(answer.refs); return dash_clientside.no_update; }",
+        "function(answer) { if (answer && window.mrsmPipes) window.mrsmPipes.selectMatching(answer.refs); return dash_clientside.no_update; }",
         Output('pipes-bulk-dummy', 'children'),
         Input('pipes-select-refs', 'data'),
     )
@@ -247,6 +287,12 @@ def register_callbacks(app: Any) -> None:
         "function(started) { if (started && window.mrsmPipes) window.mrsmPipes.followBulk(started); return dash_clientside.no_update; }",
         Output('pipes-bulk-dummy', 'title'),
         Input('pipes-bulk-job', 'data'),
+    )
+
+    app.clientside_callback(
+        "function(wait) { if (wait && window.mrsmPipes) window.mrsmPipes.checkBulkLater(wait); return dash_clientside.no_update; }",
+        Output('pipes-bulk-dummy', 'lang'),
+        Input('pipes-bulk-wait', 'data'),
     )
 
     app.clientside_callback(

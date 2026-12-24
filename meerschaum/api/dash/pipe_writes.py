@@ -175,12 +175,19 @@ def save_parameters(pipe: mrsm.Pipe, parameters: Dict[str, Any], viewer: Any = N
     return pipe.edit()
 
 
-def update_parameters(pipe: mrsm.Pipe, patch: Dict[str, Any], viewer: Any = None) -> SuccessTuple:
-    """Merge `patch` into a pipe's parameters (one level deep for `fetch`) and save them."""
+def update_parameters(pipe: mrsm.Pipe, patch: Any, viewer: Any = None) -> SuccessTuple:
+    """
+    Merge `patch` into a pipe's parameters (one level deep for `fetch`) and save them. A function
+    is given the pipe's current parameters and returns the patch (`None`: nothing to save).
+    """
     try:
         parameters = deepcopy(access.read_pipe_parameters(pipe, refresh=True))
     except Exception as e:
         return False, f"Could not read {pipe}: {e}"
+    if callable(patch):
+        patch = patch(deepcopy(parameters))
+        if patch is None:
+            return True, "Nothing to change."
     for key, value in (patch or {}).items():
         if isinstance(value, dict) and isinstance(parameters.get(key), dict):
             parameters[key] = {**parameters[key], **value}

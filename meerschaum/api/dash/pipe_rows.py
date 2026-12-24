@@ -55,31 +55,39 @@ def read_table(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
     if not column:
         column, descending = axis, True
     in_order = column == axis
+    ### The oldest of the newest rows come after them: read those first, as the chart does.
+    reversed_window = in_order and not descending and query.get('range') == 'newest'
     read_columns = list(dict.fromkeys([*columns, *([column] if column else [])]))
     cap = min(ROW_CAP, CELL_CAP // max(len(read_columns), 1))
     try:
         page = max(1, int(query.get('page') or 1))
     except (TypeError, ValueError, OverflowError):
         page = 1
-    page = min(page, max(1, cap // PAGE_SIZE))
+    page = min(page, -(-cap // PAGE_SIZE))
     start = (page - 1) * PAGE_SIZE
     ### There is no offset: a page reads the rows before it too, so never past the cap.
-    limit = min(cap, start + PAGE_SIZE) + 1 if in_order else cap + 1
+    limit = min(cap, start + PAGE_SIZE) + 1 if in_order and not reversed_window else cap + 1
     docs = pipe.get_data(
         select_columns=read_columns,
         begin=_axis_bound(begin, facts),
         end=_axis_bound(end, facts, up=True),
         params=(params or None),
-        order=('desc' if axis and (descending or not in_order) else 'asc'),
+        order=('desc' if axis and (descending or reversed_window or not in_order) else 'asc'),
         limit=limit,
         as_docs=True,
     ) or []
     capped, total = False, None
-    if in_order:
+    if reversed_window:
+        capped = len(docs) > cap
+        docs = docs[:cap][::-1]
+        total = len(docs)
+        more = total > start + PAGE_SIZE
+    elif in_order:
         more = len(docs) > start + PAGE_SIZE
-        capped = more and start + PAGE_SIZE >= cap
+        capped = len(docs) > cap
         more = more and not capped
         total = len(docs) if len(docs) < limit else None
+        docs = docs[:cap]
     else:
         capped = len(docs) > cap
         docs = docs[:cap]

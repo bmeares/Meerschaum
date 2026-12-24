@@ -91,7 +91,16 @@ by_value = pipe_rows.read_table(pipe, {'sort': 'value', 'limit': 10**9})
 out['sorted'] = [by_value['docs'][0]['value'], pipe_rows.summary_text(by_value)]
 far = pipe_rows.read_table(pipe, {'page': 10**6})
 out['far'] = [far['page'], far['more'], pipe_rows.summary_text(far, 600)]
-out['limits'] = max(limits)
+### The newest 100 rows from their oldest, as the chart shows them.
+oldest = pipe_rows.read_table(pipe, {'range': 'newest', 'sort': 'ts'})
+out['window'] = [oldest['docs'][0]['value'], oldest['docs'][-1]['value'], oldest['more'], pipe_rows.summary_text(oldest)]
+### A cap that is not a multiple of the page: its last page holds the rest.
+pipe_rows.ROW_CAP = 133
+rest = pipe_rows.read_table(pipe, {'page': 3})
+before = pipe_rows.read_table(pipe, {'page': 2})
+out['rest'] = [before['more'], rest['page'], len(rest['docs']), rest['docs'][-1]['value'], rest['more'], rest['capped']]
+pipe_rows.ROW_CAP = 100
+out['limits'] = max(limits[:limits.index(134)])
 print('JSON:' + json.dumps(out, default=str))
 '''))
     assert out['first'] == [599.0, 598.0, 597.0]
@@ -107,6 +116,8 @@ print('JSON:' + json.dumps(out, default=str))
     assert out['cut'][2].startswith('2026-01-06 21:') and out['cut'][3].startswith('2026-01-08 01:43')
     assert out['sorted'] == [500.0, '1–50 of the newest 100']
     assert out['far'] == [2, False, '51–100 of 600']
+    assert out['window'] == [500.0, 549.0, True, '1–50 of the newest 100']
+    assert out['rest'] == [True, 3, 33, 467.0, False, True]
     assert out['limits'] == 101
 
 
@@ -342,3 +353,16 @@ print('JSON:' + json.dumps({
     assert 'tags' not in out['plugin'] and 'sql-editor' not in out['plugin'] and out['query']
     assert 'Last 3 syncs failed' in out['failed'] and 'pipe-status-sync' in out['failed'] and out['whole']
     assert 'pipe-status-sync' not in out['readonly'] and 'Never synced' in out['never']
+
+
+def test_a_shared_view_of_all_of_a_wide_pipes_columns_opens_with_all_of_them(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SEED + '''
+from meerschaum.api.dash import pipe_data
+pipe = make('wide', 3)
+facts = pipe_data.read_facts(pipe)
+facts['columns'].update({f'extra_{i}': 'string' for i in range(30)})
+view = lambda columns: len(pipe_data.first_view(pipe, facts, {'columns': columns, 'range': 'all'})['columns'])
+print('JSON:' + json.dumps([len(facts['columns']), view(['*']), view([]), view(['value'])]))
+'''))
+    assert out[0] > 30 and out[1:] == [out[0], 20, 1]

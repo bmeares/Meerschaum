@@ -35,6 +35,12 @@ ACTION_LABELS: Dict[str, Tuple[str, str]] = {
     'verify': ('Verifying', 'Verified'),
 }
 
+#: How often a job that ended (or is not listed) is asked about its result before the page says it
+#: is not available.
+RESULT_ATTEMPTS: int = 4
+#: The message of a job without a result (`NO_RESULT_MESSAGE` of `meerschaum-jobs`).
+NO_RESULT: str = 'No result available.'
+
 Key = Tuple[str, str, str]
 Refusals = List[Tuple[str, str]]
 
@@ -226,6 +232,13 @@ def run(viewer: Any, session_id: Optional[str], instance: Any, refs: List[str], 
     }
 
 
+def job_success(job: Any) -> Optional[bool]:
+    """Whether a listed job (`JobSnapshot`) succeeded; `None` while it runs or has no result."""
+    if job is None or job.status != 'stopped' or job.result[1] == NO_RESULT:
+        return None
+    return bool(job.result[0])
+
+
 # ------------------------------------------------------------------------------------------------
 # Tags
 # ------------------------------------------------------------------------------------------------
@@ -283,18 +296,24 @@ def change_tag(viewer: Any, instance: Any, refs: List[str], tag: str, remove: bo
 
     def change(row) -> Tuple[Optional[bool], str]:
         """`(changed, reason)`; `None` for a pipe that needs no change."""
-        ### As written, so a tag that refers to the configuration stays a reference.
-        tags = row['parameters'].get('tags') or []
-        if not isinstance(tags, list):
-            return False, "Its tags are written in the configuration."
-        if (tag in tags) != remove:
-            return None, ''
-        pipe = mrsm.Pipe(row['ck'], row['mk'], row['lk'], instance=instance)
-        return update_parameters(
-            pipe,
-            {'tags': [value for value in tags if value != tag] if remove else [*tags, tag]},
-            viewer=viewer,
-        )
+        def changed_tags(parameters: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            ### As written, so a tag that refers to the configuration stays a reference.
+            tags = parameters.get('tags') or []
+            if not isinstance(tags, list):
+                raise ValueError("Its tags are written in the configuration.")
+            if (tag in tags) != remove:
+                return None
+            return {'tags': [value for value in tags if value != tag] if remove else [*tags, tag]}
+
+        try:
+            if changed_tags(row['parameters']) is None:
+                return None, ''
+            ### Others may have changed the pipe since the batch began.
+            return update_parameters(
+                mrsm.Pipe(row['ck'], row['mk'], row['lk'], instance=instance), changed_tags, viewer=viewer,
+            )
+        except ValueError as e:
+            return False, str(e)
 
     if pipes_table.reads_concurrently(instance) and len(allowed) > 1:
         from concurrent.futures import ThreadPoolExecutor

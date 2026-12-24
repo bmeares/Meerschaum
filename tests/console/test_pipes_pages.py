@@ -453,6 +453,55 @@ def test_the_search_is_in_the_url_without_a_history_entry_per_word(server, tab):
     assert _errors(tab) == [], _errors(tab)
 
 
+def test_a_search_from_elsewhere_moves_the_filters_and_drops_the_selection(server, tab):
+    """Quick search, Back and Forward change the table's address: its filters and rows follow."""
+    result = server.python(MORE_PIPES)
+    assert result.returncode == 0, result.stderr[-2000:]
+    tab.login()
+    tab.goto('/dash/pipes?q=w7table_00', 'tr.pipes-table-row')
+    page = tab.page
+    rows = lambda count: page.wait_for_function(
+        "count => document.querySelectorAll('tr.pipes-table-row').length === count", arg=count, timeout=30000,
+    )
+    rows(1)
+    page.locator('#pipes-table .pipes-select').first.click()
+    page.locator('#pipes-bulk-bar').wait_for(state='visible')
+    page.evaluate("mrsmNavigate('/dash/pipes?q=w7odd')")
+    page.locator('#pipes-bulk-bar').wait_for(state='hidden')
+    rows(6)
+    assert page.input_value('#pipes-search') == 'w7odd'
+    page.go_back()
+    rows(1)
+    assert page.input_value('#pipes-search') == 'w7table_00'
+    page.go_forward()
+    rows(6)
+    page.evaluate("mrsmNavigate('/dash/pipes?tags=w7tables')")
+    rows(12)
+    assert page.input_value('#pipes-search') == ''
+    assert page.locator('.pipes-active-filter', has_text='w7tables').count() == 1
+
+    ### The answer to Select all is for the rows it was asked from.
+    held = []
+    def hold(route):
+        if 'pipes-select-refs' in (route.request.post_data or '') and not held:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route('**/_dash-update-component*', hold)
+    _stats_loaded(page)
+    page.locator('#pipes-table .pipes-select').first.click()
+    page.click('#pipes-select-matching')
+    page.wait_for_timeout(300)
+    assert held
+    page.click('#pipes-clear-selection')
+    page.locator('#pipes-bulk-bar').wait_for(state='hidden')
+    held.pop().continue_()
+    page.wait_for_timeout(1500)
+    assert not page.is_visible('#pipes-bulk-bar')
+    page.unroute('**/_dash-update-component*')
+    assert _errors(tab) == [], _errors(tab)
+
+
 def test_a_pipe_whose_instance_cannot_be_read_is_not_called_unregistered(server, tab):
     result = server.python(SETUP_PIPES)
     assert result.returncode == 0, result.stderr[-2000:]

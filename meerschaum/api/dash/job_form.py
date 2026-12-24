@@ -159,14 +159,6 @@ def read_pipelines(instance: Any) -> List[str]:
         return []
 
 
-#: How many steps `next_schedule_runs` takes for a schedule that joins others with `and` before
-#: it says there is no next run (`jan & feb` never comes).
-SCHEDULE_STEPS_LIMIT: int = 400
-
-#: The clauses after a schedule's frequency.
-_SCHEDULE_CLAUSES = re.compile(r'\b(?:starting|beginning|tz|jitter)\b', re.IGNORECASE)
-
-
 def _parse_schedule(schedule: str, now: datetime) -> Any:
     """The schedule as the job supervisor reads it (`mrsm ... -s <schedule>`), or a `ValueError`."""
     from meerschaum.jobs import _native
@@ -190,34 +182,15 @@ def next_schedule_runs(
     `ValueError` for a schedule `mrsm` refuses.
     """
     now = now or datetime.now(timezone.utc)
-    schedule = str(schedule or '').strip()
-    trigger = _parse_schedule(schedule, now)
-    triggers = [trigger]
-    clause = _SCHEDULE_CLAUSES.search(schedule)
-    frequency = schedule[:clause.span()[0]] if clause else schedule
-    parts = re.split(r'&|\band\b', frequency, flags=re.IGNORECASE)
-    if len(parts) > 1:
-        ### The parser looks for a time every part shares without a limit (seconds or more for
-        ### parts that never meet): walk the parts here instead, a limited number of steps.
-        clauses = schedule[clause.span()[0]:] if clause else ''
-        if re.search(r'\bjitter\b', clauses, re.IGNORECASE):
-            return []
-        triggers = [_parse_schedule(f"{part.strip()} {clauses}".strip(), now) for part in parts]
-
-    tick = timedelta(microseconds=1)
+    trigger = _parse_schedule(str(schedule or '').strip(), now)
     runs: List[datetime] = []
-    after = now - tick
-    for _ in range(SCHEDULE_STEPS_LIMIT):
-        texts = [part.next_after(after.isoformat()) for part in triggers]
-        if len(runs) >= count or not all(texts):
+    after = now - timedelta(microseconds=1)
+    while len(runs) < count:
+        text = trigger.next_after(after.isoformat())
+        if not text:
             break
-        times = [datetime.fromisoformat(text) for text in texts]
-        latest = max(times)
-        if min(times) == latest:
-            runs.append(latest)
-            after = latest
-        else:
-            after = latest - tick
+        after = datetime.fromisoformat(text)
+        runs.append(after)
     return runs
 
 

@@ -236,3 +236,69 @@ print('JSON:' + json.dumps({'wrong': wrong, 'chain': chain}))
 '''))
     assert out['wrong'] == 0
     assert out['chain'].count('+') == 1 and out['chain'][:2] == ['verify', 'pipes']
+
+
+def test_a_tag_is_added_to_what_a_pipe_says_when_its_turn_comes(sandbox):
+    """An edit another user saves while the batch runs is kept."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+admin = access.resolve_viewer(SESSIONS['admin'])
+listed = pipes_bulk.check
+def check(*args):
+    """The pipes as the batch read them; then someone else saves theirs."""
+    answer = listed(*args)
+    other = mrsm.Pipe('ac:src', PIPES['data'].metric_key, instance=conn)
+    other.get_parameters(refresh=True)
+    other.parameters['tags'] = ['urgent']
+    assert other.edit()[0]
+    return answer
+pipes_bulk.check = check
+result = pipes_bulk.change_tag(admin, conn, [REFS['data'], REFS['every']], 'nightly')
+tags = {name: mrsm.Pipe('ac:src', PIPES[name].metric_key, instance=conn).get_parameters(refresh=True).get('tags')
+        for name in ('data', 'every')}
+print('JSON:' + json.dumps([result['count'], tags]))
+'''))
+    assert out == [2, {'data': ['urgent', 'nightly'], 'every': ['nightly']}]
+
+
+def test_only_a_result_says_that_the_pipes_were_synced(sandbox):
+    """
+    The end of the job's log is not its result: a running job and one whose result is not written
+    yet are asked about again, one that is gone is not called synced, and the refused pipes stay.
+    """
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, BULK_SEED + '''
+from meerschaum.api.dash import jobs
+from meerschaum.api.dash.jobs import JobSnapshot
+listed = {}
+jobs.get_job_snapshots = lambda **kwargs: dict(listed)
+access.filter_jobs = lambda viewer, found: found
+started = {'job': 'execute-x', 'action': 'sync', 'count': 2, 'refused': ["Pipe('a', 'b'): no"], 'refused_count': 1}
+def asked(state, attempt=0, job='execute-x'):
+    listed.clear()
+    if state:
+        listed['execute-x'] = JobSnapshot({'name': 'execute-x', **state})
+    try:
+        alert, finished, wait = callbacks.finish_selected_pipes(
+            {'job': job, 'attempt': attempt, 'checks': attempt}, started, SESSIONS['admin'])
+    except PreventUpdate:
+        return 'prevented'
+    if isinstance(wait, dict):
+        return ['wait', wait['attempt'], wait['checks']]
+    text = str(alert)
+    return [alert.color, bool(finished), 'Synced 2 pipes' in text, 'no' in text and '1 pipe refused' in text]
+print('JSON:' + json.dumps({
+    'running': asked({'status': 'running'}, attempt=3),
+    'unwritten': asked({'status': 'stopped'}),
+    'gone': asked(None), 'gone_for_good': asked(None, attempt=pipes_bulk.RESULT_ATTEMPTS),
+    'failed': asked({'status': 'stopped', 'result': [False, 'x']}),
+    'synced': asked({'status': 'stopped', 'result': [True, 'x']}),
+    'another': asked({'status': 'stopped', 'result': [True, 'x']}, job='execute-y'),
+}))
+'''))
+    assert out['running'] == ['wait', 0, 4]
+    assert out['unwritten'] == out['gone'] == ['wait', 1, 1]
+    assert out['gone_for_good'] == ['warning', True, False, True]
+    assert out['failed'] == ['danger', True, False, True]
+    assert out['synced'] == ['warning', True, True, True]
+    assert out['another'] == 'prevented'

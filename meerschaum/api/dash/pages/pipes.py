@@ -173,7 +173,7 @@ def table_layout(
         ],
         id='pipes-page',
         class_name='pipes-table-page',
-        **{'data-instance': instance_keys},
+        **{'data-instance': instance_keys, 'data-global': str(global_instance)},
     )
     return [
         dcc.Location(id='pipes-location', refresh=False),
@@ -197,7 +197,8 @@ def table_layout(
         ### The selection, the job an action started, and what makes the table read again
         ### (`callbacks/pipes_bulk.py`).
         *[store(f'pipes-{name}') for name in (
-            'selection', 'select-refs', 'bulk-job', 'bulk-finished', 'tags-changed', 'tag-mode',
+            'selection', 'select-refs', 'bulk-job', 'bulk-check', 'bulk-wait', 'bulk-finished',
+            'tags-changed', 'tag-mode', 'navigated',
         )],
         html.Div(id='pipes-bulk-dummy', hidden=True),
         page,

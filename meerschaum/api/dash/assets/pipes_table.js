@@ -17,11 +17,15 @@
     };
     var DEFAULTS = {'pipes-status-select': 'any', 'pipes-scope-select': 'all'};
     var selected = new Set();
-    var shown = {filters: null, matching: 0, page: null};
+    var revision = 0;        // Counts the changes of the selection.
+    var asked = null;        // What Select all was asked for: the filters and the revision.
+    var shown = {filters: null, matching: 0, most: 0, page: null};
     var anchor = null;       // The row a Shift-click selects from.
     var observed = null;
     var filterValues = {};
     var source = null;
+    var bulk = null;         // The job being followed.
+    var bulkTimer = null;
 
     function setProps(id, props) {
         if (document.getElementById(id) || id.indexOf('pipes-') === 0) {
@@ -54,11 +58,15 @@
         if (!byId('pipes-bulk-bar')) return;
         setProps('pipes-bulk-bar', {hidden: selected.size === 0});
         if (selected.size) setProps('pipes-selected-count', {children: plural(selected.size) + ' selected'});
-        byId('pipes-select-matching').hidden = selected.size >= shown.matching;
-        setProps('pipes-select-matching', {children: 'Select all ' + shown.matching.toLocaleString('en-US')});
+        var most = Math.min(shown.matching, shown.most || shown.matching);
+        byId('pipes-select-matching').hidden = selected.size >= most;
+        setProps('pipes-select-matching', {
+            children: (most < shown.matching ? 'Select the first ' : 'Select all ') + most.toLocaleString('en-US'),
+        });
     }
 
     function changed() {
+        revision += 1;
         setProps('pipes-selection', {data: {refs: Array.from(selected)}});
         draw();
     }
@@ -102,6 +110,10 @@
         }
         if (button && button.hasAttribute('data-filter')) return removeFilter(button);
         if (button && button.id === 'pipes-clear-selection') return clear();
+        if (button && button.id === 'pipes-select-matching') asked = {filters: shown.filters, revision: revision};
+        var link = target.closest('a[href]');
+        if (link && link.pathname === window.location.pathname && link.origin === window.location.origin
+            && !event.ctrlKey && !event.metaKey && !event.shiftKey) window.setTimeout(navigated, 0);
         var cell = target.closest('.pipes-col-select');
         if (cell) {
             // The whole cell is the checkbox's target.
@@ -127,11 +139,27 @@
         if (event.shiftKey && event.target.closest && event.target.closest('.pipes-col-select')) event.preventDefault();
     });
 
-    function finishBulk(started) {
-        if (source !== started) return;
-        source.close();
+    // The table's address changed by other means than its filters: they follow it, and the
+    // selection (made from the old rows) is dropped before they do.
+    function navigated() {
+        var page = byId('pipes-page');
+        if (!page || window.location.pathname.replace(/\/+$/, '') !== '/dash/pipes') return;
+        clear();
+        var instance = new URLSearchParams(window.location.search).get('instance') || page.getAttribute('data-global');
+        if (instance !== page.getAttribute('data-instance')) { window.location.reload(); return; }
+        setProps('pipes-navigated', {data: {search: window.location.search, at: Date.now()}});
+    }
+    window.addEventListener('mrsm-navigate', navigated);
+    window.addEventListener('popstate', navigated);
+
+    // Ask the server how the job stands: only its answer says that it succeeded.
+    function checkBulk(check) {
+        window.clearTimeout(bulkTimer);
+        if (source) source.close();
         source = null;
-        if (byId('pipes-page')) setProps('pipes-bulk-finished', {data: Date.now()});
+        if (bulk && byId('pipes-page')) {
+            setProps('pipes-bulk-check', {data: Object.assign({job: bulk.job, attempt: 0, checks: 0}, check, {at: Date.now()})});
+        }
     }
 
     window.mrsmPipes = Object.assign(window.mrsmPipes || {}, {
@@ -140,7 +168,7 @@
             var page = byId('pipes-page');
             if (!rendered || !page) return;
             var kept = shown.filters === rendered.filters && shown.page === page;
-            shown = {filters: rendered.filters, matching: rendered.matching, page: page};
+            shown = {filters: rendered.filters, matching: rendered.matching, most: rendered.most, page: page};
             if (!kept) clear();
             var table = byId('pipes-table-markdown');
             if (table && table !== observed) {
@@ -150,19 +178,33 @@
             }
             draw();
         },
-        select: function (refs) {
+        // The answer to Select all, unless the filters or the selection have changed since.
+        selectMatching: function (refs) {
+            if (!asked || asked.filters !== shown.filters || asked.revision !== revision) return;
+            asked = null;
             refs.forEach(function (ref) { selected.add(ref); });
             changed();
         },
-        // The job an action started: its log's event stream says when it ends.
+        // The job an action started: its log's event stream says when to ask how it ended. Without
+        // a stream, or when it closes early, the page asks again and again (`checkBulkLater`).
         followBulk: function (job) {
             clear();
+            window.clearTimeout(bulkTimer);
             if (source) source.close();
             source = null;
-            if (!job.stream) return;
+            bulk = job.job ? job : null;
+            if (!bulk) return;
+            if (!job.stream) return checkBulk();
             var started = source = new EventSource(job.stream);
-            started.addEventListener('stopped', function () { finishBulk(started); });
-            started.onerror = function () { if (started.readyState === 2) finishBulk(started); };
+            function ended() { if (source === started) checkBulk(); }
+            started.addEventListener('stopped', ended);
+            started.onerror = function () { if (started.readyState === 2) ended(); };
+        },
+        checkBulkLater: function (wait) {
+            if (!bulk || wait.job !== bulk.job) return;
+            window.clearTimeout(bulkTimer);
+            var seconds = wait.attempt ? wait.attempt : Math.min(30, 2 * wait.checks);
+            bulkTimer = window.setTimeout(function () { checkBulk(wait); }, seconds * 1000);
         },
         activeFilters: function (values) {
             filterValues = values;

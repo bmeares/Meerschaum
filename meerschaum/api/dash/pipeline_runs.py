@@ -32,10 +32,10 @@ def duration_text(seconds: Any) -> str:
     return (format_duration(seconds) if seconds is not None else '') or '—'
 
 
-def run_state(run: Optional[Dict[str, Any]]) -> Any:
-    """The state of a Pipeline's last run with when it started, or `Never run`."""
+def run_state(run: Optional[Dict[str, Any]], missing: str = 'Never run') -> Any:
+    """The state of a Pipeline's last run with when it started, or `missing`."""
     if not run:
-        return ui.status(None, 'Never run')
+        return ui.status(None, missing)
     state = run.get('status') or ''
     return ui.status(state, html.Span([ui.state_label(state), ' ', time_ago(run['run'].get('started'))]))
 
