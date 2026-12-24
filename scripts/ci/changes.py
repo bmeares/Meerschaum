@@ -10,7 +10,7 @@ Decide which CI jobs a change needs (used by the `changes` job of rust.yaml, pyt
 
 Prints `name=true|false` lines (and appends them to `$GITHUB_OUTPUT` when set):
 
-    rust        fmt, clippy, the hosted `cargo check` legs and the macOS check of pull requests
+    rust        fmt, clippy, the hosted `cargo check` legs and the macOS check after a merge
     rust_test   the self-hosted `cargo nextest` job (also reads a few Python files and imports `meerschaum`)
     pytest      the Python suite (it builds the `_core` extension, so every Rust change runs it)
     parity      regenerate the v4.1.4 fixtures: only the generators, the fixtures and the reference harness

@@ -308,8 +308,8 @@ jobs:
   # ubuntu-latest keeps compile errors visible when the self-hosted runner is down.
   # Full runs also start the native CLI on Windows and macOS with a fresh SQLite instance.
   # macOS legs run on the self-hosted Mac (labels self-hosted/macOS/ARM64/mrsm-mac) when the repository
-  # variable MACOS_RUNNER is `self-hosted`. Pull requests have no macOS leg here: macos-check.yaml
-  # compiles them in a run that nothing waits for (fork code never reaches the Mac).
+  # variable MACOS_RUNNER is `self-hosted`. Pull requests have no macOS leg: macos-check.yaml
+  # compiles for macOS after the merge, in a run that nothing waits for.
   # `gh variable set MACOS_RUNNER --body hosted` sends these legs back to GitHub's runners (a job
   # queued for an offline self-hosted runner only waits).
   check:

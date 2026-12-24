@@ -116,9 +116,9 @@ NEW_CARGO=5.1.2      NEW_PEP=5.1.2          # a pre-release: 5.2.0-rc.1 and 5.2.
    merged commit. Keep fixes in ordinary PRs: a PR with only the version bump, changelog and docs runs
    the packaging and docs checks, not the Rust and Python suites, which the candidate runs in full.
    A PR also runs the isolated-member workflow gate (`pytest / isolated-gate`) when it touches what the
-   gate covers, and `cargo check` for macOS (workflow `macos`) when it touches Rust code. Nothing waits
-   for the macOS check, so look at it before merging: *failed* is a compile error that would fail the
-   candidate; *cancelled* means that no Mac was free, so check that the Mac is online before 5.2.
+   gate covers. `cargo check` for macOS (workflow `macos`) runs after a merge that touches Rust code.
+   Nothing waits for it, so look at the newest run on `main` before 5.2: a failure is a compile error
+   that would fail the candidate, and a check still queued means that the Mac is busy or offline.
 
 ## 5.2 CI on the release commit
 

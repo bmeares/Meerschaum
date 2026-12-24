@@ -13,7 +13,7 @@ Coding conventions are in `CODING_STANDARDS.md`; crate layering and crates.io pu
 | `wheel-platform.yaml` | Called by the wheel matrix | Each platform builds, immediately runs its own compatible smokes, then stages a validated artifact |
 | `docs.yaml` | Strict build when docs inputs change; hosted runners only | Included in the release gate; uploads a website preview |
 | `isolated-gate.yaml` | Called by `pytest.yaml` on its CI-profile wheel and debug CLI | Release call (and manual, with a candidate run): the isolated-member workflow gate on the shipping wheel and CLI |
-| `macos-check.yaml` | PRs that touch Rust code: `cargo check` for macOS; nothing waits for it | None: `rust.yaml` checks and tests macOS itself |
+| `macos-check.yaml` | Merges to `main` that touch Rust code: `cargo check` for macOS; nothing waits for it | None: `rust.yaml` checks and tests macOS itself |
 | `release.yaml` | Definition changes run a metadata check | One manual full candidate; tag pushes only verify an existing successful candidate |
 | `docker-build.yaml` | No automatic build | Explicit manual build/publish; size and offline smoke gates retained |
 
@@ -67,13 +67,11 @@ Two checks that used to run only in a release candidate also run before the merg
   runs on same-repository PRs, on pushes that did not take it over from the PR run, and nightly. A
   failure fails `pytest / summary`. It needs no native console fixture. A `release`-profile run of
   `pytest.yaml` leaves the gate to `release.yaml`, which runs it on the shipping bytes.
-- **`cargo check` on macOS** (`macos-check.yaml`) runs on PRs that touch Rust code. Same-repository PRs
-  use the self-hosted Mac when the repository variable `MACOS_RUNNER` is `self-hosted`; forks, and
-  every PR when it is not, use GitHub's `macos-latest`. A workflow cannot ask whether a self-hosted
-  runner is online, so this one is a run of its own that no other job or summary needs, and its
-  `give-up` job cancels it when no Mac has started the check within 10 minutes. A **failed** check is a
-  compile error to fix before the merge; a **cancelled** one only means that no Mac was free. Do not
-  make it a required status check.
+- **`cargo check` on macOS** (`macos-check.yaml`) runs after each merge to `main` that touches Rust code,
+  on the self-hosted Mac when the repository variable `MACOS_RUNNER` is `self-hosted`, else on GitHub's
+  `macos-latest`. It is not a pull request check: the only Mac is often busy, and a check that cannot
+  start would mark the PR as failed. Nothing waits for it. Look at it before a release candidate: a
+  failure is a compile error that would fail the candidate.
 
 ### Artifact reuse
 

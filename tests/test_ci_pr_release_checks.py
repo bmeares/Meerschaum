@@ -1,7 +1,7 @@
 """
-The checks that used to run only in a release candidate and now also run on pull requests: the
-isolated-member workflow gate (`pytest.yaml` calls `isolated-gate.yaml`) and `cargo check` for macOS
-(`macos-check.yaml`).
+The checks that used to run only in a release candidate and now also run earlier: the isolated-member
+workflow gate on pull requests (`pytest.yaml` calls `isolated-gate.yaml`) and `cargo check` for macOS
+after a merge (`macos-check.yaml`).
 """
 
 import os
@@ -63,43 +63,16 @@ def macos():
     return _load('macos-check.yaml')
 
 
-@pytest.mark.parametrize('repository,variable,mac', [
-    ('project/repo', 'self-hosted', True), ('project/repo', 'hosted', False), ('project/repo', '', False),
-    ('outside/fork', 'self-hosted', False),
-])
-def test_the_macos_check_never_runs_fork_code_on_the_self_hosted_mac(macos, repository, variable, mac):
-    assert set(_triggers(macos)) == {'pull_request'}
-    values = {'github.event.pull_request.head.repo.full_name': repository, 'github.repository': 'project/repo',
-              'vars.MACOS_RUNNER': variable}
-    expected = ['self-hosted', 'macOS', 'ARM64', 'mrsm-mac'] if mac else 'macos-latest'
-    job = macos['jobs']['check']
-    assert _evaluate_actions(job['runs-on'], values) == expected
-    assert _evaluate_actions(job['if'], {'needs.changes.outputs.rust': 'false'}) is False
-    assert _step(job, 'cargo check')['run'] == 'scripts/rust/ci.sh check'
-
-
-def test_nothing_waits_for_the_macos_check(macos, tmp_path):
-    ### A run of its own: a job queued for a Mac keeps only this run open, and `give-up` ends that.
+@pytest.mark.parametrize('variable,mac', [('self-hosted', True), ('hosted', False), ('', False)])
+def test_the_macos_check_runs_after_a_merge_and_nothing_waits_for_it(macos, variable, mac):
+    ### Never on a pull request: a busy Mac would mark it as failed, and fork code must not reach the Mac.
+    assert _triggers(macos) == {'push': {'branches': ['main']}}
     for path in WORKFLOWS.glob('*.yaml'):
         assert 'workflows/macos-check.yaml' not in re.sub(r'(?m)^\s*#.*$', '', path.read_text()), path.name
-    jobs = macos['jobs']
-    assert set(jobs) == {'changes', 'check', 'give-up'} and jobs['check']['needs'] == 'changes'
-    give_up = jobs['give-up']
-    assert give_up['runs-on'] == 'ubuntu-latest' and give_up['needs'] == 'changes'
-    assert give_up['permissions'] == {'actions': 'write'} and macos['permissions'] == {'contents': 'read'}
-    assert not any('checkout' in str(step.get('uses', '')) for step in give_up['steps'])
-    script = give_up['steps'][0]['run']
-    assert f"== \"{jobs['check']['name']}\"" in script and 'SECONDS + 600' in script
-
-    def run(status):
-        calls = tmp_path / f'calls-{status}'
-        gh = tmp_path / 'gh'
-        gh.write_text(f'#!/bin/sh\necho "$@" >> {calls}\ncase "$*" in *jobs*) echo {status};; esac\n')
-        gh.chmod(0o755)
-        env = {'PATH': f"{tmp_path}:{os.environ['PATH']}", 'GITHUB_REPOSITORY': 'project/repo', 'GITHUB_RUN_ID': '7'}
-        subprocess.run(['bash', '-e', '-c', script.replace('+ 600', '+ 1').replace('sleep 20', 'sleep 1')],
-                       env=env, check=True, capture_output=True, timeout=30)
-        return 'runs/7/cancel' in calls.read_text()
-
-    assert run('queued') is True
-    assert run('in_progress') is False and run('completed') is False
+    assert 'concurrency' not in macos, 'a docs-only merge must not cancel a waiting check'
+    job = macos['jobs']['check']
+    assert job['concurrency'] == {'group': 'macos-check', 'cancel-in-progress': True}
+    expected = ['self-hosted', 'macOS', 'ARM64', 'mrsm-mac'] if mac else 'macos-latest'
+    assert _evaluate_actions(job['runs-on'], {'vars.MACOS_RUNNER': variable}) == expected
+    assert _evaluate_actions(job['if'], {'needs.changes.outputs.rust': 'false'}) is False
+    assert _step(job, 'cargo check')['run'] == 'scripts/rust/ci.sh check'
