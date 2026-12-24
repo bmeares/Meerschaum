@@ -45,7 +45,7 @@ On an `api` instance you can delete only your own tokens (administrators can del
 
 ## 🌐 Web UI
 
-The easiest way to can manage tokens is on the [Web Console](/reference/api-instance/web-console). Open the user menu (your username, at the top right) and choose **Tokens**. From here, you can:
+The easiest way to manage tokens is on the [Web Console](/reference/api-instance/web-console). Open the user menu (your username, at the top right) and choose **Tokens**. From here, you can:
 
 -   Create new tokens with **New token**.
 -   Edit, invalidate, or delete existing tokens from the context menu (`⠇`).

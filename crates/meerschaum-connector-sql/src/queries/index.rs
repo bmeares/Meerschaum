@@ -292,11 +292,12 @@ fn index_queries(
                 ChunkInterval::Int(_) => chunk_interval_minutes.to_string(),
             };
             let space = match (&id, create_space_partition) {
-                (Some(id), true) => format!("'{id}', {id_count}, "),
+                (Some(id), true) => format!("'{}', {id_count}, ", id.replace('\'', "''")),
                 _ => String::new(),
             };
+            let (relation, dt) = (pipe_name.replace('\'', "''"), dt.replace('\'', "''"));
             dt_query = Some(format!(
-                "SELECT public.create_hypertable('{pipe_name}', '{dt}', {space}chunk_time_interval => {chunk_time_interval}, if_not_exists => true, migrate_data => true);"
+                "SELECT public.create_hypertable('{relation}', '{dt}', {space}chunk_time_interval => {chunk_time_interval}, if_not_exists => true, migrate_data => true);"
             ));
         } else if let Some(ix_name) = &datetime_index_name
             && Some(dt) != primary_key.as_ref()

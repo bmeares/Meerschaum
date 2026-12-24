@@ -1118,3 +1118,261 @@ async fn record_finished_run_falls_back_to_header_when_nodes_write_fails() {
         record.run.message
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn nodes_that_finish_together_share_one_progress_write() {
+    let records = (0..8).map(|i| rec(&format!("p{i}"), "{}")).collect();
+    let h = Harness::new(records, MemoryStateData::default());
+    let options = ExecutorOptions {
+        workers: 4,
+        ..ExecutorOptions::default()
+    };
+    let (_, record) = h.run(Selection::filter(Default::default()), options).await;
+    assert!(record.run.success.unwrap());
+
+    let writes = h.state.run_writes.lock().unwrap();
+    let headers: Vec<bool> = writes.iter().map(|(header, _)| *header).collect();
+    // The plan, one for the first four starting, one for the second four starting (which also
+    // records the first four as finished), one for them finishing and one for the finished run.
+    assert_eq!(headers, [true, false, false, false, true]);
+    for node in &record.nodes {
+        let recorded: Vec<(u32, bool)> = writes
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter(|row| row.pipe_ref == node.pipe_ref)
+            .map(|row| (row.attempts, row.finished.is_some()))
+            .collect();
+        // Each node is recorded as planned, started and finished, in that order.
+        assert_eq!(
+            recorded,
+            [(0, false), (1, false), (1, true), (1, true)],
+            "{}",
+            node.pipe_ref
+        );
+    }
+}
+
+/// Counts the writes a run had made when each of its syncs began.
+struct WritesAtStart {
+    state: Arc<MemoryState>,
+    seen: Mutex<Vec<(PipeRef, u32, bool)>>,
+}
+
+impl SyncExecutor for WritesAtStart {
+    async fn sync(&self, request: SyncRequest) -> SyncResult {
+        let recorded = self
+            .state
+            .run_writes
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .any(|row| {
+                row.pipe_ref == request.pipe_ref
+                    && row.attempts == request.attempt
+                    && row.started.is_some()
+                    && row.finished.is_none()
+            });
+        self.seen
+            .lock()
+            .unwrap()
+            .push((request.pipe_ref.clone(), request.attempt, recorded));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        SyncResult::new(request.attempt > 1, "Done")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wide_graph_is_recorded_once_per_pass_before_its_syncs_begin() {
+    let retried = r#"{"retry": {"max": 1, "backoff_seconds": 1}}"#;
+    let mut records: Vec<PipeRecord> = (0..100).map(|i| rec(&format!("p{i}"), retried)).collect();
+    records.push(rec("child", r#"{"parents": ["Pipe('sql:main', 'p0')"]}"#));
+    let h = Harness::new(records, MemoryStateData::default());
+    let options = ExecutorOptions {
+        workers: 200,
+        ..ExecutorOptions::default()
+    };
+    let sub = Pipeline::new(Selection::filter(Default::default()))
+        .resolve(&h.graph)
+        .unwrap();
+    let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
+    let executor = Arc::new(WritesAtStart {
+        state: h.state.clone(),
+        seen: Mutex::default(),
+    });
+    let ctx = ExecuteContext {
+        graph: &h.graph,
+        subgraph: &sub,
+        state: &*h.state,
+        executor: executor.clone(),
+        leases: h.leases.clone(),
+        sink: h.sink.clone(),
+        durations: &h.durations,
+    };
+    let record = execute(ctx, plan, &options).await;
+
+    let seen = executor.seen.lock().unwrap();
+    assert!(seen.len() >= 200, "{}", seen.len());
+    // Every attempt, the retries too, was recorded as running before it ran.
+    let missing: Vec<_> = seen.iter().filter(|(_, _, recorded)| !recorded).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(
+        record.nodes.iter().all(|row| row.finished.is_some()),
+        "{:?}",
+        record.run.message
+    );
+    // The plan, the hundred starting, failing, starting again and finishing, the child doing
+    // the same, and the finished run.
+    let writes = h.state.run_writes.lock().unwrap().len();
+    assert!(writes <= 12, "{writes} writes for {} syncs", seen.len());
+}
+
+/// Records when each node began to sync (after its row was written) and how long it takes.
+struct TimedStarts {
+    recorded: WritesAtStart,
+    took: Duration,
+    at: Mutex<Vec<(PipeRef, tokio::time::Instant)>>,
+}
+
+impl SyncExecutor for TimedStarts {
+    async fn sync(&self, request: SyncRequest) -> SyncResult {
+        self.at
+            .lock()
+            .unwrap()
+            .push((request.pipe_ref.clone(), tokio::time::Instant::now()));
+        let _ = self.recorded.sync(request).await;
+        tokio::time::sleep(self.took).await;
+        SyncResult::new(true, "Done")
+    }
+}
+
+/// A parent and its 100 children, which sync for `took` each, `workers` at a time and as many of
+/// their connector as `connector` allows, where a write of the run takes `write`: when each child
+/// started, in milliseconds after the first cursor was read, and the writes by then.
+async fn slow_fan_out(
+    took: Duration,
+    workers: usize,
+    connector: Option<usize>,
+    write: Duration,
+) -> (Vec<u128>, usize) {
+    let mut records = vec![rec("parent", "{}")];
+    records.extend((0..100).map(|i| {
+        rec(
+            &format!("c{i:03}"),
+            r#"{"parents": ["Pipe('sql:main', 'parent')"]}"#,
+        )
+    }));
+    let h = Harness::new(records, MemoryStateData::default());
+    let mut options = ExecutorOptions {
+        workers,
+        ..ExecutorOptions::default()
+    };
+    if let Some(limit) = connector {
+        let keys = h
+            .graph
+            .nodes()
+            .next()
+            .unwrap()
+            .record
+            .connector_keys
+            .clone();
+        options.limits.connectors = [(keys, limit)].into();
+    }
+    let sub = Pipeline::new(Selection::filter(Default::default()).with_graph(true))
+        .resolve(&h.graph)
+        .unwrap();
+    let plan = plan(&h.graph, &sub, &*h.state, &options.plan).await;
+    // Resolving a child takes at least this long from here on.
+    *h.state.cursor_delay.lock().unwrap() = Duration::from_millis(10);
+    *h.state.write_delay.lock().unwrap() = write;
+    let executor = Arc::new(TimedStarts {
+        recorded: WritesAtStart {
+            state: h.state.clone(),
+            seen: Mutex::default(),
+        },
+        took,
+        at: Mutex::default(),
+    });
+    let ctx = ExecuteContext {
+        graph: &h.graph,
+        subgraph: &sub,
+        state: &*h.state,
+        executor: executor.clone(),
+        leases: h.leases.clone(),
+        sink: h.sink.clone(),
+        durations: &h.durations,
+    };
+    let record = execute(ctx, plan, &options).await;
+    assert!(record.run.success.unwrap(), "{:?}", record.run.message);
+    let seen = executor.recorded.seen.lock().unwrap();
+    assert_eq!(seen.len(), 101);
+    assert!(seen.iter().all(|(_, _, recorded)| *recorded), "{seen:?}");
+    let at = executor.at.lock().unwrap();
+    // The parent syncs for `took` and the 10 ms of `WritesAtStart`.
+    let finished = at[0].1 + took + Duration::from_millis(10);
+    let starts = at[1..]
+        .iter()
+        .map(|(_, at)| (*at - finished).as_millis())
+        .collect();
+    (starts, h.state.run_writes.lock().unwrap().len())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_nodes_of_a_wide_fan_out_do_not_wait_for_the_others() {
+    // Resolving all hundred children takes a second or more.
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 4, None, Duration::ZERO).await;
+    assert!(starts[3] < 200, "{starts:?}");
+    assert!(starts[4] > 60_000, "{starts:?}");
+    // Three writes for the parent, one for each of the 25 rounds of four and the finished run.
+    assert!(writes <= 30, "{writes}");
+
+    // Children that end while the others are being resolved hand their slots on.
+    let (starts, writes) = slow_fan_out(Duration::from_millis(1), 4, None, Duration::ZERO).await;
+    assert!(starts[20] < 600, "{starts:?}");
+    assert!(writes <= 104, "{writes}");
+
+    // With a worker for each child, none ends the wait of those before it.
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 200, None, Duration::ZERO).await;
+    assert!(starts[0] < 200, "{starts:?}");
+    assert!(starts[50] < 1_200, "{starts:?}");
+    // One for each 50 ms of resolving, at most.
+    assert!(writes <= 45, "{writes}");
+
+    // Nor does a free worker while the connector has no slot.
+    let (starts, writes) =
+        slow_fan_out(Duration::from_millis(1), 200, Some(2), Duration::ZERO).await;
+    assert!(starts[10] < 700, "{starts:?}");
+    assert!(writes <= 104, "{writes}");
+
+    // Slow writes are made less often.
+    let write = Duration::from_millis(100);
+    let (starts, writes) = slow_fan_out(Duration::from_secs(60), 200, None, write).await;
+    assert!(starts[0] < 1_000, "{starts:?}");
+    assert!(writes <= 15, "{writes}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn connector_limits_add_one_write_to_a_scheduling_pass() {
+    // Two nodes for each of 50 connectors that sync one at a time.
+    let records = (0..100)
+        .map(|i| {
+            PipeRecord::new(
+                "sql:main",
+                &format!("sql:c{:02}", i / 2),
+                &format!("m{i:03}"),
+                None,
+            )
+        })
+        .collect();
+    let h = Harness::new(records, MemoryStateData::default());
+    let mut options = ExecutorOptions {
+        workers: 200,
+        ..ExecutorOptions::default()
+    };
+    options.limits.connectors = (0..50).map(|i| (format!("sql:c{i:02}"), 1)).collect();
+    let (_, record) = h.run(Selection::filter(Default::default()), options).await;
+    assert!(record.run.success.unwrap(), "{:?}", record.run.message);
+    // The plan, two for each half that starts, one for the last ones and the finished run.
+    let writes = h.state.run_writes.lock().unwrap().len();
+    assert!(writes <= 7, "{writes}");
+}

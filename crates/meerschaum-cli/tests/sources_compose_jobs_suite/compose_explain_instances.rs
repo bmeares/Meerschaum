@@ -240,6 +240,13 @@ fn normalized(sysargs: &[String]) -> Vec<serde_json::Value> {
     out
 }
 
+/// epsilon's query as the compose file writes it.
+const EPSILON_SQL: &str = "SELECT * FROM {{ Pipe('sql:w9v', 'alpha') }} \
+    JOIN {{ Pipe('sql:w9v', 'delta', 'north') }}";
+
+/// v4's commands, with one difference (`530-COMPOSE-REGISTERS-AS-WRITTEN` in `PARITY.md`): v4
+/// registers epsilon's query with its references rendered to table names (to alpha's default
+/// table, not its `target`, before alpha is registered).
 fn expected_commands(run: &serde_json::Value) -> Vec<Vec<serde_json::Value>> {
     run["commands"]
         .as_array()
@@ -252,7 +259,19 @@ fn expected_commands(run: &serde_json::Value) -> Vec<Vec<serde_json::Value>> {
                 .iter()
                 .map(|a| a.as_str().unwrap().to_string())
                 .collect();
-            normalized(&sysargs)
+            let mut sysargs = normalized(&sysargs);
+            for arg in &mut sysargs {
+                if let Some(sql) = arg.get_mut("sql")
+                    && sql.as_str().is_some_and(|sql| {
+                        ["w9_alpha_tbl", "sql_w9v_alpha"].iter().any(|alpha| {
+                            sql == format!("SELECT * FROM \"{alpha}\" JOIN \"sql_w9v_delta_north\"")
+                        })
+                    })
+                {
+                    *sql = EPSILON_SQL.into();
+                }
+            }
+            sysargs
         })
         .collect()
 }
@@ -370,7 +389,7 @@ fn assert_registry(
 }
 
 /// `explain` and `up --dry` on a database holding the pipes of `case.json`: the statuses, the
-/// messages, the registration commands (with `{{ Pipe() }}` rendered to table names), and the
+/// messages, the registration commands (with `{{ Pipe() }}` as written), and the
 /// edits `up` makes (v4 edits registered pipes and removes the project's tag from stale ones
 /// even with `--dry`; `--dry` only skips the jobs).
 fn check_registered_project(sandbox: &Sandbox, extra: &[(&str, String)], w9v: &str, quote: &str) {
@@ -418,25 +437,7 @@ fn check_registered_project(sandbox: &Sandbox, extra: &[(&str, String)], w9v: &s
     assert_eq!(infos(&up), want_messages);
     assert_eq!(warnings(&up), Vec::<String>::new());
 
-    let mut want_commands = expected_commands(&want);
-    if !quote.is_empty() {
-        // Schema-qualified table names (`sql_item_name(target, flavor, schema)`).
-        for command in &mut want_commands {
-            for arg in command.iter_mut() {
-                if let Some(sql) = arg.get_mut("sql") {
-                    let text = sql.as_str().unwrap().to_string();
-                    *sql = serde_json::Value::String(
-                        text.replace("\"w9_alpha_tbl\"", &format!("\"{quote}\".\"w9_alpha_tbl\""))
-                            .replace(
-                                "\"sql_w9v_delta_north\"",
-                                &format!("\"{quote}\".\"sql_w9v_delta_north\""),
-                            ),
-                    );
-                }
-            }
-        }
-    }
-    assert_eq!(actual_commands(&commands), want_commands);
+    assert_eq!(actual_commands(&commands), expected_commands(&want));
 
     // `up --dry` edited the registrations (the registration commands were only recorded).
     assert_registry(&registry(w9v), &want);
@@ -657,12 +658,7 @@ fn the_binary_serves_explain_and_registers_in_the_project_environment() {
     let epsilon = registered
         .get(&("sql:w9v".into(), "epsilon".into(), None))
         .unwrap_or_else(|| panic!("epsilon was not registered:\n{text}"));
-    assert_eq!(
-        epsilon.get("sql"),
-        Some(&Value::Str(
-            "SELECT * FROM \"w9_alpha_tbl\" JOIN \"sql_w9v_delta_north\"".into()
-        ))
-    );
+    assert_eq!(epsilon.get("sql"), Some(&Value::Str(EPSILON_SQL.into())));
     // Nothing was registered in the host's root.
     assert!(!sandbox.base.join("host-root/sqlite").exists());
 }

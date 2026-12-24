@@ -1022,18 +1022,29 @@ impl InstanceState {
 
     /// Read nodes for a set of runs, in bounded IN batches (including SQLite/Oracle limits).
     /// The runs themselves have already been read; do not load each run a second time.
+    ///
+    /// Only what identifies a node and its outcome is read (`pipe_ref`, `registration_ref`,
+    /// `registration_id`, `action`, `status`); every other field has its default.
     pub async fn load_nodes_for_runs(
         &self,
         run_ids: &[String],
     ) -> Result<BTreeMap<String, Vec<NodeRow>>, StateError> {
         let mut out: BTreeMap<String, Vec<NodeRow>> = BTreeMap::new();
+        const COLUMNS: [&str; 6] = [
+            "run_id",
+            "pipe_ref",
+            "registration_ref",
+            "registration_id",
+            "action",
+            "status",
+        ];
         for ids in run_ids.chunks(128) {
             let params = str_map(&[(
                 "run_id",
                 Value::List(ids.iter().cloned().map(Value::Str).collect()),
             )]);
             for row in self
-                .read_rows(&self.home, EnginePipe::Nodes, params, None)
+                .read_rows(&self.home, EnginePipe::Nodes, params, Some(&COLUMNS))
                 .await?
             {
                 if let Some(node) = node_from_doc(&row) {
@@ -1646,6 +1657,12 @@ impl StateWriter for InstanceState {
     async fn record_run(&self, run: &RunRecord) -> Result<(), StateError> {
         // Restricted API readers need the original queued node identities before a header
         // can expose whole-run metadata. Never publish a header before its first snapshots.
+        self.record_nodes(run).await?;
+        self.write_rows(&self.home, EnginePipe::Runs, vec![run_doc(&run.run)])
+            .await
+    }
+
+    async fn record_nodes(&self, run: &RunRecord) -> Result<(), StateError> {
         self.write_rows(
             &self.home,
             EnginePipe::Nodes,
@@ -1654,9 +1671,7 @@ impl StateWriter for InstanceState {
                 .map(|n| node_doc(n, run.run.started))
                 .collect(),
         )
-        .await?;
-        self.write_rows(&self.home, EnginePipe::Runs, vec![run_doc(&run.run)])
-            .await
+        .await
     }
 }
 

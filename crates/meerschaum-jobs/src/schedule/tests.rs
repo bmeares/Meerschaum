@@ -29,6 +29,58 @@ fn daily_and_weekday() {
 }
 
 #[test]
+fn combined_schedules_that_never_meet_end_quickly() {
+    for schedule in [
+        "jan & feb",
+        "mon & tue",
+        "* * * 1 * & * * * 2 *",
+        "jan & feb tz America/New_York",
+    ] {
+        let begin = std::time::Instant::now();
+        assert_eq!(parse_schedule(schedule, now()).unwrap().next(), None);
+        assert!(
+            begin.elapsed() < std::time::Duration::from_secs(8),
+            "{schedule}: {:?}",
+            begin.elapsed()
+        );
+    }
+}
+
+#[test]
+fn combined_schedules_that_meet_late_keep_their_fires() {
+    // Each needs more single steps than `AND_STEPS`; the parts alone give the expected fires.
+    for (left, right, zone) in [
+        ("mon-fri", "0 0 29 2 *", ""),
+        ("jan", "2029", ""),
+        ("sat", "0 15 1 1 *", ""),
+        ("*/7 * * * *", "0 9 29 2 mon-fri", ""),
+        ("mon", "0 * 29 2 *", " tz America/New_York"),
+    ] {
+        let part = |p: &str| {
+            parse_schedule(&format!("{p} starting 2025-03-14 15:00{zone}"), now()).unwrap()
+        };
+        let (mut a, mut b) = (part(left), part(right));
+        let (mut x, mut y) = (a.next().unwrap(), b.next().unwrap());
+        let mut both = part(&format!("{left} & {right}"));
+        let mut steps = 0;
+        for _ in 0..3 {
+            while x != y {
+                steps += 1;
+                assert!(steps < 500_000, "{left} & {right} never meet");
+                if x < y {
+                    x = a.next().unwrap();
+                } else {
+                    y = b.next().unwrap();
+                }
+            }
+            assert_eq!(both.next(), Some(x), "{left} & {right}{zone}");
+            (x, y) = (a.next().unwrap(), b.next().unwrap());
+        }
+        assert!(steps > 1_000, "{left} & {right}: {steps} steps");
+    }
+}
+
+#[test]
 fn periods_are_the_longest_gap_between_fires() {
     assert_eq!(period_seconds_at("every 10 minutes", now()), Some(600.0));
     assert_eq!(period_seconds_at("daily", now()), Some(86400.0));

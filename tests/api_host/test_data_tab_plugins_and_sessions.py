@@ -13,10 +13,9 @@ from tests.api_host._helpers import SIGN_IN, run_python, extract_json
 
 def test_data_tab_downloads_csv_only_on_a_click(sandbox):
     """
-    The Data tab is a layout chunk holding Download CSV while `download-dataframe-csv` stays in
-    the page skeleton, so the renderer runs the download callback when the tab opens (inputs of a
-    new chunk whose outputs lie outside it count as changed, whatever `prevent_initial_call`
-    says). That request carries the button's rendered `n_clicks`; only a click downloads.
+    Download CSV arrives with a layout chunk (the Data tab, a pipe's card), so the renderer may
+    run its callback when that opens, whatever `prevent_initial_call` says (a card's output lies
+    outside its chunk). That request carries the button's rendered `n_clicks`; only a click downloads.
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SIGN_IN + '''
@@ -34,43 +33,48 @@ assert pipe.register()[0]
 assert pipe.sync([{'ts': '2026-11-01 00:00:00', 'v': 1}, {'ts': '2026-11-01 01:00:00', 'v': 2}])[0]
 pipe = mrsm.Pipe('rc25', 'csv', instance=instance)
 
-button = next(
-    node for node in pages._walk(pipe_detail.data_tab(pipe, allowed=True))
-    if isinstance(getattr(node, 'id', None), dict) and node.id.get('type') == 'pipe-download-csv-button'
-)
-output, registered = next(
-    (key, value) for key, value in dash_app.callback_map.items()
-    if key.startswith('download-dataframe-csv.data')
-)
+button = next(node for node in pages._walk(pipe_detail.data_tab(pipe, allowed=True))
+              if getattr(node, 'id', None) == 'pipe-data-download')
+card = {'type': 'pipe-download-csv-button', 'index': json.dumps(pipe.meta)}
 endpoint = next(str(rule) for rule in dash_app.server.url_map.iter_rules()
                 if str(rule).endswith('/_dash-update-component'))
-### The renderer's JSON for a dict ID: sorted keys, no spaces.
-prop_id = json.dumps(button.id, sort_keys=True, separators=(',', ':')) + '.n_clicks'
 
-def fire(clicks):
+def fire(download, outputs, inputs, state, prop_id):
+    output = next(key for key in dash_app.callback_map if f'{download}.data' in key)
     response = dash_app.server.test_client().post(endpoint, json={
-        'output': output,
-        'outputs': {'id': 'download-dataframe-csv', 'property': 'data'},
-        'inputs': [[{'id': button.id, 'property': 'n_clicks', 'value': clicks}]],
-        'state': [{'id': 'session-store', 'property': 'data', 'value': session}],
+        'output': output, 'outputs': outputs, 'inputs': inputs,
+        'state': [*state, {'id': 'session-store', 'property': 'data', 'value': session}],
         'changedPropIds': [prop_id],
     })
     body = response.get_json(silent=True) or {}
-    data = (body.get('response') or {}).get('download-dataframe-csv', {}).get('data') or {}
+    data = (body.get('response') or {}).get(download, {}).get('data') or {}
     return {'status': response.status_code, 'filename': data.get('filename'), 'content': data.get('content')}
 
-print('JSON:' + json.dumps({
-    'opened': fire(getattr(button, 'n_clicks', None)),
-    'zero': fire(0),
-    'clicked': fire(1),
-}))
+def tab(clicks):
+    return fire('pipe-data-csv', [
+        {'id': 'pipe-data-csv', 'property': 'data'}, {'id': 'pipe-data-download-alert', 'property': 'children'},
+    ], [{'id': button.id, 'property': 'n_clicks', 'value': clicks}], [
+        {'id': 'pipe-data-table-query', 'property': 'data', 'value': {'range': 'all'}},
+        {'id': 'pipe-detail-meta', 'property': 'data', 'value': pipe_detail.meta_of(pipe)},
+    ], button.id + '.n_clicks')
+
+def on_card(clicks):
+    ### The renderer's JSON for a dict ID: sorted keys, no spaces.
+    return fire('download-dataframe-csv', {'id': 'download-dataframe-csv', 'property': 'data'},
+                [[{'id': card, 'property': 'n_clicks', 'value': clicks}]], [],
+                json.dumps(card, sort_keys=True, separators=(',', ':')) + '.n_clicks')
+
+print('JSON:' + json.dumps({name: {
+    'opened': download(None), 'rendered': download(getattr(button, 'n_clicks', None)),
+    'zero': download(0), 'clicked': download(1),
+} for name, download in {'tab': tab, 'card': on_card}.items()}))
 '''))
-    assert out['opened']['status'] == 204, out['opened']
-    assert out['zero']['status'] == 204, out['zero']
-    clicked = out['clicked']
-    assert clicked['status'] == 200, clicked
-    assert clicked['filename'].startswith('rc25_csv ') and clicked['filename'].endswith('.csv')
-    assert 'ts,v' in clicked['content']
+    for name, answers in out.items():
+        assert [answers[key]['status'] for key in ('opened', 'rendered', 'zero')] == [204] * 3, (name, answers)
+        assert answers['clicked']['status'] == 200, (name, answers)
+        assert 'ts,v' in answers['clicked']['content'], (name, answers)
+    assert out['tab']['clicked']['filename'] == 'rc25_csv.csv'
+    assert out['card']['clicked']['filename'].startswith('rc25_csv ')
 
 
 def test_performance_names_pipes_as_python_writes_them(sandbox):
@@ -110,11 +114,11 @@ print('JSON:' + json.dumps({
     assert '__hidden__' not in history
 
 
-def test_installed_plugins_offer_icon_actions_and_update_only_when_newer(sandbox):
+def test_installed_plugins_offer_update_only_when_newer(sandbox):
     """
-    Uninstall and Update are icon buttons named for their plugin; Update starts hidden and the
-    update check reveals it only when the plugin's repository has a newer version (this server's
-    repository included), for administrators. The detail page links back to All plugins.
+    Update is a button named for its plugin, which starts hidden: the update check reveals it only
+    when the plugin's repository has a newer version (this server's repository included), for
+    administrators. Uninstall is in the row's menu. The detail page links back to Plugins.
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SIGN_IN + '''
@@ -170,8 +174,10 @@ with patch.object(type(get_api_connector()), 'get_plugin_version', return_value=
 detail = pages.build_installed_plugin_detail('rc25_old', rights_for_session(admin))
 back = next(node for node in walk(detail) if getattr(node, 'href', None) == '/dash/plugins')
 print('JSON:' + json.dumps({
-    'buttons': [(b['id']['action'], b['id']['index'], b.get('aria-label'), b.get('title'),
-                 'Update' in str(b.get('children')) or 'Uninstall' in str(b.get('children'))) for b in buttons],
+    'buttons': [(b['id']['action'], b['id']['index'], b.get('children'), b.get('aria-label'), b.get('title'))
+                for b in buttons],
+    'menu': [item.id['action'] for menu in nodes if type(menu).__name__ == 'DropdownMenu'
+             for item in walk(menu) if isinstance(getattr(item, 'id', None), dict)],
     'slots': slots, 'store': sorted(store), 'asked': sorted(asked),
     'shown': shown, 'hidden_for_reader': hidden_for_reader,
     'this_server': this_server, 'local_calls': local.call_count,
@@ -182,12 +188,13 @@ print('JSON:' + json.dumps({
 }))
 '''))
     assert sorted(out['buttons']) == [
-        ['uninstall', 'rc25_local', 'Uninstall rc25_local', 'Uninstall rc25_local', False],
-        ['uninstall', 'rc25_old', 'Uninstall rc25_old', 'Uninstall rc25_old', False],
-        ['uninstall', 'rc25_same', 'Uninstall rc25_same', 'Uninstall rc25_same', False],
-        ['update', 'rc25_old', 'Update rc25_old', 'Update rc25_old', False],
-        ['update', 'rc25_same', 'Update rc25_same', 'Update rc25_same', False],
+        ['uninstall', 'rc25_local', 'Uninstall', None, None],
+        ['uninstall', 'rc25_old', 'Uninstall', None, None],
+        ['uninstall', 'rc25_same', 'Uninstall', None, None],
+        ['update', 'rc25_old', 'Update', 'Update rc25_old', 'Update rc25_old'],
+        ['update', 'rc25_same', 'Update', 'Update rc25_same', 'Update rc25_same'],
     ]
+    assert out['menu'] == ['uninstall'] * 3
     ### Update starts hidden; a plugin without an origin has none.
     assert out['slots'] == {'rc25_old': True, 'rc25_same': True}
     assert out['store'] == ['rc25_old', 'rc25_same']
@@ -197,7 +204,7 @@ print('JSON:' + json.dumps({
     assert out['hidden_for_reader'] == [[True, True], checked, ['Update rc25_old', 'Update rc25_same']]
     assert out['this_server'] == '2.0.0' and out['local_calls'] == 1
     assert out['newer'] == [True, False, False, True, False, False, False]
-    assert out['back'] == ['Link', '← All plugins', 'plugin-back-link']
+    assert out['back'] == ['Link', 'Plugins', 'mrsm-back']
     assert 'Installed plugins' not in out['detail_text']
 
 
@@ -213,8 +220,8 @@ print('JSON:' + json.dumps({'text': text}))
 '''))
     text = out['text']
     assert 'mrsm-icon-folder' in text and 'mrsm-icon-folder-open' in text
-    ### The languages' Font Awesome logos, named for assistive technology.
-    assert "fa-brands fa-python" in text and "fa-brands fa-rust" in text
+    ### The languages' icons, named for assistive technology.
+    assert 'mrsm-icon-python' in text and 'mrsm-icon-rust' in text
     assert "title='Python'" in text and "title='Rust'" in text
     assert "aria-label='Python'" in text and "aria-label='Rust'" in text
     ### Other files keep their suffix.

@@ -1,4 +1,4 @@
-"""Lazy, independently refreshed Performance page and Overview card."""
+"""The Performance page: loaded lazily, refreshed in place."""
 
 import dash
 from dash import Input, Output, State, MATCH, ALL, ClientsideFunction
@@ -24,9 +24,10 @@ def follow_performance_location(search, path):
 
 def _live_update(live, figures, stores, engine_live, engine_figures):
     """
-    The in-place update for `performance-live-data`: the children of the `live()` parts, the
-    charts' figures and the breakdowns' rows by key (the Engine section's `engine-*` keys from its
-    own read). `assets/performance.js` (`mrsmPerformance.live`) sets them on the mounted
+    The update for `performance-live-data`: the charts' figures (always: they are drawn in the
+    browser, in the theme's colors) and, when the page is updated in place, the children of the
+    `live()` parts and the breakdowns' rows, each by key (the Engine section's `engine-*` keys from
+    its own read). `assets/performance.js` (`mrsmPerformance.live`) sets them on the mounted
     components; a key it does not hold leaves that component as it is.
     """
     def _merge(body, engine):
@@ -84,7 +85,7 @@ def render_performance(path, search, window, pipe, pipeline, refresh, interval, 
     """
     Read the metrics afresh for every tick, Refresh, page or selection. When the page already shows
     this selection with the same sections (`performance.body_shape()`), only the mounted parts
-    change (the stats, coverage, notes and recent syncs, the charts' figures, the breakdowns' rows):
+    change (the stats and recent syncs, the charts' figures, the breakdowns' rows):
     replacing the whole body emptied the breakdown tables until `assets/performance.js` refilled
     them, and the page, shorter for a moment, lost its scroll position.
     """
@@ -107,18 +108,22 @@ def render_performance(path, search, window, pipe, pipeline, refresh, interval, 
         _, page, pages, _ = performance.history_window(data, page, page_size)
         shown = data.get('_instance', instance)
         layout = performance.body_shape(data, shown, window or '24h')
-        controls = (performance.filter_options(data.get('_pipe_options'), pipe),
-                    performance.filter_options(data.get('_pipeline_options'), pipeline, 'Pipeline'),
+        ### The timed refresh leaves the filters' choices as they are (every pipe's name, each time).
+        options = ((dash.no_update, dash.no_update) if trigger == 'performance-interval' else (
+            performance.filter_options(data.get('_pipe_options'), pipe),
+            performance.filter_options(data.get('_pipeline_options'), pipeline, 'Pipeline'),
+        ))
+        controls = (*options,
                     pages, page, pages <= 1, *selection, layout)
         engine = _engine(data, window or '24h', engine_shape)
         if shape != layout:
             body = performance.build_body(data, shown, window or '24h', page, page_size)
-            live, figures, stores = {}, {}, {}
+            live, stores = {}, {}
         else:
             body = dash.no_update
             live = performance.live_parts(data, page, page_size)
-            figures = performance.chart_figures(data, performance._scope(data, shown, window or '24h'))
             stores = performance.group_stores(data, shown, window or '24h')
+        figures = performance.chart_figures(data, performance._scope(data, shown, window or '24h'))
         engine_body, engine_layout, engine_live, engine_figures = engine
         return (body, *controls, engine_body, engine_layout,
                 _live_update(live, figures, stores, engine_live, engine_figures))
@@ -148,12 +153,11 @@ def _engine(data, window, mounted_shape):
     except Exception:
         return performance.build_engine(None), None, {}, {}
     layout = performance.engine_shape(health)
+    figures = performance.engine_figures(health, layout[0]) if layout[1] == 'body' else {}
     if layout != mounted_shape:
-        return performance.build_engine(health), layout, {}, {}
-    if layout[1] != 'body':
-        return dash.no_update, layout, {}, {}
-    return (dash.no_update, layout, performance.engine_live_parts(health),
-            performance.engine_figures(health, layout[0]))
+        return performance.build_engine(health), layout, {}, figures
+    return (dash.no_update, layout,
+            performance.engine_live_parts(health) if layout[1] == 'body' else {}, figures)
 
 
 dash_app.clientside_callback(
@@ -162,6 +166,9 @@ dash_app.clientside_callback(
     Output({'type': 'performance-graph', 'chart': ALL}, 'figure'),
     Output({'type': 'performance-group-data', 'group': ALL}, 'data'),
     Input('performance-live-data', 'data'),
+    ### A graph mounted after its figure arrived, and another theme: the figures are drawn again.
+    Input({'type': 'performance-graph', 'chart': ALL}, 'id'),
+    Input('performance-theme', 'data'),
     prevent_initial_call=True,
 )
 
@@ -177,24 +184,3 @@ dash_app.clientside_callback(
     Input({'type': 'performance-group-sort', 'group': MATCH}, 'value'),
     Input({'type': 'performance-group-page', 'group': MATCH}, 'active_page'),
 )
-
-
-@dash_app.callback(
-    Output('overview-performance-body', 'children'),
-    Output('overview-performance-digest', 'data'),
-    Input('overview-interval', 'n_intervals'),
-    State('overview-store', 'data'),
-    State('overview-performance-digest', 'data'),
-    State('session-store', 'data'),
-)
-def render_performance_tile(interval, store, digest, session):
-    from meerschaum.api.dash.callbacks.overview import _changed
-    instance = (store or {}).get('instance')
-    try:
-        data = performance.metrics(instance, session, '24h', with_options=False)
-        children = performance.build_overview_body(data, instance)
-    except PermissionError:
-        children = dbc.Alert('Performance is not available for this selection.', color='secondary')
-    except Exception:
-        children = dbc.Alert('Performance is temporarily unavailable.', color='secondary')
-    return _changed(children, digest)

@@ -393,6 +393,9 @@ impl GrafanaClient {
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
+            // Answers pass through as Grafana encoded them for the browser.
+            .no_gzip()
+            .no_zstd()
             .build()
             .map_err(|e| failed("building the client", e))?;
         Ok(GrafanaClient {

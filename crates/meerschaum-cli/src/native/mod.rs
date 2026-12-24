@@ -24,6 +24,7 @@ pub mod connector_mask;
 pub mod connectors;
 mod dashboards;
 pub mod definition;
+mod deletion;
 pub mod doctor;
 pub mod drivers;
 pub mod editor;

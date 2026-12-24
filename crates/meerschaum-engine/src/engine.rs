@@ -49,7 +49,7 @@ use crate::registry::ConnectorRegistry;
 use crate::runs::{NodeStatus, RunRecord};
 use crate::schedule::{EwmaDurations, schedule};
 use crate::selection::{Pipeline, Selection, Subgraph, Targets};
-use crate::state::{StateSource, StateWriter};
+use crate::state::{CachedState, StateSource, StateWriter};
 use crate::stream::{SinkOptions, StopToken, StreamConfig, SuperviseOptions, run_sink, supervise};
 use crate::sync::{SyncArgs, SyncEnv};
 use admission::RunAdmission;
@@ -575,6 +575,11 @@ impl Engine {
         Ok(())
     }
 
+    /// Plan from this engine's own state, reading each pipe's watermark once per plan.
+    async fn plan_local(&self, graph: &Graph, sub: &Subgraph, options: &PlanOptions) -> Plan {
+        plan(graph, sub, &CachedState::new(self.state.as_ref()), options).await
+    }
+
     /// Plan a selection without running it (`mrsm plan pipes`).
     pub async fn plan(&self, opts: &RunOptions) -> Result<PlannedRun, String> {
         let (graph, subgraph, _) = self.resolve(opts).await?;
@@ -595,7 +600,7 @@ impl Engine {
             }
             None => {
                 self.resume_options(opts, &mut plan_opts).await?;
-                plan(&graph, &subgraph, self.state.as_ref(), &plan_opts).await
+                self.plan_local(&graph, &subgraph, &plan_opts).await
             }
         };
         Ok(PlannedRun {
@@ -623,7 +628,7 @@ impl Engine {
             &planned.graph,
             &planned.subgraph,
             &planned.plan,
-            self.state.as_ref(),
+            &CachedState::new(self.state.as_ref()),
             &plan_opts,
         )
         .await)
@@ -701,7 +706,7 @@ impl Engine {
                 Err(reason) => return RunResult::failed(reason, t0.elapsed()),
             }
         } else {
-            plan(&graph, &sub, self.state.as_ref(), &plan_opts).await
+            self.plan_local(&graph, &sub, &plan_opts).await
         };
         let mut flush_decision = None;
         if self.plan_authority.is_none() && the_plan.needs_confirmation() {
@@ -715,7 +720,7 @@ impl Engine {
                 FlushDecision::KeepPending => the_plan.decline_flushes(),
                 FlushDecision::AcceptDefinition => {
                     plan_opts.skip_flush = true;
-                    the_plan = plan(&graph, &sub, self.state.as_ref(), &plan_opts).await;
+                    the_plan = self.plan_local(&graph, &sub, &plan_opts).await;
                 }
             }
         }

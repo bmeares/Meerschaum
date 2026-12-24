@@ -21,17 +21,21 @@ fn schedule_err(e: meerschaum_jobs::schedule::ScheduleError) -> PyErr {
 #[pymethods]
 impl PyScheduleTrigger {
     /// The next fire time, or `None` when the schedule is exhausted.
-    fn next(&self) -> Option<String> {
-        let mut t = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        t.next().map(|f| meerschaum_jobs::schedule::isoformat(&f))
+    fn next(&self, py: Python<'_>) -> Option<String> {
+        py.detach(|| {
+            let mut t = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            t.next().map(|f| meerschaum_jobs::schedule::isoformat(&f))
+        })
     }
 
     /// The first fire time after `after` (ISO-8601 with an offset).
-    fn next_after(&self, after: &str) -> PyResult<Option<String>> {
+    fn next_after(&self, py: Python<'_>, after: &str) -> PyResult<Option<String>> {
         let after = parse_fire_text(after)?;
-        let mut t = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(t.next_after(after)
-            .map(|f| meerschaum_jobs::schedule::isoformat(&f)))
+        Ok(py.detach(|| {
+            let mut t = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            t.next_after(after)
+                .map(|f| meerschaum_jobs::schedule::isoformat(&f))
+        }))
     }
 
     /// The IANA zone the schedule steps in, or `None` for a fixed offset.

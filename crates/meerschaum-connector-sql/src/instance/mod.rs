@@ -40,11 +40,11 @@ pub mod unique_keys;
 pub mod users;
 pub mod values;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use meerschaum_connector::{ConnectorError, ConnectorResult, InstanceProvider};
 use meerschaum_core::pipe::PipeDefaults;
 use meerschaum_core::{Config, Pipe, static_config};
@@ -199,8 +199,11 @@ impl InstanceSettings {
 
 #[derive(Debug, Default)]
 struct State {
-    /// `_in_memory_temp_tables`: temporary table → ready to drop.
-    temp_tables: IndexMap<String, bool>,
+    /// `_in_memory_temp_tables`: the temporary tables that are ready to drop.
+    temp_tables: IndexSet<String>,
+    /// Those of `temp_tables` without a row in `mrsm_temp_tables`: their owner drops them at once,
+    /// and only the ones it cannot drop are written down for a later sync.
+    unlogged_temp_tables: HashSet<String>,
     /// `_stale_temporary_tables_check_timestamp`.
     stale_check: Option<Instant>,
     /// Whether the instance tables were created (or found) in this process.
@@ -1043,27 +1046,30 @@ impl SqlConnector {
     pub(crate) fn record_temp_tables(&self, tables: &[String], ready_to_drop: bool) {
         let mut st = self.state.lock().expect("state");
         for t in tables {
-            st.temp_tables.insert(t.clone(), ready_to_drop);
+            if ready_to_drop {
+                st.temp_tables.insert(t.clone());
+            } else {
+                st.temp_tables.shift_remove(t);
+            }
         }
     }
 
-    pub(crate) fn ready_temp_tables(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("state")
-            .temp_tables
-            .iter()
-            .filter(|(_, ready)| **ready)
-            .map(|(t, _)| t.clone())
-            .collect()
+    /// Note staged tables to be dropped by the caller's next `drop_temporary_tables()`, without
+    /// writing them down first.
+    pub(crate) fn stage_temp_tables_for_drop(&self, tables: &[String]) {
+        let mut st = self.state.lock().expect("state");
+        for t in tables {
+            st.temp_tables.insert(t.clone());
+            st.unlogged_temp_tables.insert(t.clone());
+        }
     }
 
-    pub(crate) fn forget_temp_table(&self, table: &str) {
-        self.state
-            .lock()
-            .expect("state")
-            .temp_tables
-            .shift_remove(table);
+    /// Take the tables that are ready to drop (each is handed to one caller), and those of them
+    /// that have no row in `mrsm_temp_tables`.
+    pub(crate) fn take_ready_temp_tables(&self) -> (Vec<String>, HashSet<String>) {
+        let mut st = self.state.lock().expect("state");
+        let ready = std::mem::take(&mut st.temp_tables).into_iter().collect();
+        (ready, std::mem::take(&mut st.unlogged_temp_tables))
     }
 
     pub(crate) fn stale_check(&self) -> Option<Instant> {

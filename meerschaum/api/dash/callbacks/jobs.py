@@ -4,8 +4,8 @@
 
 """
 Callbacks of the Jobs page: the jobs table (its rows' actions, its delete dialog and its refresh
-in place), the job cards (Start, Pause, Stop, Restart, Delete, logs), the filter and the New job
-form.
+in place), a job's page and card (Start, Pause, Stop, Restart, Delete, logs), the filter and the
+New job form.
 """
 
 from __future__ import annotations
@@ -22,44 +22,53 @@ from meerschaum.api import CHECK_UPDATE
 from meerschaum.api.dash import dash_app
 from meerschaum.api.dash.sessions import get_username_from_session
 from meerschaum.utils.packages import attempt_import, import_dcc, import_html
-from meerschaum.api.dash.components import alert_from_success_tuple, build_cards_grid
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
+from meerschaum.api.dash.job_form import (
+    action_selects_pipeline,
+    action_selects_pipes,
+    build_new_job_modal,
+    build_new_job_sysargs,
+    job_action_options,
+    job_command_preview,
+    read_pipelines,
+    read_pipes_options,
+    schedule_summary,
+    validate_new_job_name,
+)
+from meerschaum.api.dash.job_logs import JOB_LOGS_REFRESH_MS, job_error
 from meerschaum.api.dash.jobs import (
-    STATUS_EMOJI,
+    JOB_FILTER_STATES,
+    JOB_GROUPS,
     JOBS_FILTER_THRESHOLD,
     JOBS_REFRESH_MS,
-    JOB_GROUPS,
-    build_job_card,
-    build_jobs_table,
+    actions_class_name,
+    build_archived_run_row,
+    build_job_page,
+    build_job_page_actions,
+    build_job_row_actions,
     build_jobs_delete_modal,
-    build_job_row_menu,
+    build_jobs_table,
+    build_manage_job_buttons_div_children,
+    build_process_timestamps_children,
+    build_row_result,
     build_row_status,
-    build_archived_run_card,
+    build_status_children,
     get_job_snapshots,
+    group_class_name,
     invalidate_job_snapshots,
     is_automatic_job,
-    job_visible_to_session,
-    jobs_route_group_allowed,
-    may_manage_jobs,
-    build_manage_job_buttons_div_children,
-    build_status_children,
-    build_process_timestamps_children,
-    build_new_job_sysargs,
-    job_command_preview,
-    job_action_options,
-    action_selects_pipes,
-    action_selects_pipeline,
-    pipes_keys_options,
-    validate_new_job_name,
-    build_new_job_modal,
-    JOB_FILTER_STATES,
     job_filter_state,
     job_group,
     job_health,
+    job_last_result,
     job_last_run,
-    actions_class_name,
-    group_class_name,
-    row_class_name,
+    job_next_run,
     job_rights,
+    job_state,
+    job_visible_to_session,
+    jobs_route_group_allowed,
+    row_class_name,
 )
 from meerschaum.api.dash._support import get_job as _get_job
 dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
@@ -137,15 +146,15 @@ def delete_job(job) -> SuccessTuple:
 
 
 def _buttons_variant(class_name: Optional[str]) -> str:
-    """`row` for the actions of a table row, else `card`."""
-    return 'row' if 'job-row-actions' in str(class_name or '') else 'card'
+    """`page` for the actions of a job's page, else `card`."""
+    return 'page' if 'job-page-actions' in str(class_name or '') else 'card'
 
 
 def build_job_actions(job, variant: str):
-    """The actions of a job: a card's buttons or a table row's menu."""
+    """The actions of a job: a card's buttons or its page's."""
     if job is None:
         return []
-    return build_job_row_menu(job) if variant == 'row' else build_manage_job_buttons_div_children(job)
+    return build_job_page_actions(job) if variant == 'page' else build_manage_job_buttons_div_children(job)
 
 
 @dash_app.callback(
@@ -181,7 +190,6 @@ def manage_job_button_click(
     job_name = component_dict['index']
     manage_job_action = component_dict['action']
     from meerschaum.api.dash.access import resolve_viewer
-    from meerschaum.api.dash.jobs import job_rights
     if not job_rights(resolve_viewer(session_data)).get(manage_job_action, False):
         username = get_username_from_session(session_id)
         return (
@@ -282,7 +290,6 @@ def job_delete_modal(
     ### Confirm button: actually delete the job (`jobs:delete`).
     session_id = (session_data or {}).get('session-id', None)
     from meerschaum.api.dash.access import resolve_viewer
-    from meerschaum.api.dash.jobs import job_rights
     if not job_rights(resolve_viewer(session_data)).get('delete', False):
         username = get_username_from_session(session_id)
         return True, alert_from_success_tuple(
@@ -396,7 +403,7 @@ def render_job_page_from_url(
 ):
     """
     Load the Jobs page (`/dash/jobs`, or `/dash/runs` for its Runs tab; `?status=stalled` shows
-    the jobs in one state, as the Overview's Jobs tile links) or one job's card
+    the jobs in one state, as the Overview's Jobs tile links) or one job's page
     (`/dash/jobs/{name}`).
     """
     is_runs = str(pathname).startswith('/dash/runs')
@@ -404,84 +411,68 @@ def render_job_page_from_url(
         return no_update
 
     session_id = (session_data or {}).get('session-id', None)
-    authenticated = _signed_in(session_id)
+    rights = job_rights(_viewer_of(session_id))
 
     job_name = pathname.replace('/dash/runs' if is_runs else '/dash/jobs', '').lstrip('/').rstrip('/')
-    if not job_name:
-        from urllib.parse import parse_qs
-        status = parse_qs(str(search or '').lstrip('?')).get('status', [None])[0]
-        status = status if status in JOB_FILTER_STATES else None
-        return [
-            html.Div(
-                [
-                    dbc.Tabs(
-                        [dbc.Tab(label='Jobs', tab_id='jobs'), dbc.Tab(label='Runs', tab_id='runs')],
-                        id='jobs-page-tabs',
-                        active_tab=('runs' if is_runs else 'jobs'),
-                    ),
-                    html.Div(
-                        dbc.Button('New job', id='jobs-new-button', color='primary'),
-                        id='jobs-new-button-div',
-                        hidden=(is_runs or not job_rights().get('create', False)),
-                        className='jobs-toolbar-actions',
-                    ),
-                ],
-                className='jobs-toolbar',
-            ),
-            html.Div(
-                [
-                    dbc.Input(
-                        id='jobs-filter-input',
-                        type='search',
-                        placeholder='Filter jobs',
-                        debounce=True,
-                        autoComplete='off',
-                    ),
-                    dbc.Button(
-                        [JOB_FILTER_STATES.get(status, ''), ' ', html.Span('✕', **{'aria-hidden': 'true'})],
-                        id='jobs-status-filter-clear',
-                        color='secondary',
-                        outline=True,
-                        size='sm',
-                        title='Show every job',
-                        style=({} if status else {'display': 'none'}),
-                    ),
-                ],
-                id='jobs-filter-div',
-                hidden=not status,
-                className='jobs-filter',
-            ),
-            dcc.Store(id='jobs-status-filter', data=status),
-            html.Div(id='jobs-alert-div'),
-            html.Div(id='jobs-page-tab-content'),
-            html.Br(),
-            build_new_job_modal(),
-            build_jobs_delete_modal(),
-            ### The refresh (`refresh_jobs_table`): the interval ticks, `gate_jobs_refresh`
-            ### forwards a tick unless the viewer is using the table (`jobs-refresh-tick`), and a
-            ### job that appeared rebuilds the table (`jobs-structure-changed`, then
-            ### `jobs-list-refresh`, when the viewer is not using it either).
-            dcc.Interval(id='jobs-list-interval', interval=JOBS_REFRESH_MS, n_intervals=0),
-            dcc.Store(id='jobs-refresh-tick', data=None),
-            dcc.Store(id='jobs-action-done', data=None),
-            dcc.Store(id='jobs-created', data=None),
-            dcc.Store(id='jobs-structure-changed', data=None),
-            dcc.Store(id='jobs-list-refresh', data=0),
-            dcc.Store(id='jobs-rendered-names', data=None),
-        ]
+    if job_name:
+        job = _get_job(job_name)
+        if not job.exists() or not job_visible_to_session(job, session_id):
+            return ui.page('Job not found', ui.empty_state(
+                f"No job is named '{job_name}'",
+                actions=html.A('Jobs', href='/dash/jobs', className='btn btn-secondary'),
+            ), back=('Jobs', '/dash/jobs'))
+        logs = _read_job_logs(job_name, session_id) if rights.get('logs') else None
+        return build_job_page(job, rights if _signed_in(session_id) else {}, logs)
 
-    job = _get_job(job_name)
-    if not job.exists() or not job_visible_to_session(job, session_id):
-        return [
-            html.Br(),
-            html.H2("404: Job does not exist."),
-        ]
-
-    return [
-        html.Br(),
-        build_job_card(job, authenticated=authenticated, include_follow=False),
-        html.Br(),
-    ]
+    from urllib.parse import parse_qs
+    status = parse_qs(str(search or '').lstrip('?')).get('status', [None])[0]
+    status = status if status in JOB_FILTER_STATES else None
+    return ui.page('Jobs', [
+        dbc.Tabs(
+            [dbc.Tab(label='Jobs', tab_id='jobs'), dbc.Tab(label='Runs', tab_id='runs')],
+            id='jobs-page-tabs',
+            active_tab=('runs' if is_runs else 'jobs'),
+        ),
+        ui.filters(
+            dbc.Input(
+                id='jobs-filter-input',
+                type='search',
+                placeholder='Filter jobs',
+                debounce=300,
+                autoComplete='off',
+                class_name='mrsm-search',
+            ),
+            dbc.Button(
+                [JOB_FILTER_STATES.get(status, ''), ' ', build_icon('x')],
+                id='jobs-status-filter-clear',
+                color='secondary',
+                title='Show every job',
+                style=({} if status else {'display': 'none'}),
+            ),
+            id='jobs-filter-div',
+            hidden=not status,
+        ),
+        dcc.Store(id='jobs-status-filter', data=status),
+        html.Div(id='jobs-alert-div'),
+        html.Div(id='jobs-page-tab-content'),
+        build_new_job_modal(),
+        build_jobs_delete_modal(),
+        ### The refresh (`refresh_jobs_table`): the interval ticks, `gate_jobs_refresh`
+        ### forwards a tick unless the viewer is using the table (`jobs-refresh-tick`), and a
+        ### job that appeared rebuilds the table (`jobs-structure-changed`, then
+        ### `jobs-list-refresh`, when the viewer is not using it either).
+        dcc.Interval(id='jobs-list-interval', interval=JOBS_REFRESH_MS, n_intervals=0),
+        dcc.Store(id='jobs-refresh-tick', data=None),
+        dcc.Store(id='jobs-action-done', data=None),
+        dcc.Store(id='jobs-created', data=None),
+        dcc.Store(id='jobs-structure-changed', data=None),
+        dcc.Store(id='jobs-list-refresh', data=0),
+        dcc.Store(id='jobs-rendered-names', data=None),
+    ], actions=html.Div(
+        dbc.Button('New job', id='jobs-new-button', color='primary'),
+        id='jobs-new-button-div',
+        hidden=(is_runs or not rights.get('create', False)),
+    ), class_name='jobs-page')
 
 
 def _viewer_of(session_id: Optional[str]):
@@ -527,7 +518,6 @@ def _matches(job, filter_text: Optional[str], status: Optional[str] = None) -> b
     Output('jobs-rendered-names', 'data'),
     Output('jobs-filter-div', 'hidden'),
     Output('jobs-new-button-div', 'hidden'),
-    Output('refresh-jobs-interval', 'disabled'),
     Input('jobs-page-tabs', 'active_tab'),
     Input('jobs-filter-input', 'value'),
     Input('jobs-list-refresh', 'data'),
@@ -542,8 +532,7 @@ def render_jobs_page_tab(
     session_data: Optional[Dict[str, Any]],
 ):
     """
-    Build the active tab of the Jobs page: the jobs table (Jobs), or the runs' cards (Runs, which
-    the cards' own refresh, `refresh-jobs-interval`, keeps current).
+    Build the active tab of the Jobs page: the table of the jobs, or of the console's runs.
     """
     if active_tab not in JOBS_PAGE_TABS:
         raise PreventUpdate
@@ -558,7 +547,6 @@ def render_jobs_page_tab(
         {'tab': active_tab, 'names': names, 'filter': filter_text or '', 'status': status},
         total <= JOBS_FILTER_THRESHOLD and not filter_text and not status,
         is_runs or not job_rights(_viewer_of(session_id)).get('create', False),
-        not is_runs,
     )
 
 
@@ -583,53 +571,40 @@ def build_jobs_tab(
     status: Optional[str] = None,
 ):
     """
-    The jobs of a tab: persistent jobs (the jobs table), or the console's runs (cards of the
-    automatic execution workers and of the summaries retained after their output expired).
-    With `with_total`, return `(content, names, total)`: the names shown and how many jobs the
-    tab has before filtering.
+    The table of a tab: the persistent jobs, or the console's runs (the automatic execution
+    workers, then the summaries retained after their output expired). With `with_total`, return
+    `(content, names, total)`: the names shown and how many jobs the tab has before filtering.
     """
-    ### Each control follows the viewer's job permissions (`job_rights`).
-    authenticated = _signed_in(session_id)
-    rights = job_rights(_viewer_of(session_id))
     listed = _listed_jobs(is_runs, session_id)
-    total = len(listed)
     shown = [job for job in listed.values() if _matches(job, filter_text, status)]
-    names = [job.name for job in shown]
-
-    archived = []
+    problem, archived = None, []
     if is_runs and _viewer_of(session_id).can('jobs:read'):
         from meerschaum.api.dash.execute import execution_request
         try:
             records = execution_request('/execute/runs', get_username_from_session(session_id)) or []
-            archived = [build_archived_run_card(record) for record in records]
+            words = str(filter_text or '').lower().split()
+            archived = [
+                build_archived_run_row(record) for record in records
+                if all(word in str(record.get('name', '')).lower() for word in words)
+            ]
         except Exception as exc:
-            archived = [alert_from_success_tuple((False, f'Unable to load retained summaries: {exc}'))]
+            problem = alert_from_success_tuple((False, f'Unable to load retained summaries: {exc}'))
 
-    if not shown and not archived:
-        if filter_text:
-            content = html.P(f"No jobs match '{filter_text}'.", className='text-muted jobs-empty')
-        elif status:
-            content = html.Div(html.H5(f"No {JOB_FILTER_STATES[status].lower()} jobs"), className='jobs-empty')
-        elif is_runs:
-            content = html.Div(html.H5('No runs'), className='jobs-empty')
-        else:
-            content = html.Div(
-                [html.H5('No jobs')] + (
-                    [dbc.Button('New job', id='jobs-empty-new-button', color='primary')]
-                    if rights.get('create') else []
-                ),
-                className='jobs-empty',
-            )
-    elif is_runs:
-        cards = [
-            build_job_card(job, authenticated=authenticated, include_follow=False)
-            for job in shown
-        ] + archived
-        content = build_cards_grid(cards, 3)
+    if shown or archived:
+        ### Each control follows the viewer's job permissions (`job_rights`).
+        content = build_jobs_table(
+            shown, authenticated=_signed_in(session_id), archived=archived, recent_first=is_runs,
+        )
+    elif filter_text:
+        content = ui.empty_state(f"No {'runs' if is_runs else 'jobs'} match '{filter_text}'", className='jobs-empty')
+    elif status:
+        content = ui.empty_state(f"No {JOB_FILTER_STATES[status].lower()} jobs", className='jobs-empty')
     else:
-        content = build_jobs_table(shown, authenticated=authenticated)
+        content = ui.empty_state('No runs' if is_runs else 'No jobs', className='jobs-empty')
+    if problem is not None:
+        content = [problem, content]
     if with_total:
-        return content, names, total
+        return content, [job.name for job in shown], len(listed)
     return content
 
 
@@ -675,13 +650,16 @@ dash_app.clientside_callback(
 )
 
 
+#: What the refresh sends for each row of the jobs table, in the order of its outputs.
+ROW_OUTPUTS = (
+    'row_class', 'status', 'status_class', 'last_run', 'last_run_title', 'result', 'result_class',
+    'next_run', 'next_run_title', 'actions', 'actions_class', 'error',
+)
+
+
 def table_refresh_outputs(
     row_names: List[str],
-    row_classes: List[Optional[str]],
-    status_classes: List[Optional[str]],
-    last_runs: List[Any],
-    last_run_titles: List[Any],
-    actions_classes: List[Optional[str]],
+    current: Dict[str, List[Any]],
     group_names: List[str],
     group_classes: List[Optional[str]],
     group_counts: List[Any],
@@ -691,123 +669,140 @@ def table_refresh_outputs(
     now: Optional[datetime] = None,
 ) -> Tuple[Any, ...]:
     """
-    The outputs of `refresh_jobs_table` from the table's current state: for each row its group
-    class (a job that went away, or out of the filter, is hidden), Status, Last Run and (when the
-    job's status changed) menu, `no_update` where nothing changed; the groups' counts and
-    classes; and `jobs-structure-changed` when a job that is not in the table appeared.
+    The outputs of `refresh_jobs_table` from the table's `current` state (a list per name of
+    `ROW_OUTPUTS` the browser sends): for each row its group class (a job that went away, or out
+    of the filter, is hidden), status, last run and how it ended, next run, error line and (when
+    the job's status changed) actions, `no_update` where nothing changed; the groups' classes and
+    counts; and `jobs-structure-changed` when a job that is not in the table appeared.
     """
     snapshots = get_job_snapshots() if snapshots is None else snapshots
+    is_runs = rendered.get('tab') == 'runs'
     filter_text, status = rendered.get('filter'), rendered.get('status')
     shown = {
         name: job
         for name, job in snapshots.items()
-        if not is_automatic_job(job)
+        if is_automatic_job(job) == is_runs
         and job_visible_to_session(job, session_id)
         and _matches(job, filter_text, status)
     }
-    may_manage = _signed_in(session_id)
-    rights = job_rights(_viewer_of(session_id)) if may_manage else {}
+    rights = job_rights(_viewer_of(session_id)) if _signed_in(session_id) else {}
 
     def changed(new, old):
         return no_update if new == old else new
 
-    out_rows, out_status, out_status_class, out_last, out_title, out_menu, out_menu_class = (
-        [], [], [], [], [], [], []
-    )
+    columns: Dict[str, List[Any]] = {name: [] for name in ROW_OUTPUTS}
     counts = {group: 0 for group, _ in JOB_GROUPS}
     for index, name in enumerate(row_names):
+        old = {key: values[index] for key, values in current.items()}
         job = shown.get(name)
         if job is None:
             ### Gone (deleted, or out of the filter): hidden where it is, until it comes back.
-            current = str(row_classes[index] or 'job-row')
-            gone = current if 'job-row-gone' in current.split() else current + ' job-row-gone'
-            out_rows.append(changed(gone, row_classes[index]))
-            for out in (out_status, out_status_class, out_last, out_title, out_menu, out_menu_class):
-                out.append(no_update)
-            continue
-        counts[job_group(job)] += 1
-        out_rows.append(changed(row_class_name(job), row_classes[index]))
-        health = job_health(job)
-        word, status_class = build_row_status(job, health)
-        new_status_class = changed(status_class, status_classes[index])
-        out_status_class.append(new_status_class)
-        out_status.append(no_update if new_status_class is no_update else word)
-        text, title = job_last_run(job, health, now=now)
-        out_last.append(changed(text, last_runs[index]))
-        out_title.append(changed(title, last_run_titles[index]))
-        menu_class = actions_class_name(job, 'row')
-        if menu_class.split() == str(actions_classes[index] or '').split():
-            out_menu.append(no_update)
-            out_menu_class.append(no_update)
+            row_class = str(old['row_class'] or 'job-row')
+            gone = row_class if 'job-row-gone' in row_class.split() else row_class + ' job-row-gone'
+            new = {'row_class': changed(gone, old['row_class'])}
         else:
-            out_menu.append(build_job_row_menu(job, rights=rights) if may_manage else [])
-            out_menu_class.append(menu_class)
+            counts[job_group(job)] += 1
+            health = job_health(job)
+            state = job_state(job, health)
+            word, status_class = build_row_status(job, health)
+            last_run, last_run_title = job_last_run(job, health, now=now)
+            next_run, next_run_title = job_next_run(job, health, now=now)
+            result, result_class = build_row_result(job_last_result(job, health, state))
+            actions_class = actions_class_name(job, 'row')
+            new = {
+                'row_class': row_class_name(job),
+                'status_class': status_class,
+                'last_run': last_run,
+                'last_run_title': last_run_title,
+                'result_class': result_class,
+                'next_run': next_run,
+                'next_run_title': next_run_title,
+                'actions_class': actions_class,
+                'error': job_error(job, state, health) if rights.get('logs') else '',
+            }
+            new = {key: changed(value, old[key]) for key, value in new.items()}
+            ### A button being replaced loses a click: only with the job's status.
+            if new['actions_class'] is not no_update:
+                new['actions'] = build_job_row_actions(job, rights=rights) if rights else []
+            if new['status_class'] is not no_update:
+                new['status'] = word
+            if new['result_class'] is not no_update:
+                new['result'] = result
+        for key, values in columns.items():
+            values.append(new.get(key, no_update))
 
-    out_group_classes = [
-        changed(group_class_name(group, counts.get(group, 0)), group_classes[index])
-        for index, group in enumerate(group_names)
-    ]
-    out_group_counts = [
-        changed(str(counts.get(group, 0)), group_counts[index])
-        for index, group in enumerate(group_names)
-    ]
+    out_group_classes, out_group_counts = [], []
+    for index, group in enumerate(group_names):
+        count = counts.get(group, 0)
+        out_group_classes.append(changed(group_class_name(group, count), group_classes[index]))
+        out_group_counts.append(changed(str(count), group_counts[index]))
     appeared = sorted(set(shown) - set(row_names))
     structure = {'appeared': appeared, 'at': time.time()} if appeared else no_update
-    return (
-        out_rows, out_status, out_status_class, out_last, out_title, out_menu, out_menu_class,
-        out_group_classes, out_group_counts, structure,
-    )
+    return (*columns.values(), out_group_classes, out_group_counts, structure)
+
+
+def _row_prop(kind: str, prop: str, dependency=Output):
+    return dependency({'type': kind, 'index': ALL}, prop)
 
 
 @dash_app.callback(
-    Output({'type': 'job-row', 'index': ALL}, 'className'),
-    Output({'type': 'job-row-status', 'index': ALL}, 'children'),
-    Output({'type': 'job-row-status', 'index': ALL}, 'className'),
-    Output({'type': 'job-row-last-run', 'index': ALL}, 'children'),
-    Output({'type': 'job-row-last-run', 'index': ALL}, 'title'),
-    Output({'type': 'job-row-actions', 'index': ALL}, 'children'),
-    Output({'type': 'job-row-actions', 'index': ALL}, 'className'),
-    Output({'type': 'jobs-group', 'index': ALL}, 'className'),
-    Output({'type': 'jobs-group-count', 'index': ALL}, 'children'),
+    _row_prop('job-row', 'className'),
+    _row_prop('job-row-status', 'children'),
+    _row_prop('job-row-status', 'className'),
+    _row_prop('job-row-last-run', 'children'),
+    _row_prop('job-row-last-run', 'title'),
+    _row_prop('job-row-result', 'children'),
+    _row_prop('job-row-result', 'className'),
+    _row_prop('job-row-next-run', 'children'),
+    _row_prop('job-row-next-run', 'title'),
+    _row_prop('job-row-actions', 'children'),
+    _row_prop('job-row-actions', 'className'),
+    _row_prop('job-row-error', 'children'),
+    _row_prop('jobs-group', 'className'),
+    _row_prop('jobs-group-count', 'children'),
     Output('jobs-structure-changed', 'data'),
     Input('jobs-refresh-tick', 'data'),
     Input('jobs-action-done', 'data'),
     Input('jobs-created', 'data'),
-    State({'type': 'job-row', 'index': ALL}, 'className'),
-    State({'type': 'job-row-status', 'index': ALL}, 'className'),
-    State({'type': 'job-row-last-run', 'index': ALL}, 'children'),
-    State({'type': 'job-row-last-run', 'index': ALL}, 'title'),
-    State({'type': 'job-row-actions', 'index': ALL}, 'className'),
-    State({'type': 'jobs-group', 'index': ALL}, 'className'),
-    State({'type': 'jobs-group-count', 'index': ALL}, 'children'),
     State('jobs-rendered-names', 'data'),
     State('session-store', 'data'),
+    _row_prop('jobs-group', 'className', State),
+    _row_prop('jobs-group-count', 'children', State),
+    _row_prop('job-row', 'className', State),
+    _row_prop('job-row-status', 'className', State),
+    _row_prop('job-row-last-run', 'children', State),
+    _row_prop('job-row-last-run', 'title', State),
+    _row_prop('job-row-result', 'className', State),
+    _row_prop('job-row-next-run', 'children', State),
+    _row_prop('job-row-next-run', 'title', State),
+    _row_prop('job-row-actions', 'className', State),
+    _row_prop('job-row-error', 'children', State),
     prevent_initial_call=True,
 )
 def refresh_jobs_table(
-    tick, action_done, created,
-    row_classes, status_classes, last_runs, last_run_titles, actions_classes,
-    group_classes, group_counts, rendered, session_data,
+    tick, action_done, created, rendered, session_data, group_classes, group_counts, *row_states,
 ):
     """
-    Refresh the jobs table in place (every `JOBS_REFRESH_MS`, and after an action): each row's
-    group, Status and Last Run, its menu when its status changed, the groups' counts. Nothing is
-    rebuilt, so the page keeps its scroll position, open menus, filter and selection; a job that
-    is not in the table yet rebuilds it (through `jobs-structure-changed`).
+    Refresh the table in place (every `JOBS_REFRESH_MS`, and after an action): what changed in
+    each row, and the groups' counts. Nothing is rebuilt, so the page keeps its scroll position,
+    open menus, filter and selection; a job that is not in the table yet rebuilds it (through
+    `jobs-structure-changed`).
     """
-    if not rendered or rendered.get('tab') != 'jobs':
+    if not rendered or rendered.get('tab') not in JOBS_PAGE_TABS:
         raise PreventUpdate
     outputs = dash.callback_context.outputs_list
     row_names = [item['id']['index'] for item in outputs[0]]
-    group_names = [item['id']['index'] for item in outputs[7]]
+    group_names = [item['id']['index'] for item in outputs[len(ROW_OUTPUTS)]]
     session_id = (session_data or {}).get('session-id', None)
     try:
         snapshots = get_job_snapshots()
     except Exception:
         raise PreventUpdate
+    ### The states the browser sends: `ROW_OUTPUTS` without the children built from another one.
+    names = [name for name in ROW_OUTPUTS if name not in ('status', 'result', 'actions')]
     return table_refresh_outputs(
-        row_names, row_classes, status_classes, last_runs, last_run_titles, actions_classes,
-        group_names, group_classes, group_counts, rendered, session_id, snapshots=snapshots,
+        row_names, dict(zip(names, row_states)), group_names, group_classes, group_counts, rendered,
+        session_id, snapshots=snapshots,
     )
 
 
@@ -903,6 +898,8 @@ def jobs_table_action(row_clicks, cancel_clicks, confirm_clicks, target, typed_n
         job = None
     if job is None or not job.exists() or not job_visible_to_session(job, session_id):
         raise PreventUpdate
+    if action == 'retain':
+        return outputs(alert=retain_run(job_name, username), done=time.time())
     if action not in ('start', 'stop', 'pause', 'restart'):
         return outputs(alert=alert_from_success_tuple((False, f"Invalid action '{action}'.")))
     old_status = job.status
@@ -935,32 +932,6 @@ def enable_jobs_delete_confirm(typed_name: Optional[str], target: Optional[str])
 # New job.
 ########################################################################################
 
-def _pipes_keys_options(instance) -> Tuple[Dict[str, List[str]], Optional[str]]:
-    """
-    The connectors, metrics, locations and tags of the instance's pipes (internal ones aside),
-    from one `fetch_pipes_keys()`, and why they could not be read (`None` when they could).
-    """
-    from meerschaum.api.dash import access
-    try:
-        ### Only the pipes the viewer may see name their keys and tags here.
-        viewer = access.current_viewer()
-        visible = access.visible_registrations(viewer, instance)
-        options, _ = pipes_keys_options(visible)
-    except Exception as e:
-        empty = {'connector_keys': [], 'metric_keys': [], 'location_keys': [], 'tags': []}
-        return empty, f"Failed to read the pipes of '{instance}': {e}"
-    return options, None
-
-
-def _pipeline_options(instance) -> List[str]:
-    """The saved Pipelines of the instance (its registry) the viewer may see."""
-    try:
-        from meerschaum.api.dash.access import visible_pipelines
-        return sorted(visible_pipelines(instance))
-    except Exception:
-        return []
-
-
 def _new_job_instance():
     """The instance the New job form selects pipes on (the console's global instance)."""
     from meerschaum.api.dash.engine import get_instance
@@ -989,19 +960,18 @@ def _new_job_instance():
     Output('new-job-min-seconds', 'value'),
     Output('new-job-restart', 'value'),
     Input('jobs-new-button', 'n_clicks'),
-    Input('jobs-empty-new-button', 'n_clicks', allow_optional=True),
     Input('new-job-cancel-button', 'n_clicks'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def toggle_new_job_modal(new_clicks, empty_new_clicks, cancel_clicks, session_data):
+def toggle_new_job_modal(new_clicks, cancel_clicks, session_data):
     """Open the New job form (filled with this instance's pipes and Pipelines), or close it."""
     trigger = dash.callback_context.triggered_id
     if trigger == 'new-job-cancel-button':
         if not cancel_clicks:
             raise PreventUpdate
         return (False,) + (no_update,) * 19
-    if not (new_clicks or empty_new_clicks):
+    if not new_clicks:
         raise PreventUpdate
     session_id = (session_data or {}).get('session-id', None)
     if not job_rights(_viewer_of(session_id)).get('create', False):
@@ -1009,7 +979,7 @@ def toggle_new_job_modal(new_clicks, empty_new_clicks, cancel_clicks, session_da
 
     from meerschaum.utils.daemon import get_new_daemon_name
     instance = _new_job_instance()
-    keys, keys_problem = _pipes_keys_options(instance)
+    keys, keys_problem = read_pipes_options(instance)
     try:
         actions = job_action_options()
     except Exception:
@@ -1024,7 +994,7 @@ def toggle_new_job_modal(new_clicks, empty_new_clicks, cancel_clicks, session_da
         keys['metric_keys'],
         keys['location_keys'],
         keys['tags'],
-        _pipeline_options(instance),
+        read_pipelines(instance),
         [], [], [], [], None, '', 'schedule', '', None, False,
     )
 
@@ -1073,6 +1043,8 @@ def _form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipe
     Output('new-job-schedule-div', 'hidden'),
     Output('new-job-loop-div', 'hidden'),
     Output('new-job-restart-div', 'hidden'),
+    Output('new-job-schedule-next', 'children'),
+    Output('new-job-name-problem', 'children'),
     Input('new-job-action', 'value'),
     Input('new-job-connector-keys', 'value'),
     Input('new-job-metric-keys', 'value'),
@@ -1089,26 +1061,31 @@ def _form_sysargs(action, connector_keys, metric_keys, location_keys, tags, pipe
 )
 def preview_new_job(action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
                     repeat, schedule, min_seconds, restart, name, session_data):
-    """Show the command the form describes (or what is missing) and the fields it needs."""
+    """
+    Show the command the form describes (or why there is none), the fields it needs and when its
+    schedule runs next. What is wrong with the name or the schedule shows beside its field.
+    """
     if not job_rights(_viewer_of((session_data or {}).get('session-id'))).get('create', False):
         raise PreventUpdate
-    sysargs, message = _form_sysargs(
-        action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments,
-        repeat, schedule, min_seconds, restart,
-    )
+    selection = (action, connector_keys, metric_keys, location_keys, tags, pipeline, arguments)
+    sysargs, message = _form_sysargs(*selection, repeat, schedule, min_seconds, restart)
     valid_name, name_message = validate_new_job_name(name)
-    if sysargs is not None and not valid_name:
-        message = name_message
     ready = sysargs is not None and valid_name
+    if sysargs is None and repeat == 'schedule':
+        sysargs, message = _form_sysargs(*selection, 'once', None, None, False)
+        if sysargs is not None:
+            sysargs += ['-s', str(schedule or '').strip() or '…']
     return (
-        job_command_preview(sysargs, name) if ready else message,
-        'new-job-preview' + ('' if ready else ' new-job-preview-invalid'),
+        message if sysargs is None else job_command_preview(sysargs, name),
+        'mrsm-output new-job-preview' + ('' if sysargs is not None else ' new-job-preview-invalid'),
         not ready,
         not action_selects_pipes(action),
         not action_selects_pipeline(action),
         repeat != 'schedule',
         repeat != 'loop',
         repeat != 'once',
+        schedule_summary(schedule) if repeat == 'schedule' else [],
+        name_message,
     )
 
 
@@ -1268,40 +1245,48 @@ def job_logs_outputs(trigger_id, triggered_value, is_open, meta, session_store_d
 
 
 def build_logs_modal_title(job_name: str, status: str):
-    """The logs modal's title: the job's status emoji and name."""
-    emoji = STATUS_EMOJI.get(status, STATUS_EMOJI['stopped'])
-    return [html.Span(emoji, title=str(status).capitalize()), ' ', html.B(job_name)]
+    """The logs dialog's title: the job's name and state."""
+    return [html.B(job_name), ' ', ui.status(status)]
 
 
-### Render the logs with their ANSI colors through the Pipelines page's output renderer
-### (`assets/pipeline_output.js`): it opens at the end and follows new lines only while the
-### view is scrolled to the bottom, so scrolling up to read history is never interrupted.
-dash_app.clientside_callback(
-    """
-    function(data){
-        if (!data) return dash_clientside.no_update;
-        function render(attempt){
-            const view = document.getElementById('job-logs-view');
-            // The modal mounts its body as it opens.
-            if (!view){
-                if (attempt < 40) setTimeout(() => render(attempt + 1), 25);
-                return;
-            }
-            if (data.opened && view._mrsmOpened !== data.opened){
-                view._mrsmOpened = data.opened;
-                view._mrsmText = null;
-                view._mrsmFollow = true;
-            }
-            if (window.mrsmRenderPipelineOutput) window.mrsmRenderPipelineOutput(view, data.text);
-            else { view.textContent = data.text; view.scrollTop = view.scrollHeight; }
-        }
-        render(0);
-        return dash_clientside.no_update;
-    }
-    """,
-    Output('job-logs-dummy', 'children'),
-    Input('job-logs-text', 'data'),
+@dash_app.callback(
+    Output('job-page-logs-meta', 'data'),
+    Output('job-page-logs-text', 'data'),
+    Output('job-page-logs-interval', 'interval'),
+    Input('job-page-logs-interval', 'n_intervals'),
+    State('job-page-logs-meta', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
 )
+def refresh_job_page_logs(n_intervals, meta, session_store_data):
+    """Read the logs of the job's page again: only what changed is sent."""
+    from meerschaum.api.dash.access import resolve_viewer
+    if not meta or not resolve_viewer(session_store_data).can('logs:read'):
+        raise PreventUpdate
+    logs = _read_job_logs(meta['job'], (session_store_data or {}).get('session-id'))
+    if logs is None:
+        raise PreventUpdate
+    status, digest = logs['status'], logs['digest']
+    ### A stopped job may start again: look less often.
+    interval = JOB_LOGS_REFRESH_MS if status in ('running', 'paused') else 4 * JOB_LOGS_REFRESH_MS
+    if status == meta.get('status') and digest == meta.get('digest'):
+        return no_update, no_update, interval
+    return (
+        {'job': logs['job'], 'status': status, 'digest': digest},
+        {'job': logs['job'], 'text': logs['text']} if digest != meta.get('digest') else no_update,
+        interval,
+    )
+
+
+### Draw the logs with their ANSI colors (`assets/jobs.js`, over the Pipelines page's output
+### renderer): a view opens at the end and follows new lines only while it is scrolled to the
+### bottom, so scrolling up to read history is never interrupted.
+for _logs_id in ('job-logs', 'job-page-logs'):
+    dash_app.clientside_callback(
+        "function(data){ return window.mrsmJobLogs.render('" + _logs_id + "-view', data); }",
+        Output(f'{_logs_id}-dummy', 'children'),
+        Input(f'{_logs_id}-text', 'data'),
+    )
 
 
 @dash_app.callback(
@@ -1310,20 +1295,26 @@ dash_app.clientside_callback(
     State('session-store', 'data'), prevent_initial_call=True,
 )
 def retain_automatic_run(clicks, session):
-    if not clicks or not job_rights(_viewer_of((session or {}).get('session-id'))).get('retain', False):
+    """Keep a run as a job, from its page."""
+    session_id = (session or {}).get('session-id')
+    if not clicks or not job_rights(_viewer_of(session_id)).get('retain', False):
         raise PreventUpdate
+    return retain_run(dash.callback_context.triggered_id['index'], get_username_from_session(session_id))
+
+
+def retain_run(name: str, username: Optional[str]):
+    """Keep a console run as a persistent job (`POST /execute/runs/{name}/retain`): the alert."""
     from meerschaum.api.dash.execute import execution_request
     from urllib.parse import quote
-    name = dash.callback_context.triggered_id['index']
     try:
-        result = execution_request('/execute/runs/' + quote(name, safe='') + '/retain',
-            get_username_from_session((session or {}).get('session-id')), method='POST')
+        result = execution_request(
+            '/execute/runs/' + quote(name, safe='') + '/retain', username, method='POST',
+        )
         if isinstance(result, dict):
             result = (bool(result.get('success')), str(result.get('message', result.get('msg', ''))))
         invalidate_job_snapshots()
         if result and result[0]:
-            return [alert_from_success_tuple((True, 'Kept as a persistent Job.')),
-                    html.A('Open Jobs', href='/dash/jobs')]
+            return alert_from_success_tuple((True, f"Kept '{name}' as a job."))
         return alert_from_success_tuple(tuple(result))
     except Exception as exc:
         return alert_from_success_tuple((False, str(exc)))

@@ -35,9 +35,10 @@ from meerschaum.api import (
 
 DASH_PREFIX: str = endpoints['dash']
 
-### The dark (Darkly) and light (Flatly) Bootstrap themes are loaded in `index_string`
-### with ids so exactly one can be enabled per route (see the dbc-dark-store callback).
-### `dbc_dark.css`/`dash.css` load after them via {%css%}.
+### The dark (Darkly) and light (Flatly) Bootstrap themes are loaded with ids, one enabled at a time.
+### The inline script picks the user's theme before the first paint; `assets/00_theme.js` follows it
+### from then on. Font Awesome is for plugins' pages (the console draws its own icons, `nav.css`), so
+### the page never waits for it.
 INDEX_STRING: str = """<!DOCTYPE html>
 <html>
     <head>
@@ -46,8 +47,20 @@ INDEX_STRING: str = """<!DOCTYPE html>
         {%favicon%}
         <link rel="stylesheet" href="/static/css/bootstrap.min.css" id="mrsm-theme-dark">
         <link rel="stylesheet" href="/static/css/bootstrap_light.min.css" id="mrsm-theme-light">
-        <script>document.getElementById('mrsm-theme-light').disabled = true;</script>
+        <script>
+        (function () {
+            var theme = null;
+            try { theme = window.localStorage.getItem('mrsm-theme'); } catch (e) { }
+            if (theme !== 'light' && theme !== 'dark') {
+                theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+            }
+            document.documentElement.setAttribute('data-mrsm-theme', theme);
+            document.documentElement.setAttribute('data-mrsm-console', '');
+            document.getElementById('mrsm-theme-' + (theme === 'dark' ? 'light' : 'dark')).disabled = true;
+        })();
+        </script>
         {%css%}
+        <link rel="stylesheet" href="{font_awesome}" media="print" onload="this.media='all'">
     </head>
     <body class="dbc_dark">
         {%app_entry%}
@@ -143,6 +156,9 @@ def _build(debug: bool = False):
         raise ImportError(
             "The web console needs `dash-ace`: `pip install \"meerschaum[dash]\"`."
         )
+    ### It lists its source map as a script, which every page would ask for in vain.
+    for scripts in (ace._js_dist, ace.DashAceEditor._js_dist):
+        scripts[:] = [script for script in scripts if not script['relative_package_path'].endswith('.map')]
     html, dcc = import_html(check_update=False), import_dcc(check_update=False)
 
     from meerschaum.api.dash.components import location
@@ -150,7 +166,6 @@ def _build(debug: bool = False):
     stylesheets = [
         '/static/css/dbc_dark.css',
         '/static/css/dash.css',
-        dbc.icons.FONT_AWESOME,
     ]
 
     ### Dash's own MCP server (`enable_mcp`) exposes the app's layout, components and callbacks.
@@ -199,17 +214,17 @@ def _build(debug: bool = False):
             include_pages=False,
         )
 
-    ### The console is dark by default: the Darkly theme is enabled, the light (Flatly) theme is
-    ### disabled, and <body> carries `dbc_dark` (dbc_dark.css scopes its overrides under that class).
-    ### A page registered with `@web_page(dark_theme=False)` flips this per route (the
-    ### dbc-dark-store callback). The inline script disables the light sheet before first paint.
-    dash_app.index_string = INDEX_STRING
+    ### The console's pages follow the user's theme (System, Light or Dark in the user menu). A
+    ### plugin's page keeps the theme it was written for (`@web_page(dark_theme=...)`): the router
+    ### tells `assets/00_theme.js` which through `dbc-dark-store`.
+    dash_app.index_string = INDEX_STRING.replace('{font_awesome}', dbc.icons.FONT_AWESOME)
 
     dash_app.layout = html.Div([
         location,
         dcc.Store(id='session-store', storage_type='local', data={}),
-        ### Drives the per-route `dbc_dark` body class (see update_page_layout_div).
-        dcc.Store(id='dbc-dark-store', data=True),
+        ### Whose theme the route has: `'console'` (the user's), or a plugin page's `True` (dark) or
+        ### `False` (light). See `update_page_layout_div`.
+        dcc.Store(id='dbc-dark-store', data='console'),
         html.Div(id='dbc-dark-dummy', style={'display': 'none'}),
         ### Each page, with its navbar (`components.build_pages_navbar`), rendered by the router.
         html.Div([], id='page-layout-div'),

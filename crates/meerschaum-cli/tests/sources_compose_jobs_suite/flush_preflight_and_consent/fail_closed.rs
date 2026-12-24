@@ -237,6 +237,15 @@ config:
     // Populate `mrsm_pipes`, destination tables, and `mrsm_engine_state`.
     let up_dry = sb.run(&["compose", "up", "--dry"]);
     assert!(up_dry.status.success(), "{}", combined(&up_dry));
+    // The pipes are registered as written, so a second `up` has nothing to update, and beta's
+    // `{{ Pipe() }}` reference makes it wait for alpha.
+    let again = sb.run(&["compose", "up", "--dry"]);
+    assert!(again.status.success(), "{}", combined(&again));
+    assert!(
+        !combined(&again).contains("Updating parameters"),
+        "{}",
+        combined(&again)
+    );
     let sync = sb.run(&["sync", "pipes", "-t", "preflight_cycle_demo", "--parents"]);
     assert!(sync.status.success(), "{}", combined(&sync));
 

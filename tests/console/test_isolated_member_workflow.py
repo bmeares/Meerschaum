@@ -191,6 +191,21 @@ def _wait_text(page, selector: str, text: str, timeout: int = 60000) -> None:
     )
 
 
+def _plugin_row(page, name: str, table: str = 'repository-plugins-table'):
+    """The row of the plugin `name` on the Plugins page."""
+    return page.locator(f'#{table} tbody tr').filter(has=page.locator(f'a:text-is("{name}")'))
+
+
+def _row_menu_items(page, name: str) -> list[str]:
+    """What the `⋮` menu of a repository plugin's row offers."""
+    row = _plugin_row(page, name)
+    row.locator('.mrsm-row-menu > button').click(timeout=30000)
+    items = row.locator('.dropdown-menu.show .dropdown-item').all_inner_texts()
+    page.keyboard.press('Escape')
+    row.locator('.dropdown-menu.show').wait_for(state='detached')
+    return items
+
+
 def _plugin_run_result(page, *prefixes: str) -> str:
     page.wait_for_function(
         "(prefixes) => { const el = document.querySelector('#plugins-run-alert'); "
@@ -203,7 +218,7 @@ def _plugin_run_result(page, *prefixes: str) -> str:
 def _pipe_sync(tab: Tab, connector: str, metric: str, location: str | None) -> str:
     """Sync a pipe from its detail page; the job's name."""
     path = f'/dash/pipes/{connector}/{metric}' + (f'/{location}' if location else '')
-    tab.goto(path + f'?instance={INSTANCE}', '#pipe-detail-content .pipes-tiles')
+    tab.goto(path + f'?instance={INSTANCE}', '#pipe-overview')
     with tab.page.expect_request(lambda request: request.resource_type == 'eventsource') as req:
         tab.page.click('#pipe-action-sync')
     stream = urlsplit(req.value.url).path.split('/')
@@ -475,19 +490,17 @@ for connector, metric, location, target in (
             assert _owners(server, METER) == {METER: MEMBER}
             assert METER in _team_plugins(server)
 
-        with record.step('console.publisher_on_own_and_shared_cards'):
-            tab.goto('/dash/plugins?tab=repository', f'#{SHARED}_card')
+        with record.step('console.publisher_on_own_and_shared_plugins'):
+            tab.goto('/dash/plugins?tab=repository', '#repository-plugins-table')
             for name, owner in ((METER, MEMBER), (SCRATCH, MEMBER), (SHARED, USERNAME), (TOOL, USERNAME)):
-                card = page.locator(f'#{name}_card')
-                card.wait_for(timeout=30000)
-                assert card.locator('.plugin-author').inner_text().strip().endswith(owner), name
-            assert page.locator(f'#{METER}_card button:text-is("Delete")').count() == 1
-            _shot(page, 'console-plugin-cards')
+                row = _plugin_row(page, name)
+                row.wait_for(timeout=30000)
+                assert row.locator('.plugin-publisher').inner_text().strip().endswith(owner), name
+            assert 'Delete' in _row_menu_items(page, METER)
+            _shot(page, 'console-plugin-repository')
 
         with record.step('console.install_granted_plugin'):
-            button = page.locator(f'#{SHARED}_card button.plugin-card-install')
-            assert button.inner_text() == 'Install'
-            button.click()
+            _plugin_row(page, SHARED).get_by_role('button', name='Install', exact=True).click()
             result = _plugin_run_result(page, 'Installed plugin', 'Failed to install plugin')
             assert result.startswith(f"Installed plugin '{SHARED}'."), result
             assert 'sandbox probe' not in result
@@ -495,16 +508,18 @@ for connector, metric, location, target in (
                 server.root / 'team_plugins' / f'{SHARED}.py').exists()
 
         with record.step('console.reinstall_granted_plugin'):
-            tab.goto('/dash/plugins?tab=repository', f'#{SHARED}_card')
-            button = page.locator(f'#{SHARED}_card button.plugin-card-install')
-            _wait_for(lambda: button.inner_text() == 'Reinstall', 'Install did not become Reinstall.', 30)
-            button.click()
+            tab.goto('/dash/plugins?tab=repository', '#repository-plugins-table')
+            _plugin_row(page, SHARED).get_by_text('Installed', exact=True).wait_for(timeout=30000)
+            assert 'Reinstall' in _row_menu_items(page, SHARED)
+            _plugin_row(page, SHARED).locator('.mrsm-row-menu > button').click()
+            page.locator('.dropdown-menu.show .dropdown-item:text-is("Reinstall")').click()
             result = _plugin_run_result(page, 'Reinstalled plugin', 'Failed to reinstall plugin')
             assert result.startswith(f"Reinstalled plugin '{SHARED}'."), result
 
         with record.step('console.uninstall_granted_plugin'):
             tab.goto('/dash/plugins', '#installed-plugins-table')
-            page.get_by_role('button', name=f'Uninstall {SHARED}', exact=True).click()
+            _plugin_row(page, SHARED, 'installed-plugins-table').locator('.mrsm-row-menu > button').click()
+            page.locator('.dropdown-menu.show .dropdown-item:text-is("Uninstall")').click()
             page.wait_for_selector('.modal.show #plugins-uninstall-confirm', timeout=15000)
             page.click('#plugins-uninstall-confirm')
             result = _plugin_run_result(page, 'Uninstalled plugin', 'Failed to uninstall plugin')
@@ -513,8 +528,9 @@ for connector, metric, location, target in (
             _shot(page, 'console-uninstall')
 
         with record.step('console.delete_owned_plugin'):
-            tab.goto('/dash/plugins?tab=repository', f'#{SCRATCH}_card')
-            page.click(f'#{SCRATCH}_card button:text-is("Delete")')
+            tab.goto('/dash/plugins?tab=repository', '#repository-plugins-table')
+            _plugin_row(page, SCRATCH).locator('.mrsm-row-menu > button').click()
+            page.locator('.dropdown-menu.show .dropdown-item:text-is("Delete")').click()
             page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
             page.click('#plugins-delete-confirm')
             page.wait_for_selector('.modal.show', state='detached', timeout=15000)
@@ -522,9 +538,11 @@ for connector, metric, location, target in (
             assert _owners(server, SCRATCH) == {SCRATCH: None}
 
         with record.step('negative.console_no_delete_on_another_owners_plugin'):
-            tab.goto('/dash/plugins?tab=repository', f'#{TOOL}_card')
-            assert page.locator(f'#{TOOL}_card button:text-is("Delete")').count() == 0
-            assert page.locator(f'#{TOOL}_card button:text-is("Update description")').count() == 0
+            tab.goto(f'/dash/plugins/{TOOL}', '.plugin-detail')
+            page.locator(f'h1:text-is("{TOOL}")').wait_for(timeout=30000)
+            assert page.locator('.plugin-description-editor').count() == 0
+            tab.goto('/dash/plugins?tab=repository', '#repository-plugins-table')
+            assert 'Delete' not in _row_menu_items(page, TOOL)
 
         with record.step('negative.console_forged_delete_refused'):
             page.evaluate(f"dash_clientside.set_props('plugins-delete-target', {{data: {TOOL!r}}})")

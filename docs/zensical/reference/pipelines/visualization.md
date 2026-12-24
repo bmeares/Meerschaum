@@ -29,7 +29,7 @@ flowchart LR
 
 Click **Edit** to add related pipes (**Add to Pipeline**), save card layouts, and **Save**. A **Shared** badge flags pipes belonging to other Pipelines in the same registry.
 
-Select any card to inspect its SQL (**Show resolved query**), parameters, dependencies, or run **Sync this Pipe**. Use **Run now** / **Sync** in the header to run the Pipeline with a live output drawer (**View output** reopens logs; **Cancel sync** stops that run). Open **Manage** to edit definitions, schedules, or delete a Pipeline (member pipes, data, and history are kept; remove scheduled jobs first).
+Select any card to inspect its SQL (**Show resolved query**), parameters, dependencies, or run **Sync this Pipe**. Use **Sync** in the header to run the Pipeline with a live output drawer (**View output** reopens logs; **Cancel sync** stops that run). Open **Manage** to edit definitions, schedules, or delete a Pipeline (member pipes, data, and history are kept; remove scheduled jobs first).
 
 ## 🌐 In the web console
 

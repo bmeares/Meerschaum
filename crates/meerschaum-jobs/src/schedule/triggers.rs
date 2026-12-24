@@ -701,6 +701,31 @@ impl CronTrigger {
         self.last = Some(candidate - Duration::seconds(self.step_seconds));
         self.next()
     }
+
+    /// The fire after `current`, or a later one when only fires before `target`'s date are passed
+    /// over. A named frequency reads its clock from midnight after its first day, so the jump
+    /// lands on a midnight.
+    fn next_near(&mut self, current: Fire, target: Fire) -> Option<Fire> {
+        let midnight = match &self.zoned {
+            Some(z) => {
+                let zone = z.stream.zone;
+                match zone.resolve(zone.wall(&target).date().and_time(NaiveTime::MIN)) {
+                    crate::zoned::WallTime::Single(fire) => Some(fire),
+                    _ => None,
+                }
+            }
+            None => {
+                let date = target.with_timezone(&self.tz).date_naive();
+                self.tz
+                    .from_local_datetime(&date.and_time(NaiveTime::MIN))
+                    .single()
+            }
+        };
+        match midnight.map(|m| m - Duration::nanoseconds(1)) {
+            Some(before) if before > current => self.next_after(before),
+            _ => self.next(),
+        }
+    }
 }
 
 /// The wall times a zoned cron trigger matches, walked the way v4 walks its candidates.
@@ -731,6 +756,17 @@ impl WallSource for CronWalls {
         None
     }
 }
+
+/// How many fires an `&` schedule steps through one by one before its cron parts jump ahead, so
+/// that parts that never meet (`jan & feb`) end quickly.
+const AND_STEPS: usize = 1_000;
+
+/// The last year an `&` schedule is searched to (Python's `datetime.MAXYEAR`).
+const MAX_YEAR: i32 = 9999;
+
+/// Dates and their weekdays repeat after this many years, so cron parts that have not met by then
+/// never do.
+const CALENDAR_YEARS: i32 = 400;
 
 /// A parsed schedule: a stateful object with `next()` and `next_after()`.
 #[derive(Debug, Clone)]
@@ -804,15 +840,29 @@ impl Trigger {
                 if fires.is_empty() {
                     *fires = triggers.iter_mut().map(Trigger::next).collect();
                 }
-                for _ in 0..1_000_000 {
+                let repeats = triggers
+                    .iter()
+                    .all(|t| matches!(t, Trigger::Cron(c) if c.m.years.is_none()));
+                let last_year = if repeats {
+                    fires.iter().flatten().max()?.year() + CALENDAR_YEARS
+                } else {
+                    MAX_YEAR
+                };
+                for n in 0..1_000_000 {
                     if fires.iter().any(Option::is_none) {
                         return None;
                     }
                     let earliest = fires.iter().flatten().min().copied()?;
                     let latest = fires.iter().flatten().max().copied()?;
+                    if latest.year() > last_year {
+                        return None;
+                    }
                     for (i, f) in fires.iter_mut().enumerate() {
                         if *f == Some(earliest) {
-                            *f = triggers[i].next();
+                            *f = match &mut triggers[i] {
+                                Trigger::Cron(t) if n >= AND_STEPS => t.next_near(earliest, latest),
+                                t => t.next(),
+                            };
                         }
                     }
                     if latest == earliest {

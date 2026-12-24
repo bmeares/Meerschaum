@@ -62,7 +62,8 @@ import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import performance, dash_app
 from meerschaum.api.dash.callbacks import performance as callbacks
-from meerschaum.api.dash.callbacks.overview import _digest
+from meerschaum.api.dash.callbacks import overview as overview_callbacks
+from meerschaum.api.dash import access
 from dash.exceptions import PreventUpdate
 c = get_api_connector()
 session = sign_in('review-performance',role='viewer')
@@ -176,14 +177,17 @@ with patch.object(performance,'metrics',side_effect=PermissionError('PRIVATE STA
     assert denied[1:6] == ([{'label':'Selected Pipe','value':ref}],[],1,1,True)
     assert denied[6:10] == (str(c),'7d',ref,None) and denied[10] is None
     assert 'not available' in str(denied[0])
-    old = performance.build_overview_body({'summary':{'syncs':99}},str(c))
-    tile, digest = callbacks.render_performance_tile(1,{'instance':str(c)},_digest(old),session)
-    assert 'not available' in str(tile) and 'PRIVATE STATE' not in str(tile)
-    assert digest != _digest(old)
+    read = overview_callbacks.read_overview(c,access.resolve_viewer(session),session)
+    parts = overview_callbacks.build_overview(read)
+    # The Overview's activity goes with the permission, whatever it showed before.
+    assert parts['activity'] is None and 'PRIVATE STATE' not in str(parts)
 with patch.object(performance,'metrics',side_effect=RuntimeError('PRIVATE SQL PASSWORD')):
     error = callbacks.render_performance('/dash/performance',None,'7d',ref,None,0,0,2,str(c),50,session)
     assert error[1:6] == ([{'label':'Selected Pipe','value':ref}],[],1,1,True)
     assert 'PRIVATE SQL' not in str(error)
+    parts = overview_callbacks.build_overview(
+        overview_callbacks.read_overview(c,access.resolve_viewer(session),session))
+    assert 'Could not read the activity' in str(parts['activity']) and 'PRIVATE SQL' not in str(parts)
 '''))
 
 

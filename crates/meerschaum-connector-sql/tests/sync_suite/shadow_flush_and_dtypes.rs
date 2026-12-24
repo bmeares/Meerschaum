@@ -99,11 +99,97 @@ flavor_tests!(
                 "{}: expected indices to be preserved after explicit alter",
                 c.flavor
             );
+            // The catalog lists a column's indices in no particular order.
+            let named = |indices: Option<&Vec<_>>| {
+                let mut named: Vec<String> = indices
+                    .into_iter()
+                    .flatten()
+                    .map(|index| format!("{index:?}"))
+                    .collect();
+                named.sort();
+                named
+            };
+            assert_eq!(
+                named(after_indices.get("v")),
+                named(before_indices.get("v")),
+                "{}",
+                c.flavor
+            );
         }
 
         c.delete(&altered).await;
     }
 );
+
+// SQL Server cannot index `NVARCHAR(MAX)`: an indexed column declared as text leaves its indices,
+// and the sync goes on. A unique index refuses the change and stays as it is.
+#[cfg(feature = "mssql")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mssql_columns_that_become_text_leave_their_indices() {
+    let Some(c) = ctx("mssql", "text_index").await else {
+        return;
+    };
+    let row = |day: u32, v| {
+        doc(vec![
+            ("ts", ndt(2024, 1, day, 0, 0)),
+            ("id", i(day as i64)),
+            ("v", v),
+        ])
+    };
+    for (location, dtype, value) in [
+        ("text", "str", s("twenty")),
+        ("doc", "json", j(r#"{"twenty": 20}"#)),
+    ] {
+        let pipe = c.pipe(
+            "sf",
+            "text_index",
+            Some(location),
+            r#"{"columns": {"datetime": "ts", "id": "id", "value": "v"},
+                "indices": {"both": ["id", "v"]}}"#,
+        );
+        ok(c.sync(&pipe, vec![row(1, i(10))]).await);
+        let table = c.conn.pipe_table_name(&c.conn.sql_pipe(&pipe).unwrap());
+        let names = async |pipe: &Pipe, column: &str| {
+            let indices = c.conn.get_pipe_columns_indices(pipe).await.unwrap();
+            let mut names: Vec<String> = indices
+                .get(column)
+                .into_iter()
+                .flatten()
+                .filter_map(|index| index.name.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        let (of_v, of_id) = (names(&pipe, "v").await, names(&pipe, "id").await);
+        assert!(of_v.len() >= 2, "{of_v:?}");
+
+        let unique = format!("UX_{}_{location}", c.prefix);
+        let created = c
+            .conn
+            .exec_checked(&format!(
+                "CREATE UNIQUE INDEX [{unique}] ON {table} (ts, v)"
+            ))
+            .await;
+        assert!(created.is_ok(), "{created:?}");
+        let altered = with_dtypes(&pipe, &format!(r#"{{"v": "{dtype}"}}"#));
+        let refused = c.sync(&altered, vec![row(2, value.clone())]).await;
+        assert!(!refused.success);
+        assert!(refused.message.contains(&unique), "{}", refused.message);
+        assert_eq!(names(&pipe, "v").await.len(), of_v.len() + 1);
+        assert_eq!(c.docs(&pipe).await.len(), 1);
+
+        let drop_unique = format!("DROP INDEX [{unique}] ON {table}");
+        assert!(c.conn.exec(&drop_unique).await.is_some());
+        ok(c.sync(&altered, vec![row(2, value.clone())]).await);
+        ok(c.sync(&altered, vec![row(3, value)]).await);
+        let types = c.conn.get_pipe_columns_types(&altered).await.unwrap();
+        assert!(types["v"].to_uppercase().contains("CHAR"), "{types:?}");
+        assert_eq!(names(&altered, "v").await, Vec::<String>::new());
+        assert_eq!(names(&altered, "id").await, of_id);
+        assert_eq!(c.docs(&altered).await.len(), 3);
+        c.delete(&altered).await;
+    }
+}
 
 flavor_tests!(
     explicit_dtypes_uncastable_values_fail_without_text_fallback,

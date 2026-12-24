@@ -318,7 +318,7 @@ Members of an isolated team with `plugins_write: true` can run commands (`sh`, `
 - `python_team_sandbox` is not `off`, the canary probe passes, and team Python runs `meerschaum>=5.1.0`.
 - Landlock ABI 6+ scopes signals, Unix sockets are denied, and the server user cannot access an uncovered Docker/Podman socket.
 
-When active, `POST /execute`, `POST /jobs/{name}`, console **Exec**, and **New job** launch sandboxed team jobs (`POST /actions/{action}` and MCP `execute_action` refuse isolated members—use `POST /execute`). Revoking `plugins_write` refuses new commands and closes team terminals within seconds.
+When active, `POST /execute`, `POST /jobs/{name}`, the console's **Run**, and **New job** launch sandboxed team jobs (`POST /actions/{action}` and MCP `execute_action` refuse isolated members—use `POST /execute`). Revoking `plugins_write` refuses new commands and closes team terminals within seconds.
 
 A team process keeps the plugins and connectors its team had when it started, so grant changes apply this way:
 

@@ -50,7 +50,7 @@ def _shot(subject, name):
 
 def _pipe_sync(tab, source):
     tab.goto(f'/dash/pipes/plugin:{source}/readings/north?instance=sql:gauges',
-             '#pipe-detail-content .pipes-tiles')
+             '#pipe-overview')
     with tab.page.expect_request(lambda request: request.resource_type == 'eventsource') as req:
         tab.page.click('#pipe-action-sync')
     stream = urlsplit(req.value.url).path.split('/')

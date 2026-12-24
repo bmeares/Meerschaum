@@ -7,7 +7,8 @@ use indexmap::IndexMap;
 use meerschaum_connector::pipe_ops::Doc;
 use meerschaum_connector::traits::{
     ColumnIndexInfo, Connector, ConnectorError, ConnectorResult, DataQuery, DateBound,
-    InstanceConnector, PipeId, PipesKeys, PipesKeysQuery, PluginRecord, SyncOptions, async_trait,
+    InstanceConnector, PipeId, PipeKeysEntry, PipesKeys, PipesKeysQuery, PluginRecord, SyncOptions,
+    async_trait,
 };
 use meerschaum_core::users::User;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
@@ -242,6 +243,13 @@ impl InstanceConnector for ValkeyConnector {
         ))
     }
 
+    async fn registered_pipes(
+        &self,
+        query: &PipesKeysQuery,
+    ) -> ConnectorResult<Vec<(Option<PipeId>, PipeKeysEntry)>> {
+        ValkeyConnector::registered_pipes(self, query).await
+    }
+
     async fn read_engine_metric_rows(
         &self,
         metric: &str,
@@ -312,6 +320,14 @@ impl InstanceConnector for ValkeyConnector {
         query: &DataQuery,
     ) -> ConnectorResult<Option<i64>> {
         ValkeyConnector::get_pipe_rowcount(self, pipe, query).await
+    }
+
+    async fn get_pipe_rowcount_checked(
+        &self,
+        pipe: &Pipe,
+        query: &DataQuery,
+    ) -> ConnectorResult<i64> {
+        ValkeyConnector::get_pipe_rowcount_checked(self, pipe, query).await
     }
 
     async fn get_pipe_columns_types(

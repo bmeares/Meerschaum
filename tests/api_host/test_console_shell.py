@@ -191,8 +191,7 @@ assert not [n for n in walk(page) if n.get('props', {}).get('className') == 'con
 ### The settings arrive with the modal (the connector button's click), never with the page.
 callback = next(key for key in dash_app.callback_map if 'connector-info-modal.is_open' in key)
 outputs = [{'id':'connector-info-modal','property':'is_open'},{'id':'connector-info-title','property':'children'},
-           {'id':'connector-info-body','property':'children'},{'id':'connector-info-footer','property':'children'},
-           {'id':'connector-info-footer','property':'style'}]
+           {'id':'connector-info-body','property':'children'}]
 inspections = []
 for keys in ('sql:revpatch','sql:atsecret','valkey:revcache','sql:jsonsecret','hookish:main'):
     button = {'type':'connector-info-button','index':keys}
@@ -585,13 +584,8 @@ runs = [
 overview._get_runs = lambda instance, limit, **kwargs: list(runs)
 overview._list_pipelines = lambda instance, **kwargs: {'daily': {'name': 'daily', 'targets': []}}
 daily_started = runs[2]['run']['started']
-daily_hour = overview.parse_timestamp(daily_started).replace(minute=0, second=0, microsecond=0).isoformat()
 daily_run = {'run_id': 'daily-1', 'started': daily_started, 'status': 'failed'}
 overview._get_run_activity = lambda instance, since, **kwargs: {
-    'buckets': [
-        {'start': daily_hour, 'name': 'daily', 'status': 'failed', 'count': 1},
-        {'start': daily_hour, 'name': 'pipeline', 'status': 'succeeded', 'count': 3},
-    ],
     'names': [{'name': 'daily', 'latest': daily_run, 'last_success': None, 'last_failure': daily_run}],
     'runs': 4, 'oldest': daily_started, 'truncated': False,
 }
@@ -599,16 +593,17 @@ from meerschaum.jobs import Job
 real_state = overview.job_state(Job('shell-overview-job', 'show version', executor_keys='local'))
 recent = overview.recent_runs(instance)
 pipelines = overview.pipelines_summary(instance, now=now)
-body = overview.build_runs_body(recent)
 dump = lambda value: json.dumps(value, cls=__import__('plotly').utils.PlotlyJSONEncoder)
-pipes_body = dump(overview.build_pipes_body(with_statuses, 'sql:apihosttest'))
-pipelines_body = dump(overview.build_pipelines_body(pipelines))
-jobs_body = dump(overview.build_jobs_body({
-    'total': 3, 'counts': {'running': 2, 'stalled': 0, 'failing': 1, 'paused': 0, 'stopped': 0},
-    'scheduled': 1,
-    'next_runs': [{'name': 'nightly totals', 'when': (now + timedelta(minutes=4, seconds=5)).isoformat(),
-                   'label': 'sync pipelines totals -s daily'}],
-}))
+pipes_body = dump(overview.build_pipes_panel(with_statuses, 'sql:apihosttest'))
+pipelines_body = dump([overview.build_pipelines_panel(pipelines), overview.build_runs(recent)])
+jobs_body = dump([
+    overview.build_jobs_panel({
+        'total': 3, 'counts': {'running': 2, 'stalled': 0, 'failing': 1, 'paused': 0, 'stopped': 0},
+    }),
+    overview.build_next_runs([
+        {'name': 'nightly totals', 'when': (now + timedelta(minutes=4, seconds=5)).isoformat()},
+    ], now),
+])
 soon = lambda **kw: (now + timedelta(**kw)).isoformat()
 next_runs = [overview.next_run(job) for job in (
     job('running', {'state': 'healthy', 'next_run': soon(minutes=5)}),
@@ -617,61 +612,43 @@ next_runs = [overview.next_run(job) for job in (
     job('running', None),
 )]
 until = [overview.time_until(soon(seconds=s), now) for s in (-5, 30, 300, 7200, 172800)]
-scheduled = [overview.is_scheduled_job(SimpleNamespace(sysargs=args)) for args in (
-    ['sync', 'pipes', '-s', 'every 5 minutes'], ['sync', 'pipes', '--schedule=daily'], ['show', 'version'],
-)]
 
 print('JSON:' + json.dumps({
     'without': overview.pipes_summary(instance) if not had else None,
     'with': with_statuses,
     'states': states,
     'real_state': real_state,
-    'recent': [[r['run_id'], r['status'], r['runs'], r['pipeline']] for r in recent],
+    'recent': [[r['run_id'], r['status'], r['pipeline']] for r in recent],
     'pipelines': pipelines,
     'ago': [overview.time_ago((now - timedelta(seconds=s)).isoformat(), now) for s in (5, 300, 7200, 172800)],
     'durations': [overview.format_duration(s) for s in (0.42, 12, 300, 7500)],
     'counts': overview.counts_text({'succeeded': 2, 'skipped': 0, 'upstream_failed': 1}),
     'query': overview.with_query('/dash/pipes', status='failing', instance=None),
-    'empty_runs': str(overview.build_runs_body([])),
+    'empty_runs': str(overview.build_runs([])),
     'pipes_body': pipes_body,
     'pipelines_body': pipelines_body,
     'jobs_body': jobs_body,
-    'scheduled': scheduled,
     'next_runs': next_runs,
     'until': until,
 }, default=str))
 '''))
     if out['without'] is not None:
         assert out['without']['total'] == 3
-        assert out['without']['statuses'] is False and out['without']['failing'] is None
+        assert out['without']['failing'] == 0 and out['without']['unrecorded'] == 3
     ### Internal `mrsm` pipes (saved Pipelines' registry) do not count.
-    summary = out['with']
-    assert {key: summary[key] for key in ('total', 'statuses', 'ok', 'failing', 'unrecorded')} == {
-        'total': 3, 'statuses': True, 'ok': 1, 'failing': 1, 'unrecorded': 1,
-    }
-    ### Only one of them synced in the last day; the latest sync is the failing pipe's.
-    assert summary['synced_24h'] == 1
-    assert summary['last_sync'] is not None
-    ### The latest syncs: failing ones first; a pipe without a recorded sync is not listed.
-    assert [(item['ref'].split('|')[2], item['state'], item['failures']) for item in summary['latest']] == [
-        ('alpha', 'failing', 2), ('beta', 'ok', 0),
-    ]
-    assert summary['connectors'] == [['shell', 3]]
+    assert out['with'] == {'total': 3, 'ok': 1, 'failing': 1, 'unrecorded': 1}
     ### Each state links to the Pipes page filtered by it (the Pipes page has no filter for a pipe
-    ### without a recorded sync, so that count is not a link), and each connector to its pipes.
+    ### without a recorded sync, so that count is not a link).
     pipes_body = out['pipes_body']
-    for element_id in ('overview-pipes-total', 'overview-pipes-bar', 'overview-pipes-ok',
-                       'overview-pipes-failing', 'overview-pipes-unrecorded', 'overview-pipes-latest',
-                       'overview-pipes-connectors', 'overview-pipes-last-sync'):
+    for element_id in ('overview-pipes-total', 'overview-pipes-ok', 'overview-pipes-failing',
+                       'overview-pipes-unrecorded'):
         assert element_id in pipes_body, element_id
     assert '/dash/pipes?status=ok&instance=sql%3Aapihosttest' in pipes_body
     assert '/dash/pipes?status=failing&instance=sql%3Aapihosttest' in pipes_body
-    assert '/dash/pipes?connector_keys=shell&instance=sql%3Aapihosttest' in pipes_body
     assert '/dash/pipes?status=unrecorded' not in pipes_body
-    ### Jobs: the scheduled count beside the total, and a bar of the states.
-    assert 'overview-jobs-bar' in out['jobs_body'] and '1 on a schedule' in out['jobs_body']
-    assert '/dash/jobs?status=failing' in out['jobs_body']
-    assert out['scheduled'] == [True, True, False]
+    ### Jobs by state; a state without any is left out.
+    assert '/dash/jobs?status=failing' in out['jobs_body'] and '2 running' in out['jobs_body']
+    assert 'overview-jobs-stalled' not in out['jobs_body']
     ### Next runs: a waiting job's next lap, linked to its job, with the exact time on hover.
     assert 'overview-next-runs' in out['jobs_body'] and 'in 4 min' in out['jobs_body']
     assert '/dash/jobs/nightly%20totals' in out['jobs_body']
@@ -680,31 +657,18 @@ print('JSON:' + json.dumps({
     assert out['states'] == ['running', 'stalled', 'failing', 'paused', 'stopped', 'failing', 'running']
     ### A real job's state is one the Jobs page filters by.
     assert out['real_state'] in ('running', 'stalled', 'failing', 'paused', 'stopped')
-    ### Failures first, then the newest; a job syncing the same pipe again and again is one row.
+    ### The newest first; a job syncing the same pipe again and again is one row.
     assert out['recent'] == [
-        ['daily-1', 'failed', 1, 'daily'],
-        ['pipeline-a', 'succeeded', 2, None],
-        ['pipeline-c', 'succeeded', 1, None],
+        ['pipeline-a', 'succeeded', None], ['pipeline-c', 'succeeded', None], ['daily-1', 'failed', 'daily'],
     ]
     ### Pipelines: counted by their last run, with no per-Pipeline list (Recent runs has them).
     pipelines = out['pipelines']
     assert pipelines['count'] == 1
-    assert 'pipelines' not in pipelines
     assert pipelines['states'] == {'running': 0, 'succeeded': 0, 'failed': 1, 'stopped': 0, 'none': 0}
-    ### Only the saved Pipeline's run is in its history: one failed run 30 minutes ago.
-    assert pipelines['runs_24h'] == 1 and pipelines['failed_24h'] == 1
-    assert len(pipelines['hours']) == 24
-    assert sum(hour['failed'] for hour in pipelines['hours'][-2:]) == 1
-    assert not any(hour['unread'] for hour in pipelines['hours'])
-    assert pipelines['last_failure']['run_id'] == 'daily-1'
-    assert pipelines['last_failure']['name'] == 'daily'
-    assert pipelines['last_success'] is None
+    daily = pipelines['latest']['daily']
+    assert daily['run_id'] == 'daily-1' and daily['failures'] == 1 and daily['last_success'] is None
     pipelines_body = out['pipelines_body']
-    for element_id in ('overview-pipelines-total', 'overview-pipelines-bar', 'overview-pipelines-failed',
-                       'overview-pipelines-history', 'overview-pipelines-last-failure',
-                       'overview-pipelines-runs'):
-        assert element_id in pipelines_body, element_id
-    assert 'overview-pipelines-list' not in pipelines_body
+    assert 'overview-pipelines-total' in pipelines_body and 'overview-pipelines-failed' in pipelines_body
     ### Stopped is shown only when a Pipeline's last run stopped.
     assert 'overview-pipelines-stopped' not in pipelines_body
     assert '/dash/pipelines/daily?run_id=daily-1' in pipelines_body
@@ -712,7 +676,7 @@ print('JSON:' + json.dumps({
     assert out['durations'] == ['0.4 s', '12 s', '5 min', '2 h 5 min']
     assert out['counts'] == '2 succeeded · 1 upstream failed'
     assert out['query'] == '/dash/pipes?status=failing'
-    assert 'No recent runs' in out['empty_runs']
+    assert 'No runs yet' in out['empty_runs']
 
 
 def test_overview_tiles_render_for_a_session(sandbox):
@@ -732,23 +696,23 @@ import meerschaum.api.dash.callbacks.overview as co
 sign_in('tileuser', session_id='00000000-0000-4000-8000-00000071e001')
 store = {'instance': 'sql:tilesdb', 'query': None}
 session = {'session-id': '00000000-0000-4000-8000-00000071e001'}
+### `(attention, pipes, pipelines, jobs, runs, activity, next, digests, content, loading, empty)`.
+render = lambda digests, who=session: dict(zip((*co.PARTS, 'digests', 'content', 'loading', 'empty'),
+                                               co.render_overview(0, None, store, digests, who)))
 try:
-    co.render_pipes_tile(0, store, None, {})
+    render(None, {})
     anonymous = 'updated'
 except PreventUpdate:
     anonymous = 'prevented'
-empty = co.render_pipes_tile(0, store, None, session)
+empty = render(None)
 pipe = mrsm.Pipe('tiles', 'one', instance='sql:tilesdb')
 if pipe.get_id() is None:
     assert pipe.register()[0]
-filled = co.render_pipes_tile(1, store, None, session)
-again = co.render_pipes_tile(2, store, filled[1], session)
-jobs = co.render_jobs_tile(0, None, session)
-runs = co.render_runs_tile(0, store, None, session)
-pipelines = co.render_pipelines_tile(0, store, None, session)
+filled = render(empty['digests'])
+again = render(filled['digests'])
 dump = lambda value: json.loads(json.dumps(value, cls=plotly.utils.PlotlyJSONEncoder))
 
-### The page: the empty state is the Pipes tile's own; every tile is always there.
+### The page: one place for the empty state, and one for every part.
 from meerschaum.api.dash.components import console_nav_context
 from meerschaum.api.dash.pages import overview as overview_page
 with console_nav_context('/dash', '00000000-0000-4000-8000-00000071e001'):
@@ -785,43 +749,40 @@ def _find(node, component_id):
 from starlette.testclient import TestClient
 from meerschaum.api.host import build_app
 TestClient(build_app()).get('/dash/_dash-layout')
-outputs = next(key for key in dash_app.callback_map if 'overview-pipes-body.children' in key)
+writers = [key for key in dash_app.callback_map if 'overview-pipes-body.children' in key]
+hidden = lambda out: [out['content'], out['loading'], out['empty']]
+sent = lambda out: sorted(part for part in co.PARTS if type(out[part]).__name__ != 'NoUpdate')
+text = lambda value: json.dumps(dump(value))
 print('JSON:' + json.dumps({
-    'layout': {
-        'pipes_tile': _ids(_find(layout, 'overview-pipes')),
-        'grid': [i for i in _ids(_find(layout, 'overview-tiles')) if i in (
-            'overview-pipes', 'overview-pipelines', 'overview-jobs', 'overview-runs', 'overview-empty')],
-        'tiles_hidden': (_find(layout, 'overview-tiles') or {}).get('props', {}).get('hidden'),
-    },
-    'outputs': outputs,
+    'layout': [i for i in _ids(_find(layout, 'overview-page')) if isinstance(i, str)],
+    'content_hidden': _find(layout, 'overview-content')['props'].get('hidden'),
+    'writers': len(writers),
     'anonymous': anonymous,
-    'empty': [empty[2], empty[3]],
-    'filled': [filled[2], filled[3], 'overview-pipes-total' in json.dumps(dump(filled[0]))],
-    'unchanged': [type(again[0]).__name__, type(again[1]).__name__],
-    'jobs': 'overview-jobs-total' in json.dumps(dump(jobs[0])),
-    'runs': json.dumps(dump(runs[0])),
-    'pipelines': json.dumps(dump(pipelines[0])),
+    'empty': hidden(empty), 'filled': hidden(filled),
+    'sent': [sent(empty), sent(filled), sent(again)],
+    'pipes': text(filled['pipes']), 'jobs': text(empty['jobs']), 'runs': text(empty['runs']),
+    'pipelines': text(empty['pipelines']), 'attention': [text(empty['attention']), text(filled['attention'])],
 }))
 '''))
     assert out['anonymous'] == 'prevented'
-    ### No pipes: the Pipes tile shows the empty state instead of its numbers (`[empty hidden,
-    ### body hidden]`); the other tiles stay (the review saw the server's failing jobs vanish).
-    assert out['empty'] == [False, True]
-    assert 'overview-empty' in out['layout']['pipes_tile']
-    assert 'overview-pipes-body' in out['layout']['pipes_tile']
-    ### Pipes beside Jobs, then Pipelines beside Recent runs.
-    assert out['layout']['grid'] == [
-        'overview-pipes', 'overview-empty', 'overview-jobs', 'overview-pipelines', 'overview-runs',
-    ]
-    assert out['layout']['tiles_hidden'] in (None, False)
-    assert 'overview-pipes-body.hidden' in out['outputs'] and 'overview-tiles' not in out['outputs']
-    assert out['filled'] == [True, False, True]
-    ### The same tile is not sent again.
-    assert out['unchanged'] == ['NoUpdate', 'NoUpdate']
-    assert out['jobs']
+    ### The parts appear together, once read; one callback writes them all.
+    assert out['content_hidden'] is True and out['writers'] == 1
+    parts = [f'overview-{part}-body' for part in ('attention', 'pipes', 'pipelines', 'jobs', 'runs', 'activity', 'next')]
+    assert [i for i in out['layout'] if i in parts] == parts
+    assert out['layout'].count('overview-empty') == 1
+    ### `[content, loading, empty] hidden`: an instance without pipes shows its empty state above the
+    ### other parts, which stay (the review saw the server's failing jobs vanish).
+    assert out['empty'] == [False, True, False] and out['filled'] == [False, True, True]
+    assert 'overview-pipes-total' in out['pipes'] and 'overview-jobs-total' in out['jobs']
+    ### Nothing is said to run until there is something that could.
+    assert out['attention'][0] == 'null' and 'Everything is running' in out['attention'][1]
+    ### Only what changed is sent, and nothing when nothing did.
+    ### (The hours of the activity move with the clock, so a new minute draws it again.)
+    sent = [[part for part in parts if part != 'activity'] for parts in out['sent']]
+    assert sent == [['attention', 'jobs', 'next', 'pipelines', 'pipes', 'runs'], ['attention', 'pipes'], []]
     ### A new instance: no runs, and New pipeline instead of a list.
-    assert 'No recent runs' in out['runs']
-    assert 'New pipeline' in out['pipelines'] and 'overview-pipelines-list' not in out['pipelines']
+    assert 'No runs yet' in out['runs']
+    assert 'New Pipeline' in out['pipelines']
 
 
 def test_plugin_connector_types_and_runtime_connectors(sandbox):
@@ -949,3 +910,36 @@ print('JSON:' + json.dumps({
     assert out['enabled']['mgr_unpub'] == {'console-nav-grafana': '/grafana/'}
     assert out['enabled']['admin_only'] == {'console-nav-grafana': '/grafana/'}
     assert out['disabled'] == {}
+
+
+def test_an_unknown_address_is_not_the_overview(sandbox):
+    """An address nothing serves says so (it opened the Overview before 5.3.0)."""
+    root, plugins = sandbox
+    out = _out(run_python(root, plugins, ROUTE + '''
+import json
+from starlette.testclient import TestClient
+from meerschaum.api.host import build_app
+from meerschaum.api.dash import dash_app
+client = TestClient(build_app())
+client.get('/dash/_dash-layout')
+sign_in('alice', user_type='admin', session_id='00000000-0000-4000-8000-0000005e1101')
+client.cookies.set('mrsm-session-id', '00000000-0000-4000-8000-0000005e1101')
+print('JSON:' + json.dumps({
+    path: [i for i in ids(route(client, dash_app, path)) if i in ('page-not-found', 'overview-page')]
+    for path in ('/dash', '/dash/', '/dash/no-such-page', '/dash/no/such/page')
+}))
+'''))
+    assert out == {
+        '/dash': ['overview-page'], '/dash/': ['overview-page'],
+        '/dash/no-such-page': ['page-not-found'], '/dash/no/such/page': ['page-not-found'],
+    }
+
+
+def test_states_share_one_set_of_colors():
+    """`ui.py` states map to one set of colors, and its HTML is escaped."""
+    from meerschaum.api.dash import ui
+    assert ui.state_kind('Upstream failed') == ui.state_kind('failing') == 'bad'
+    assert ui.state_kind('nobody-knows') == 'none'
+    assert ui.status_html('failed', '<b>{x}</b>') == (
+        '<span className="mrsm-status mrsm-status-bad">&lt;b&gt;&#123;x&#125;&lt;/b&gt;</span>'
+    )

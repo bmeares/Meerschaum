@@ -243,8 +243,8 @@ fn int_or_str(val: String) -> Value {
     }
 }
 
-/// The connector types the wizard offers (`sorted(k for k in connectors if k != 'plugin')`).
-fn connector_types(rt: &mut Runtime<'_>) -> Vec<String> {
+/// The connector types that can be defined (`sorted(k for k in connectors if k != 'plugin')`).
+pub(super) fn connector_types(rt: &mut Runtime<'_>) -> Vec<String> {
     let mut types: Vec<String> = vec![
         "api".into(),
         "sql".into(),

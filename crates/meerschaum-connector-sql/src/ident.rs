@@ -160,7 +160,32 @@ pub const ORACLE_RESERVED_EXTRA: &[&str] = &[
     "with",
 ];
 
+/// Wrap an identifier in its flavor's delimiters, doubling any closing delimiter inside it so
+/// the name cannot end early and be read as SQL. Empty wrappers leave the name as it is.
+fn quote_ident(name: &str, (open, close): (&str, &str)) -> String {
+    if close.is_empty() {
+        return name.to_string();
+    }
+    format!("{open}{}{close}", name.replace(close, &close.repeat(2)))
+}
+
+/// Quote a name for `flavor` without truncating it.
+pub(crate) fn quote_item(name: &str, flavor: Flavor) -> String {
+    quote_ident(name, flavor.table_wrappers())
+}
+
+/// Whether `s` is one complete double-quoted identifier (every inner quote is doubled).
+fn is_quoted_ident(s: &str) -> bool {
+    s.len() > 2
+        && s.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .is_some_and(|inner| !inner.replace("\"\"", "").contains('"'))
+}
+
 /// `sql_item_name(item, flavor, schema)`: quote (and truncate) a table, column or index name.
+///
+/// PARITY (`crates/meerschaum-py/PARITY.md`, 5212-IDENT-ESCAPE): v4 leaves a closing delimiter
+/// inside the name as it is, so the rest of the name runs as SQL.
 pub fn sql_item_name(item: &str, flavor: Flavor, schema: Option<&str>) -> String {
     sql_item_name_opt(item, Some(flavor), schema)
 }
@@ -192,19 +217,26 @@ pub fn sql_item_name_opt(item: &str, flavor: Option<Flavor>, schema: Option<&str
 
     let schema_prefix = match schema {
         // PARITY: on Oracle the wrappers are empty unless the *item* is reserved, so the schema
-        // is emitted bare (or with the item's quotes) (`utils/sql.py:1002`).
-        Some(s) => format!("{}{}{}.", wrappers.0, s, wrappers.1),
+        // is emitted bare (or with the item's quotes) (`utils/sql.py:1002`). Only a name that
+        // needs no quotes can be bare.
+        Some(s)
+            if wrappers.1.is_empty()
+                && !is_quoted_ident(s)
+                && !s
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '#')) =>
+        {
+            format!("{}.", quote_ident(s, ("\"", "\"")))
+        }
+        Some(s) => format!("{}.", quote_ident(s, wrappers)),
         None => String::new(),
     };
-    format!(
-        "{}{}{}{}",
-        schema_prefix, wrappers.0, truncated_item, wrappers.1
-    )
+    format!("{schema_prefix}{}", quote_ident(&truncated_item, wrappers))
 }
 
 /// `pg_capital(s, quote_capitals)`: wrap in double quotes only if needed.
 pub fn pg_capital(s: &str, quote_capitals: bool) -> String {
-    if s.starts_with('"') && s.ends_with('"') {
+    if is_quoted_ident(s) {
         return s.to_string();
     }
     let s = s.replace('"', "");
@@ -257,6 +289,37 @@ mod tests {
         assert_eq!(sql_item_name("table", Flavor::Oracle, None), "\"table\"");
         assert_eq!(sql_item_name("MyCol", Flavor::Oracle, None), "\"MyCol\"");
         assert_eq!(sql_item_name("#tmp", Flavor::Mssql, Some("dbo")), "[#tmp]");
+    }
+
+    #[test]
+    fn closing_delimiters_are_doubled() {
+        let name = |item, flavor, schema| sql_item_name(item, flavor, schema);
+        assert_eq!(
+            name("a\" INT); SELECT 1; --", Flavor::Sqlite, None),
+            "\"a\"\" INT); SELECT 1; --\""
+        );
+        assert_eq!(
+            name("a\"b", Flavor::Postgresql, Some("s\"1")),
+            "\"s\"\"1\".\"a\"\"b\""
+        );
+        assert_eq!(name("a`b", Flavor::Mysql, Some("s`1")), "`s``1`.`a``b`");
+        assert_eq!(name("a]b", Flavor::Mssql, Some("s]1")), "[s]]1].[a]]b]");
+        // The other flavors' delimiters are ordinary characters.
+        assert_eq!(name("a\"b", Flavor::Mysql, None), "`a\"b`");
+        assert_eq!(name("a[b]", Flavor::Postgresql, None), "\"a[b]\"");
+        assert_eq!(sql_item_name_opt("a\"b", None, None), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn oracle_names_cannot_end_early() {
+        let name = |item, schema| sql_item_name(item, Flavor::Oracle, schema);
+        // Quotes are dropped from a name that is not one complete quoted identifier.
+        assert_eq!(name("\"a\" OR \"b\"", None), "\"a OR b\"");
+        assert_eq!(name("\"MyCol\"", None), "\"MyCol\"");
+        assert_eq!(name("abc", Some("SYS")), "SYS.abc");
+        assert_eq!(name("abc", Some("\"MySchema\"")), "\"MySchema\".abc");
+        assert_eq!(name("abc", Some("x\".y")), "\"x\"\".y\".abc");
+        assert_eq!(name("table", Some("x\"y")), "\"x\"\"y\".\"table\"");
     }
 
     #[test]

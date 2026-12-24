@@ -35,14 +35,10 @@ from meerschaum.api.dash.components import (
 from meerschaum.api.dash.sessions import is_session_authenticated
 from meerschaum.config import get_config
 import meerschaum as mrsm
+from meerschaum.api.dash import ui
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-
-INDEX_PREFIX_EMOJI: Dict[str, str] = {
-    'datetime': '🕓',
-    'primary': '🔑',
-}
 
 
 def pipe_from_ctx(ctx, trigger_property: str = 'n_clicks') -> Union[mrsm.Pipe, None]:
@@ -199,7 +195,6 @@ def build_pipe_card(
                             ),
                         ],
                         direction="up",
-                        menu_variant="dark",
                         size='sm',
                         color='secondary',
                     )
@@ -412,109 +407,33 @@ def get_target_label(pipe: mrsm.Pipe) -> str:
         return str(pipe.target)
 
 
-def build_indices_table(pipe: mrsm.Pipe) -> Union['dbc.Table', None]:
-    """
-    The pipe's indices (key, column, index name and whether it is part of the composite key),
-    or `None` when it declares none.
-    """
-    pipe_meta_str = _pipe_meta_str(pipe)
-    indices_header = [
-        html.Thead(
-            html.Tr(
-                [
-                    html.Th(
-                        html.Span(
-                            "Key",
-                            id={'type': 'key-table-header', 'index': pipe_meta_str},
-                            style={"textDecoration": "underline", "cursor": "pointer"},
-                        ),
-                    ),
-                    html.Th(
-                        html.Span(
-                            "Column",
-                            id={'type': 'column-table-header', 'index': pipe_meta_str},
-                            style={"textDecoration": "underline", "cursor": "pointer"},
-                        ),
-                    ),
-                    html.Th(
-                        html.Span(
-                            "Index",
-                            id={'type': 'index-table-header', 'index': pipe_meta_str},
-                            style={"textDecoration": "underline", "cursor": "pointer"},
-                        ),
-                    ),
-                    html.Th(
-                        html.Span(
-                            "Is Composite",
-                            id={'type': 'is-composite-table-header', 'index': pipe_meta_str},
-                            style={"textDecoration": "underline", "cursor": "pointer"},
-                        ),
-                    ),
-                    dbc.Tooltip(
-                        "Unique reference name for the index "
-                        "(e.g. `datetime` for the range axis)",
-                        target={'type': 'key-table-header', 'index': pipe_meta_str},
-                    ),
-                    dbc.Tooltip(
-                        "The actual column (field name) in the target dataset.",
-                        target={'type': 'column-table-header', 'index': pipe_meta_str},
-                    ),
-                    dbc.Tooltip(
-                        "The name of the index created on the given columns.",
-                        target={'type': 'index-table-header', 'index': pipe_meta_str},
-                    ),
-                    dbc.Tooltip(
-                        "Whether the column is used in the composite primary key "
-                        "to determine updates.",
-                        target={'type': 'is-composite-table-header', 'index': pipe_meta_str},
-                    ),
-                ]
-            )
-        )
-    ]
-
-    indices = pipe.indices
+def indices_rows(pipe: mrsm.Pipe) -> List[Any]:
+    """A table row per index of the pipe: its key, columns, name and whether it identifies rows."""
     columns = pipe.columns
     try:
-        index_column_names = pipe.get_indices()
+        index_names = pipe.get_indices()
     except Exception:
-        index_column_names = {}
-    indices_rows = []
-    for ix_key, ix_cols in indices.items():
-        col = columns.get(ix_key, None)
-        ix_name = index_column_names.get(ix_key, None)
-        if not col and not ix_cols:
+        index_names = {}
+    rows = []
+    for key, index_columns in pipe.indices.items():
+        column = columns.get(key, None)
+        if not column and not index_columns:
             continue
-        if not isinstance(ix_cols, (list, tuple)):
-            ix_cols = [ix_cols]
-        if col:
-            col_item = html.Pre(col)
-        elif len(ix_cols) == 1:
-            col_item = html.Pre(ix_cols[0])
-        else:
-            col_item = html.Pre(html.Ul([html.Li(_c) for _c in ix_cols]))
-        is_composite_item = "✅" if col else ""
-        ix_key_item = html.Pre(
-            INDEX_PREFIX_EMOJI.get(ix_key, '')
-            + (' ' if ix_key in INDEX_PREFIX_EMOJI else '')
-            + ix_key
-        )
-        indices_rows.append(
-            html.Tr([
-                html.Td(ix_key_item),
-                html.Td(col_item),
-                html.Td(html.Pre(ix_name or '')),
-                html.Td(is_composite_item),
-            ])
-        )
-    if not indices_rows:
-        return None
-    return dbc.Table(
-        indices_header + [html.Tbody(indices_rows)],
-        bordered=True,
-        hover=False,
-        striped=True,
-    )
+        if not isinstance(index_columns, (list, tuple)):
+            index_columns = [index_columns]
+        rows.append(html.Tr([
+            html.Td(key),
+            ui.cell('Columns', html.Code(column or ', '.join(str(name) for name in index_columns))),
+            ui.cell('Name', html.Code(index_names.get(key, None) or '—')),
+            ui.cell('Identifies rows', 'Yes' if (column or key == 'unique') else 'No'),
+        ]))
+    return rows
+
+
+def build_indices_table(pipe: mrsm.Pipe) -> Any:
+    """The pipe's indices (`indices_rows()`) as a table, or `None` when it declares none."""
+    rows = indices_rows(pipe)
+    return ui.table(['Key', 'Columns', 'Name', 'Identifies rows'], rows, className='mrsm-table-list') if rows else None
 
 
 def build_keys_body(pipe: mrsm.Pipe) -> Any:
@@ -530,11 +449,11 @@ def build_keys_body(pipe: mrsm.Pipe) -> Any:
 
     indices_table = build_indices_table(pipe)
     if indices_table is not None:
-        num_indices = len(indices_table.children[-1].children)
+        num_indices = len(indices_rows(pipe))
         overview_rows.append(
             html.Tr([
                 html.Td("Indices" if num_indices != 1 else "Index"),
-                html.Td(html.Div(indices_table, style={'overflowX': 'auto'})),
+                html.Td(indices_table),
             ])
         )
 
@@ -661,6 +580,39 @@ def build_columns_body(pipe: mrsm.Pipe) -> Any:
         return html.P(f"Could not retrieve columns:\n{e}")
 
 
+def build_editor(id: Any, text: str, mode: str = 'norm', read_only: bool = False) -> Any:
+    """A code editor as tall as its text, within bounds."""
+    height = max(8, min(str(text or '').count('\n') + 2, 32)) * 19
+    return dash_ace.DashAceEditor(
+        id=id,
+        value=text,
+        mode=mode,
+        tabSize=4,
+        theme='twilight',
+        width='100%',
+        height=f'{height}px',
+        readOnly=read_only,
+        showGutter=True,
+        showPrintMargin=False,
+        highlightActiveLine=(not read_only),
+        wrapEnabled=True,
+        style={'min-height': '120px'},
+    )
+
+
+def _format_button(label: str, id: Any) -> Any:
+    return dbc.Button(label, id=id, color='secondary', size='sm')
+
+
+def _editor_actions(*children: Any, main: Any = None) -> Any:
+    """The row under an editor: its choices, then the button that saves it."""
+    return html.Div(
+        [child for child in children if child is not None]
+        + ([html.Div(main, className='mrsm-page-actions')] if main is not None else []),
+        className='pipes-editor-actions',
+    )
+
+
 def build_parameters_body(
     pipe: mrsm.Pipe,
     authenticated: bool = False,
@@ -673,85 +625,31 @@ def build_parameters_body(
 ) -> Any:
     """
     The Parameters section: the parameters editor (YAML or JSON; **Show resolved values** shows
-    them with their references resolved, unless not `show_resolve`), with Update for
-    authenticated sessions unless `read_only`, and
-    the reference, parent and child pipes' headers when `include_relatives`.
+    them read-only with their references resolved, unless not `show_resolve`), with Update for authenticated
+    sessions unless `read_only`, and its relatives' headers when `include_relatives`.
     """
     pipe_meta_str = _pipe_meta_str(pipe)
-    parameters_editor = dash_ace.DashAceEditor(
-        value=yaml.dump(pipe.get_parameters(apply_symlinks=False, refresh=True, debug=debug)),
-        mode='norm',
-        tabSize=4,
-        theme='twilight',
-        id={'type': 'parameters-editor', 'index': pipe_meta_str},
-        width='100%',
-        height='500px',
-        readOnly=read_only,
-        showGutter=True,
-        showPrintMargin=True,
-        highlightActiveLine=True,
-        wrapEnabled=True,
-        style={'min-height': '120px'},
-    )
-    update_parameters_button = dbc.Button(
-        "Update",
-        id={'type': 'update-parameters-button', 'index': pipe_meta_str},
-    )
-
-    as_yaml_button = dbc.Button(
-        "YAML",
-        id={'type': 'parameters-as-yaml-button', 'index': pipe_meta_str},
-        color='link',
-        size='sm',
-        style={'text-decoration': 'none'},
-    )
-    as_json_button = dbc.Button(
-        "JSON",
-        id={'type': 'parameters-as-json-button', 'index': pipe_meta_str},
-        color='link',
-        size='sm',
-        style={'text-decoration': 'none', 'margin-left': '10px'},
-    )
+    text = yaml.dump(pipe.get_parameters(apply_symlinks=False, refresh=True, debug=debug))
+    editing = authenticated and not read_only
     parameters_div_children = [
-        parameters_editor,
-        html.Br(),
-        dbc.Row(
-            [
-                dbc.Col(
-                    html.Span(
-                        (
-                            ([update_parameters_button] if authenticated and not read_only else []) +
-                            [
-                                as_json_button,
-                                as_yaml_button,
-                            ]
-                        )
-                    ),
-                    width='auto',
-                ),
-                dbc.Col(
-                    dbc.Switch(
-                        label="Show resolved values",
-                        value=False,
-                        id={'type': 'resolve-symlinks-parameters-switch', 'index': pipe_meta_str},
-                    ) if show_resolve else [],
-                    width='auto',
-                ),
-            ],
-            justify='between',
-            align='center',
+        build_editor({'type': 'parameters-editor', 'index': pipe_meta_str}, text, read_only=read_only),
+        dcc.Store(id={'type': 'parameters-base', 'index': pipe_meta_str}, data=text),
+        dcc.Store(id={'type': 'parameters-draft', 'index': pipe_meta_str}),
+        _editor_actions(
+            _format_button('YAML', {'type': 'parameters-as-yaml-button', 'index': pipe_meta_str}),
+            _format_button('JSON', {'type': 'parameters-as-json-button', 'index': pipe_meta_str}),
+            (dbc.Switch(
+                label="Show resolved values",
+                value=False,
+                id={'type': 'resolve-symlinks-parameters-switch', 'index': pipe_meta_str},
+            ) if show_resolve else None),
+            main=(dbc.Button(
+                "Update",
+                id={'type': 'update-parameters-button', 'index': pipe_meta_str},
+                size='sm',
+            ) if editing else None),
         ),
-        dbc.Row(
-            dbc.Col(
-                html.Div(
-                    id={
-                        'type': 'update-parameters-success-div',
-                        'index': pipe_meta_str,
-                    }
-                ),
-                width=True,
-            ),
-        ),
+        html.Div(id={'type': 'update-parameters-success-div', 'index': pipe_meta_str}),
     ]
     if not include_relatives:
         return html.Div(parameters_div_children)
@@ -824,66 +722,31 @@ def build_parameters_body(
 def build_sql_body(
     pipe: mrsm.Pipe,
     read_only: bool = False,
-    resolve_symlinks: bool = True,
     show_resolve: bool = True,
 ) -> Any:
     """
-    The SQL Query section: the pipe's SQL definition (with its `{{ Pipe(...) }}` references
-    resolved when `resolve_symlinks`) in an editor with Update (unless `read_only`) and the
-    **Show resolved query** switch (when `show_resolve`).
+    The SQL Query section: the pipe's SQL definition as written, in an editor with Update (unless
+    `read_only`) and **Show resolved query** (when `show_resolve`), which shows it read-only with
+    its `{{ Pipe(...) }}` references resolved.
     """
     pipe_meta_str = _pipe_meta_str(pipe)
-    query = dedent((
-        get_pipe_query(pipe, apply_symlinks=resolve_symlinks, warn=False) or ""
-    )).lstrip().rstrip()
-    sql_editor = dash_ace.DashAceEditor(
-        value=query,
-        mode='sql',
-        tabSize=4,
-        theme='twilight',
-        id={'type': 'sql-editor', 'index': pipe_meta_str},
-        width='100%',
-        height='500px',
-        readOnly=read_only,
-        showGutter=True,
-        showPrintMargin=False,
-        highlightActiveLine=True,
-        wrapEnabled=True,
-        style={'min-height': '120px'},
-    )
-    update_sql_button = dbc.Button(
-        "Update",
-        id={'type': 'update-sql-button', 'index': pipe_meta_str},
-    )
+    query = dedent(get_pipe_query(pipe, apply_symlinks=False, warn=False) or '').strip()
     return html.Div([
-        sql_editor,
-        html.Br(),
-        dbc.Row(
-            [
-                dbc.Col(update_sql_button if not read_only else [], width='auto'),
-                dbc.Col(
-                    dbc.Switch(
-                        label="Show resolved query",
-                        value=resolve_symlinks,
-                        id={'type': 'resolve-symlinks-switch', 'index': pipe_meta_str},
-                    ) if show_resolve else [],
-                    width='auto',
-                ),
-            ],
-            justify='between',
-            align='center',
+        build_editor({'type': 'sql-editor', 'index': pipe_meta_str}, query, mode='sql', read_only=read_only),
+        dcc.Store(id={'type': 'sql-draft', 'index': pipe_meta_str}),
+        _editor_actions(
+            (dbc.Switch(
+                label="Show resolved query",
+                value=False,
+                id={'type': 'resolve-symlinks-switch', 'index': pipe_meta_str},
+            ) if show_resolve else None),
+            main=(dbc.Button(
+                "Update",
+                id={'type': 'update-sql-button', 'index': pipe_meta_str},
+                size='sm',
+            ) if not read_only else None),
         ),
-        dbc.Row(
-            dbc.Col(
-                html.Div(
-                    id={
-                        'type': 'update-sql-success-div',
-                        'index': pipe_meta_str,
-                    },
-                ),
-                width=True,
-            ),
-        ),
+        html.Div(id={'type': 'update-sql-success-div', 'index': pipe_meta_str}),
     ])
 
 
@@ -891,7 +754,7 @@ from meerschaum.api.dash._table_format import build_recent_data_table, docs_to_t
 
 
 def build_recent_data_body(pipe: mrsm.Pipe, limit: int = 10) -> Any:
-    """The Recent Data section: the newest rows of the backtrack window as a table."""
+    """The Recent Data section: the newest rows as a table."""
     return build_recent_data_table(pipe, limit=limit, debug=debug)
 
 
@@ -957,63 +820,24 @@ def build_query_data_body(pipe: mrsm.Pipe) -> Any:
 
 
 def build_sync_documents_body(pipe: mrsm.Pipe, authenticated: bool = False) -> Any:
-    """The Sync Documents section: the backtrack rows as JSON or lines, synced back with Sync."""
+    """The Sync Documents section: the newest rows as JSON or lines, synced back with Sync rows."""
     pipe_meta_str = _pipe_meta_str(pipe)
     try:
         backtrack_text = get_backtrack_text(pipe)
     except Exception:
         backtrack_text = '[]'
-    sync_editor = dash_ace.DashAceEditor(
-        value=backtrack_text,
-        mode='norm',
-        tabSize=4,
-        theme='twilight',
-        id={'type': 'sync-editor', 'index': pipe_meta_str},
-        width='100%',
-        height='500px',
-        readOnly=False,
-        showGutter=True,
-        showPrintMargin=False,
-        highlightActiveLine=True,
-        wrapEnabled=True,
-        style={'min-height': '120px'},
-    )
-
-    sync_as_json_button = dbc.Button(
-        "JSON",
-        id={'type': 'sync-as-json-button', 'index': pipe_meta_str},
-        color='link',
-        size='sm',
-        style={'text-decoration': 'none', 'margin-left': '10px'},
-    )
-    sync_as_lines_button = dbc.Button(
-        "Lines",
-        id={'type': 'sync-as-lines-button', 'index': pipe_meta_str},
-        color='link',
-        size='sm',
-        style={'text-decoration': 'none', 'margin-left': '10px'},
-    )
-
-    update_sync_button = dbc.Button(
-        "Sync",
-        id={'type': 'update-sync-button', 'index': pipe_meta_str},
-    )
-    sync_success_div = html.Div(id={'type': 'sync-success-div', 'index': pipe_meta_str})
     return html.Div([
-        sync_editor,
-        html.Br(),
-        dbc.Row([
-            dbc.Col(html.Span(
-                (
-                    ([update_sync_button] if authenticated else []) +
-                    [
-                        sync_as_json_button,
-                        sync_as_lines_button,
-                    ]
-                )
-            ), width='auto'),
-            dbc.Col([sync_success_div], width=True),
-        ]),
+        build_editor({'type': 'sync-editor', 'index': pipe_meta_str}, backtrack_text),
+        _editor_actions(
+            _format_button('JSON', {'type': 'sync-as-json-button', 'index': pipe_meta_str}),
+            _format_button('Lines', {'type': 'sync-as-lines-button', 'index': pipe_meta_str}),
+            main=(dbc.Button(
+                "Sync rows",
+                id={'type': 'update-sync-button', 'index': pipe_meta_str},
+                size='sm',
+            ) if authenticated else None),
+        ),
+        html.Div(id={'type': 'sync-success-div', 'index': pipe_meta_str}),
     ])
 
 
@@ -1255,6 +1079,7 @@ def _relation_rows(pipe: mrsm.Pipe, viewer: Any = None) -> Dict[str, List[Dict[s
                     if not registered
                     else "The Syncing Engine ignores this entry; check its edge options."
                 ),
+                'registered': registered,
                 'removable': True,
             })
         out[relation] = rows
@@ -1265,14 +1090,15 @@ def _relation_rows(pipe: mrsm.Pipe, viewer: Any = None) -> Dict[str, List[Dict[s
 def build_relations_body(
     pipe: mrsm.Pipe,
     authenticated: bool = False,
-    active_tab: str = 'parents',
+    active_tab: Optional[str] = None,
     feedback: Optional[SuccessTuple] = None,
     new_tab: bool = True,
 ) -> Any:
     """
     Return the Parents and Children tabs of a pipe card: the pipes it depends on and the pipes that
     depend on it, without planning a sync (`meerschaum.api.dash.engine`).
-    Authenticated sessions may add and remove parents and children.
+    Authenticated sessions may add and remove parents and children. Without an `active_tab` it
+    opens on the parents, or on the children of a pipe that has only those.
     """
     from meerschaum.api.dash import access
     viewer = access.current_viewer()
@@ -1373,6 +1199,9 @@ def build_relations_body(
         )
 
     parents, children = rows_by_relation['parents'], rows_by_relation['children']
+    if active_tab is None:
+        count = lambda relation: len(rows_by_relation[relation]) + int(rows_by_relation.get('hidden_' + relation) or 0)
+        active_tab = 'children' if count('children') and not count('parents') else 'parents'
     return html.Div([
         (alert_from_success_tuple(feedback) if feedback is not None else html.Div()),
         dbc.Tabs(
@@ -1412,9 +1241,9 @@ def get_backtrack_text(
     limit: int = 5,
 ) -> str:
     """
-    Return the backtrack documents as text for the sync editor.
+    Return the newest documents as text for the sync editor.
     """
-    backtrack_docs = pipe.get_backtrack_data(debug=debug, limit=limit, as_docs=True)
+    backtrack_docs = pipe.get_data(order='desc', limit=limit, as_docs=True, debug=debug)
     if lines:
         return to_simple_lines(backtrack_docs)
     try:

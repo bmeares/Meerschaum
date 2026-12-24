@@ -406,6 +406,11 @@ pub struct UpdateQueriesArgs<'a> {
     /// IS DISTINCT FROM (new values)`. PostgreSQL, PostGIS, TimescaleDB and Citus only; other
     /// flavors ignore it.
     pub changed_only: bool,
+    /// SQLite / GeoPackage updates that find the stored rows through the key's index: `f.key IS
+    /// p.key` without v4's self-join and `COALESCE(...)` equality, which compare every stored row
+    /// of the patch's range with every new one. `false` renders v4's statement, as does a key
+    /// whose two columns convert values differently (`sqlite_affinity`).
+    pub indexed_match: bool,
 }
 
 impl<'a> UpdateQueriesArgs<'a> {
@@ -429,8 +434,46 @@ impl<'a> UpdateQueriesArgs<'a> {
             conflict_target: None,
             null_safe_upsert: false,
             changed_only: false,
+            indexed_match: true,
         }
     }
+}
+
+/// The affinity SQLite gives a column declared as `dtype`: `INTEGER`, `TEXT`, `BLOB`, `REAL` or
+/// `NUMERIC` (its rules, in their order).
+fn sqlite_affinity(dtype: &str) -> u8 {
+    let dtype = dtype.to_ascii_uppercase();
+    if dtype.contains("INT") {
+        0
+    } else if ["CHAR", "CLOB", "TEXT"]
+        .iter()
+        .any(|part| dtype.contains(part))
+    {
+        1
+    } else if dtype.is_empty() || dtype.contains("BLOB") {
+        2
+    } else if ["REAL", "FLOA", "DOUB"]
+        .iter()
+        .any(|part| dtype.contains(part))
+    {
+        3
+    } else {
+        4
+    }
+}
+
+/// Whether `get_update_queries(args)` renders the [`UpdateQueriesArgs::indexed_match`] update.
+pub(crate) fn indexed_match_applies(args: &UpdateQueriesArgs<'_>) -> bool {
+    args.indexed_match
+        && !args.upsert
+        && matches!(args.flavor, Flavor::Sqlite | Flavor::Geopackage)
+        && args.db_version.is_none_or(|v| v >= "3.33.0")
+        && args
+            .target_cols_types
+            .iter()
+            .filter(|(c, _)| args.join_cols.contains(c))
+            .filter_map(|(c, t)| Some((t, args.patch_cols_types.get(c)?)))
+            .all(|(target, patch)| sqlite_affinity(target) == sqlite_affinity(patch))
 }
 
 /// Whether `get_update_queries(args)` renders the `upsert_changed_only` guard: an upsert with
@@ -860,6 +903,17 @@ pub fn get_update_queries(args: &UpdateQueriesArgs<'_>) -> Vec<String> {
     }
     if changed_only {
         return vec![changed_only_upsert("")];
+    }
+    if indexed_match_applies(args) {
+        let equals = if args.null_indices { "IS" } else { "=" };
+        let keys_match = join_cols_types
+            .iter()
+            .map(|(c, _)| format!("f.{} {equals} p.{}", q(c), q(c)))
+            .collect::<Vec<_>>()
+            .join("\n    AND ");
+        return vec![format!(
+            "UPDATE {target_table_name} AS f\n{sets_none}\nFROM (SELECT {patch_cols_str} FROM {patch_table_name}) AS p\nWHERE {keys_match}\n    AND {date_bounds_subquery}"
+        )];
     }
     let sets_f = sets_subquery("f.", "p.");
     let and_f = and_subquery("p.", "f.");
@@ -1355,6 +1409,38 @@ mod tests {
             "{qs:?}"
         );
         assert!(!qs[0].contains("AS f"), "{qs:?}");
+    }
+
+    #[test]
+    fn sqlite_updates_find_rows_through_the_key_index() {
+        let mut args =
+            UpdateQueriesArgs::new("t", "p", vec!["ts".into(), "id".into()], Flavor::Sqlite);
+        args.datetime_col = Some("ts");
+        args.target_cols_types = [("ts", "TIMESTAMP"), ("id", "BIGINT"), ("v", "FLOAT")]
+            .into_iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        args.patch_cols_types = args.target_cols_types.clone();
+        let bounds = "f.\"ts\" >= (SELECT MIN(\"ts\") FROM \"p\")\n            AND\n                \
+                      f.\"ts\" <= (SELECT MAX(\"ts\") FROM \"p\")";
+        assert_eq!(
+            get_update_queries(&args),
+            vec![format!(
+                "UPDATE \"t\" AS f\nSET \"v\" = p.\"v\"\n\
+                 FROM (SELECT \"ts\", \"id\", \"v\" FROM \"p\") AS p\n\
+                 WHERE f.\"ts\" IS p.\"ts\"\n    AND f.\"id\" IS p.\"id\"\n    AND {bounds}"
+            )]
+        );
+        args.null_indices = false;
+        assert!(get_update_queries(&args)[0].contains("f.\"id\" = p.\"id\""));
+        // Columns that convert values differently, and an old SQLite, keep v4's statement.
+        args.null_indices = true;
+        args.patch_cols_types.insert("id".into(), "TEXT".into());
+        assert!(get_update_queries(&args)[0].contains("COALESCE(t.\"id\""));
+        args.patch_cols_types.insert("id".into(), "INTEGER".into());
+        assert!(!get_update_queries(&args)[0].contains("COALESCE("));
+        args.db_version = Some("3.32.0");
+        assert!(get_update_queries(&args).len() > 1);
     }
 
     #[test]

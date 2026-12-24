@@ -69,7 +69,7 @@ print('JSON:' + json.dumps(out))
     assert out['began'] and out['ended'] and out['health'] == 'stopped'
     assert out['kind'] == 'persistent_job' and out['automatic'] is False
     assert out['state'] == out['same_as_job'] == ['stopped', 'Stopped']
-    assert out['last_run'] == 'just now'
+    assert out['last_run'] == 'Just now'
 
 
 def test_the_table_refreshes_only_what_changed(sandbox):
@@ -108,26 +108,34 @@ def table_state(jobs, rendered):
     walk(table)
     return found
 
-def refresh(found, snapshots, rendered):
+def refresh(found, snapshots, rendered, now=None):
     rows = [c.id['index'] for c in found['job-row']]
     groups = [c.id['index'] for c in found['jobs-group']]
+    current = {
+        'row_class': [c.className for c in found['job-row']],
+        'status_class': [c.className for c in found['job-row-status']],
+        'last_run': [c.children for c in found['job-row-last-run']],
+        'last_run_title': [c.title for c in found['job-row-last-run']],
+        'result_class': [c.className for c in found['job-row-result']],
+        'next_run': [c.children for c in found['job-row-next-run']],
+        'next_run_title': [c.title for c in found['job-row-next-run']],
+        'actions_class': [c.className for c in found['job-row-actions']],
+        'error': [c.children for c in found['job-row-error']],
+    }
     return cj.table_refresh_outputs(
         rows,
-        [c.className for c in found['job-row']],
-        [c.className for c in found['job-row-status']],
-        [c.children for c in found['job-row-last-run']],
-        [c.title for c in found['job-row-last-run']],
-        [c.className for c in found['job-row-actions']],
+        current,
         groups,
         [c.className for c in found['jobs-group']],
         [c.children for c in found['jobs-group-count']],
-        rendered, 'sid', snapshots=snapshots,
+        rendered, 'sid', snapshots=snapshots, now=now,
     )
 
 def plain(outputs):
     def one(x):
         if x is no_update: return 'no_update'
         if isinstance(x, list): return [one(y) for y in x]
+        if hasattr(x, 'to_plotly_json') and getattr(x, 'id', None): return type(x).__name__ + ':' + x.id['action']
         if isinstance(x, (str, int, float, dict)) or x is None: return x
         return type(x).__name__
     return [one(o) for o in outputs]
@@ -137,9 +145,16 @@ rendered = {'tab': 'jobs', 'names': list(jobs), 'filter': '', 'status': None}
 found = table_state(jobs, rendered)
 unchanged = plain(refresh(found, dict(jobs), rendered))
 ### `b` was paused and `c`'s laps now fail (it runs again); `a` went away; `d` appeared.
-moved = {'b': fake('b', 'paused'), 'c': fake('c', 'running', {'state': 'failing', 'consecutive_failures': 3}),
-         'd': fake('d')}
-changed = refresh(found, moved, rendered)
+failing = {'state': 'failing', 'consecutive_failures': 3, 'last_lap': '2026-10-27T11:58:00+00:00',
+           'next_run': '2026-10-27T12:10:00+00:00'}
+moved = {'b': fake('b', 'paused'), 'c': fake('c', 'running', failing), 'd': fake('d')}
+import datetime
+import meerschaum.api.dash._support as support
+support.get_job = lambda name: SimpleNamespace(get_logs=lambda: (
+    '2026-10-27 11:58 | \\x1b[31mCould not reach postgresql://bob:hunter2@db:5432/x\\x1b[0m\\n'
+    '2026-10-27 11:58 |     (0 succeeded, 1 failed).\\n'))
+now = datetime.datetime(2026, 10, 27, 12, 0, tzinfo=datetime.timezone.utc)
+changed = refresh(found, moved, rendered, now=now)
 appeared = changed[-1]
 changed = plain(changed[:-1])
 ### The filter of the page still applies: a job no longer matching it is hidden.
@@ -150,22 +165,28 @@ print('JSON:' + json.dumps({
 }))
 '''))
     ### Nothing changed: nothing is sent.
-    rows, status, status_class, last, title, menu, menu_class, group_classes, group_counts, structure = (
-        out['unchanged']
-    )
-    assert rows == status == status_class == last == title == menu == menu_class == ['no_update'] * 3
-    assert group_classes == group_counts == ['no_update'] * 3 and structure == 'no_update'
+    assert out['unchanged'] == [['no_update'] * 3] * 12 + [['no_update'] * 4] * 2 + ['no_update']
 
-    rows, status, status_class, last, title, menu, menu_class, group_classes, group_counts = out['changed']
+    (rows, status, status_class, last, title, result, result_class, next_run, next_title, menu, menu_class,
+     error, group_classes, group_counts) = out['changed']
     assert rows == ['job-row job-group-running job-row-gone', 'job-row job-group-paused', 'job-row job-group-running']
     assert status == ['no_update', 'Paused', 'Failing']
-    assert status_class == ['no_update', 'job-status job-state-paused', 'job-status job-state-failing']
-    ### A menu is rebuilt only for a job whose status changed (`b`; `c` runs again too).
-    assert menu[0] == 'no_update' and menu[1] == 'DropdownMenu' and menu[2] == 'DropdownMenu'
+    assert status_class == ['no_update', 'mrsm-status mrsm-status-paused job-status job-state-paused',
+                            'mrsm-status mrsm-status-bad job-status job-state-failing']
+    assert last == ['no_update', 'no_update', '2 min ago'] and title[2].startswith('Last sync ended')
+    assert result_class[2] == 'job-result job-result-failed' and result[2] != 'no_update'
+    assert next_run == ['no_update', 'no_update', 'in 10 min']
+    assert next_title == ['no_update', 'no_update', '2026-10-27 12:10 UTC']
+    ### Why it fails: the last error line of its logs, without its colors, time or secrets.
+    assert error[:2] == ['no_update'] * 2
+    assert error[2].startswith('Could not reach postgresql://bob:') and 'hunter2' not in error[2]
+    ### The actions are rebuilt only for a job whose status changed (`b`; `c` runs again too): the
+    ### button that fits, and the menu.
+    assert menu == ['no_update', ['Button:start', 'DropdownMenu'], ['Button:stop', 'DropdownMenu']]
     assert menu_class == ['no_update', 'job-row-actions job-actions-paused', 'job-row-actions job-actions-running']
-    ### Running 2 -> 1 (c), Paused 0 -> 1 (b), Stopped 1 -> 0 (hidden).
-    assert group_counts == ['1', '1', '0']
-    assert group_classes == ['no_update', 'jobs-group-row jobs-group-paused',
+    ### Failed stays empty, Running 2 -> 1 (c), Paused 0 -> 1 (b), Stopped 1 -> 0 (hidden).
+    assert group_counts == ['no_update', '1', '1', '0']
+    assert group_classes == ['no_update', 'no_update', 'jobs-group-row jobs-group-paused',
                              'jobs-group-row jobs-group-stopped jobs-group-empty']
     assert out['appeared'] == ['d']
     assert out['filtered'] == [['no_update', 'job-row job-group-running job-row-gone',

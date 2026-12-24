@@ -1,0 +1,266 @@
+/* The console's shared parts (`meerschaum.api.dash.ui`), and Bootstrap in the console's tokens.
+   The Bootstrap rules apply to the console's own pages only (`<html data-mrsm-console>`): a
+   plugin's page keeps the Bootstrap theme it was written for. `:where()` adds no specificity, so
+   a page's own rules still win. */
+
+/* ---- Bootstrap on the console's pages ---- */
+/* As specific as Bootstrap's own `:root` rules, which come first. */
+:root:where([data-mrsm-console]) {
+  --bs-body-bg: var(--mrsm-bg);
+  --bs-body-color: var(--mrsm-text);
+  --bs-dark: var(--mrsm-surface);
+  --bs-light: var(--mrsm-text);
+  --bs-secondary: var(--mrsm-surface-2);
+  --bs-primary: var(--mrsm-primary);
+  --bs-warning: var(--mrsm-warn);
+  --bs-yellow: var(--mrsm-link);
+  --bs-gray: var(--mrsm-muted);
+  --bs-border-color: var(--mrsm-border);
+  --bs-border-width: 1px;
+  --bs-font-sans-serif: Lato, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+:where(:root[data-mrsm-console]) body {
+  background-color: var(--mrsm-bg);
+  color: var(--mrsm-text);
+  font-size: var(--mrsm-text-md);
+}
+/* As specific as two elements: more than Bootstrap's `a`, less than any class. */
+html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)) { color: var(--mrsm-link); text-decoration: none; }
+html:where([data-mrsm-console]) a:where(:not(.btn, .nav-link, .dropdown-item)):hover { color: var(--mrsm-link); text-decoration: underline; }
+:where(:root[data-mrsm-console]) :where(h1, .h1) { font-size: var(--mrsm-text-xl); font-weight: 700; }
+:where(:root[data-mrsm-console]) :where(h2, .h2, h3, .h3, h4, .h4) { font-size: var(--mrsm-text-lg); font-weight: 700; }
+:where(:root[data-mrsm-console]) :where(h5, .h5, h6, .h6) { font-size: var(--mrsm-text-md); font-weight: 700; }
+:where(:root[data-mrsm-console]) code { color: var(--mrsm-text); font-size: var(--mrsm-text-sm); }
+:where(:root[data-mrsm-console]) pre { color: var(--mrsm-text); }
+:where(:root[data-mrsm-console]) hr { background-color: var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .text-muted { color: var(--mrsm-muted) !important; }
+:where(:root[data-mrsm-console]) .text-danger { color: var(--mrsm-bad) !important; }
+:where(:root[data-mrsm-console]) .text-success { color: var(--mrsm-ok) !important; }
+:where(:root[data-mrsm-console]) .text-warning { color: var(--mrsm-warn) !important; }
+:where(:root[data-mrsm-console]) .text-light,
+:where(:root[data-mrsm-console]) .text-white { color: var(--mrsm-text) !important; }
+
+:where(:root[data-mrsm-console]) :focus-visible { outline: 2px solid var(--mrsm-accent); outline-offset: 2px; }
+
+/* Buttons: one filled (the page's main action), the rest quiet. */
+:where(:root[data-mrsm-console]) .btn { border-radius: var(--mrsm-radius); box-shadow: none; font-size: var(--mrsm-text-md); }
+:where(:root[data-mrsm-console]) .btn-sm { font-size: var(--mrsm-text-sm); padding: 0.35rem 0.7rem; }
+:where(:root[data-mrsm-console]) :is(.btn-primary, .btn-info, .btn-success) { color: var(--mrsm-on-primary); background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
+:where(:root[data-mrsm-console]) :is(.btn-primary, .btn-info, .btn-success):is(:hover, :focus, :active, .active, :disabled) { color: var(--mrsm-on-primary); background-color: var(--mrsm-primary-hover); border-color: var(--mrsm-primary-hover); }
+:where(:root[data-mrsm-console]) :is(.btn-secondary, .btn-dark, .btn-light, .btn-warning) { color: var(--mrsm-text); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border); }
+:where(:root[data-mrsm-console]) :is(.btn-secondary, .btn-dark, .btn-light, .btn-warning):is(:hover, :focus, :active, .active, .show, :disabled) { color: var(--mrsm-text); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .btn-danger { color: var(--mrsm-on-primary); background-color: var(--mrsm-danger-fill); border-color: var(--mrsm-danger-fill); }
+:where(:root[data-mrsm-console]) .btn-danger:is(:hover, :focus, :active, :disabled) { color: var(--mrsm-on-primary); background-color: var(--mrsm-danger-fill-hover); border-color: var(--mrsm-danger-fill-hover); }
+:where(:root[data-mrsm-console]) :is(.btn-outline-secondary, .btn-outline-light, .btn-outline-primary, .btn-outline-info) { color: var(--mrsm-text); background-color: transparent; border-color: var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) :is(.btn-outline-secondary, .btn-outline-light, .btn-outline-primary, .btn-outline-info):is(:hover, :active, .active) { color: var(--mrsm-text); background-color: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+:where(:root[data-mrsm-console]) .btn-check:checked + .btn { color: var(--mrsm-text); background-color: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+:where(:root[data-mrsm-console]) .btn-outline-danger { color: var(--mrsm-bad); border-color: var(--mrsm-border-strong); background-color: transparent; }
+:where(:root[data-mrsm-console]) .btn-outline-danger:is(:hover, :focus, :active) { color: var(--mrsm-on-primary); background-color: var(--mrsm-danger-fill); border-color: var(--mrsm-danger-fill); }
+:where(:root[data-mrsm-console]) .btn-link { color: var(--mrsm-link); text-decoration: none; }
+:where(:root[data-mrsm-console]) .btn-link:hover { color: var(--mrsm-link); text-decoration: underline; }
+:where(:root[data-mrsm-console]) .btn:focus-visible { box-shadow: 0 0 0 2px var(--mrsm-bg), 0 0 0 4px var(--mrsm-accent); }
+
+/* Fields. */
+:where(:root[data-mrsm-console]) :is(.form-control, .form-select, .custom-select, textarea) {
+  color: var(--mrsm-text);
+  background-color: var(--mrsm-field);
+  border: 1px solid var(--mrsm-border-strong);
+  border-radius: var(--mrsm-radius);
+  font-size: var(--mrsm-text-md);
+}
+:where(:root[data-mrsm-console]) :is(.form-control-sm, .form-select-sm, .custom-select-sm) { font-size: var(--mrsm-text-sm); }
+:where(:root[data-mrsm-console]) :is(.form-control, .form-select, .custom-select, textarea):focus { border-color: var(--mrsm-accent); box-shadow: 0 0 0 1px var(--mrsm-accent); }
+:where(:root[data-mrsm-console]) ::placeholder { color: var(--mrsm-muted) !important; opacity: 1; }
+:where(:root[data-mrsm-console]) .form-check-input { background-color: var(--mrsm-field); border: 1px solid var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .form-switch .form-check-input:not(:checked) { background-image: radial-gradient(circle closest-side, var(--mrsm-muted) 65%, transparent 75%); background-size: 1em 1em; }
+:where(:root[data-mrsm-console]) .form-check-input:is(:checked:checked, [type="checkbox"]:indeterminate) { background-color: var(--mrsm-primary); border-color: var(--mrsm-primary); }
+:where(:root[data-mrsm-console]) .input-group-text { color: var(--mrsm-muted); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .form-text { color: var(--mrsm-muted); }
+
+/* A select's arrow, in the theme's color. */
+:where(:root[data-mrsm-console]) :is(.form-select, .custom-select):not([multiple]) {
+  padding-right: 2rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--mrsm-muted) 50%), linear-gradient(-45deg, transparent 50%, var(--mrsm-muted) 50%);
+  background-position: right 1.05rem center, right 0.75rem center;
+  background-size: 0.32rem 0.32rem;
+  background-repeat: no-repeat;
+}
+
+/* Containers. */
+:where(:root[data-mrsm-console]) .card { color: inherit; background-color: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
+:where(:root[data-mrsm-console]) :is(.card-header, .card-footer) { background-color: transparent; border-color: var(--mrsm-border); }
+:where(:root[data-mrsm-console]) .modal-content { color: var(--mrsm-text); background-color: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); box-shadow: 0 16px 48px var(--mrsm-shadow); }
+:where(:root[data-mrsm-console]) :is(.modal-header, .modal-footer) { border-color: var(--mrsm-border); }
+:where(:root[data-mrsm-console]) .modal-title { font-size: var(--mrsm-text-lg); font-weight: 700; }
+:where(:root[data-mrsm-console]) .offcanvas { color: var(--mrsm-text); background-color: var(--mrsm-surface); }
+:where(:root[data-mrsm-console]) :is(.accordion-item, .accordion-button, .accordion-button:not(.collapsed), .list-group-item) { color: var(--mrsm-text); background-color: var(--mrsm-surface); border-color: var(--mrsm-border); box-shadow: none; }
+:where(:root[data-mrsm-console]) .dropdown-menu { color: var(--mrsm-text); background-color: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius); box-shadow: 0 8px 24px var(--mrsm-shadow); }
+:where(:root[data-mrsm-console]) .dropdown-item { color: var(--mrsm-text); }
+:where(:root[data-mrsm-console]) .dropdown-item:is(:hover, :focus) { color: var(--mrsm-text); background-color: var(--mrsm-surface-2); }
+:where(:root[data-mrsm-console]) .dropdown-item.active { color: var(--mrsm-text); background-color: var(--mrsm-selected); }
+:where(:root[data-mrsm-console]) .dropdown-item:is(.disabled, :disabled) { color: var(--mrsm-muted); }
+:where(:root[data-mrsm-console]) .dropdown-item.text-danger:hover { background-color: var(--mrsm-bad-tint); }
+:where(:root[data-mrsm-console]) .dropdown-divider { border-color: var(--mrsm-border); }
+/* Each theme's Bootstrap draws the cross in its own color. */
+:where(:root[data-mrsm-console]) .btn-close { filter: none; opacity: 0.75; }
+/* The light theme draws it black in dialogs only. */
+:where(:root[data-mrsm-theme="light"]) :is(.alert, .offcanvas) .btn-close { filter: invert(1); }
+
+/* Alerts: a tinted surface with the state's color at its edge. */
+:where(:root[data-mrsm-console]) .alert { --edge: var(--mrsm-run); color: var(--mrsm-text); background-color: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-left: 3px solid var(--edge); border-radius: var(--mrsm-radius); overflow-wrap: anywhere; }
+:where(:root[data-mrsm-console]) .alert-success { --edge: var(--mrsm-ok); }
+:where(:root[data-mrsm-console]) .alert-warning { --edge: var(--mrsm-warn); }
+:where(:root[data-mrsm-console]) .alert-danger { --edge: var(--mrsm-bad); background-color: var(--mrsm-bad-tint); }
+:where(:root[data-mrsm-console]) .alert a { color: var(--mrsm-link); }
+
+/* Tables: one look. */
+:where(:root[data-mrsm-console]) .table {
+  --bs-table-bg: transparent;
+  --bs-table-striped-bg: transparent;
+  --bs-table-hover-bg: var(--mrsm-surface-2);
+  --bs-table-hover-color: var(--mrsm-text);
+  --bs-table-striped-color: var(--mrsm-text);
+  color: var(--mrsm-text);
+  border-color: var(--mrsm-border);
+  font-size: var(--mrsm-text-md);
+}
+:where(:root[data-mrsm-console]) .table > :not(caption) > * > * { padding: 0.55rem 0.75rem; }
+:where(:root[data-mrsm-console]) .table > thead th { color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-weight: 700; text-decoration: none; white-space: nowrap; }
+:where(:root[data-mrsm-console]) .table > :not(:first-child) { border-top: 1px solid var(--mrsm-border); }
+:where(:root[data-mrsm-console]) .page-link { color: var(--mrsm-text); background-color: transparent; border-color: var(--mrsm-border); }
+:where(:root[data-mrsm-console]) .page-link:is(:hover, :focus) { color: var(--mrsm-text); background-color: var(--mrsm-surface-2); border-color: var(--mrsm-border-strong); box-shadow: none; }
+:where(:root[data-mrsm-console]) .page-item.active .page-link { color: var(--mrsm-text); background-color: var(--mrsm-selected); border-color: var(--mrsm-accent); }
+:where(:root[data-mrsm-console]) .page-item.disabled .page-link { color: var(--mrsm-muted); background-color: transparent; border-color: var(--mrsm-border); }
+
+/* Tabs: a line under the current one, everywhere. */
+:where(:root[data-mrsm-console]) .mrsm-page .nav-tabs { margin-bottom: 16px; }
+:where(:root[data-mrsm-console]) .nav-tabs { flex-wrap: nowrap; gap: 4px; overflow-x: auto; overflow-y: hidden; border-bottom: 1px solid var(--mrsm-border); }
+:where(:root[data-mrsm-console]) .nav-tabs .nav-link { padding: 0.6rem 0.9rem; color: var(--mrsm-muted); background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; white-space: nowrap; cursor: pointer; }
+:where(:root[data-mrsm-console]) .nav-tabs .nav-link:is(:hover, :focus) { color: var(--mrsm-text); border-color: transparent transparent var(--mrsm-border-strong); }
+:where(:root[data-mrsm-console]) .nav-tabs .nav-link.active { color: var(--mrsm-text); font-weight: 700; background: none; border-color: transparent transparent var(--mrsm-accent); }
+
+:where(:root[data-mrsm-console]) .badge { padding: 0.2em 0.6em; font-size: var(--mrsm-text-xs); font-weight: 700; border-radius: var(--mrsm-radius-pill); }
+:where(:root[data-mrsm-console]) .badge:is(.bg-secondary, .bg-dark, .bg-light, .bg-primary, .bg-info) { color: var(--mrsm-text) !important; background-color: var(--mrsm-surface-2) !important; }
+:where(:root[data-mrsm-console]) .badge.bg-success { color: var(--mrsm-on-status) !important; background-color: var(--mrsm-ok) !important; }
+:where(:root[data-mrsm-console]) .badge.bg-warning { color: var(--mrsm-on-status) !important; background-color: var(--mrsm-warn) !important; }
+:where(:root[data-mrsm-console]) .badge.bg-danger { color: var(--mrsm-on-status) !important; background-color: var(--mrsm-bad) !important; }
+
+/* The Ace editors (SQL and YAML) follow the theme whatever Ace theme they were built with. */
+:where(:root[data-mrsm-console]) .ace_editor { color: var(--mrsm-text) !important; background-color: var(--mrsm-field) !important; border: 1px solid var(--mrsm-border-strong); border-radius: var(--mrsm-radius); }
+:where(:root[data-mrsm-console]) .ace_editor :is(.ace_gutter, .ace_gutter-layer) { color: var(--mrsm-muted) !important; background-color: var(--mrsm-surface-2) !important; }
+:where(:root[data-mrsm-console]) .ace_editor .ace_cursor { color: var(--mrsm-text) !important; }
+:where(:root[data-mrsm-console]) .ace_editor :is(.ace_active-line, .ace_gutter-active-line) { background-color: var(--mrsm-surface-2) !important; }
+:where(:root[data-mrsm-console]) .ace_editor .ace_selection { background-color: var(--mrsm-selected) !important; }
+:where(:root[data-mrsm-console]) .ace_editor .ace_placeholder { color: var(--mrsm-muted) !important; }
+:where(:root[data-mrsm-console]) .ace_editor :is(.ace_keyword, .ace_storage) { color: var(--mrsm-syn-keyword) !important; }
+:where(:root[data-mrsm-console]) .ace_editor .ace_string { color: var(--mrsm-syn-string) !important; }
+:where(:root[data-mrsm-console]) .ace_editor :is(.ace_constant, .ace_numeric) { color: var(--mrsm-syn-number) !important; }
+:where(:root[data-mrsm-console]) .ace_editor :is(.ace_support, .ace_entity, .ace_meta.ace_tag) { color: var(--mrsm-syn-function) !important; }
+:where(:root[data-mrsm-console]) .ace_editor .ace_comment { color: var(--mrsm-muted) !important; }
+
+/* ---- The shared parts (`ui.py`) ---- */
+
+/* A page: the same width, gutters and header everywhere. */
+.mrsm-page { width: 100%; max-width: 1600px; margin: 0 auto; padding: 20px var(--mrsm-gutter) 40px; }
+.mrsm-page-narrow { max-width: 880px; }
+.mrsm-page > *, .mrsm-page-header > * { min-width: 0; }
+.mrsm-back { display: inline-flex; align-items: center; min-height: 28px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); text-decoration: none; }
+.mrsm-back::before { content: '‹'; margin-right: 0.4em; }
+.mrsm-back:hover { color: var(--mrsm-text); }
+.mrsm-page-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; min-height: 40px; margin-bottom: 18px; }
+.mrsm-page-title { margin: 0; font-size: var(--mrsm-text-xl); font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.mrsm-page-title code { font-size: inherit; }
+.mrsm-page-meta { color: var(--mrsm-muted); }
+.mrsm-page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+
+/* A section of a page. */
+.mrsm-section { margin-top: 28px; }
+.mrsm-section-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.mrsm-section-title { margin: 0; font-size: var(--mrsm-text-lg); font-weight: 700; }
+.mrsm-section-actions { display: flex; gap: 8px; margin-left: auto; }
+
+/* A panel: a raised box. */
+.mrsm-panel { min-width: 0; padding: 16px 18px; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
+
+/* One row of filters above a table. */
+.mrsm-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.mrsm-filters > .mrsm-search { flex: 1 1 240px; max-width: 420px; }
+
+/* A field of a form: its label above it. */
+.mrsm-field { min-width: 0; margin-bottom: 16px; }
+.mrsm-field-label { display: block; margin-bottom: 4px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); }
+
+/* A table in a frame that scrolls sideways when it must. */
+.mrsm-table-frame { width: 100%; overflow-x: auto; background: var(--mrsm-surface); border: 1px solid var(--mrsm-border); border-radius: var(--mrsm-radius-lg); }
+.mrsm-table { width: 100%; margin: 0; border-collapse: collapse; color: var(--mrsm-text); font-size: var(--mrsm-text-md); }
+.mrsm-table :is(th, td) { padding: 0.55rem 0.75rem; text-align: left; vertical-align: middle; }
+.mrsm-table thead th { color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); font-weight: 700; white-space: nowrap; border-bottom: 1px solid var(--mrsm-border); }
+.mrsm-table tbody tr + tr > * { border-top: 1px solid var(--mrsm-border); }
+.mrsm-table tbody tr:hover { background: var(--mrsm-surface-2); }
+.mrsm-table .mrsm-num { text-align: right; font-variant-numeric: tabular-nums; }
+.mrsm-table .mrsm-cell-actions { width: 1%; text-align: right; white-space: nowrap; }
+
+/* A row's `⋮` menu. */
+.mrsm-row-menu .dropdown-toggle { min-width: 36px; padding: 4px 10px; color: var(--mrsm-text); font-size: var(--mrsm-text-lg); line-height: 1; text-decoration: none; }
+.mrsm-row-menu .dropdown-toggle::after { display: none; }
+/* An open row menu is not clipped by the frame, however short the table. */
+.mrsm-table-frame:has(.dropdown-menu.show) { overflow: visible; }
+
+/* A state: a dot and a word in the state's color, wherever a state is shown. */
+.mrsm-status { --state: var(--mrsm-idle); display: inline-flex; align-items: center; gap: 0.5em; color: var(--mrsm-text); white-space: nowrap; }
+.mrsm-status::before { content: ''; flex: 0 0 auto; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--state); }
+.mrsm-status-ok { --state: var(--mrsm-ok); }
+.mrsm-status-run { --state: var(--mrsm-run); }
+.mrsm-status-warn { --state: var(--mrsm-warn); }
+.mrsm-status-bad { --state: var(--mrsm-bad); color: var(--mrsm-bad); font-weight: 700; }
+.mrsm-status-paused { --state: var(--mrsm-paused); }
+.mrsm-status-none { color: var(--mrsm-muted); }
+.mrsm-status-none::before { background: none; box-shadow: inset 0 0 0 2px var(--mrsm-border-strong); }
+@media (prefers-reduced-motion: no-preference) {
+  .mrsm-status-run::before { animation: mrsm-pulse 1.6s ease-in-out infinite; }
+  @keyframes mrsm-pulse { 50% { opacity: 0.35; } }
+}
+
+/* A tag of a pipe. */
+.mrsm-tag { display: inline-block; padding: 1px 9px; color: var(--mrsm-text); font-size: var(--mrsm-text-xs); line-height: 1.6; border: 1px solid var(--mrsm-border-strong); border-radius: var(--mrsm-radius-pill); }
+
+/* Nothing here: what is missing and what to do. */
+.mrsm-empty { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 56px 16px; text-align: center; }
+.mrsm-empty-title { margin: 0; font-size: var(--mrsm-text-lg); font-weight: 700; }
+.mrsm-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+/* Output of a command: dark in both themes. */
+.mrsm-output { margin: 0; padding: 12px 14px; color: var(--mrsm-term-text); background: var(--mrsm-term-bg); border-radius: var(--mrsm-radius); font-family: var(--bs-font-monospace, monospace); font-size: var(--mrsm-text-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The theme choice in the user menu. */
+.mrsm-theme-choice { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: 6px 12px; padding: 2px; background: var(--mrsm-sunken); border-radius: var(--mrsm-radius); }
+.mrsm-theme-choice button { min-height: 32px; padding: 0 10px; color: var(--mrsm-muted); font-size: var(--mrsm-text-sm); background: none; border: 0; border-radius: 4px; }
+.mrsm-theme-choice button:hover { color: var(--mrsm-text); }
+.mrsm-theme-choice button[aria-pressed="true"] { color: var(--mrsm-text); background: var(--mrsm-surface-2); box-shadow: 0 1px 2px var(--mrsm-shadow); }
+:root[data-mrsm-theme="light"] .mrsm-theme-choice button[aria-pressed="true"] { background: var(--mrsm-surface); }
+
+@media (max-width: 767.98px) {
+  :root { --mrsm-gutter: 14px; }
+  .mrsm-page { padding-top: 14px; }
+  .mrsm-page-actions { width: 100%; margin-left: 0; }
+  .mrsm-page-actions > .btn { flex: 1 1 auto; }
+  .mrsm-page :is(.btn, .form-control, .form-select, .custom-select, .nav-link, .dash-dropdown), .mrsm-theme-choice button, .mrsm-row-menu .dropdown-toggle { min-width: 44px; min-height: 44px; }
+  .mrsm-filters > .mrsm-search { max-width: none; }
+  /* Five tabs fit; the edge of a longer strip is shaded while more follow (the first two layers
+     scroll with the tabs and cover the shades at either end). */
+  :where(:root[data-mrsm-console]) .nav-tabs { gap: 0; background: linear-gradient(90deg, var(--mrsm-bg) 40%, transparent) left / 28px 100% local no-repeat, linear-gradient(270deg, var(--mrsm-bg) 40%, transparent) right / 28px 100% local no-repeat, linear-gradient(90deg, var(--mrsm-shadow), transparent) left / 14px 100% scroll no-repeat, linear-gradient(270deg, var(--mrsm-shadow), transparent) right / 14px 100% scroll no-repeat; }
+  :where(:root[data-mrsm-console]) .nav-tabs .nav-link { padding-inline: 0.5rem; }
+  :where(.mrsm-page) .btn { display: inline-flex; align-items: center; justify-content: center; }
+
+  /* A table as a list: a row's name and menu, then each filled cell under them with its label. */
+  .mrsm-table-list, .mrsm-table-list tbody { display: block; }
+  .mrsm-table-list thead { display: none; }
+  .mrsm-table-list tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 6px 0 10px; }
+  .mrsm-table-list tbody tr + tr { border-top: 1px solid var(--mrsm-border); }
+  .mrsm-table-list tbody tr > td { display: block; grid-column: 1 / -1; min-width: 0; padding: 2px 14px; border: 0; overflow-wrap: anywhere; }
+  .mrsm-table-list tbody tr > td:first-child { grid-column: 1; grid-row: 1; }
+  .mrsm-table-list tbody tr > td.mrsm-cell-actions { grid-column: 2; grid-row: 1; width: auto; padding: 0 4px; }
+  .mrsm-table-list tbody tr > td[data-label] { display: grid; grid-template-columns: 8rem minmax(0, 1fr); text-align: left; }
+  .mrsm-table-list tbody tr > td[data-label]::before { content: attr(data-label); color: var(--mrsm-muted); }
+  .mrsm-table-list tbody tr > td:empty { display: none; }
+}

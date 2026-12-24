@@ -13,9 +13,10 @@ from typing import Any, List, Optional
 
 import meerschaum as mrsm
 from meerschaum.api import debug, CHECK_UPDATE, get_api_connector
+from meerschaum.api.dash import ui
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.sessions import get_user_from_session
-from meerschaum.utils.typing import WebState, SuccessTuple, List, Tuple
+from meerschaum.utils.typing import SuccessTuple, Tuple
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
 from meerschaum.utils.misc import interval_str
 from meerschaum.utils.dtypes import value_is_null, round_time
@@ -86,9 +87,9 @@ def check_token_access(
     return True, "Success"
 
 
-def get_tokens_table(session_id: Optional[str] = None) -> Tuple[dbc.Table, List[dbc.Alert]]:
+def get_tokens_table(session_id: Optional[str] = None) -> Tuple[Any, List[dbc.Alert]]:
     """
-    Return the main tokens table.
+    Return the table of the session user's tokens (or an empty list) and any alerts.
     """
     conn = get_api_connector()
     user = get_user_from_session(session_id) if session_id is not None else None
@@ -102,95 +103,61 @@ def get_tokens_table(session_id: Optional[str] = None) -> Tuple[dbc.Table, List[
     if not tokens:
         return tokens, alerts
 
-    table_header = [
-        html.Thead(
-            html.Tr([
-                html.Th("Label"),
-                html.Th("Client ID"),
-                html.Th("Created"),
-                html.Th("Expires in"),
-                html.Th("Is Valid"),
-                html.Th(""),
-            ]),
-        ),
-    ]
-
     rows = [
         html.Tr([
             html.Td(str(token.label)),
-            html.Td(html.Pre(str(token.id))),
-            html.Td(get_creation_string(token).replace('Created ', '')),
-            html.Td(get_expiration_string(token).replace('Expires in ', '')),
+            ui.cell('Status', build_token_status(token)),
+            ui.cell('Expires', build_token_time(token.expiration, 'Never')),
+            ui.cell('Created', build_token_time(token.creation)),
+            ui.cell('Client ID', html.Code(str(token.id))),
             html.Td(
-                "✅" if token.is_valid else "❌",
-                title=("Valid" if token.is_valid else "Invalid"),
+                [
+                    build_token_menu(token),
+                    build_edit_token_modal(token),
+                    build_confirm_token_modal(token, 'invalidate'),
+                    build_confirm_token_modal(token, 'delete'),
+                ],
+                className='mrsm-cell-actions',
             ),
-            html.Td([
-                dbc.Button(
-                    html.B("⋮"),
-                    color='link',
-                    size='sm',
-                    id={'type': 'tokens-context-button', 'index': str(token.id)},
-                    title='Manage token',
-                    style={'text-decoration': 'none'},
-                ),
-                build_manage_token_popover(token),
-                build_edit_token_modal(token),
-                build_invalidate_token_modal(token),
-                build_delete_token_modal(token),
-            ]),
         ])
         for token in tokens
     ]
+    header = ['Label', 'Status', 'Expires', 'Created', 'Client ID',
+              html.Span('Actions', className='visually-hidden')]
+    return ui.table(header, rows, className='mrsm-table-list', id='tokens-table'), alerts
 
-    table_body = [html.Tbody(rows)]
-    table = dbc.Table(table_header + table_body, responsive=True)
-    return table, alerts
+
+def build_token_status(token: Token) -> Any:
+    """Whether the token still works: Valid, Expired or Invalidated."""
+    if not token.is_valid:
+        return ui.status('stopped', 'Invalidated')
+    if not value_is_null(str(token.expiration)) and token.expiration <= datetime.now(timezone.utc):
+        return ui.status('stopped', 'Expired')
+    return ui.status('ok', 'Valid')
 
 
-def build_manage_token_popover(token: Token) -> dbc.Popover:
-    """
-    Return the "Manage token" popover.
-    """
-    return dbc.Popover(
-        [
-            dbc.ButtonGroup(
-                ([
-                    dbc.Button(
-                        "Edit",
-                        outline=True,
-                        color='light',
-                        id={
-                            'type': 'tokens-edit-button',
-                            'index': str(token.id),
-                        },
-                    ),
-                    dbc.Button(
-                        "Invalidate",
-                        outline=True,
-                        color='warning',
-                        id={
-                            'type': 'tokens-invalidate-button',
-                            'index': str(token.id),
-                        },
-                    ),
-                ] if token.is_valid else []) + [
-                dbc.Button(
-                    "Delete",
-                    color='danger',
-                    outline=True,
-                    id={
-                        'type': 'tokens-delete-button',
-                        'index': str(token.id),
-                    },
-                ),
-            ]),
-        ],
-        body=True,
-        trigger='legacy',
-        autohide=True,
-        id={'type': 'tokens-context-popover', 'index': str(token.id)},
-        target={'type': 'tokens-context-button', 'index': str(token.id)},
+def build_token_time(timestamp: Any, missing: Optional[str] = None) -> Any:
+    """A token's creation or expiration relative to now, with the full time in its `title`."""
+    if value_is_null(str(timestamp)):
+        return missing
+    text = interval_str(timestamp - datetime.now(timezone.utc), round_unit=True)
+    return html.Span(text, title=timestamp.isoformat(sep=' ', timespec='seconds'))
+
+
+def build_token_menu(token: Token) -> Any:
+    """The `⋮` menu of a token's row: Edit and Invalidate while it is valid, and Delete."""
+    def item(label: str, kind: str, **kwargs: Any) -> Any:
+        return dbc.DropdownMenuItem(label, id={'type': kind, 'index': str(token.id)}, **kwargs)
+
+    return ui.row_menu(
+        ([
+            item('Edit', 'tokens-edit-button'),
+            item('Invalidate', 'tokens-invalidate-button'),
+            dbc.DropdownMenuItem(divider=True),
+        ] if token.is_valid else [])
+        + [item('Delete', 'tokens-delete-button', class_name='text-danger')],
+        label=f'Actions for {token.label}',
+        id={'type': 'tokens-context-button', 'index': str(token.id)},
     )
 
 
@@ -216,7 +183,9 @@ def build_token_form(
         return kind if token_id is None else {'type': kind, 'index': str(token_id)}
 
     def label_for(text: str, kind: str) -> Any:
-        return dbc.Label(text, html_for=kind) if token_id is None else dbc.Label(text)
+        return dbc.Label(
+            text, class_name='mrsm-field-label', **({'html_for': kind} if token_id is None else {})
+        )
 
     return dbc.Form([
         dbc.Row(
@@ -225,7 +194,6 @@ def build_token_form(
                     [
                         label_for('Name', 'tokens-name-input'),
                         dbc.Input(
-                            placeholder="Enter token's label",
                             value=label,
                             autoComplete='off',
                             id=cid('tokens-name-input'),
@@ -236,7 +204,7 @@ def build_token_form(
                 ),
                 dbc.Col(
                     [
-                        dbc.Label('Expiration'),
+                        dbc.Label('Expiration', class_name='mrsm-field-label'),
                         dcc.DatePickerSingle(
                             date=expiration,
                             clearable=True,
@@ -262,7 +230,7 @@ def build_token_form(
             [
                 html.Div(
                     [
-                        dbc.Label('Scopes', class_name='mb-0'),
+                        dbc.Label('Scopes', class_name='mrsm-field-label mb-0'),
                         dbc.Button(
                             "Deselect all",
                             size='sm',
@@ -323,16 +291,11 @@ def build_edit_token_modal(token: Token) -> dbc.Modal:
                 html.Div(id={'type': 'tokens-edit-alerts-div', 'index': str(token.id)}),
                 form,
             ]),
-            dbc.ModalFooter(
-                [
-                    html.Small(str(token.id), className='text-muted tokens-modal-id'),
-                    dbc.Button(
-                        "Submit",
-                        id={'type': 'tokens-edit-submit-button', 'index': str(token.id)},
-                    ),
-                ],
-                className='d-flex justify-content-between',
-            ),
+            dbc.ModalFooter(dbc.Button(
+                'Save',
+                color='primary',
+                id={'type': 'tokens-edit-submit-button', 'index': str(token.id)},
+            )),
         ],
         size='lg',
         fullscreen='sm-down',
@@ -343,173 +306,27 @@ def build_edit_token_modal(token: Token) -> dbc.Modal:
     )
 
 
-def build_invalidate_token_modal(token: Token) -> dbc.Modal:
+def build_confirm_token_modal(token: Token, action: str) -> dbc.Modal:
     """
-    Return the Invalidate token modal.
+    Return the dialog which confirms an `action` on the token: `invalidate` or `delete`.
     """
+    def cid(part: str) -> Any:
+        return {'type': f'tokens-{action}-{part}', 'index': str(token.id)}
+
+    label = action.capitalize()
     return dbc.Modal(
         [
-            dbc.ModalHeader([
-                html.H4([
-                    "Invalidate token ",
-                    html.B(token.label),
-                    "?"
-                ]),
-            ]),
+            dbc.ModalHeader(dbc.ModalTitle([f'{label} token ', html.B(str(token.label)), '?'])),
             dbc.ModalBody([
-                html.Div(
-                    id={
-                        'type': 'tokens-invalidate-alerts-div',
-                        'index': str(token.id)
-                    },
-                ),
-                html.P(
-                    [
-                        "Are you sure you want to invalidate token ",
-                        html.B(token.label),
-                        " (",
-                        html.I(str(token.id)),
-                        ")?",
-                    ],
-                ),
-                html.P([html.B("This action cannot be undone!")]),
+                html.Div(id=cid('alerts-div')),
+                'This cannot be undone.',
             ]),
-            dbc.ModalFooter([
-                dbc.Button(
-                    "Invalidate",
-                    color='danger',
-                    id={
-                        'type': 'tokens-invalidate-confirm-button',
-                        'index': str(token.id),
-                    },
-                ),
-            ]),
+            dbc.ModalFooter(dbc.Button(label, color='danger', id=cid('confirm-button'))),
         ],
-        id={
-            'type': 'tokens-invalidate-modal',
-            'index': str(token.id),
-        },
+        is_open=False,
+        class_name='tokens-modal',
+        id=cid('modal'),
     )
-
-
-def build_delete_token_modal(token: Token) -> dbc.Modal:
-    """
-    Return the delete token modal.
-    """
-    return dbc.Modal(
-        [
-            dbc.ModalHeader([
-                html.H4([
-                    "Delete token ",
-                    html.B(token.label),
-                    "?"
-                ]),
-            ]),
-            dbc.ModalBody([
-                html.Div(
-                    id={
-                        'type': 'tokens-delete-alerts-div',
-                        'index': str(token.id)
-                    },
-                ),
-                html.P(
-                    [
-                        "Are you sure you want to delete token ",
-                        html.B(token.label),
-                        " (",
-                        html.I(str(token.id)),
-                        ")?",
-                    ],
-                ),
-                html.P([html.B("This action cannot be undone!")]),
-            ]),
-            dbc.ModalFooter([
-                dbc.Button(
-                    "Delete",
-                    color='danger',
-                    id={
-                        'type': 'tokens-delete-confirm-button',
-                        'index': str(token.id),
-                    },
-                ),
-            ]),
-        ],
-        id={
-            'type': 'tokens-delete-modal',
-            'index': str(token.id),
-        },
-    )
-
-
-def get_tokens_cards(session_id: Optional[str] = None) -> Tuple[List[dbc.Card], List[dbc.Alert]]:
-    """
-    Return the cards and alerts for tokens.
-    """
-    cards, alerts = [], [] 
-    conn = get_api_connector()
-    user = get_user_from_session(session_id) if session_id is not None else None
-    try:
-        tokens = conn.get_tokens(user=user, debug=debug)
-    except Exception as e:
-        tokens = []
-        alerts = [alert_from_success_tuple((False, f"Failed to fetch tokens from '{conn}':\n{e}"))]
-
-    for token in tokens:
-        try:
-            cards.append(
-                dbc.Card([
-                    dbc.CardHeader(
-                        [
-                            html.H5(token.label),
-                        ]
-                    ),
-                    dbc.CardBody(
-                        [
-                            html.Code(str(token.id), style={'color': '#999999'}),
-                        ]
-                    ),
-                    dbc.CardFooter(
-                        [
-                            html.P(
-                                get_creation_string(token),
-                                style={'color': '#999999'},
-                            ),
-                            html.P(
-                                get_expiration_string(token),
-                                style={'color': '#999999'},
-                            ),
-                        ]
-                    ),
-                ])
-            )
-        except Exception as e:
-            alerts.append(
-                alert_from_success_tuple((False, f"Failed to load metadata for token:\n{e}"))
-            )
-
-    return cards, alerts
-
-
-def get_creation_string(token: mrsm.core.Token) -> str:
-    """
-    Return the formatted string to represent the token's creation timestamp.
-    """
-    creation = token.creation
-    if value_is_null(str(creation)):
-        return ''
-    now = datetime.now(timezone.utc)
-    return 'Created ' + interval_str(creation - now, round_unit=True)
-
-
-def get_expiration_string(token: mrsm.core.Token) -> str:
-    """
-    Return the formatted string to represent the token's expiration timestamp.
-    """
-    expiration = token.expiration
-    if value_is_null(str(expiration)):
-        return 'Does not expire'
-    now = datetime.now(timezone.utc)
-    return 'Expires in ' + interval_str(expiration - now, round_unit=True)
 
 
 def default_token_scopes(user: Optional[mrsm.core.User] = None) -> Tuple[bool, List[str]]:
@@ -570,7 +387,8 @@ def build_tokens_register_input_modal(
             ),
         ),
         dbc.ModalFooter([
-            dbc.Button('Register', id='tokens-register-button'),
+            dbc.Button('Cancel', color='secondary', id='tokens-register-cancel-button'),
+            dbc.Button('Create token', color='primary', id='tokens-register-button'),
         ]),
     ]
 
@@ -589,23 +407,21 @@ def token_registration_details(token: Token) -> dict[str, str]:
     }
 
 
-def build_register_table_from_token(token: Token, details=None) -> dbc.Table:
+def build_register_table_from_token(token: Token, details=None) -> Any:
     """Return a table with the token's metadata."""
     details = token_registration_details(token) if details is None else details
     ids = {'Client ID': 'token-id-pre', 'Client Secret': 'token-secret-pre'}
-    pre_style = {'white-space': 'pre-wrap', 'word-break': 'break-all'}
     rows = [
         html.Tr([
-            html.Td(html.B(label)),
+            html.Th(label, scope='row'),
             html.Td(
-                html.P(value, style={'word-break': 'normal'}) if label == 'Scopes'
-                else value if label == 'User' or (label == 'Expiration' and token.expiration is None)
-                else html.Pre(value, style=pre_style, **({'id': ids[label]} if label in ids else {}))
+                value if label in ('Scopes', 'User') or (label == 'Expiration' and token.expiration is None)
+                else html.Pre(value, **({'id': ids[label]} if label in ids else {}))
             ),
         ])
         for label, value in details.items() if label != 'Label'
     ]
-    return dbc.Table([html.Tbody(rows)], id='tokens-register-table')
+    return ui.table(None, rows, id='tokens-register-table')
 
 
 def build_tokens_register_output_modal(token: Token) -> List[Any]:
@@ -620,7 +436,7 @@ def build_tokens_register_output_modal(token: Token) -> List[Any]:
         [
             html.Div(
                 [
-                    html.H5("Connect an agent"),
+                    html.H3('Connect an agent'),
                     build_mcp_client_picker('registered', api_key=details.get('API Key')),
                 ],
                 className='mcp-details-registered',
@@ -629,31 +445,17 @@ def build_tokens_register_output_modal(token: Token) -> List[Any]:
         if success and mcp_is_served()
         else []
     )
-    header_text = (
-        "Registered token "
-        if success
-        else "Failed to register token "
-    )
     body_children = (
         [
-            dbc.Stack(
+            dbc.Alert(
                 [
-                    html.Div([
-                        html.P(html.B("Copy the token's details to dismiss.")),
-                        html.P(html.I("The secret and API key will not be shown again.")),
-                    ]),
-                    html.Div([
-                        dbc.Button(
-                            "Copy token details",
-                            id='tokens-register-copy-button',
-                        ),
-                    ], className="ms-auto"),
-                    html.Div([
-                        dcc.Clipboard(id="tokens-register-clipboard"),
-                    ]),
+                    html.Span('The secret and API key are shown only once.'),
+                    dbc.Button('Copy token details', id='tokens-register-copy-button', color='primary'),
+                    ### The button's callback copies through it.
+                    dcc.Clipboard(id='tokens-register-clipboard', className='d-none'),
                 ],
-                direction='horizontal',
-                gap=2,
+                color='warning',
+                class_name='tokens-once',
             ),
             build_register_table_from_token(token, details),
             dcc.Store(id='tokens-register-details', data=details),
@@ -661,15 +463,14 @@ def build_tokens_register_output_modal(token: Token) -> List[Any]:
         if success
         else alert_from_success_tuple((False, msg))
     )
+    title = [html.B(str(token.label)), ' is ready'] if success else ['Failed to create ', html.B(str(token.label))]
     return [
-        dbc.ModalHeader(
-            html.H4([header_text, html.B(token.label)]),
-            close_button=False,
-        ),
+        dbc.ModalHeader(dbc.ModalTitle(title), close_button=False),
         dbc.ModalBody(body_children),
         dbc.ModalFooter([
             dbc.Button(
-                "Close",
+                'Close',
+                color='secondary',
                 id='tokens-close-register-output-modal-button',
                 disabled=success,
             ),

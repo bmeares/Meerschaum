@@ -244,6 +244,7 @@ async fn instance_queries_match_python() {
                     pipe_dtypes: state.dtypes.clone(),
                     explicit_dtypes: state.explicit_dtypes.clone(),
                     new_special_cols: IndexMap::new(),
+                    keep_stored: Vec::new(),
                     session_id: "abc".into(),
                 };
                 serde_json::to_value(conn.alter_columns_queries_for(&sp, &input).0).unwrap()

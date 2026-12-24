@@ -55,13 +55,12 @@ def docs_to_table(docs: List[Dict[str, Any]]) -> Any:
 
 
 def build_recent_data_table(pipe: Any, limit: int = 10, debug: bool = False) -> Any:
-    """Render the recent backtrack rows of `pipe` as a Bootstrap table without pandas."""
+    """Render the newest rows of `pipe` as a Bootstrap table without pandas."""
     from dash import html
 
     try:
-        docs = pipe.get_backtrack_data(
-            backtrack_minutes=10, limit=limit, as_docs=True, debug=debug,
-        )
+        ### Not the backtrack window: rows further apart than it would leave out all but one.
+        docs = pipe.get_data(order='desc', limit=limit, as_docs=True, debug=debug)
         if not docs:
             return html.P("No recent data.")
         return html.Div(docs_to_table(docs), style={'overflowX': 'auto'})
@@ -72,10 +71,14 @@ def build_recent_data_table(pipe: Any, limit: int = 10, debug: bool = False) -> 
 def docs_to_csv(
     docs: List[Dict[str, Any]],
     fallback_columns: Optional[List[str]] = None,
+    columns: Optional[List[str]] = None,
 ) -> str:
-    """Serialize row dicts to CSV text using stdlib `csv` (no pandas import)."""
+    """
+    Serialize row dicts to CSV text using stdlib `csv` (no pandas import): `columns` in their
+    order, else every column of the rows (`fallback_columns` without rows).
+    """
     buf = io.StringIO()
-    columns = _doc_columns(docs) or list(fallback_columns or [])
+    columns = list(columns or _doc_columns(docs) or fallback_columns or [])
     if columns:
         writer = csv.DictWriter(buf, fieldnames=columns, extrasaction='ignore')
         writer.writeheader()

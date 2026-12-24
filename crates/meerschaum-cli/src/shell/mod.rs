@@ -389,10 +389,20 @@ pub fn shell_command(
             let conn_keys = if connector_configured(rt, &keys) {
                 keys
             } else {
-                rt.config()
+                let default = rt
+                    .config()
                     .get(&["meerschaum", "instance"])
                     .map(|v| v.py_str())
-                    .unwrap_or_else(|| "sql:main".into())
+                    .unwrap_or_else(|| "sql:main".into());
+                if !action.is_empty() && keys != default {
+                    let w = rt.with_err_formatter(|f| {
+                        f.warn(&format!(
+                            "Connector '{keys}' is not configured, falling back to '{default}'..."
+                        ))
+                    });
+                    rt.eprint(&w);
+                }
+                default
             };
             state.instance_keys = conn_keys.clone();
             info(

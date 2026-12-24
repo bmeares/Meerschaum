@@ -3,32 +3,39 @@
 # vim:fenc=utf-8
 
 """
-The console's Plugins page views (Dash components for the Installed tab, Repository tab,
-and single-plugin detail pages). Dash-free domain policy, discovery, source editing,
+The console's Plugins page views: the tables of the Installed and Repository tabs and the pages of
+one published and one installed plugin. Dash-free domain policy, discovery, source editing,
 uploading, template creation, version checking, and team ownership reconciliation live
 under `meerschaum.api.dash._plugins`.
 """
 
 from __future__ import annotations
 
-from meerschaum.utils.typing import List, Tuple, SuccessTuple, Optional, Dict, Any
+from meerschaum.utils.typing import List, Tuple, Optional, Dict, Any
 from meerschaum.utils.packages import import_dcc, import_html
 from meerschaum.api import debug, get_api_connector, endpoints, CHECK_UPDATE
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 from meerschaum.core import Plugin
-from meerschaum.api.dash.components import build_cards_grid, build_icon, alert_from_success_tuple
-from meerschaum.api.dash.plugin_sources import build_source_browser, language_logo
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.components import alert_from_success_tuple
+from meerschaum.api.dash.plugin_sources import build_source_browser, language_label
 from meerschaum.api.dash.plugin_publish import build_publish_dialog
 from meerschaum.api.dash._plugins import _fs, _lifecycle
-from meerschaum.api.dash._plugins._policy import PluginRights, is_plugin_owner
+from meerschaum.api.dash._plugins._policy import PluginRights
 
-PLUGINS_PER_PAGE: int = 12
-PLUGINS_GRID_COLUMNS: int = 3
+PLUGINS_PER_PAGE: int = 20
+
+REPOSITORY_HREF: str = '/dash/plugins?tab=repository'
+
+
+def _action_id(action: str, name: str) -> Dict[str, str]:
+    """The ID of a button of `callbacks/plugins.py::plugin_action_click`."""
+    return {'type': 'plugin-action', 'action': action, 'index': name}
 
 
 ########################################################################################
-# Installed plugins UI.
+# Installed plugins.
 ########################################################################################
 
 def build_installed_plugins_table(
@@ -37,123 +44,105 @@ def build_installed_plugins_table(
     manageable: Optional[Any] = None,
 ) -> Any:
     """
-    The Installed tab's table. A plugin's page link and its Update and Uninstall are shown for
-    every plugin to administrators (`admin`), else for the plugins named in `manageable`.
+    The Installed tab's table. A plugin's page link and its actions are shown for every plugin to
+    administrators (`admin`), else for the plugins named in `manageable`.
     """
     manageable = {plugin['name'] for plugin in plugins} if admin else set(manageable or [])
-    admin = bool(manageable)
-    header = [
-        html.Th('Plugin'),
-        html.Th('Version', className='d-none d-sm-table-cell'),
-        html.Th('Language', className='d-none d-md-table-cell'),
-        html.Th('Provides'),
-        html.Th('Packages', className='d-none d-md-table-cell'),
-    ]
-    if admin:
-        header.append(html.Th(html.Span('Actions', className='visually-hidden')))
     rows = []
     for plugin in plugins:
         name = plugin['name']
         managed = name in manageable
         packages_text, packages_missing = _lifecycle.packages_label(plugin)
-        provides = [
-            dbc.Badge(item, color='secondary', class_name='me-1')
-            for item in plugin['provides']
-        ]
-        if plugin.get('import_error'):
-            provides.append(dbc.Badge(
-                'Failed to load',
-                color='danger',
-                class_name='me-1',
-                title=str(plugin['import_error'])[:500],
-            ))
-        elif plugin.get('not_loaded'):
-            provides.append(dbc.Badge(
-                'Not loaded',
-                color='warning',
-                text_color='dark',
-                class_name='me-1',
-            ))
         cells = [
-            html.Td([
-                (dcc.Link(
+            html.Td(
+                dcc.Link(
                     name,
                     href='/dash/plugins/installed/' + name,
-                    className='console-name-link fw-semibold',
-                ) if managed else html.Span(name, className='fw-semibold')),
-                html.Div(
-                    [
-                        plugin['version'] or '',
-                        ' · ' if plugin['version'] else '',
-                        language_logo(plugin['kind']),
-                    ],
-                    className='text-muted small d-sm-none plugin-mobile-meta',
-                ),
-            ]),
-            html.Td(
-                html.Span(plugin['version'] or '—', className='plugin-version-badge'),
-                className='d-none d-sm-table-cell',
+                    className='console-name-link',
+                ) if managed else name,
+                className='plugin-name',
             ),
-            html.Td(language_logo(plugin['kind']), className='plugin-kind d-none d-md-table-cell'),
-            html.Td(provides or html.Span('—', className='text-muted'), className='plugin-provides'),
-            html.Td(
-                html.Span(
-                    packages_text,
-                    className=('plugin-packages-missing' if packages_missing else 'text-muted'),
-                    title=(
-                        ', '.join(plugin['missing'])
-                        if packages_missing
-                        else ', '.join(plugin['required'])
-                    ),
-                ),
-                className='d-none d-md-table-cell',
-            ),
+            ui.cell('Version', plugin['version'] or '—'),
+            ui.cell('Language', language_label(plugin['kind'])),
+            ui.cell('Provides', html.Div(
+                [_load_state(plugin)] + [ui.tag(item) for item in plugin['provides']]
+                if plugin['provides'] or _load_state(plugin) else '—',
+                className='plugin-tags',
+            )),
+            ui.cell('Packages', (
+                ui.status('warning', packages_text) if packages_missing else packages_text
+            )),
         ]
-        if admin:
-            cells.append(html.Td(html.Div(
-                plugin_action_buttons(plugin) if managed else [],
-                className='plugin-row-actions',
-            )))
+        if manageable:
+            cells.append(html.Td(
+                html.Div(
+                    installed_plugin_actions(plugin, may_install_packages=admin),
+                    className='plugin-row-actions',
+                ) if managed else None,
+                className='mrsm-cell-actions',
+            ))
         rows.append(html.Tr(cells, id={'type': 'installed-plugin-row', 'index': name}))
+    header = ['Plugin', 'Version', 'Language', 'Provides', 'Packages']
+    if manageable:
+        header.append(html.Th(html.Span('Actions', className='visually-hidden')))
     return html.Div(
-        [
-            dbc.Table(
-                [html.Thead(html.Tr(header)), html.Tbody(rows)],
-                hover=True,
-                size='sm',
-                class_name='console-table plugins-table',
-                id='installed-plugins-table',
-            ),
-        ] + ([update_check_store([p for p in plugins if p['name'] in manageable])] if admin else []),
-        className='console-table-scroll',
+        [ui.table(
+            header, rows, id='installed-plugins-table', className='mrsm-table-list plugins-table',
+        )]
+        + ([update_check_store([p for p in plugins if p['name'] in manageable])] if manageable else [])
     )
 
 
-def plugin_action_buttons(plugin: Dict[str, Any], size: str = 'sm') -> List[Any]:
-    """An installed plugin's Update and Uninstall icon buttons."""
+def _load_state(plugin: Dict[str, Any]) -> Any:
+    """`Failed to load` or `Not loaded`, or `None` for a plugin that works."""
+    if plugin.get('import_error'):
+        return ui.status('failed', 'Failed to load')
+    if plugin.get('not_loaded'):
+        return ui.status('warning', 'Not loaded')
+    return None
+
+
+def installed_plugin_actions(
+    plugin: Dict[str, Any],
+    may_install_packages: bool = False,
+    page: bool = False,
+) -> List[Any]:
+    """
+    An installed plugin's actions, in its row or (`page`) in its page's header: Install packages
+    when some are missing, else Update once the update check found one, as a button; the rest in
+    its `⋮` menu.
+    """
     name = plugin['name']
-    size_class = f' btn-{size}' if size in ('sm', 'lg') else ''
-
-    def _button(icon: str, action: str, label: str, style: str):
-        return html.Button(
-            build_icon(icon),
-            type='button',
-            title=label,
-            id={'type': 'plugin-action', 'action': action, 'index': name},
-            className=f'btn {style}{size_class} plugin-icon-button',
-            **{'aria-label': label},
-        )
-
-    actions = []
+    install = bool(may_install_packages and plugin.get('missing'))
+    size = {} if page else {'size': 'sm'}
+    menu, buttons = [], []
     if plugin.get('origin'):
-        actions.append(html.Span(
-            _button('arrow-up', 'update', f"Update {name}", 'btn-secondary'),
+        update = html.Button(
+            'Update',
+            type='button',
+            title=f"Update {name}",
+            id=_action_id('update', name),
+            className=(
+                'dropdown-item' if install
+                else 'btn btn-secondary' + ('' if page else ' btn-sm')
+            ),
+            **{'aria-label': f"Update {name}"},
+        )
+        (menu if install else buttons).append(html.Span(
+            update,
             id={'type': 'plugin-update-slot', 'index': name},
             className='plugin-update-slot',
             hidden=True,
         ))
-    actions.append(_button('trash', 'uninstall', f"Uninstall {name}", 'btn-outline-danger'))
-    return actions
+    if install:
+        buttons.append(dbc.Button(
+            'Install packages', id=_action_id('packages', name), color='secondary', **size,
+        ))
+    menu.append(dbc.DropdownMenuItem(
+        'Uninstall', id=_action_id('uninstall', name), class_name='text-danger',
+    ))
+    more = ui.row_menu(menu, f"More actions for {name}")
+    return [more] + buttons if page else buttons + [more]
 
 
 def update_check_store(plugins: List[Dict[str, Any]]) -> Any:
@@ -171,322 +160,222 @@ def build_installed_plugins_tab(rights: PluginRights) -> Any:
             plugin for plugin in _lifecycle.get_installed_plugins()
             if rights.can_see(plugin['name'])
         ]
-        admin = rights.manages_everything
         manageable = rights.manageable_names([plugin['name'] for plugin in plugins])
     except Exception as e:
         return alert_from_success_tuple((False, f"Failed to read the installed plugins: {e}"))
     if not plugins:
-        return html.Div(
-            [
-                html.H5('No plugins installed'),
-                dbc.Button('Browse the repository', id='plugins-browse-repository-button', color='primary'),
-            ],
-            className='console-empty',
-        )
-    return build_installed_plugins_table(plugins, admin=admin, manageable=manageable)
+        return ui.empty_state('No plugins installed', dbc.Button(
+            'Browse the repository', id='plugins-browse-repository-button', color='secondary',
+        ))
+    return build_installed_plugins_table(
+        plugins, admin=rights.manages_everything, manageable=manageable,
+    )
 
 
 ########################################################################################
-# Repository & detail UI.
+# Repository.
 ########################################################################################
 
-def _build_plugin_card(
-    plugin_name: str,
-    username: Optional[str],
-    *,
-    detail: bool = False,
-    admin: bool = False,
-    installed: Optional[Dict[str, str]] = None,
-    can_install: Optional[bool] = None,
-) -> dbc.Card:
-    """Build a single plugin card (grid card or repository detail card)."""
-    can_install = bool(admin) if can_install is None else bool(can_install)
+def _repository_record(name: str) -> Dict[str, Any]:
+    """A published plugin's `name`, `version`, `publisher` and `description`."""
     conn = get_api_connector()
-    plugin = Plugin(plugin_name)
-    attrs = conn.get_plugin_attributes(plugin, debug=debug) or {}
-    desc = attrs.get('description', '')
-    plugin_username = conn.get_plugin_username(plugin, debug=debug)
-    plugin_username = str(plugin_username) if plugin_username is not None else None
-    plugin_version = (conn.get_plugin_version(plugin, debug=debug) or '').strip()
-
-    owner = is_plugin_owner(plugin_name, username, conn=conn, debug=debug)
-    desc_textarea_kw = {
-        'value': desc,
-        'readOnly': not owner,
-        'debounce': False,
-        'className': 'plugin-description',
-        'draggable': False,
-        'wrap': 'overflow',
-        'placeholder': ("Describe the plugin" if owner else ''),
-        'id': {'type': 'description-textarea', 'index': plugin_name},
+    plugin = Plugin(name)
+    publisher = conn.get_plugin_username(plugin, debug=debug)
+    return {
+        'name': name,
+        'version': (conn.get_plugin_version(plugin, debug=debug) or '').strip(),
+        'publisher': str(publisher) if publisher is not None else None,
+        'description': (conn.get_plugin_attributes(plugin, debug=debug) or {}).get('description') or '',
     }
-    if detail:
-        desc_textarea_kw['style'] = {'min-height': '12em'}
 
-    title_el = (
-        html.H1(plugin_name, style={'margin': 0})
-        if detail
-        else html.H5(plugin_name, style={'margin': 0})
-    )
-    title_link = html.A(
-        title_el,
-        href='/dash/plugins/' + plugin_name,
-        style={'text-decoration': 'none', 'color': 'inherit'},
-    )
 
-    version_badge = html.Span(
-        plugin_version or '—',
-        className='plugin-version-badge',
-    )
+def _install_states(names: List[str], rights: PluginRights) -> Dict[str, Tuple[bool, bool]]:
+    """`{name: (installed here, may be installed or reinstalled)}` for who may install plugins."""
+    if not (rights.manages_everything or rights.can_manage_any):
+        return {}
+    installed = _lifecycle.installed_versions()
+    return {name: (name in installed, rights.can_install(name, installed)) for name in names}
 
-    card_header = dbc.CardHeader(
-        dbc.Row(
-            [
-                dbc.Col(title_link),
-                dbc.Col(
-                    version_badge,
-                    width='auto',
-                    style={'text-align': 'right'},
-                ),
-            ],
-            justify='between',
-            align='center',
-            class_name='g-2',
-        ),
-    )
 
-    body_children: List[Any] = [
-        html.Div(
-            [
-                html.Span('👤 ', className='text-muted'),
-                (
-                    html.A(
-                        plugin_username,
-                        href='/dash/users/' + plugin_username,
-                        className='text-muted',
-                    )
-                    if plugin_username
-                    else html.Span('—', className='text-muted')
-                ),
-            ],
-            className='plugin-author',
-        ),
-        (_plugin_description(desc) if detail else dbc.Textarea(**desc_textarea_kw)),
-    ]
-    if owner:
-        edit_controls = [
-            dbc.Button(
-                'Update description',
-                size='sm',
-                color='link',
-                id={'type': 'edit-button', 'index': plugin_name},
-                style={'padding-left': 0},
-            ),
-            html.Div(id={'type': 'edit-alert-div', 'index': plugin_name}),
-        ]
-        body_children += (
-            [html.Details([html.Summary('Edit description'), dbc.Textarea(**desc_textarea_kw), *edit_controls])]
-            if detail else edit_controls
-        )
-
-    if detail:
-        install_cmd = f"mrsm install plugin {plugin_name} -r api:<label>"
-        body_children += [
-            html.Hr(),
-            html.H5('Install from a terminal', style={'margin-bottom': '0.5em'}),
-            dcc.Markdown(
-                f"```bash\n{install_cmd}\n```",
-                style={'margin-bottom': 0},
+def repository_plugin_actions(
+    record: Dict[str, Any],
+    username: Optional[str],
+    installed: bool = False,
+    can_install: bool = False,
+    page: bool = False,
+) -> List[Any]:
+    """
+    A published plugin's actions, in its row or (`page`) in its page's header: Install as a
+    button; Reinstall, Download and, for its publisher, Delete in its `⋮` menu.
+    """
+    name = record['name']
+    menu = [dbc.DropdownMenuItem('Reinstall', id=_action_id('reinstall', name))] if (
+        installed and can_install
+    ) else []
+    menu.append(dbc.DropdownMenuItem(
+        'Download', href=endpoints['plugins'] + '/' + name, external_link=True,
+    ))
+    if username and username == record['publisher']:
+        menu += [
+            dbc.DropdownMenuItem(divider=True),
+            dbc.DropdownMenuItem(
+                'Delete', id={'type': 'plugin-delete', 'index': name}, class_name='text-danger',
             ),
         ]
-        body_children.pop(0)
-        body_children.insert(0, html.Dl([
-            html.Dt('Version'), html.Dd(plugin_version or 'Not declared'),
-            html.Dt('Publisher'), html.Dd(plugin_username or '—'),
-            html.Dt('Status'), html.Dd(
-                'Installed on this server' if plugin_name in (installed or {})
-                else 'Published to this repository'
-            ),
-        ], className='plugin-detail-properties'))
-
-    installed = installed or {}
-    reinstall = plugin_name in installed
-    install_button = (
-        dbc.Button(
-            'Reinstall' if reinstall else 'Install',
-            size='sm',
-            color='primary',
-            id={
-                'type': 'plugin-action',
-                'action': ('reinstall' if reinstall else 'install'),
-                'index': plugin_name,
-            },
-            class_name='plugin-card-install',
-        )
-        if can_install else None
+    more = ui.row_menu(menu, f"More actions for {name}")
+    if installed or not can_install:
+        return [more]
+    install = dbc.Button(
+        'Install',
+        id=_action_id('install', name),
+        **({'color': 'primary'} if page else {'color': 'secondary', 'size': 'sm'}),
     )
-    download_link = html.A(
-        '⬇️ Download',
-        href=(endpoints['plugins'] + '/' + plugin_name),
-        className='plugin-card-link',
-    )
-    footer_items = [download_link]
-    if not detail:
-        footer_items.append(html.A(
-            '🔗 Share',
-            href='/dash/plugins/' + plugin_name,
-            className='plugin-card-link',
-        ))
-    if install_button is not None:
-        footer_items.append(install_button)
-    if owner:
-        footer_items.append(dbc.Button(
-            'Delete',
-            size='sm',
-            color='danger',
-            outline=True,
-            id={'type': 'plugin-delete', 'index': plugin_name},
-            class_name='plugin-card-delete',
-        ))
-    footer = dbc.CardFooter(html.Div(footer_items, className='plugin-card-footer-row'))
+    return [more, install] if page else [install, more]
 
-    return dbc.Card(
+
+def _publisher_link(username: Optional[str]) -> Any:
+    return dcc.Link(username, href='/dash/users/' + username) if username else '—'
+
+
+def build_repository_table(
+    records: List[Dict[str, Any]],
+    username: Optional[str],
+    states: Optional[Dict[str, Tuple[bool, bool]]] = None,
+) -> Any:
+    """The Repository tab's table of published plugins (`states`: `_install_states`)."""
+    states = states or {}
+    rows = []
+    for record in records:
+        name = record['name']
+        installed, can_install = states.get(name, (False, False))
+        rows.append(html.Tr(
+            [
+                html.Td(
+                    dcc.Link(name, href='/dash/plugins/' + name, className='console-name-link'),
+                    className='plugin-name',
+                ),
+                ui.cell('Version', record['version'] or '—'),
+                ui.cell('Publisher', _publisher_link(record['publisher']), className='plugin-publisher'),
+                html.Td(html.Div(record['description'], className='plugin-summary')
+                        if record['description'] else None),
+                ui.cell('State', ui.status('ok', 'Installed') if installed else None),
+                html.Td(
+                    html.Div(
+                        repository_plugin_actions(record, username, installed, can_install),
+                        className='plugin-row-actions',
+                    ),
+                    className='mrsm-cell-actions',
+                ),
+            ],
+            id={'type': 'repository-plugin-row', 'index': name},
+        ))
+    return ui.table(
         [
-            card_header,
-            dbc.CardBody(body_children),
-            footer,
+            'Plugin', 'Version', 'Publisher', 'Description', 'State',
+            html.Th(html.Span('Actions', className='visually-hidden')),
         ],
-        id=plugin_name + '_card',
-        class_name='plugin-card' + (' plugin-card-detail' if detail else ''),
+        rows,
+        id='repository-plugins-table',
+        className='mrsm-table-list plugins-table',
     )
-
-
-def get_plugins_cards(
-    rights: PluginRights,
-    search_term: Optional[str] = None,
-    page: int = 1,
-    per_page: int = PLUGINS_PER_PAGE,
-) -> Tuple[List[dbc.Card], List[SuccessTuple], int, int]:
-    """Return the cards, alerts, total page count, and total plugin count."""
-    alerts: List[SuccessTuple] = []
-    all_names = rights.visible_names(
-        sorted(get_api_connector().get_plugins(search_term=search_term) or [])
-    )
-    admin = rights.manages_everything
-    may_install = admin or rights.can_manage_any
-    username = getattr(rights.viewer, 'username', None)
-    total = len(all_names)
-    if per_page <= 0:
-        per_page = PLUGINS_PER_PAGE
-    total_pages = max(1, (total + per_page - 1) // per_page)
-    page = max(1, min(page, total_pages))
-    start = (page - 1) * per_page
-    page_names = all_names[start:start + per_page]
-
-    installed = _lifecycle.installed_versions() if may_install else {}
-    cards = [
-        _build_plugin_card(
-            name,
-            username,
-            admin=admin,
-            installed=installed,
-            can_install=(admin or (may_install and rights.can_install(name, installed))),
-        )
-        for name in page_names
-    ]
-    return cards, alerts, total_pages, total
 
 
 def build_plugins_listing(
     search_term: Optional[str],
     rights: PluginRights,
     page: int = 1,
+    per_page: int = PLUGINS_PER_PAGE,
 ) -> Tuple[Any, int, int]:
-    """Build the repository listing (summary + cards grid)."""
-    cards, _alerts, total_pages, total = get_plugins_cards(
-        rights,
-        search_term=search_term,
-        page=page,
+    """The Repository tab's table (or empty state), the number of pages and of plugins."""
+    names = rights.visible_names(
+        sorted(get_api_connector().get_plugins(search_term=search_term) or [])
     )
-
-    if not cards and not search_term:
-        return _build_empty_plugins_placeholder(), total_pages, total
-
-    if not cards:
-        body = html.Div(
-            html.H5(f"No plugins match '{search_term}'."),
-            className='console-empty',
-        )
-    else:
-        body = build_cards_grid(cards, num_columns=PLUGINS_GRID_COLUMNS)
-
-    summary_text = (
-        f"Page {page} of {total_pages} ({total} plugin"
-        + ('s' if total != 1 else '')
-        + ')'
-    )
-
-    content = html.Div([
-        html.P(summary_text, className='text-muted', style={'text-align': 'center'}) if total_pages > 1 else None,
-        body,
-    ])
-    return content, total_pages, total
-
-
-def _build_empty_plugins_placeholder() -> Any:
-    return html.Div(
-        [
-            html.H5('No plugins published'),
-            dbc.Button(
+    total_pages = max(1, (len(names) + per_page - 1) // per_page)
+    if not names:
+        content = (
+            ui.empty_state(f"No plugins match '{search_term}'") if search_term
+            else ui.empty_state('No plugins published', dbc.Button(
                 'Plugins guide',
                 href='https://meerschaum.io/reference/plugins/',
                 target='_blank',
                 rel='noreferrer noopener',
                 external_link=True,
-                color='primary',
-            ),
-        ],
-        className='console-empty plugins-empty-state',
+                color='secondary',
+            ))
+        )
+        return content, total_pages, 0
+    start = (max(1, min(page, total_pages)) - 1) * per_page
+    names_shown = names[start:start + per_page]
+    table = build_repository_table(
+        [_repository_record(name) for name in names_shown],
+        getattr(rights.viewer, 'username', None),
+        _install_states(names_shown, rights),
     )
+    return table, total_pages, len(names)
+
+
+def _facts(items: List[Tuple[str, Any]]) -> Any:
+    """A plugin's facts: each label with its value."""
+    children = []
+    for label, value in items:
+        children += [html.Dt(label), html.Dd(value)]
+    return html.Dl(children, className='plugin-detail-properties')
 
 
 def build_plugin_detail(plugin_name: str, rights: PluginRights) -> Any:
-    """Build the detail view for a single repository plugin."""
-
-    back_button = dbc.Button(
-        '← Plugins',
-        href='/dash/plugins?tab=repository',
-        color='link',
-        size='lg',
-        class_name='plugin-back-button',
-    )
-
-    admin = rights.manages_everything
+    """A published plugin's page. A plugin hidden from the viewer reads as a missing one."""
     hidden = not rights.can_see(plugin_name)
     existing = [] if hidden else (get_api_connector().get_plugins(search_term=plugin_name) or [])
     if plugin_name not in existing:
-        return html.Div([
-            back_button,
-            html.Br(),
-            html.Br(),
-            html.H3(f"404: Plugin '{plugin_name}' not found."),
-        ], className='plugin-detail-wrapper')
-
-    may_install = admin or rights.can_manage_any
-    installed = _lifecycle.installed_versions() if may_install else {}
+        return ui.empty_state(
+            f"No plugin named '{plugin_name}'",
+            dcc.Link('Plugins', href=REPOSITORY_HREF, className='btn btn-secondary'),
+        )
+    username = getattr(rights.viewer, 'username', None)
+    record = _repository_record(plugin_name)
+    installed, can_install = _install_states([plugin_name], rights).get(plugin_name, (False, False))
     return html.Div([
-        back_button,
-        _build_plugin_card(
+        ui.page_header(
             plugin_name,
-            getattr(rights.viewer, 'username', None),
-            detail=True,
-            admin=admin,
-            installed=installed,
-            can_install=(admin or (may_install and rights.can_install(plugin_name, installed))),
+            back=('Plugins', REPOSITORY_HREF),
+            meta=ui.status('ok', 'Installed') if installed else None,
+            actions=repository_plugin_actions(record, username, installed, can_install, page=True),
         ),
+        _plugin_description(record['description']),
+        _description_editor(record) if username and username == record['publisher'] else None,
+        _facts([
+            ('Version', record['version'] or 'Not declared'),
+            ('Publisher', _publisher_link(record['publisher'])),
+            ('Command', html.Code(f"mrsm install plugin {plugin_name} -r api:<label>")),
+        ]),
         build_source_browser('repository', plugin_name, rights),
-    ], className='plugin-detail-wrapper')
+    ], className='plugin-detail')
 
+
+def _description_editor(record: Dict[str, Any]) -> Any:
+    """The publisher's form for the description (`callbacks/plugins.py::edit_plugin_description`)."""
+    name = record['name']
+    return html.Details([
+        html.Summary('Edit description'),
+        html.Label(
+            [
+                html.Span('Description', className='visually-hidden'),
+                dbc.Textarea(
+                    value=record['description'],
+                    rows=6,
+                    id={'type': 'description-textarea', 'index': name},
+                ),
+            ],
+            className='plugin-description-field',
+        ),
+        dbc.Button('Save', color='secondary', id={'type': 'edit-button', 'index': name}),
+        html.Div(id={'type': 'edit-alert-div', 'index': name}, className='plugin-description-alert'),
+    ], className='plugin-description-editor')
+
+
+########################################################################################
+# An installed plugin's page.
+########################################################################################
 
 def build_installed_plugin_detail(
     name: str,
@@ -496,74 +385,54 @@ def build_installed_plugin_detail(
     created: bool = False,
 ) -> Any:
     """An installed plugin's metadata and source, restricted to those who may manage it."""
-    back = dcc.Link('← All plugins', href='/dash/plugins', className='plugin-back-link')
-    missing = html.Div([back, html.H5('This plugin is not installed.')], className='console-empty')
-    if not _fs.is_safe_plugin_name(name) or not rights.can_see(name):
-        return missing
+    def refusal(title):
+        return ui.empty_state(
+            title, dcc.Link('Plugins', href='/dash/plugins', className='btn btn-secondary'),
+        )
+
     installed = next(
         (
-            plugin for plugin in _lifecycle.get_installed_plugins(check_packages=False)
+            plugin for plugin in _lifecycle.get_installed_plugins()
             if plugin['name'] == name
         ),
         None,
-    )
+    ) if _fs.is_safe_plugin_name(name) and rights.can_see(name) else None
     if not installed:
-        return missing
+        return refusal('This plugin is not installed.')
     if not rights.can_read_source('installed', name):
-        return html.Div(
-            [back, html.H5("Installed source is available to administrators and the plugin's team.")],
-            className='console-empty',
-        )
+        return refusal("Installed source is available to administrators and the plugin's team.")
     from meerschaum.api.dash.connector_listing import mask_text
-    description = installed.get('description') or _lifecycle.installed_description(name, rights)
-    actions = plugin_action_buttons(installed, size='md')
-    actions.append(dbc.Button('Publish', id='plugin-publish-open', n_clicks=0, color='primary'))
-    if installed.get('origin'):
-        actions.append(update_check_store([installed]))
-    info = [
-        (
-            'Language',
-            html.Span(
-                [language_logo(installed['kind']), html.Span(installed['kind'], **{'aria-hidden': 'true'})],
-                className='plugin-detail-language',
-            ),
-        ),
-        ('Layout', 'Single file' if installed['layout'] == 'file' else 'Package'),
-        ('Version', installed['version'] or 'Not declared'),
-        ('Installed from', mask_text(installed.get('origin') or 'Local files')),
-    ]
-    status = (
-        'Failed to load' if installed.get('import_error')
-        else 'Not loaded' if installed.get('not_loaded')
-        else 'Installed'
+    actions = installed_plugin_actions(
+        installed, may_install_packages=rights.manages_everything, page=True,
     )
-    details = []
-    for label, value in info:
-        details += [html.Dt(label), html.Dd(value)]
-    requirements = installed['required'] + installed.get('plugin_requirements', [])
+    actions.append(dbc.Button('Publish', id='plugin-publish-open', n_clicks=0, color='primary'))
+    missing = set(installed['missing'])
+    requirements = [
+        ui.status('warning', f"{item} (missing)") if item in missing else ui.tag(item)
+        for item in installed['required'] + installed.get('plugin_requirements', [])
+    ]
     return html.Div([
-        back,
-        html.Header([
-            html.Div([html.H1(name), dbc.Badge(status, color='warning' if status != 'Installed' else 'success')]),
-            html.Div(actions, className='plugin-detail-actions'),
-        ], className='plugin-detail-header'),
-        _plugin_description(description),
-        html.Div([
-            html.Section([html.H2('Details'), html.Dl(details, className='plugin-detail-properties')]),
-            html.Section([
-                html.H2('Provides'),
-                html.Div(
-                    [dbc.Badge(item, color='secondary') for item in installed['provides']],
-                    className='plugin-capabilities',
-                ) if installed['provides'] else html.P('No capabilities declared.'),
-            ]),
-            html.Section([
-                html.H2('Requirements'),
-                html.Ul([html.Li(html.Code(item)) for item in requirements])
-                if requirements
-                else html.P('No additional packages declared.', className='text-muted'),
-            ]),
-        ], className='plugin-detail-metadata'),
+        ui.page_header(
+            name,
+            back=('Plugins', '/dash/plugins'),
+            meta=_load_state(installed) or ui.status('ok', 'Installed'),
+            actions=actions,
+        ),
+        dbc.Alert(mask_text(str(installed['import_error'])[:2000]), color='danger')
+        if installed.get('import_error') else None,
+        _plugin_description(
+            installed.get('description') or _lifecycle.installed_description(name, rights)
+        ),
+        _facts([
+            ('Version', installed['version'] or 'Not declared'),
+            ('Language', language_label(installed['kind'])),
+            ('Layout', 'Single file' if installed['layout'] == 'file' else 'Package'),
+            ('Installed from', mask_text(installed.get('origin') or 'Local files')),
+            ('Provides', html.Div(
+                [ui.tag(item) for item in installed['provides']] or '—', className='plugin-tags',
+            )),
+            ('Requires', html.Div(requirements or '—', className='plugin-tags')),
+        ]),
         build_source_browser(
             'installed',
             name,
@@ -580,7 +449,8 @@ def build_installed_plugin_detail(
             ),
         ),
         build_publish_dialog(name, installed.get('origin'), rights),
-    ], className='plugin-detail-wrapper')
+        update_check_store([installed]) if installed.get('origin') else None,
+    ], className='plugin-detail')
 
 
 def _plugin_description(value):

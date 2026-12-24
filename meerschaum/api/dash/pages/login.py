@@ -14,6 +14,7 @@ The console's login page, built per request (`layout(pathname, href)`):
 from __future__ import annotations
 
 from meerschaum.api import endpoints, CHECK_UPDATE
+from meerschaum.api.dash.accounts import build_account_card, build_account_input
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.utils.typing import Any, Optional
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -22,52 +23,16 @@ import dash_bootstrap_components as dbc
 dash_endpoint = endpoints['dash']
 
 
-def _banner() -> Any:
-    return dbc.Container(
-        html.Img(
-            src=endpoints['dash'] + "/assets/banner_1920x320.png",
-            width='100%',
-            className='center',
-            alt='Meerschaum',
-            id='login-banner',
-        ),
-    )
-
-
 def build_login_form(registration: bool = False) -> Any:
-    """The username and password, Login, and Create account when visitors may register."""
-    return dbc.Container(id='login-container', children=[
-        dbc.Row([
-            dbc.Col(dbc.Input(
-                placeholder='Username',
-                type='text',
-                id='username-input',
-                class_name='form-control',
-                autoComplete='username',
-                n_submit=0,
-            )),
-            dbc.Col(dbc.Input(
-                placeholder='Password',
-                type='password',
-                id='password-input',
-                class_name='form-control',
-                autoComplete='current-password',
-                n_submit=0,
-            )),
-        ]),
-        html.Br(),
-        dbc.Row([
-            dbc.Col([
-                html.Button(
-                    children='Login',
-                    n_clicks=0,
-                    type='submit',
-                    id='login-button',
-                    className='btn btn-primary btn-lg',
-                ),
-            ]),
-        ]),
-        html.Br(),
+    """The username and password, Sign in, and Create account when visitors may register."""
+    return build_account_card('Meerschaum', [
+        build_account_input('Username', 'username-input', type='text', autoComplete='username',
+                            autoFocus=True),
+        build_account_input('Password', 'password-input', type='password',
+                            autoComplete='current-password'),
+        dbc.Button('Sign in', id='login-button', n_clicks=0, color='primary'),
+        ### Below the button: a refused login moves nothing the visitor is about to use again.
+        html.Div(id='login-alert-div', role='alert'),
         html.Div(
             (
                 [dcc.Link('Create account', href=(dash_endpoint + '/register'), refresh=False,
@@ -76,57 +41,28 @@ def build_login_form(registration: bool = False) -> Any:
             ),
             id='registration-div',
         ),
-    ], className='form-group')
+    ], id='login-container')
 
 
 def build_first_admin_form() -> Any:
     """The first account of an instance without users: an administrator."""
-    field = lambda label, control, field_id: html.Div(
-        [dbc.Label(label, html_for=field_id), control],
-        className='new-job-field',
-    )
-    return dbc.Container(
-        [
-            html.H3('Create admin account', id='first-admin-title'),
-            html.Div(id='first-admin-alert'),
-            field('Username', dbc.Input(id='first-admin-username', autoComplete='username', n_submit=0),
-                  'first-admin-username'),
-            field('Password', dbc.Input(id='first-admin-password', type='password',
-                                        autoComplete='new-password', n_submit=0),
-                  'first-admin-password'),
-            field('Confirm password', dbc.Input(id='first-admin-confirm', type='password',
-                                                autoComplete='new-password', n_submit=0),
-                  'first-admin-confirm'),
-            field('Email', dbc.Input(id='first-admin-email', type='email', placeholder='Optional',
-                                     autoComplete='email'),
-                  'first-admin-email'),
-            html.Br(),
-            html.Button(
-                'Create admin account',
-                id='first-admin-button',
-                n_clicks=0,
-                type='submit',
-                className='btn btn-primary btn-lg',
-            ),
-        ],
-        id='first-admin-container',
-        className='form-group first-admin',
-    )
+    return build_account_card('Create admin account', [
+        build_account_input('Username', 'first-admin-username', autoComplete='username', autoFocus=True),
+        build_account_input('Password', 'first-admin-password', type='password',
+                            autoComplete='new-password'),
+        build_account_input('Confirm password', 'first-admin-confirm', type='password',
+                            autoComplete='new-password'),
+        build_account_input('Email', 'first-admin-email', type='email', placeholder='Optional',
+                            autoComplete='email'),
+        dbc.Button('Create admin account', id='first-admin-button', n_clicks=0, color='primary'),
+        html.Div(id='first-admin-alert', role='alert'),
+    ], title_id='first-admin-title', id='first-admin-container')
 
 
 def layout(pathname: Optional[str] = None, href: Optional[str] = None) -> Any:
     """The login page: Create admin account on an instance without users, else the login form."""
     from meerschaum.api.dash.registration import first_run, self_registration_open
-    body = build_first_admin_form() if first_run() else build_login_form(self_registration_open())
-    return dbc.Container([
-        html.Br(),
-        dbc.Container([
-            dcc.Location(id='location-login', refresh=True),
-            html.Div(id="login-alert-div"),
-            html.Div([
-                _banner(),
-                html.Br(),
-                body,
-            ]),
-        ], className='jumbotron'),
+    return html.Div([
+        dcc.Location(id='location-login', refresh=True),
+        build_first_admin_form() if first_run() else build_login_form(self_registration_open()),
     ])

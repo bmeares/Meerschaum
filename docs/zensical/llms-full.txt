@@ -470,7 +470,7 @@ Open **Pipelines → climate**. The workspace puts the graph beside the selected
 
 ![The climate Pipeline in the v5 console](../assets/screenshots/v5-pipeline.png){ .mrsm-screenshot }
 
-On a phone, switch between **Graph**, **Pipe details**, and **Output** to focus on one thing at a time.
+On a phone, the graph becomes a list of its stages.
 
 The **Performance** page follows the same work over time. Filter by `climate` to see its runs and sync measurements. See [Sync metrics](../reference/api-instance/sync-metrics.md) for the chart labels and history limits.
 
@@ -3622,7 +3622,7 @@ flowchart LR
 
 Click **Edit** to add related pipes (**Add to Pipeline**), save card layouts, and **Save**. A **Shared** badge flags pipes belonging to other Pipelines in the same registry.
 
-Select any card to inspect its SQL (**Show resolved query**), parameters, dependencies, or run **Sync this Pipe**. Use **Run now** / **Sync** in the header to run the Pipeline with a live output drawer (**View output** reopens logs; **Cancel sync** stops that run). Open **Manage** to edit definitions, schedules, or delete a Pipeline (member pipes, data, and history are kept; remove scheduled jobs first).
+Select any card to inspect its SQL (**Show resolved query**), parameters, dependencies, or run **Sync this Pipe**. Use **Sync** in the header to run the Pipeline with a live output drawer (**View output** reopens logs; **Cancel sync** stops that run). Open **Manage** to edit definitions, schedules, or delete a Pipeline (member pipes, data, and history are kept; remove scheduled jobs first).
 
 ## 🌐 In the web console
 
@@ -6167,7 +6167,7 @@ On an `api` instance you can delete only your own tokens (administrators can del
 
 ## 🌐 Web UI
 
-The easiest way to can manage tokens is on the [Web Console](/reference/api-instance/web-console). Open the user menu (your username, at the top right) and choose **Tokens**. From here, you can:
+The easiest way to manage tokens is on the [Web Console](/reference/api-instance/web-console). Open the user menu (your username, at the top right) and choose **Tokens**. From here, you can:
 
 -   Create new tokens with **New token**.
 -   Edit, invalidate, or delete existing tokens from the context menu (`⠇`).
@@ -6391,7 +6391,7 @@ The first account created on an empty instance becomes an administrator. After t
 
 Running remote actions needs `actions:execute` and opening the web terminal needs `webterm:use` (Operator or Admin). Clicking **Sync** or **Verify** on a pipe only needs `pipes:write` and edit access on that pipe.
 
-Non-administrators can only run approved Meerschaum actions through `/execute`, `/jobs`, `/actions`, console **Exec**, MCP `execute_action`, and the web terminal—never raw shell commands (`sh`, `os`, `python`, `!command`), editors, or SQL clients.
+Non-administrators can only run approved Meerschaum actions through `/execute`, `/jobs`, `/actions`, the console's **Run**, MCP `execute_action`, and the web terminal—never raw shell commands (`sh`, `os`, `python`, `!command`), editors, or SQL clients.
 
 - Lock all remote actions and terminals to admins with `mrsm start api --secure` (`api:permissions:actions:non_admin: false`).
 - Isolated teams with `plugins_write` run sandboxed [team commands and terminals](teams.md#commands-of-a-team-that-runs-code); eligible teams without `plugins_write` can run [API-only commands](../team-executors.md#commands-under-the-callers-identity).
@@ -6791,7 +6791,7 @@ Members of an isolated team with `plugins_write: true` can run commands (`sh`, `
 - `python_team_sandbox` is not `off`, the canary probe passes, and team Python runs `meerschaum>=5.1.0`.
 - Landlock ABI 6+ scopes signals, Unix sockets are denied, and the server user cannot access an uncovered Docker/Podman socket.
 
-When active, `POST /execute`, `POST /jobs/{name}`, console **Exec**, and **New job** launch sandboxed team jobs (`POST /actions/{action}` and MCP `execute_action` refuse isolated members—use `POST /execute`). Revoking `plugins_write` refuses new commands and closes team terminals within seconds.
+When active, `POST /execute`, `POST /jobs/{name}`, the console's **Run**, and **New job** launch sandboxed team jobs (`POST /actions/{action}` and MCP `execute_action` refuse isolated members—use `POST /execute`). Revoking `plugins_write` refuses new commands and closes team terminals within seconds.
 
 A team process keeps the plugins and connectors its team had when it started, so grant changes apply this way:
 
@@ -7300,6 +7300,8 @@ Hosting Meerschaum behind NGINX is a great way set up TLS/SSL with Let's Encrypt
 1. Proxy pass requests to your internal Meerschaum API instance (e.g. [http://localhost:8000](http://localhost:8000)).
 2. Set upgrade headers for requests to locations ending in `/ws` or `/websocket`.
 3. Increase the `client_max_body_size` limit (so larger chunks may be synced).
+4. Forward the `Host` header: the console checks it before it saves a team's secrets or opens a terminal.
+5. Forward the client's address in `X-Forwarded-For`, so that data is compressed for clients on other machines and rate limits count each client separately.
 
 ## Add a Subdomain
 
@@ -7322,6 +7324,8 @@ server {
 
     location / {
         proxy_pass http://localhost:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location ~* /(ws|websocket)(/|$) {
@@ -7330,7 +7334,8 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "Upgrade";
         proxy_read_timeout 86400;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_cache_bypass $http_upgrade;
     }
 }
@@ -7360,6 +7365,8 @@ server {
 
     location / {
         proxy_pass http://localhost:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
     location ~* /(ws|websocket)(/|$) {
@@ -7368,7 +7375,8 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "Upgrade";
         proxy_read_timeout 86400;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_cache_bypass $http_upgrade;
     }
 
@@ -7424,9 +7432,12 @@ Every console page shares the same top bar:
 | **Logo** | Returns to [Overview](#overview). |
 | **Core tabs** | **Pipes**, **Pipelines**, **Performance**, **Jobs**, **Connectors**, **Plugins**, and **Terminal** (hidden when unauthorized). |
 | **Pages** | Plugin `@web_page` links filtered by allowed plugins; multi-page groups nest cleanly with page counts. |
+| **Search** | Finds pipes, Pipelines, jobs, connectors, plugins, pages, and commands. Press **Ctrl+K** (**Cmd+K** on a Mac) anywhere, and type `failing` to list what failed. |
 | **Team switcher** | Lets admins and multi-team members preview the console as a specific team (or **Everyone**) without escalating permissions. |
 | **Instance** | Switches the active instance across pages (override in the URL with `?instance=sql:other`). |
-| **User menu** | **Users & Teams**, **Tokens**, **Settings**, **Grafana**, and **Sign out**. |
+| **User menu** | **Theme**, **Users & Teams**, **Tokens**, **Settings**, **Grafana**, and **Sign out**. |
+
+The console follows your system's light or dark theme. Choose **System**, **Light**, or **Dark** in the user menu or **Settings** to change it on this browser.
 
 Plugin pages can opt into this bar with `@web_page(..., navbar=True)`—see [Web Pages and Routes](../plugins/web-pages.md).
 
@@ -7439,7 +7450,11 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 ## Overview
 
-`/dash` refreshes every 30 seconds with live tiles for **Pipes**, **Pipelines** (24h hourly runs), **Jobs & Next runs**, **Recent runs**, and 24h **Performance**.
+`/dash` refreshes every 30 seconds and starts with **Needs attention**: failing and stalled pipes, Pipelines, and jobs with their last error.
+
+- **Retry** syncs a failing pipe again. **Retry N pipes** syncs every failed pipe listed, then the pipes that waited on them.
+- Failures caused by an upstream pipe are grouped under that pipe (**Affects 2 pipes, 1 Pipeline**).
+- Below are counts by state, **Recent runs**, and the **Last 24 hours** of syncs.
 
 ## Performance
 
@@ -7447,7 +7462,7 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 ## Terminal
 
-**Terminal** (`/dash/terminal`) pairs a command builder with an interactive web terminal (requires `webterm:use`; **Exec** also needs `actions:execute`):
+**Terminal** (`/dash/terminal`) pairs a command builder with an interactive web terminal (requires `webterm:use`; **Run** also needs `actions:execute`):
 
 - **Admins** get a full `mrsm` shell.
 - **Non-admins** get a restricted `mrsm` shell checked against `POST /execute`—no raw shell escapes, Python, or editors ([Who may run actions](permissions.md#who-may-run-actions)).
@@ -7458,9 +7473,7 @@ On an empty instance, the login screen shows **Create admin account** so the fir
 
 <img src="/assets/screenshots/web-console-webterm.png" alt="Webterm">
 
-Click **Exec** to run a command in the terminal, or trigger async **Manage** / Pipeline actions that stream live logs and engine events.
-
-<img src="/assets/screenshots/web-console-execute-action-button.png" alt="Execute actions via the webterm">
+Choose an action, pipes, and flags; **Command** shows the exact command line. Click **Run** to run it in the terminal.
 
 Tabs run on a private `tmux` server separate from `~/.tmux.conf`:
 
@@ -7486,14 +7499,26 @@ api:
 | Column | Shows |
 |---|---|
 | **Pipe** | Connector, metric, location, and lock badge when [locked](#pipe-access-and-locks). |
-| **Rows** | Exact count (SQLite, DuckDB, <100k rows) or fast DB estimate (`~1.2M`). |
-| **Sync time** | Latest UTC datetime or integer watermark. |
 | **Status** | Last sync outcome across CLI, jobs, Pipelines, API, and Python. |
+| **Rows** | Exact count (SQLite, DuckDB, <100k rows) or fast DB estimate (`~1.2M`). |
+| **Newest row** | The latest value of the `datetime` column (UTC, or an integer). |
 | **Team / Tags / Jobs** | Visibility badge, [tags](/reference/pipes/tags/), and matching [jobs](/reference/background-jobs/). |
 
-Click any pipe to inspect **Overview**, **Data** (CSV export + JSON sync), **Parameters**, **Definition**, **Lineage**, and **Runs**, or trigger **Sync**, **Verify**, **Edit**, and **Manage**.
+Select pipes (across pages, or all that match the filters) to **Sync**, **Verify**, or change their tags together.
 
-<img src="/assets/screenshots/web-console-pipe.png" alt="A pipe's Overview">
+### A pipe's page
+
+| Tab | What it does |
+|---|---|
+| **Overview** | The last sync with its whole error, row and time facts, columns, and indices. |
+| **Data** | Plot columns over time, split them by another column, and filter, sort, and page the rows. Drag over the chart to zoom in. **Download CSV** saves the rows in view, and the URL keeps the view so you can share it. |
+| **Parameters / Definition** | Edit the parameters as YAML or JSON, or the SQL query. |
+| **Lineage** | A graph of the pipe's parents and children with the state of each. |
+| **Runs** | Recent runs with their outcome and duration. Open one to see its timeline and pipes. |
+
+**Sync**, **Verify**, **Edit**, and **Manage** are at the top of every tab.
+
+<img src="/assets/screenshots/web-console-pipe-data.png" alt="A pipe's Data tab">
 
 Click **New pipe** (`/dash/pipes/new`) to bootstrap a pipe with a 10-row SQL **Preview** (requires `pipes:register` and `pipes:define_sql`).
 
@@ -7508,9 +7533,9 @@ See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 
 ## Connectors, Pipelines & Plugins
 
-- **Connectors (`/dash/connectors`):** Lists visible connectors with passwords masked (`••••••`). Admins can inspect settings and click **Test connection**.
+- **Connectors (`/dash/connectors`):** Lists visible connectors with passwords masked (`••••••`). Admins can inspect settings and click **Test** in a connector's row.
 - **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)). Nodes waiting for flush approval expose **Flush** (`--yes`) and **Accept definition** (`--skip-flush`) actions in the pipe inspector and Plan dialog, gated by `pipes:write`, pipe edit rights, and pipe locks.
-- **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, and install/uninstall as tracked runs.
+- **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, install missing packages, and install/uninstall as tracked runs.
 
 <img src="/assets/screenshots/web-console-plugins.png" alt="Plugins page">
 
@@ -7525,7 +7550,9 @@ See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 | **Failing** | Consecutive failed laps while running. |
 | **Paused / Stopped / Failed** | Paused, stopped cleanly, or exited with an error. |
 
-Use a row's **⋮** menu to **Start**, **Pause**, **Stop**, **Restart**, **Delete**, **View logs**, or **Download logs**, or click **New job** to create one-off, scheduled (`-s`), or looping (`--loop`) jobs.
+Each row shows the last run, the next run, and the last line of an error. **Start** or **Stop** a job in its row; the **⋮** menu has **Pause**, **Restart**, **Delete**, and its logs, which you can follow, search, copy, and download.
+
+Click **New job** to create one-off, scheduled (`-s`), or looping (`--loop`) jobs. The form previews the command and the schedule's next three runs.
 
 ## Users, Teams & Tokens
 
@@ -7535,12 +7562,12 @@ Use a row's **⋮** menu to **Start**, **Pause**, **Stop**, **Restart**, **Delet
 | Capability | Viewer | Editor | Operator | Team manager | Admin |
 |---|---|---|---|---|---|
 | Browse Pipes, Pipelines, Jobs, Plugins, Connectors | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Terminal & Exec | | | ✓ | (by role) | ✓ |
+| Terminal & Run | | | ✓ | (by role) | ✓ |
 | Register, edit, and sync pipes | | ✓ | ✓ | ✓ | ✓ |
 | Access… & Locks… | own | own | own | team's | all |
 | Users & Teams emails / Add users & teams | | | | team emails | all / ✓ |
 
-<img src="/assets/screenshots/web-console-tokens-register.png" alt="Register token popup">
+<img src="/assets/screenshots/web-console-tokens-register.png" alt="New token dialog">
 
 ## Dash MCP server
 
@@ -7572,11 +7599,11 @@ Writes made by sync hooks update the destination pipe’s latest status and skip
 
 ## In the console
 
-Open **Performance** in the navigation, or choose **View performance** on the Overview card. Pick a time window, then narrow it to a Pipe or Pipeline.
+Open **Performance** in the navigation, or choose **Last 24 hours** on the Overview. Pick a time window, then narrow it to a Pipe or Pipeline.
 
-- **Duration** shows the average time per sync.
-- **Write rate** shows **rows affected/s**.
-- **Results** shows successful and failed syncs over time.
+- **Average sync duration** shows the average time per sync.
+- **Rows affected per second of sync** shows the write rate.
+- **Syncs** shows successful and failed syncs over time.
 
 The tables below compare Pipes and Pipelines. Choose a name to narrow the view; use your browser's **Back** button to return. **Recent syncs** shows 50 outcomes per page. Changing a filter starts at the first page; **Refresh** keeps your place and reads the latest measurements.
 
@@ -12806,8 +12833,6 @@ Source: https://meerschaum.io/reference/environment/
 
 Manage Meerschaum's paths, configuration, and runtime behavior with environment variables. Run `mrsm show environment` to list active `MRSM_` variables, or `mrsm show config` to inspect the resolved configuration.
 
-<img src="/assets/screenshots/web-console-environment.png" alt="Meerschaum web console environment variables.">
-
 ## Summary
 
 | Variable | Purpose | Default |
@@ -14245,6 +14270,72 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.3.0
+
+Redesigns the web console, with a light theme, an Overview that opens with what is failing, and charts and lineage on every pipe's page. Also fixes a security issue in how SQL names are quoted: upgrade any API that other people have accounts on, or that runs with `--no-auth`.
+
+### Security
+
+- **Column and table names can no longer run as SQL.** A quote inside a column, table or schema name now stays part of the name on every SQL flavor. Before, an account that could write pipe data could change other tables on the instance (including user types) with a crafted column name, and an account that could only read could query them. Names without quotes are unchanged.
+- **The console's password reset checks the confirmation when it saves.** Editing the first field after confirming could save a password that was only typed once.
+
+### Web console
+
+- **One design, dark or light.** Every page shares the same tables, forms and states, works on a phone, and follows the system's theme. Choose System, Light or Dark in the user menu or in Settings.
+- **The Overview starts with what needs attention.** Failing and stalled pipes, Pipelines and jobs are listed with their errors and a **Retry** button, and **Retry N pipes** syncs every failed pipe, then the pipes that waited on them. Failures caused by an upstream pipe are grouped under that pipe.
+- **Quick search with Ctrl+K** (Cmd+K on a Mac) finds pipes, Pipelines, jobs, connectors, plugins, pages and commands. Failed pipes and jobs are marked there; type `failing` to list them.
+- **Act on many pipes at once.** Select pipes across pages to sync, verify, tag or untag them together. The Pipes page stays quick with thousands of pipes: a search among 2,000 takes about 0.25 s (was 0.7 s).
+- **Charts and filters on a pipe's Data tab.** Plot any column over time, split it by another, and filter, sort and page the rows below. Drag over the chart to zoom in, and download exactly the rows you see as CSV. The address keeps the view, so a link opens the same chart.
+- **A pipe's Lineage tab is a graph** of its parents and children with the state of each, and the Runs tab opens every run in place. The pipe's Overview tab opens with its last sync and, after a failure, the whole error.
+- **A Pipeline's page says which pipe failed first and why.** The list is one table with each Pipeline's last run, members and schedule, phones show the stages as a list, and Explore lets you choose a pipe on the page.
+- **Jobs show their last result, next run and last error line.** **New job** previews the command and the schedule's next three runs, and logs can be followed, searched, copied and downloaded.
+- **Connectors are tested in their row**, next to their flavor and host. SQLite and DuckDB connectors show their database file.
+- **Plugins are listed in one table**, and administrators can install a plugin's missing packages there.
+- **The Terminal previews the command** before you run it, and choosing a flag no longer erases a value being typed.
+- **Fixed:** a pipe's recent rows left out rows older than the last ten minutes of data, unknown addresses showed an empty page, returning quickly to the Overview or Performance left it blank, and updating a SQL definition on the Terminal page replaced its `{{ Pipe() }}` references with table names.
+
+### Commands
+
+- **Deletion prompts count what will be deleted.** `clear pipes` and a bounded `flush pipes` now apply `--params` to the row count and list them in the question. They warn about filters and dates that do not apply to a pipe, which the deletion ignores, and show `unknown` for a count that fails. `--begin` and `--end` values that are too large are refused instead of ignored.
+- **`clear pipes` works on Valkey instances.** It failed with a `WRONGTYPE` error for pipes with a datetime column, because the command did not load the pipe's registered columns.
+- **`clear pipelines` and `drop pipelines` say what they remove.** `clear` lists the range and filters. `drop` says that it drops whole tables and ignores `--begin`, `--end` and `--params`.
+- **`register token --nopretty` prints the token as JSON.** Before, it registered the token and then failed without showing the secret.
+
+    ```bash
+    mrsm register token --name ci -i api:main --nopretty | jq -r .api_key
+    ```
+
+- **`register connector` accepts the first connector of a type.** An unknown type now lists the known ones.
+- **The shell warns when `instance KEYS` is not configured** before it falls back to the default instance.
+
+### Syncing
+
+- **In-place SQL syncs keep the declared types.** New rows are cast to the pipe's `dtypes`, `NUMERIC` columns keep their precision instead of becoming `DOUBLE`, and SQL Server keeps a table's indices when a column's type changes.
+- **A failed in-place sync that replaces rows keeps the old ones on MySQL and MariaDB.** The delete was saved before the insert ran, so an insert that failed left the range empty.
+- **In-place syncs clean up their staged tables.** If the process is killed during a sync, a later sync drops the tables it left behind once they are stale (24 hours by default). Before, they could stay in the database for good.
+- **Indexed columns on SQL Server can become text or JSON.** Such a column cannot be an index key, so it leaves the table's indices with a warning. A unique index refuses the change instead, with an error that names it.
+- **The first `compose up` syncs pipes in the right order.** Pipes were registered with their `{{ Pipe() }}` references already replaced by table names, so a child could sync before its parent and fail until the second `up`.
+- **Large syncs to an API on SQLite work.** Sending 100,000 rows failed with "Could not read your credentials", because a large SQLite transaction locked out every reader until it was saved.
+- **Read commands use a pipe's registered parameters on Valkey instances.** `show rowcounts` and similar commands counted without the pipe's datetime column and dtypes.
+
+### Performance
+
+- **Updating existing rows on SQLite is much faster.** Syncing 20,000 changed rows takes 2.5 s instead of 27 s, and the time no longer grows with the square of the number of rows. Pipes need the index Meerschaum creates on their datetime and id columns.
+- **Syncs with nothing new take about half the time.** An idle sync of 50 pipes takes 1.9 s on PostgreSQL (was 3.7 s) and 5.6 s on SQLite (was 10.7 s).
+- **Run history and pipe lists load faster.** With 2,000 pipes, `show runs` takes about 90 ms on PostgreSQL (was 320 ms), the Overview's run activity 27 ms (was 400 ms), and `get_pipes(as_list=True)` 0.3 s (was 1.1 s).
+- **The API and console send compressed responses.** Text files and large pipe data use zstd or gzip: 100,000 rows of JSON are 1.1 MB instead of 11 MB, and a first visit to the console downloads 1 MB instead of 3.2 MB. `api:` connectors ask for compressed answers too. Browsers check static files again after an upgrade.
+
+    Behind NGINX, forward `X-Forwarded-For` and `Host` as in the [updated guide](/reference/api-instance/nginx/), so that data is compressed for clients on other machines.
+- **Faster filters on lists of values.** Filtering 100,000 rows in memory by 250 values takes about 6 ms (was 170 to 450 ms), and by 20 values about 3 to 4 ms (was 18 to 47 ms). This affects Valkey pipes and `query_df`.
+- **Faster lookups of existing rows.** Building the request for the rows a sync may update takes 1 ms instead of 56 ms for 100,000 distinct object keys, and 8 ms instead of 19 ms for 100 distinct keys.
+- **Wide Pipelines start sooner.** A Pipeline with many pipes to sync starts the first ones while it still checks the rest.
+- **Pipelines read and write less engine state.** Plans read each pipe's latest sync time once instead of once for every child, and 201 pipes that sync at the same time record their progress in about 12 writes (was 207).
+- **Schedules that can never fire are recognized quickly.** `jan & feb` took more than ten seconds to report no next run.
+
+### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
 
 ## 5.2.11
 

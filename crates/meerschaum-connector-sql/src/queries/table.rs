@@ -467,7 +467,11 @@ pub fn get_rename_table_queries(
             old_table_name = sql_item_name(old_table, flavor, schema.as_deref());
         }
         if old_table != new_table {
-            queries.push(format!("EXEC sp_rename '{old_table_name}', '{new_table}'"));
+            queries.push(format!(
+                "EXEC sp_rename '{}', '{}'",
+                esc(&old_table_name),
+                esc(new_table)
+            ));
         }
         return Ok(queries);
     }
@@ -602,8 +606,9 @@ pub fn get_create_schema_if_not_exists_queries(
     clean(schema)?;
     if flavor == Flavor::Mssql {
         return Ok(vec![format!(
-            "IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{schema}')\nBEGIN\n    EXEC('CREATE SCHEMA {}');\nEND;",
-            sql_item_name(schema, flavor, None)
+            "IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{}')\nBEGIN\n    EXEC('CREATE SCHEMA {}');\nEND;",
+            esc(schema),
+            esc(&sql_item_name(schema, flavor, None))
         )]);
     }
     if flavor == Flavor::Oracle {
@@ -988,16 +993,20 @@ pub fn get_reset_autoincrement_queries(
     let table_name = sql_item_name(table, flavor, schema);
     let table_seq_name = sql_item_name(&format!("{table}_{column}_seq"), flavor, schema);
     let column_name = sql_item_name(column, flavor, None);
-    let template = lookup(RESET_AUTOINCREMENT_QUERIES, flavor.as_str());
+    // v4's templates use one placeholder for the quoted table as an identifier and inside a
+    // string literal; only the literal doubles single quotes.
+    let template = lookup(RESET_AUTOINCREMENT_QUERIES, flavor.as_str())
+        .replace("'{table_name}'", "'{table_name_literal}'");
     let val = max_id.to_string();
     let val_plus_1 = (max_id + 1).to_string();
     vec![py_format(
-        template,
+        &template,
         &[
-            ("column", column),
+            ("column", &esc(column)),
             ("column_name", &column_name),
-            ("table", table),
+            ("table", &esc(table)),
             ("table_name", &table_name),
+            ("table_name_literal", &esc(&table_name)),
             ("table_seq_name", &table_seq_name),
             ("val", &val),
             ("val_plus_1", &val_plus_1),

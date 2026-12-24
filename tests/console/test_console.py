@@ -138,11 +138,11 @@ def test_dashboard_pipes_button_lists_cards_and_sections(server, tab):
     ### A pipe's page: each tab loads when it opens (`tests/console/test_pipes_pages.py`).
     tab.goto('/dash/pipes/sql:w7console/w7parent', '#pipe-detail-tabs')
     for title, expect in (
-        ('Overview', 'DB type'),
-        ('Data', 'val'),
+        ('Overview', 'Database type'),
+        ('Data', 'Rows'),
         ('Parameters', 'columns'),
         ('Definition', 'SELECT'),
-        ('Lineage', 'Children'),
+        ('Lineage', 'w7child'),
     ):
         tab.page.click(f'#pipe-detail-tabs .nav-link:text-is("{title}")')
         _wait_text(tab.page, '#pipe-detail-content', expect)
@@ -167,17 +167,19 @@ def test_pipe_page_runs_queries_and_edits(server, tab):
     tab.login()
     tab.goto('/dash/pipes/sql:w7console/w7parent', '#pipe-detail-tabs')
 
-    ### Query (the Data tab): the rows come back as a table.
     tab.page.click('#pipe-detail-tabs .nav-link:text-is("Data")')
-    tab.page.wait_for_selector('#pipe-detail-content button:text-is("Query")')
-    tab.page.click('#pipe-detail-content button:text-is("Query")')
-    _wait_text(tab.page, '#pipe-detail-content', '2026-01-02')
+    _wait_text(tab.page, '#pipe-data-table', '2026-01-02')
+    tab.page.click('#pipe-data-filter-menu > summary')
+    tab.page.select_option('#pipe-data-filter-column', 'id')
+    tab.page.fill('#pipe-data-filter-value', '2')
+    tab.page.click('#pipe-data-filter-add')
+    _wait_text(tab.page, '#pipe-data-summary', '1–1 of 1')
 
     ### Sync rows (the Data tab in Edit mode): one new row.
     tab.page.click('#pipe-edit-toggle')
     tab.page.wait_for_selector('#pipe-detail-content [id*="sync-editor"]')
     _set_editor(tab.page, 'sync-editor', json.dumps([{'dt': '2026-02-01 00:00:00', 'id': 3, 'val': 9.5}]))
-    tab.page.click('#pipe-detail-content button:text-is("Sync")')
+    tab.page.click('#pipe-detail-content button:text-is("Sync rows")')
     _wait_text(tab.page, '#pipe-detail-content', 'Inserted 1')
 
     ### Parameters (in Edit mode): edit and save.
@@ -208,7 +210,7 @@ def test_pipe_page_runs_queries_and_edits(server, tab):
 def _open_lineage(tab, path: str) -> None:
     tab.goto(path, '#pipe-detail-tabs')
     tab.page.click('#pipe-detail-tabs .nav-link:text-is("Lineage")')
-    tab.page.wait_for_selector('#pipe-detail-content [id*="pipe-relations-tabs"]')
+    tab.page.wait_for_selector('#pipe-detail-content a.pipes-explore-link')
 
 
 def test_pipe_page_shows_parents_and_children(server, tab):
@@ -216,9 +218,7 @@ def test_pipe_page_shows_parents_and_children(server, tab):
     assert result.returncode == 0, result.stderr[-2000:]
     tab.login()
     _open_lineage(tab, '/dash/pipes/sql:w7console/w7child')
-    _wait_text(tab.page, '#pipe-detail-content', 'Parents (1)')
-    body = tab.page.inner_text('#pipe-detail-content')
-    assert 'Children (0)' in body and 'w7parent' in body
+    assert 'w7child' in tab.page.inner_text('#pipe-lineage .pipe-lineage-this')
     ### The parent links to its own page; the graph opens in the Pipelines explorer.
     href = tab.page.locator('#pipe-detail-content a:has-text("w7parent")').get_attribute('href')
     assert href.startswith('/dash/pipes/sql%3Aw7console/w7parent')
@@ -226,9 +226,9 @@ def test_pipe_page_shows_parents_and_children(server, tab):
     assert explore.startswith('/dash/pipelines/explore?pipe=')
 
     _open_lineage(tab, '/dash/pipes/sql:w7console/w7parent')
-    _wait_text(tab.page, '#pipe-detail-content', 'Children (1)')
-    tab.page.click('#pipe-detail-content a.nav-link:has-text("Children")')
-    _wait_text(tab.page, '#pipe-detail-content .tab-pane.active', 'w7child')
+    ### A pipe with no parents shows its children.
+    tab.page.click('#pipe-lineage a:has-text("w7child")')
+    tab.page.wait_for_url('**/dash/pipes/sql%3Aw7console/w7child?*')
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -253,7 +253,7 @@ for mk in ('w7rel_a', 'w7rel_b'):
     try:
         tab.login()
         _open_lineage(tab, '/dash/pipes/w7rel/w7rel_a')
-        _wait_text(tab.page, '#pipe-detail-content', 'Children (0)')
+        _wait_text(tab.page, '#pipe-detail-content', 'No parents or children')
         ### Parents and children are edited in Edit mode only.
         assert tab.page.locator('#pipe-detail-content .pipe-relation-add-dropdown').count() == 0
         tab.page.click('#pipe-edit-toggle')
@@ -420,21 +420,21 @@ def test_exec_sends_the_subaction_the_dashboard_shows(webterm_server, context):
 
 
 def test_dashboard_buttons_keep_their_rows_at_every_width(webterm_server, context):
-    """No label wraps or clips and the terminal button stays beside Exec, at every width."""
+    """No label wraps or clips and the output's tabs stay on one row, at every width."""
     tab = Tab(context.new_page(), webterm_server.base_url)
     tab.login()
     page = tab.page
     page.wait_for_selector('#go-button')
     measure = """() => {
         const box = id => document.getElementById(id).getBoundingClientRect();
-        const ids = ['go-button', 'show-webterm-button', 'get-pipes-button', 'get-jobs-button',
-                     'get-pipelines-button'];
-        const buttons = ids.map(id => document.getElementById(id));
+        const tabs = ['show-webterm-button', 'get-pipes-button', 'get-jobs-button',
+                      'get-pipelines-button'];
+        const buttons = ['go-button', ...tabs].map(id => document.getElementById(id));
         return {
             clipped: buttons.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => b.id),
-            heights: buttons.map(b => Math.round(b.getBoundingClientRect().height)),
-            exec_top: Math.round(box('go-button').top),
-            term_top: Math.round(box('show-webterm-button').top),
+            heights: tabs.map(id => Math.round(box(id).height)),
+            tops: tabs.map(id => Math.round(box(id).top)),
+            run_height: box('go-button').height,
             page_width: document.documentElement.scrollWidth,
             view_width: document.documentElement.clientWidth,
         };
@@ -445,7 +445,7 @@ def test_dashboard_buttons_keep_their_rows_at_every_width(webterm_server, contex
         layout = page.evaluate(measure)
         assert layout['clipped'] == [], (width, layout)
         assert len(set(layout['heights'])) == 1, (width, layout)
-        assert layout['exec_top'] == layout['term_top'], (width, layout)
+        assert len(set(layout['tops'])) == 1 and layout['run_height'] < 50, (width, layout)
         assert layout['page_width'] <= layout['view_width'], (width, layout)
     ### Plugins, Users and Runs are pages of the navigation now, not a "More" menu here.
     assert page.locator('#get-items-menu').count() == 0
@@ -528,8 +528,7 @@ def test_jobs_page_starts_and_deletes_a_job(server, tab):
     ### would race the start.
     current = ''
     for attempt in range(4):
-        row.locator('.job-row-menu-toggle').click()
-        tab.page.click('.dropdown-menu.show .dropdown-item:text-is("Start")')
+        row.locator('.job-row-button:text-is("Start")').click()
         deadline = time.time() + 20
         while time.time() < deadline:
             current = began()
@@ -626,7 +625,7 @@ def test_jobs_page_tabs_and_logs_modal_follow_a_running_job(server, tab):
         row.wait_for()
         row.locator('.job-row-menu-toggle').click()
         items = tab.page.locator('.dropdown-menu.show .dropdown-item').all_inner_texts()
-        assert items == ['Pause', 'Stop', 'Restart', 'View logs', 'Download logs', 'Delete'], items
+        assert items == ['Pause', 'Restart', 'View logs', 'Download logs', 'Delete'], items
         tab.page.click('.dropdown-menu.show .dropdown-item:text-is("View logs")')
         tab.page.wait_for_selector('.modal.show #job-logs-view')
         ### ANSI colors are rendered, not printed.
@@ -874,9 +873,9 @@ def test_plugins_page_lists_hosted_plugins(server, tab):
     tab.goto('/dash/plugins', '#installed-plugins-table')
     _wait_text(tab.page, '#installed-plugins-table', 'w7_pyfig')
     _wait_text(tab.page, '#installed-plugins-table', 'w7_dashapp')
-    ### The Repository tab: the plugins published to this API (cards, or the empty state).
+    ### The Repository tab: the plugins published to this API (a table, or the empty state).
     tab.page.click('#plugins-tabs .nav-link:text-is("Repository")')
-    tab.page.wait_for_selector('#plugins-content-div .plugins-empty-state, #plugins-content-div .plugin-card')
+    tab.page.wait_for_selector('#plugins-content-div .mrsm-empty, #repository-plugins-table')
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -885,7 +884,7 @@ def test_users_page_lists_the_users(server, tab):
     tab.goto('/dash/users', '#users-table')
     tab.page.wait_for_selector(f'#users-table tbody tr:has(a:text-is("{USERNAME}"))')
     row = tab.page.locator(f'#users-table tbody tr:has(a:text-is("{USERNAME}"))')
-    assert 'admin' in row.inner_text()
+    assert 'Admin' in row.inner_text()
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -897,30 +896,13 @@ def test_tokens_page_registers_a_token(server, tab):
     tab.page.click('#tokens-create-button')
     tab.page.wait_for_selector('.modal.show')
     tab.page.fill('.modal.show input[type=text]', 'w7-token')
-    tab.page.click('.modal.show button:text-is("Register")')
+    tab.page.click('.modal.show button:text-is("Create token")')
     _wait_text(tab.page, '.modal.show', 'Client Secret')
     shown = tab.page.inner_text('.modal.show')
     assert 'Client Secret' in shown and 'mrsm-key:' in shown
     ### The secret is only ever shown once: it is stored hashed.
     listing = tab.page.request.get(f"{server.base_url}/tokens")
     assert listing.status in (200, 401, 403)
-    assert _errors(tab) == [], _errors(tab)
-
-
-def test_password_reset_validates_both_fields(server, tab):
-    tab.login()
-    tab.goto('/dash/password-reset', '#password-reset-input')
-    assert tab.page.locator('#password-reset-button').is_disabled()
-    tab.page.fill('#password-reset-input', 'a')
-    tab.page.wait_for_selector('#password-reset-input.is-invalid')
-    tab.page.fill('#password-reset-input', 'a-new-correct-horse-2')
-    tab.page.wait_for_selector('#password-reset-input.is-valid')
-    tab.page.fill('#password-reset-confirm-input', 'something-else-entirely')
-    tab.page.wait_for_selector('#password-reset-confirm-input.is-invalid')
-    assert tab.page.locator('#password-reset-button').is_disabled()
-    tab.page.fill('#password-reset-confirm-input', 'a-new-correct-horse-2')
-    tab.page.wait_for_selector('#password-reset-confirm-input.is-valid')
-    assert not tab.page.locator('#password-reset-button').is_disabled()
     assert _errors(tab) == [], _errors(tab)
 
 
@@ -933,10 +915,10 @@ def test_dash_route_group_hides_console_pages_only(gated_server, context):
     tab.page.fill('#username-input', USERNAME)
     tab.page.fill('#password-input', PASSWORD)
     tab.page.click('#login-button')
-    tab.page.wait_for_selector('#logo-img, h2:has-text("Page not found")', timeout=30000)
+    tab.page.wait_for_selector('#logo-img, #page-not-found', timeout=30000)
     ### The console's own pages are gone (v4's error page); other route groups keep working.
     for hidden in ('/dash/pipes', '/dash/jobs', '/dash/users', '/dash/tokens'):
-        tab.goto(hidden, 'h2:has-text("Page not found")')
+        tab.goto(hidden, '#page-not-found')
     ### Plugin pages are always served.
     tab.goto('/dash/w7-figure')
     _rendered_figure(_frame(tab.page))
@@ -1037,7 +1019,6 @@ def test_pipelines_page_graph_gantt_and_runs(server, tab):
     assert "Pipe(" in tab.page.inner_text('.pipeline-stage >> nth=0')
     tab.page.locator('.pipeline-stage').first.click()
     tab.page.wait_for_selector('#pipeline-query-view', timeout=30000)
-    ### The query also has an "Open Pipe editor" link; select the primary card explicitly.
     assert tab.page.locator('#pipeline-inspector .pipeline-open-pipe').count() == 1
     tab.page.locator('#pipeline-fit').click()
     assert tab.page.locator('#pipeline-canvas svg path').count() == 2
@@ -1046,12 +1027,12 @@ def test_pipelines_page_graph_gantt_and_runs(server, tab):
     ### The Gantt chart of the latest run, and its nodes.
     tab.page.wait_for_selector('#pipelines-gantt .barlayer .point', timeout=60000)
     assert tab.page.locator('#pipelines-gantt .barlayer .point').count() >= 1
-    assert tab.page.text_content('#pipelines-gantt .gtitle').startswith('Run ')
+    assert tab.page.text_content('#pipeline-run-title').startswith('Run ')
     assert tab.page.locator('#pipelines-nodes-table tbody tr').count() == 2
-    assert 'succeeded' in tab.page.inner_text('#pipelines-nodes-table tbody')
+    assert 'Succeeded' in tab.page.inner_text('#pipelines-nodes-table tbody')
     ### The runs table and the run's events.
     assert tab.page.locator('#pipelines-runs-table tbody tr').count() >= 1
-    assert 'succeeded' in tab.page.inner_text('#pipelines-runs-table tbody tr')
+    assert 'Succeeded' in tab.page.inner_text('#pipelines-runs-table tbody tr')
     _wait_text(tab.page, '#pipelines-events-pre', 'Run started', timeout=30000)
     events = tab.page.inner_text('#pipelines-events-pre')
     assert 'w7parent' in events and 'w7child' in events

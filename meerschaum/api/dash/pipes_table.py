@@ -5,17 +5,17 @@
 """
 The Pipes page (`/dash/pipes`): a searchable, sortable table of the instance's pipes.
 
-The table loads in two steps so it shows up fast: the pipes' keys, tags and targets come from one
-`fetch_pipes_keys()` (`list_rows`), then the slow columns (the row estimate, the sync time, the
-last sync's status and the jobs that sync each pipe) are filled for the rows on screen
-(`compute_stats`). Every function returns plain JSON-able values for the page's stores, except the
-`render_*` functions, which build the components.
+The table loads in two steps so it shows up fast: the pipes' keys, tags, targets and last syncs come
+from one bulk read each (`listing`, `get_sync_statuses`), then the row estimates and sync times are
+read for the rows on screen (`compute_stats`). Both stay on the server: the browser holds which
+rows it asked for, never the rows. `pipes_table_html.py` draws them.
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, quote_plus
 
@@ -23,25 +23,27 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.viewer import register_invalidation_hook
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-import dash_bootstrap_components as dbc
-
 #: Rows per page of the table.
 PAGE_SIZE: int = 100
 
-#: Sorting by these columns (or filtering by status) needs every filtered row's statistics.
-SLOW_COLUMNS = frozenset({'rows', 'sync_time', 'status'})
+#: Sorting by these columns needs every filtered row's statistics.
+SLOW_COLUMNS = frozenset({'rows', 'sync_time'})
 
-#: The most rows whose statistics are computed at once for a sort or a status filter.
+#: The most rows whose statistics are computed for a sort or the Never synced filter, and for how
+#: long (seconds) one request computes them before the page shows how far it got.
 MAX_STATS_ROWS: int = 2000
+STATS_BUDGET_SECONDS: float = 1.0
 
 #: The sortable columns, in table order: `(column, header)`.
 SORT_COLUMNS: Tuple[Tuple[str, str], ...] = (
     ('pipe', 'Pipe'),
-    ('rows', 'Rows'),
-    ('sync_time', 'Sync time'),
     ('status', 'Status'),
+    ('rows', 'Rows'),
+    ('sync_time', 'Newest row'),
     ('team', 'Team'),
 )
 
@@ -67,13 +69,22 @@ EXACT_ROWCOUNT_FLAVORS = frozenset({'sqlite', 'duckdb', 'geopackage'})
 #: Below this many rows an estimate falls back to the exact count (C1).
 EXACT_ROWCOUNT_BELOW: int = 100_000
 
-#: How long (seconds) statistics, sync statuses and the jobs index are reused.
+#: How long (seconds) a viewer's listing is reused while they search, sort and page (opening the
+#: page reads it again), and how many listings are kept.
+LISTING_TTL_SECONDS: float = 60.0
+MAX_LISTINGS: int = 32
+
+#: How long (seconds) statistics, sync statuses and the jobs index are reused. Older statistics
+#: are shown until they are read again.
 STATS_TTL_SECONDS: float = 30.0
+STATS_KEPT_SECONDS: float = 600.0
 STATUSES_TTL_SECONDS: float = 10.0
 JOBS_TTL_SECONDS: float = 30.0
 
 _cache_lock = threading.Lock()
 _cache: Dict[Any, Tuple[float, Any]] = {}
+_listings_lock = threading.Lock()
+_listings: 'OrderedDict[Any, Dict[str, Any]]' = OrderedDict()
 
 
 def _cache_get(key: Any, ttl: float) -> Any:
@@ -99,7 +110,9 @@ def _cache_set(key: Any, value: Any) -> None:
 
 
 def clear_cache(ref: Optional[str] = None) -> None:
-    """Forget the cached statistics (of one pipe, or of every pipe)."""
+    """Forget the listings, and the cached statistics (of one pipe, or of every pipe)."""
+    with _listings_lock:
+        _listings.clear()
     with _cache_lock:
         if ref is None:
             _cache.clear()
@@ -246,15 +259,18 @@ def filters_from_search(search: Optional[str]) -> Dict[str, Any]:
     }
 
 
+#: The filters that choose which rows are read; the others narrow them.
+KEY_FILTERS: Tuple[str, ...] = ('connector_keys', 'metric_keys', 'location_keys', 'tags')
+
+
 def rows_key(filters: Dict[str, Any], instance_keys: str) -> List[Any]:
     """
     What the table's rows depend on: the instance and the key and tag filters. The search and the
-    status filter narrow the rows already loaded (no new read).
+    status filter narrow the same rows.
     """
     return [
         str(instance_keys),
-        *[sorted(str(value) for value in (filters.get(key) or []))
-          for key in ('connector_keys', 'metric_keys', 'location_keys', 'tags')],
+        *[sorted(str(value) for value in (filters.get(key) or [])) for key in KEY_FILTERS],
     ]
 
 
@@ -314,27 +330,19 @@ def _access_fields(parameters: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _row_from_pipe(pipe: mrsm.Pipe) -> Dict[str, Any]:
-    instance_keys = str(pipe.instance_keys)
-    ck, mk, lk = str(pipe.connector_keys), str(pipe.metric_key), pipe.location_key
-    lk = None if lk is None else str(lk)
-    try:
-        tags = [str(tag) for tag in (pipe.tags or [])]
-    except Exception:
-        tags = []
-    try:
-        target = str(pipe.target)
-    except Exception:
-        target = ''
-    try:
-        parameters = dict(pipe.parameters or {})
-    except Exception:
-        parameters = {}
-    ref = make_ref(instance_keys, ck, mk, lk)
-    access_fields = _access_fields(parameters)
+def _row(
+    instance_keys: str,
+    ck: str,
+    mk: str,
+    lk: Optional[str],
+    tags: List[str],
+    target: str,
+    parameters: Dict[str, Any],
+) -> Dict[str, Any]:
     from meerschaum.api.dash.access import EVERYONE
+    access_fields = _access_fields(parameters)
     return {
-        'ref': ref,
+        'ref': make_ref(instance_keys, ck, mk, lk),
         'ck': ck,
         'mk': mk,
         'lk': lk,
@@ -347,7 +355,120 @@ def _row_from_pipe(pipe: mrsm.Pipe) -> Dict[str, Any]:
         'search': ' '.join(
             [ck, mk, str(lk or ''), target, str(access_fields['team'] or EVERYONE)] + tags
         ).lower(),
+        'order': (ck.lower(), mk.lower(), str(lk or '').lower(), instance_keys),
     }
+
+
+def _row_from_pipe(pipe: mrsm.Pipe) -> Dict[str, Any]:
+    try:
+        tags = [str(tag) for tag in (pipe.tags or [])]
+    except Exception:
+        tags = []
+    try:
+        target = str(pipe.target)
+    except Exception:
+        target = ''
+    try:
+        parameters = dict(pipe.parameters or {})
+    except Exception:
+        parameters = {}
+    lk = pipe.location_key
+    return _row(
+        str(pipe.instance_keys), str(pipe.connector_keys), str(pipe.metric_key),
+        (None if lk is None else str(lk)), tags, target, parameters,
+    )
+
+
+#: The parameters a row shows, and what says that they are written somewhere else.
+_TARGET_KEYS: Tuple[str, ...] = ('target', 'target_name', 'target_table', 'target_table_name')
+_REFERENCE_KEYS: Tuple[str, ...] = ('reference', 'references')
+
+
+def _row_from_registration(
+    instance: Any,
+    ck: str,
+    mk: str,
+    lk: Optional[str],
+    parameters: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    A row from the keys and parameters just read. Building a `Pipe` to resolve them takes about a
+    millisecond, so that is left to the pipes whose tags or target refer to another place.
+    """
+    tags = parameters.get('tags', None) or []
+    target = next((parameters[key] for key in _TARGET_KEYS if parameters.get(key)), None)
+    written = f"{tags}{target or ''}"
+    if (
+        not isinstance(tags, (list, tuple))
+        or 'MRSM{' in written
+        or '{{' in written
+        or any(key in parameters for key in _REFERENCE_KEYS)
+    ):
+        return _row_from_pipe(mrsm.Pipe(ck, mk, lk, instance=instance, parameters=parameters))
+    return _row(
+        str(instance), ck, mk, lk, [str(tag) for tag in tags],
+        str(target or '_'.join([ck.replace(':', '_'), mk] + ([lk] if lk is not None else []))),
+        parameters,
+    )
+
+
+def _read_listing(instance: Any, viewer: Any, internal: bool) -> List[Dict[str, Any]]:
+    from meerschaum.api.dash import access
+    from meerschaum.api.dash.connector_listing import reserved_for_viewer
+    my_reservation = reserved_for_viewer(instance, viewer)
+    filters = {'connector_keys': ['mrsm']} if internal else {}
+    rows = []
+    for ck, mk, lk, parameters in access.visible_registrations(viewer, instance, **filters):
+        if (ck == 'mrsm') != internal:
+            continue
+        row = _row_from_registration(instance, ck, mk, lk, parameters)
+        row['my_reserved_team'] = bool(my_reservation and not row['team'])
+        row['parameters'] = parameters
+        rows.append(row)
+    rows.sort(key=lambda row: row['order'])
+    return rows
+
+
+def listing(
+    instance: Any,
+    viewer: Any = None,
+    max_age: float = 0.0,
+    internal: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Every pipe of `instance` that `viewer` may see, as the table's rows in the order of their
+    keys: one bulk read (keys with their parameters, whose `access` says who may see each pipe),
+    reused for `max_age` seconds. `internal` lists the internal `mrsm` pipes (saved Pipelines'
+    registry) instead. Treat the rows as read-only.
+    """
+    from meerschaum.api.dash import access
+    viewer = viewer if viewer is not None else access.current_viewer()
+    ### Everything the rows depend on: a viewer with other rights never gets these rows.
+    key = (
+        str(instance), bool(internal), viewer.username, viewer.acting_team, viewer.signed_in,
+        viewer.is_admin, viewer.no_auth, frozenset(viewer.permissions),
+        frozenset(viewer.teams.items()), repr(viewer.grants),
+    )
+    with _listings_lock:
+        entry = _listings.setdefault(key, {'lock': threading.Lock(), 'at': None, 'rows': []})
+        _listings.move_to_end(key)
+        while len(_listings) > MAX_LISTINGS:
+            _listings.popitem(last=False)
+    ### The callbacks of one page load share one read.
+    with entry['lock']:
+        if entry['at'] is None or time.monotonic() - entry['at'] > max_age:
+            entry['rows'] = _read_listing(instance, viewer, internal)
+            entry['at'] = time.monotonic()
+        return entry['rows']
+
+
+def _forget_listings(username: Optional[str]) -> None:
+    """Read every listing again once anyone's rights change."""
+    with _listings_lock:
+        _listings.clear()
+
+
+register_invalidation_hook(_forget_listings)
 
 
 def list_rows(
@@ -357,70 +478,67 @@ def list_rows(
     location_keys: Optional[List[str]] = None,
     tags: Optional[List[str]] = None,
     viewer: Any = None,
+    max_age: float = 0.0,
 ) -> List[Dict[str, Any]]:
     """
-    The table's rows for the pipes registered on `instance` matching the keys and tags that
-    `viewer` may see: one `fetch_pipes_keys()` (keys with their parameters, whose `access` says
-    who may see each pipe). Internal `mrsm` pipes (saved Pipelines' registry) are left out unless
-    `mrsm` is asked for.
+    The rows of `listing()` matching the keys and tags. The internal `mrsm` pipes are left out
+    unless `mrsm` is asked for.
     """
-    from meerschaum.api.dash import access
-    from meerschaum.api.dash.connector_listing import reserved_for_viewer
-    viewer = viewer if viewer is not None else access.current_viewer()
     connector_keys = [str(ck) for ck in (connector_keys or [])]
-    pipes = access.visible_registered_pipes(
-        viewer,
-        instance,
-        connector_keys=connector_keys,
-        metric_keys=[str(mk) for mk in (metric_keys or [])],
-        location_keys=[(None if str(lk) == 'None' else str(lk)) for lk in (location_keys or [])],
-        tags=[str(tag) for tag in (tags or [])],
+    rows: List[Dict[str, Any]] = []
+    if connector_keys != ['mrsm']:
+        rows = listing(instance, viewer=viewer, max_age=max_age)
+    if 'mrsm' in connector_keys:
+        rows = rows + listing(instance, viewer=viewer, max_age=max_age, internal=True)
+    if not (connector_keys or metric_keys or location_keys or tags):
+        return list(rows)
+    return [
+        row for row in rows
+        if _values_match(row['ck'], connector_keys)
+        and _values_match(row['mk'], metric_keys)
+        and _values_match(row['lk'], location_keys)
+        and _tags_match(row['tags'], tags)
+    ]
+
+
+def store_rows(rows_store: Any, viewer: Any = None) -> Tuple[Any, List[Dict[str, Any]]]:
+    """
+    `(instance, rows)` of the table a page shows: `pipes-rows-store` names the instance and the
+    key filters, and the rows are the ones `viewer` may see (never the browser's word).
+    """
+    from meerschaum.api.dash.engine import get_instance
+    if not isinstance(rows_store, dict) or not rows_store.get('rows_key'):
+        return None, []
+    instance = get_instance(rows_store.get('instance'), strict=True)
+    filters = rows_store.get('filters') or {}
+    return instance, list_rows(
+        instance, viewer=viewer, max_age=LISTING_TTL_SECONDS,
+        **{key: [str(value) for value in (filters.get(key) or [])] for key in KEY_FILTERS},
     )
-    include_internal = 'mrsm' in connector_keys
-    my_reservation = reserved_for_viewer(instance, viewer)
-    rows = []
-    for pipe in pipes:
-        if str(pipe.connector_keys) == 'mrsm' and not include_internal:
-            continue
-        row = _row_from_pipe(pipe)
-        row['my_reserved_team'] = bool(my_reservation and not row['team'])
-        _remember_pipe(row['ref'], pipe)
-        rows.append(row)
-    rows.sort(key=lambda row: (row['ck'].lower(), row['mk'].lower(), str(row['lk'] or '').lower()))
-    return rows
 
 
-def filter_options(instance: Any, viewer: Any = None) -> Dict[str, List[str]]:
+def filter_options(instance: Any, viewer: Any = None, max_age: float = 0.0) -> Dict[str, List[str]]:
     """
     The options of the key and tag filters: the keys and tags of every registered pipe `viewer`
     may see (another team's pipe never names its keys here).
     """
-    from meerschaum.api.dash import access
-    viewer = viewer if viewer is not None else access.current_viewer()
-    connectors, metrics, locations, tags = set(), set(), set(), set()
-    for ck, mk, lk, parameters in access.visible_registrations(viewer, instance):
-        if str(ck) == 'mrsm':
-            continue
-        connectors.add(str(ck))
-        metrics.add(str(mk))
-        locations.add(str(lk))
-        tags.update(str(tag) for tag in (parameters.get('tags', None) or []))
-    key = lambda value: value.lower()
-    return {
-        'connector_keys': sorted(connectors, key=key),
-        'metric_keys': sorted(metrics, key=key),
-        'location_keys': sorted(locations, key=key),
-        'tags': sorted(tags, key=key),
-    }
+    rows = listing(instance, viewer=viewer, max_age=max_age)
+    options = (
+        {row['ck'] for row in rows},
+        {row['mk'] for row in rows},
+        {str(row['lk']) for row in rows},
+        {tag for row in rows for tag in row['tags']},
+    )
+    return {key: sorted(values, key=str.lower) for key, values in zip(KEY_FILTERS, options)}
 
 
 def _remember_pipe(ref: str, pipe: mrsm.Pipe) -> None:
-    """Keep the listed pipe (its parameters are cached) for the statistics that follow."""
+    """Keep the pipe (its parameters are cached) for the statistics that follow."""
     _cache_set(('pipe', ref), pipe)
 
 
 def get_pipe(ref: str) -> mrsm.Pipe:
-    """The pipe of a `pipe_ref`: the one just listed, else a new `Pipe`."""
+    """The pipe of a `pipe_ref`: the one just read, else a new `Pipe`."""
     pipe = _cache_get(('pipe', ref), 120.0)
     if pipe is not None:
         return pipe
@@ -509,10 +627,11 @@ def _sync_time_fields(value: Any, pipe: Optional[mrsm.Pipe] = None) -> Dict[str,
     return {'sync_time': str(value), 'sync_time_sort': None}
 
 
-def _pipe_stats(ref: str) -> Dict[str, Any]:
-    """The slow columns of one pipe: rows (and whether estimated) and the sync time."""
-    cached = _cache_get(('stats', ref), STATS_TTL_SECONDS)
-    if cached is not None:
+def _pipe_stats(row: Dict[str, Any], instance: Any) -> Dict[str, Any]:
+    """The slow columns of one row: its rows (and whether estimated) and its sync time."""
+    ref = row['ref']
+    cached = _cached_stats(ref)
+    if cached is not None and not cached.get('stale'):
         return cached
     stats: Dict[str, Any] = {
         'rows': None,
@@ -522,20 +641,42 @@ def _pipe_stats(ref: str) -> Dict[str, Any]:
         'error': None,
     }
     try:
-        pipe = get_pipe(ref)
-    except Exception as e:
-        stats['error'] = str(e)
-        return stats
-    try:
-        stats['rows'], stats['estimated'] = get_rowcount(pipe)
-    except Exception as e:
-        stats['error'] = str(e)
-    try:
+        if row.get('parameters') is not None:
+            ### The listing read the parameters: the pipe does not read them again.
+            pipe = mrsm.Pipe(row['ck'], row['mk'], row['lk'], instance=instance, parameters=row['parameters'])
+            pipe._cache_value('_attributes_sync_time', time.time(), memory_only=True)
+        else:
+            pipe = get_pipe(ref)
+        try:
+            stats['rows'], stats['estimated'] = get_rowcount(pipe)
+        except Exception as e:
+            stats['error'] = str(e)
         stats.update(_sync_time_fields(pipe.get_sync_time(), pipe=pipe))
     except Exception as e:
         stats['error'] = stats['error'] or str(e)
-    _cache_set(('stats', ref), stats)
+    _cache_set(('stats', ref), (time.monotonic(), stats))
     return stats
+
+
+def _cached_stats(ref: str) -> Optional[Dict[str, Any]]:
+    """The statistics last read (`stale` once they should be read again), or `None`."""
+    cached = _cache_get(('stats', ref), STATS_KEPT_SECONDS)
+    if cached is None:
+        return None
+    read_at, stats = cached
+    return {**stats, 'stale': True} if time.monotonic() - read_at > STATS_TTL_SECONDS else stats
+
+
+def known_stats(instance: Any, rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """
+    What is known of `rows` without reading any pipe: each one's last sync (one bulk read) and,
+    once they were read, its rows and sync time (`rows` is absent until then).
+    """
+    statuses = get_sync_statuses(instance)
+    return {
+        row['ref']: {**(_cached_stats(row['ref']) or {}), 'status': statuses.get(row['ref'], None)}
+        for row in rows
+    }
 
 
 def get_sync_statuses(instance: Any) -> Dict[str, Dict[str, Any]]:
@@ -827,16 +968,26 @@ def allowed_rows(
     return [row for row in rows if row['ref'] in refs]
 
 
+def reads_concurrently(instance: Any) -> bool:
+    """Whether threads help: an embedded database answers in this process, where they take turns."""
+    return (
+        bool(getattr(instance, 'IS_THREAD_SAFE', False))
+        and str(getattr(instance, 'flavor', '') or '') not in EXACT_ROWCOUNT_FLAVORS
+    )
+
+
 def compute_stats(
     instance_keys: str,
     rows: List[Dict[str, Any]],
     workers: int = 8,
     viewer: Any = None,
+    budget: Optional[float] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     The slow columns of `rows`: `{pipe_ref: {rows, estimated, sync_time, sync_time_sort, error,
-    status, jobs}}`, computed concurrently when the instance connector is thread-safe. Only rows
-    of pipes `viewer` may see on that instance are computed (`allowed_rows`).
+    status, jobs}}`, computed concurrently when that helps the instance. Only rows of pipes
+    `viewer` may see on that instance are computed (`allowed_rows`), and only those started
+    within `budget` seconds.
     """
     from meerschaum.api.dash.engine import get_instance
     try:
@@ -847,24 +998,28 @@ def compute_stats(
     rows = allowed_rows(instance_keys, rows, viewer=viewer)
     if not rows:
         return {}
-    refs = [row['ref'] for row in rows]
-    thread_safe = bool(getattr(instance, 'IS_THREAD_SAFE', False))
-    if thread_safe and len(refs) > 1:
+    deadline = None if budget is None else time.monotonic() + budget
+
+    def read(row):
+        return _pipe_stats(row, instance) if deadline is None or time.monotonic() < deadline else None
+
+    if reads_concurrently(instance) and len(rows) > 1:
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(workers, len(refs))) as pool:
-            results = list(pool.map(_pipe_stats, refs))
+        with ThreadPoolExecutor(max_workers=min(workers, len(rows))) as pool:
+            results = list(pool.map(read, rows))
     else:
-        results = [_pipe_stats(ref) for ref in refs]
-    statuses = get_sync_statuses(instance) if instance is not None else {}
+        results = [read(row) for row in rows]
+    statuses = get_sync_statuses(instance)
     jobs = get_jobs_index(instance_keys, rows)
-    out = {}
-    for row, stats in zip(rows, results):
-        out[row['ref']] = {
+    return {
+        row['ref']: {
             **stats,
             'status': statuses.get(row['ref'], None),
             'jobs': jobs.get(row['ref'], []),
         }
-    return out
+        for row, stats in zip(rows, results)
+        if stats is not None
+    }
 
 
 # ------------------------------------------------------------------------------------------------
@@ -874,7 +1029,7 @@ def compute_stats(
 def status_kind(stats: Optional[Dict[str, Any]]) -> Optional[str]:
     """
     `failing`, `ok`, `never` (no sync recorded and no data) or `unknown` (data but no recorded
-    sync); `None` before the statistics load.
+    sync); `None` until the statistics that tell the last two apart load.
     """
     if not stats:
         return None
@@ -883,12 +1038,15 @@ def status_kind(stats: Optional[Dict[str, Any]]) -> Optional[str]:
         if status.get('success') is False or int(status.get('consecutive_failures') or 0) > 0:
             return 'failing'
         return 'ok'
+    if 'rows' not in stats:
+        return None
     if not stats.get('rows') and stats.get('sync_time') is None and not stats.get('error'):
         return 'never'
     return 'unknown'
 
 
-_STATUS_RANK = {'failing': 0, 'never': 1, 'unknown': 2, 'ok': 3}
+#: Pipes without a recorded sync rank the same, so sorting by status reads no pipe.
+_STATUS_RANK = {'failing': 0, 'ok': 2}
 
 
 def search_rows(rows: List[Dict[str, Any]], search: Optional[str]) -> List[Dict[str, Any]]:
@@ -951,10 +1109,7 @@ def sort_rows(
     Sort by a column. Rows whose statistics have not loaded (or have no value) go last in either
     direction; ties keep the keys' order.
     """
-    def keys_order(row):
-        return (row['ck'].lower(), row['mk'].lower(), str(row['lk'] or '').lower(), row['instance'])
-
-    ordered = sorted(rows, key=keys_order)
+    ordered = sorted(rows, key=lambda row: row['order'])
     if column == 'pipe':
         return ordered if ascending else list(reversed(ordered))
     if column == 'team':
@@ -970,8 +1125,7 @@ def sort_rows(
         if column == 'sync_time':
             return entry.get('sync_time_sort')
         if column == 'status':
-            kind = status_kind(entry)
-            return _STATUS_RANK.get(kind) if kind else None
+            return _STATUS_RANK.get(status_kind(entry), 1)
         return None
 
     known = [row for row in ordered if value(row) is not None]
@@ -1013,18 +1167,28 @@ def rows_needing_stats(
     page: int = 1,
     scope: Optional[str] = None,
     me: Optional[Dict[str, Any]] = None,
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[Dict[str, Any]], int]:
     """
-    The rows whose statistics are missing and needed now: every searched row when sorting by a
-    slow column or filtering by status (at most `MAX_STATS_ROWS`), else the page on screen.
+    `(rows, candidates)`: the rows whose statistics are needed now, out of how many the order or
+    the filter depends on. Those are every searched row when sorting by a slow column, the ones
+    without a recorded sync for Never synced (at most `MAX_STATS_ROWS`), and `0` otherwise: then
+    the page on screen is read, again if its statistics are old.
     """
-    if column in SLOW_COLUMNS or (status and status != 'any'):
-        candidates = filter_scope(search_rows(rows, search), scope, me)[:MAX_STATS_ROWS]
-    else:
-        candidates, _, _, _ = visible_rows(
-            rows, stats, search, None, column, ascending, page, scope=scope, me=me,
-        )
-    return [row for row in candidates if row['ref'] not in stats]
+    def unread(row):
+        return 'rows' not in (stats.get(row['ref']) or {})
+
+    if column in SLOW_COLUMNS or status == 'never':
+        candidates = filter_scope(search_rows(rows, search), scope, me)
+        if status == 'never':
+            candidates = [row for row in candidates if not (stats.get(row['ref']) or {}).get('status')]
+        candidates = candidates[:MAX_STATS_ROWS]
+        needed = [row for row in candidates if unread(row)]
+        if needed:
+            return needed, len(candidates)
+    page_rows, _, _, _ = visible_rows(
+        rows, stats, search, status, column, ascending, page, scope=scope, me=me,
+    )
+    return [row for row in page_rows if unread(row) or stats[row['ref']].get('stale')], 0
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1046,7 +1210,7 @@ def humanize_count(value: int) -> str:
 
 def rows_text(stats: Optional[Dict[str, Any]]) -> str:
     """The Rows cell: `12,345`, or `~1.2M` for an estimate."""
-    if not stats:
+    if not stats or 'rows' not in stats:
         return '…'
     rows = stats.get('rows', None)
     if rows is None:
@@ -1066,8 +1230,8 @@ def parse_timestamp(text: Optional[str]) -> Optional[datetime]:
 
 
 def sync_time_text(stats: Optional[Dict[str, Any]]) -> str:
-    """The Sync time cell, in UTC for timestamp axes and raw for other integer axes."""
-    if not stats:
+    """The full sync time, in UTC for timestamp axes and raw for other integer axes."""
+    if not stats or 'rows' not in stats and 'sync_time' not in stats:
         return '…'
     value = stats.get('sync_time', None)
     if value is None:
@@ -1079,7 +1243,7 @@ def sync_time_text(stats: Optional[Dict[str, Any]]) -> str:
 
 
 def time_ago(text: Optional[str], now: Optional[datetime] = None) -> str:
-    """`just now`, `5 min ago`, `3 h ago`, `2 days ago` (from an ISO-8601 timestamp)."""
+    """`just now`, `5 min ago`, `3 h ago`, `2 days ago`, `4 months ago` or `in 2 days` (from ISO-8601)."""
     parsed = parse_timestamp(text)
     if parsed is None:
         return ''
@@ -1087,14 +1251,28 @@ def time_ago(text: Optional[str], now: Optional[datetime] = None) -> str:
         parsed = parsed.replace(tzinfo=timezone.utc)
     now = now or datetime.now(timezone.utc)
     seconds = (now - parsed).total_seconds()
-    if seconds < 60:
+    elapsed = abs(seconds)
+    if elapsed < 60:
         return 'just now'
-    if seconds < 3600:
-        return f"{int(seconds // 60)} min ago"
-    if seconds < 86400:
-        return f"{int(seconds // 3600)} h ago"
-    days = int(seconds // 86400)
-    return f"{days} day{'s' if days != 1 else ''} ago"
+    days = int(elapsed // 86400)
+    if elapsed < 3600:
+        amount = f"{int(elapsed // 60)} min"
+    elif days < 1:
+        amount = f"{int(elapsed // 3600)} h"
+    else:
+        count, unit = (days, 'day') if days < 61 else (days // 30, 'month') if days < 730 else (days // 365, 'year')
+        amount = f"{count} {unit}{'s' if count != 1 else ''}"
+    return f"{amount} ago" if seconds > 0 else f"in {amount}"
+
+
+def sync_time_cell(stats: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """`(text, title)` of the Newest row cell: how long ago, and the full time."""
+    full = sync_time_text(stats)
+    ago = time_ago((stats or {}).get('sync_time'))
+    if not ago:
+        return full, ''
+    raw = stats.get('sync_time_raw')
+    return ui.sentence(ago), (f"{full} ({raw})" if raw else full)
 
 
 def status_cell(stats: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
@@ -1119,72 +1297,22 @@ def status_cell(stats: Optional[Dict[str, Any]]) -> Tuple[str, str, str]:
     return '—', (error or 'No sync recorded yet.'), kind
 
 
-JOB_STATUS_COLORS = {'running': 'success', 'paused': 'warning', 'stopped': 'secondary'}
-
-
 def job_badges(jobs: List[Dict[str, Any]]) -> List[Any]:
-    """A badge per job that syncs the pipe (its schedule and command in the title)."""
+    """A link per job that syncs the pipe, with its state (its schedule and command in the title)."""
     return [
-        dbc.Badge(
-            job['name'],
-            color=JOB_STATUS_COLORS.get(job.get('status', ''), 'secondary'),
-            className='pipes-job-badge',
-            title=_job_title(job),
+        dcc.Link(
+            job['name'], href=job_href(job), title=job_title(job),
+            className=f"mrsm-status mrsm-status-{ui.state_kind(job.get('status'))} pipes-job",
         )
-        for job in _unique_jobs(jobs)
+        for job in unique_jobs(jobs)
     ]
 
 
-# The table is one `dcc.Markdown` of HTML (`dangerously_allow_html`, which the component parses
-# as JSX): Dash's renderer takes time that grows faster than the number of components one callback
-# returns (a page of 100 rows built from components took seconds to appear, 200 rows about 20 s),
-# while the same rows as HTML appear at once. Every value is escaped with `_esc`; the rows' links are
-# `dccLink`s (in-place navigation) and the headers' sort buttons call back through
-# `assets/pipes.js` (`pipes-sort-click`).
-
-_JSX_ATTRIBUTE_NAMES = {'class_name': 'className', 'col_span': 'colSpan'}
+def job_href(job: Dict[str, Any]) -> str:
+    return '/dash/jobs/' + quote(str(job['name']), safe='')
 
 
-def _esc(value: Any) -> str:
-    """Text or an attribute value of the table's HTML: escaped, braces (JSX) and newlines too."""
-    import html as _html
-    return (
-        _html.escape(str(value), quote=True)
-        .replace('{', '&#123;').replace('}', '&#125;')
-        .replace('\r', '&#13;').replace('\n', '&#10;')
-    )
-
-
-def _tag(name: str, children: Any = '', **attributes: Any) -> str:
-    """`<name attributes>children</name>`; `children` is HTML (escape text with `_esc`)."""
-    attrs = ''.join(
-        f' {_JSX_ATTRIBUTE_NAMES.get(key, key.replace("_", "-"))}="{_esc(value)}"'
-        for key, value in attributes.items()
-        if value is not None and value is not False
-    )
-    content = ''.join(children) if isinstance(children, (list, tuple)) else str(children)
-    return f'<{name}{attrs}>{content}</{name}>'
-
-
-def pipe_title_html(
-    connector_keys: str,
-    metric_key: str,
-    location_key: Optional[str] = None,
-) -> str:
-    """`pipe_title()` as the table's HTML."""
-    def _arg(value: str, kind: str) -> str:
-        return _tag('span', _esc(repr(str(value))), class_name=f'mrsm-repr-{kind}')
-
-    comma = _tag('span', ', ', class_name='mrsm-repr-punctuation')
-    parts = [_tag('span', 'Pipe(', class_name='mrsm-repr-type'), _arg(connector_keys, 'connector')]
-    parts += [comma, _arg(metric_key, 'metric')]
-    if location_key is not None:
-        parts += [comma, _arg(location_key, 'location')]
-    parts.append(_tag('span', ')', class_name='mrsm-repr-type'))
-    return _tag('span', parts, class_name='mrsm-pipe-repr')
-
-
-def _job_title(job: Dict[str, Any]) -> str:
+def job_title(job: Dict[str, Any]) -> str:
     return ' · '.join(part for part in (
         job.get('schedule', ''),
         (f"Pipeline('{job['via']}')" if job.get('via') else ''),
@@ -1193,7 +1321,7 @@ def _job_title(job: Dict[str, Any]) -> str:
     ) if part)
 
 
-def _unique_jobs(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def unique_jobs(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     seen, out = set(), []
     for job in jobs or []:
         if job['name'] in seen:
@@ -1203,159 +1331,9 @@ def _unique_jobs(jobs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def job_badges_html(jobs: List[Dict[str, Any]]) -> str:
-    """`job_badges()` as the table's HTML."""
-    return ''.join(
-        _tag(
-            'span', _esc(job['name']),
-            class_name=f"badge bg-{JOB_STATUS_COLORS.get(job.get('status', ''), 'secondary')} pipes-job-badge",
-            title=_job_title(job),
-        )
-        for job in _unique_jobs(jobs)
-    )
-
-
 def locks_title(locks: List[str]) -> str:
     """`Locked: sync, drop` (the lock column's and the pipe page's lock icon's title)."""
     return 'Locked: ' + ', '.join(locks) if locks else ''
-
-
-def lock_html(locks: List[str]) -> str:
-    """The lock column: a lock icon titled with the locks (empty for an unlocked pipe)."""
-    if not locks:
-        return ''
-    title = locks_title(locks)
-    return _tag(
-        'span',
-        [
-            _tag('span', '', class_name='mrsm-icon mrsm-icon-lock', aria_hidden='true'),
-            _tag('span', _esc(title), class_name='visually-hidden'),
-        ],
-        class_name='pipes-lock', title=title,
-    )
-
-
-def team_html(row: Dict[str, Any]) -> str:
-    """The Team cell: the team (Everyone when none), and `private` or `everyone` visibility."""
-    from meerschaum.api.dash.access import EVERYONE
-    html_text = _esc(row.get('team') or EVERYONE)
-    visibility = row.get('visibility') or 'team'
-    if visibility != 'team':
-        html_text += _tag('span', _esc(visibility), class_name=f'pipes-visibility pipes-visibility-{visibility}')
-    return html_text
-
-
-def render_rows_html(
-    rows: List[Dict[str, Any]],
-    stats: Dict[str, Dict[str, Any]],
-    global_instance: Optional[str] = None,
-    show_team: bool = True,
-) -> str:
-    """The table body's rows (each opens its pipe's page)."""
-    out = []
-    for row in rows:
-        entry = stats.get(row['ref'])
-        status_text, status_title, kind = status_cell(entry)
-        show_instance = bool(global_instance) and row['instance'] != str(global_instance)
-        pipe_cell = _tag(
-            'dccLink', pipe_title_html(row['ck'], row['mk'], row['lk']),
-            href=row['href'], class_name='pipes-table-link', title=row['label'],
-        )
-        if show_instance:
-            pipe_cell += _tag('span', _esc(row['instance']),
-                              class_name='badge bg-secondary pipes-instance-badge')
-        locks = list(row.get('locks') or [])
-        cells = [
-            _tag('td', pipe_cell, class_name='pipes-col-pipe'),
-            _tag('td', lock_html(locks), class_name='pipes-col-locks',
-                 data_label=('Locks' if locks else None)),
-            _tag('td', _esc(rows_text(entry)), class_name='pipes-col-rows',
-                 title=str((entry or {}).get('error') or ''), data_label='Rows'),
-            _tag('td', _esc(sync_time_text(entry)), class_name='pipes-col-sync-time',
-                 title=str((entry or {}).get('sync_time_raw') or (entry or {}).get('sync_time') or ''), data_label='Sync time'),
-            _tag('td', _tag('span', _esc(status_text), class_name=f'pipes-status pipes-status-{kind}'),
-                 class_name='pipes-col-status', title=status_title, data_label='Status'),
-            (_tag('td', team_html(row), class_name='pipes-col-team', data_label='Team')
-             if show_team else ''),
-            _tag('td', [_tag('span', _esc(tag), class_name='pipes-tag') for tag in row['tags']],
-                 class_name='pipes-col-tags', data_label='Tags'),
-            _tag('td', job_badges_html((entry or {}).get('jobs') or []) if entry else '',
-                 class_name='pipes-col-jobs', data_label='Jobs'),
-        ]
-        out.append(_tag('tr', cells, class_name='pipes-table-row', data_href=row['href'], data_ref=row['ref']))
-    return ''.join(out)
-
-
-def sort_header_class(column: str, sort: Optional[Dict[str, Any]]) -> str:
-    sort = sort or {}
-    if sort.get('column', 'pipe') != column:
-        return 'pipes-sort-button'
-    return 'pipes-sort-button ' + ('pipes-sort-asc' if sort.get('ascending', True) else 'pipes-sort-desc')
-
-
-def table_header_html(sort: Optional[Dict[str, Any]] = None, show_team: bool = True) -> str:
-    """
-    The header row: a sort button per sortable column (`aria-sort` on the sorted one). The Team
-    column is left out (`show_team`) on an instance whose pipes are all Everyone's.
-    """
-    sort = sort or {'column': 'pipe', 'ascending': True}
-    cells = []
-    for column, label in SORT_COLUMNS:
-        if column == 'team' and not show_team:
-            continue
-        if sort.get('column', 'pipe') == column:
-            aria_sort = 'ascending' if sort.get('ascending', True) else 'descending'
-        else:
-            aria_sort = 'none'
-        cells.append(_tag(
-            'th',
-            _tag('button', _esc(label), type='button', id=f'pipes-sort-{column}',
-                 class_name=sort_header_class(column, sort), data_sort=column),
-            id=f'pipes-header-{column}', scope='col', aria_sort=aria_sort,
-            class_name=f'pipes-col-{column.replace("_", "-")}',
-        ))
-        if column == 'pipe':
-            cells.append(_tag(
-                'th', _tag('span', 'Locks', class_name='visually-hidden'),
-                scope='col', class_name='pipes-col-locks',
-            ))
-    cells += [
-        _tag('th', 'Tags', scope='col', class_name='pipes-col-tags'),
-        _tag('th', 'Jobs', scope='col', class_name='pipes-col-jobs'),
-    ]
-    return _tag('thead', _tag('tr', cells))
-
-
-def _note_row(content: str, show_team: bool = True) -> str:
-    columns = len(SORT_COLUMNS) + 3 - (0 if show_team else 1)
-    return _tag('tr', _tag('td', content, col_span=columns, class_name='pipes-empty-row'))
-
-
-#: A row's spinner while the table loads (Bootstrap's, as `dbc.Spinner(size='sm')`).
-SPINNER_HTML: str = _tag('div', '', class_name='spinner-border spinner-border-sm text-secondary', role='status')
-
-
-def render_table_html(
-    rows: List[Dict[str, Any]],
-    stats: Dict[str, Dict[str, Any]],
-    global_instance: Optional[str] = None,
-    sort: Optional[Dict[str, Any]] = None,
-    empty_text: str = 'No pipes match.',
-    loading: bool = False,
-    show_team: bool = True,
-) -> str:
-    """The whole table: the header and the rows, a spinner (`loading`) or `empty_text`."""
-    if loading:
-        body = _note_row(SPINNER_HTML, show_team)
-    elif not rows:
-        body = _note_row(_esc(empty_text), show_team)
-    else:
-        body = render_rows_html(rows, stats, global_instance, show_team=show_team)
-    return _tag(
-        'table',
-        [table_header_html(sort, show_team), _tag('tbody', body, id='pipes-table-body')],
-        id='pipes-table', class_name='table table-hover pipes-table',
-    )
 
 
 def summary_text(num_matching: int, total: int, page: int, num_pages: int, page_size: int = PAGE_SIZE) -> str:
@@ -1364,20 +1342,7 @@ def summary_text(num_matching: int, total: int, page: int, num_pages: int, page_
     if num_pages > 1:
         start = (page - 1) * page_size + 1
         end = min(page * page_size, num_matching)
-        return f"{start}–{end} of {num_matching} {noun}"
+        return f"{start:,}–{end:,} of {num_matching:,} {noun}"
     if num_matching != total:
-        return f"{num_matching} of {total} {noun}"
-    return f"{total} {noun}"
-
-
-def build_table_layout() -> Any:
-    """The table (a spinner until the rows load), in its scrolling frame."""
-    return html.Div(
-        dcc.Markdown(
-            render_table_html([], {}, loading=True),
-            id='pipes-table-markdown',
-            dangerously_allow_html=True,
-            className='pipes-table-markdown',
-        ),
-        className='pipes-table-scroll',
-    )
+        return f"{num_matching:,} of {total:,} {noun}"
+    return f"{total:,} {noun}"

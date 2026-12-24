@@ -6,7 +6,8 @@ from tests.api_host._helpers import run_python, check
 def test_overview_refresh_shares_one_definition_and_history_read(sandbox):
     root, plugins = sandbox
     check(run_python(root, plugins, '''
-from meerschaum.api.dash import overview
+from meerschaum.api.dash import access, attention, engine, overview, performance
+from meerschaum.api.dash.callbacks.overview import read_overview
 calls = []
 definitions = {'daily': {'name': 'daily', 'targets': []}}
 runs = [{'run': {'run_id': 'r1', 'targets': ['sql:apihosttest|fixture|a|None'],
@@ -14,16 +15,34 @@ runs = [{'run': {'run_id': 'r1', 'targets': ['sql:apihosttest|fixture|a|None'],
          'status': 'succeeded', 'counts': {'succeeded': 1}}]
 overview._list_pipelines = lambda *a, **kw: calls.append('registry') or definitions
 overview._get_runs = lambda *a, **kw: calls.append('history') or runs
-overview._get_run_activity = lambda *a, **kw: calls.append('activity') or {
-    'buckets': [], 'names': [], 'runs': 0, 'oldest': None, 'truncated': False,
-}
-summary = overview.engine_summary('sql:apihosttest')
-assert calls == ['registry', 'history', 'activity'], calls
-assert summary['pipelines']['count'] == 1
-assert summary['runs'][0]['pipeline'] == 'daily'
+overview._get_run_activity = lambda *a, **kw: calls.append('names') or {'names': []}
+performance.metrics = lambda *a, **kw: calls.append('metrics') or {'summary': {}, 'series': []}
+overview.get_sync_statuses = lambda *a, **kw: calls.append('statuses') or {}
+access.visible_registrations = lambda *a, **kw: calls.append('registrations') or [
+    ('fixture', str(i), None, {}) for i in range(300)
+]
+overview.list_jobs = lambda viewer: calls.append('jobs') or {}
+def refused(*a, **kw):
+    raise AssertionError('The health is read only when a pipe fails.')
+engine.get_engine_health = refused
+read = read_overview('sql:apihosttest', access.make_viewer('root', admin=True))
+# Every read once, for the whole page, however many pipes there are.
+assert sorted(calls) == ['history', 'jobs', 'metrics', 'names', 'registrations', 'registry', 'statuses'], calls
+assert read['pipes'] == {'total': 300, 'ok': 0, 'failing': 0, 'unrecorded': 300}, read['pipes']
+assert read['pipelines']['count'] == 1 and read['pipelines']['latest']['daily']['run_id'] == 'r1'
+assert read['runs'][0]['pipeline'] == 'daily'
+assert read['attention'] == ([], {'pipe': 0, 'pipeline': 0, 'job': 0}), read['attention']
 # Snapshot metadata cannot reveal a Pipeline absent from the viewer's registry list.
 assert overview.run_pipeline_name(runs[0], {}) is None
-assert 'no recent run' in str(overview.status_chip(None)).lower()
+
+# A read that fails takes its own part with it, and nothing claims that all is well.
+def broken(*a, **kw):
+    raise RuntimeError('postgresql://bob:hunter2@db/x is gone')
+overview.get_sync_statuses = broken
+from meerschaum.api.dash.callbacks.overview import build_overview
+parts = build_overview(read_overview('sql:apihosttest', access.make_viewer('root', admin=True)))
+assert parts['attention'] is None and 'is gone' in str(parts['pipes']) and 'hunter2' not in str(parts)
+assert parts['jobs'] is not None and parts['runs'] is not None
 '''))
 
 
@@ -113,61 +132,49 @@ assert _saved.list_pipelines(conn)['daily']['description'] == 'edited elsewhere'
 '''))
 
 
-def test_pipelines_history_counts_every_run_of_the_day_not_the_newest_page(sandbox):
-    """A Pipeline running every few seconds fills 24 hourly bars, not one capped bar."""
+def test_pipelines_are_counted_by_their_last_run_of_the_day(sandbox):
+    """A Pipeline that runs every few seconds does not hide another one's failure from the counts."""
     root, plugins = sandbox
     check(run_python(root, plugins, '''
 from datetime import datetime, timedelta, timezone
-import meerschaum as mrsm
 from meerschaum.api.dash import overview
 from meerschaum.core.Pipeline._engine import call, build_request
 now = datetime(2026, 11, 4, 12, 30, tzinfo=timezone.utc)
-definitions = {'Sync pings!': {'name': 'Sync pings!', 'targets': []}, 'daily': {'name': 'daily', 'targets': []}}
+definitions = {name: {'name': name, 'targets': []} for name in ('Sync pings!', 'daily', 'weekly', 'new')}
 assert overview.run_slug('Sync pings!') == 'Sync-pings-'
 assert overview.run_slug('***') == 'pipeline'
 hour = lambda h: (datetime(2026, 11, 4, 12, tzinfo=timezone.utc) - timedelta(hours=h)).isoformat()
 activity = {
-    'buckets': (
-        [{'start': hour(h), 'name': 'Sync-pings-', 'status': 'succeeded', 'count': 180} for h in range(24)]
-        + [{'start': hour(5), 'name': 'Sync-pings-', 'status': 'failed', 'count': 2},
-           {'start': hour(3), 'name': 'hidden', 'status': 'failed', 'count': 9},
-           {'start': hour(30), 'name': 'daily', 'status': 'succeeded', 'count': 1}]
-    ),
     'names': [
         {'name': 'Sync-pings-', 'latest': {'run_id': 'p-new', 'started': hour(0), 'status': 'running'},
-         'last_success': {'run_id': 'p-ok', 'started': hour(0), 'status': 'succeeded'},
-         'last_failure': {'run_id': 'p-bad', 'started': hour(5), 'status': 'failed'}},
-        {'name': 'hidden', 'latest': {'run_id': 'h', 'started': hour(3), 'status': 'failed'},
-         'last_success': None, 'last_failure': {'run_id': 'h', 'started': hour(3), 'status': 'failed'}},
+         'last_success': {'run_id': 'p-ok', 'started': hour(1), 'status': 'succeeded'}},
+        {'name': 'daily', 'latest': {'run_id': 'd', 'started': hour(20), 'status': 'failed'}, 'last_success': None},
+        {'name': 'hidden', 'latest': {'run_id': 'h', 'started': hour(3), 'status': 'failed'}, 'last_success': None},
     ],
     'runs': 4325, 'oldest': hour(23), 'truncated': False,
 }
 ### The recent-runs read knows the newest run's worker stopped.
-runs = [{'run': {'run_id': 'p-new', 'started': hour(0), 'targets': [],
-                 'selection': {'pipeline_definitions': [{'name': 'Sync pings!'}]}},
-         'status': 'stopped', 'counts': {}}]
-summary = overview.pipelines_summary('sql:apihosttest', definitions=definitions, runs=runs, now=now,
-                                     activity=activity)
-assert summary['runs_24h'] == 24 * 180 + 2, summary['runs_24h']
-assert summary['failed_24h'] == 2
-assert [h['succeeded'] for h in summary['hours']] == [180] * 24
-assert not any(h['unread'] for h in summary['hours'])
-assert summary['states'] == {'running': 0, 'succeeded': 0, 'failed': 0, 'stopped': 1, 'none': 1}, summary['states']
-assert summary['last_failure']['run_id'] == 'p-bad' and summary['last_failure']['name'] == 'Sync pings!'
-assert summary['last_success']['run_id'] == 'p-ok'
-
-### A count cut short by its limit marks the hours it did not reach.
-short = dict(activity, truncated=True, oldest=hour(2))
-summary = overview.pipelines_summary('sql:apihosttest', definitions=definitions, runs=[], now=now,
-                                     activity=short)
-assert [h['unread'] for h in summary['hours']] == [True] * 21 + [False] * 3
+def run(name, run_id, status, started):
+    return {'run': {'run_id': run_id, 'started': started, 'targets': [],
+                    'selection': {'pipeline_definitions': [{'name': name}]}}, 'status': status, 'counts': {}}
+runs = [run('Sync pings!', 'p-new', 'stopped', hour(0)),
+        run('weekly', 'w3', 'failed', hour(30)), run('weekly', 'w2', 'failed', hour(200)),
+        run('weekly', 'w1', 'succeeded', hour(400)), run('weekly', 'w0', 'failed', hour(600))]
+summary = overview.pipelines_summary('sql:apihosttest', definitions=definitions, runs=runs, now=now, activity=activity)
+assert summary['count'] == 4
+assert summary['states'] == {'failed': 2, 'running': 0, 'succeeded': 0, 'stopped': 1, 'none': 1}, summary['states']
+assert set(summary['latest']) == {'Sync pings!', 'daily', 'weekly'}, 'A hidden Pipeline is not named.'
+assert summary['latest']['Sync pings!']['last_success'] == hour(1)
+### One not run within the day keeps its last recent run: two failures since it succeeded.
+weekly = summary['latest']['weekly']
+assert (weekly['run_id'], weekly['failures'], weekly['last_success']) == ('w3', 2, hour(400)), weekly
 
 ### Without a count (an instance that cannot count), the recent runs are counted.
 def unavailable(*args, **kwargs):
     raise RuntimeError('no activity')
 overview._get_run_activity = unavailable
 summary = overview.pipelines_summary('sql:apihosttest', definitions=definitions, runs=runs, now=now)
-assert summary['runs_24h'] == 1 and summary['hours'][-1]['stopped'] == 1
+assert summary['states']['stopped'] == 1 and summary['states']['failed'] == 1, summary['states']
 
 ### The real binding: an empty instance has nothing to count.
 real = call('engine_run_activity', dict(build_request('sql:apihosttest'),
@@ -176,116 +183,31 @@ assert set(real) == {'buckets', 'names', 'runs', 'oldest', 'truncated'}, real
 '''))
 
 
-def test_overview_no_pipelines_and_pipes_connectors_layout(sandbox):
-    """Overview balances Pipes/Connectors without syncs and compact no-pipelines states."""
+def test_overview_parts_show_each_fact_once_and_leave_out_what_is_zero(sandbox):
     root, plugins = sandbox
     check(run_python(root, plugins, '''
 import json
-import pathlib
 import plotly.utils
-from meerschaum.api.dash import overview, performance
+from meerschaum.api.dash import overview
+dump = lambda value: json.dumps(value, cls=plotly.utils.PlotlyJSONEncoder)
+I = 'sql:apihosttest'
+query = 'instance=sql%3Aapihosttest'
 
-dump = lambda value: json.loads(json.dumps(value, cls=plotly.utils.PlotlyJSONEncoder))
+pipes = dump(overview.build_pipes_panel({'total': 1205, 'ok': 1200, 'failing': 0, 'unrecorded': 5}, I))
+assert '1,205' in pipes and '1,200 synced' in pipes and 'overview-pipes-failing' not in pipes
+assert f'/dash/pipes?status=ok&{query}' in pipes and 'status=unrecorded' not in pipes
 
-def _by_class(node, class_name):
-    found = []
-    def visit(item):
-        if isinstance(item, list):
-            for child in item:
-                visit(child)
-        elif isinstance(item, dict):
-            props = item.get('props', {}) or {}
-            classes = str(props.get('className') or props.get('class_name') or '').split()
-            if class_name in classes:
-                found.append(item)
-            visit(props.get('children', None))
-    visit(node)
-    return found
+none = dump(overview.build_pipelines_panel({'count': 0, 'states': {}, 'latest': {}}, I))
+assert 'overview-pipelines-total' in none and 'overview-new-pipeline' in none
+some = dump(overview.build_pipelines_panel({'count': 2, 'states': {'failed': 2}, 'latest': {}}, I))
+assert '2 failed' in some and 'overview-new-pipeline' not in some and f'/dash/pipelines?{query}' in some
 
-### 1. Pipes with connectors but no recorded syncs: Connectors fills the right column symmetrically
-###    instead of leaving an empty 1.35fr track beside a left-squished overview column.
-no_syncs = dump(overview.build_pipes_body({
-    'total': 5, 'statuses': True, 'ok': 0, 'failing': 0, 'unrecorded': 5,
-    'last_sync': None, 'synced_24h': 0, 'latest': [],
-    'connectors': [('sql:main', 3), ('plugin:noaa', 2)],
-}, 'sql:apihosttest'))
-layout = _by_class(no_syncs, 'overview-pipes-layout')
-assert len(layout) == 1
-assert 'overview-pipes-layout-balanced' in layout[0]['props']['className'].split()
-assert 'overview-pipes-layout-single' not in layout[0]['props']['className'].split()
-overview_col = _by_class(no_syncs, 'overview-pipes-overview')
-detail_col = _by_class(no_syncs, 'overview-pipes-detail')
-assert len(overview_col) == 1 and len(detail_col) == 1
-assert 'overview-pipes-connectors' not in json.dumps(overview_col)
-assert 'overview-pipes-connectors' in json.dumps(detail_col)
-assert '/dash/pipes?connector_keys=sql%3Amain&instance=sql%3Aapihosttest' in json.dumps(detail_col)
-
-### 2. Pipes with neither latest syncs nor connectors collapse to a single full-width column.
-no_detail = dump(overview.build_pipes_body({
-    'total': 2, 'statuses': True, 'ok': 0, 'failing': 0, 'unrecorded': 2,
-    'last_sync': None, 'synced_24h': 0, 'latest': [], 'connectors': [],
-}))
-single_layout = _by_class(no_detail, 'overview-pipes-layout')
-assert len(single_layout) == 1
-assert 'overview-pipes-layout-single' in single_layout[0]['props']['className'].split()
-assert _by_class(no_detail, 'overview-pipes-detail') == []
-
-### 3. Pipes with recorded latest syncs keep the standard layout (Latest syncs right, Connectors left).
-with_syncs = dump(overview.build_pipes_body({
-    'total': 2, 'statuses': True, 'ok': 2, 'failing': 0, 'unrecorded': 0,
-    'last_sync': '2026-11-04T12:00:00+00:00', 'synced_24h': 2,
-    'latest': [{'ref': 'sql:apihosttest|sql:main|temp|None', 'state': 'ok',
-                'when': '2026-11-04T12:00:00+00:00', 'failures': 0}],
-    'connectors': [('sql:main', 2)],
-}))
-normal_layout = _by_class(with_syncs, 'overview-pipes-layout')
-assert normal_layout[0]['props']['className'] == 'overview-pipes-layout'
-assert 'overview-pipes-connectors' in json.dumps(_by_class(with_syncs, 'overview-pipes-overview'))
-assert 'overview-pipes-latest' in json.dumps(_by_class(with_syncs, 'overview-pipes-detail'))
-
-### 4. Pipelines tile with 0 saved pipelines renders a compact empty wrapper preserving all IDs.
-empty_pipelines = dump(overview.build_pipelines_body({
-    'count': 0, 'states': {}, 'hours': [], 'runs_24h': 0, 'failed_24h': 0,
-    'last_success': None, 'last_failure': None,
-}, 'sql:apihosttest'))
-empty_wrap = _by_class(empty_pipelines, 'overview-pipelines-empty')
-assert len(empty_wrap) == 1
-empty_json = json.dumps(empty_wrap)
-for token in ('overview-pipelines-total', 'overview-pipelines-empty-note',
-              'overview-new-pipeline', 'New pipeline', 'No saved pipelines'):
-    assert token in empty_json, token
-assert '/dash/pipelines?instance=sql%3Aapihosttest' in empty_json
-
-### 5. Pipelines tile with saved pipelines keeps the full multi-widget layout without the empty wrapper.
-filled_pipelines = dump(overview.build_pipelines_body({
-    'count': 1,
-    'states': {'running': 0, 'succeeded': 1, 'failed': 0, 'stopped': 0, 'none': 0},
-    'hours': [{'start': '2026-11-04T12:00:00+00:00', 'succeeded': 1, 'failed': 0,
-               'running': 0, 'stopped': 0, 'unread': False}],
-    'runs_24h': 1, 'failed_24h': 0,
-    'last_success': {'name': 'daily', 'started': '2026-11-04T12:00:00+00:00', 'run_id': 'daily-1'},
-    'last_failure': None,
-}))
-assert _by_class(filled_pipelines, 'overview-pipelines-empty') == []
-filled_json = json.dumps(filled_pipelines)
-for token in ('overview-pipelines-total', 'overview-pipelines-bar', 'overview-pipelines-history'):
-    assert token in filled_json, token
-
-### 6. Performance overview card marks empty 24h sync state for balanced grid pairing.
-empty_perf = dump(performance.build_overview_body({'summary': {'syncs': 0}}, 'sql:apihosttest'))
-assert len(_by_class(empty_perf, 'overview-performance-empty')) == 1
-assert 'No syncs in the last 24 hours.' in json.dumps(empty_perf)
-assert 'View performance' in json.dumps(empty_perf)
-
-### 7. Stylesheet defines balanced/single Pipes rules and responsive 6-column no-pipelines rebalancing.
-css_path = pathlib.Path(overview.__file__).parent / 'assets' / 'overview.css'
-css = css_path.read_text(encoding='utf-8')
-for rule in (
-    'grid-template-columns: repeat(6, minmax(0, 1fr))',
-    '.overview-pipes-layout-balanced',
-    '.overview-pipes-layout-single',
-    '.overview-pipelines-empty',
-    '.overview-performance-empty',
-):
-    assert rule in css, rule
+### A bar per hour, as high as its share of the busiest one.
+hours = [{'ts': f'2026-11-04T{h:02d}:00:00+00:00', 'syncs': h % 5, 'failed': int(h == 4)} for h in range(24)]
+activity = dump(overview.build_activity({'summary': {'syncs': 4325, 'failed': 1, 'rows': 0}, 'series': hours}, I))
+assert activity.count('"overview-hour"') == 24 and '4,325' in activity
+assert activity.count('overview-hour-failed') == 1 and '04:00 UTC: 4 syncs, 1 failed' in activity
+assert f'/dash/performance?{query}' in activity
+idle = dump(overview.build_activity({'summary': {}, 'series': [{'ts': None, 'syncs': 0}]}))
+assert 'overview-hour-ok' not in idle
 '''))

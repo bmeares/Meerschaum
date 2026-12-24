@@ -2,8 +2,6 @@
 
 Manage Meerschaum's paths, configuration, and runtime behavior with environment variables. Run `mrsm show environment` to list active `MRSM_` variables, or `mrsm show config` to inspect the resolved configuration.
 
-<img src="/assets/screenshots/web-console-environment.png" alt="Meerschaum web console environment variables.">
-
 ## Summary
 
 | Variable | Purpose | Default |

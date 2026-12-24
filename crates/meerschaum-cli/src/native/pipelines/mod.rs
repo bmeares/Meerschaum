@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use meerschaum_connector::DataQuery;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 use meerschaum_engine::{PipeRef, Selection};
 use serde::{Deserialize, Serialize};
@@ -14,7 +13,7 @@ use super::pipes::{SelectedPipe, build_pipe, defaults};
 use super::{Instance, flag, session, words};
 use super::{
     bootstrap, editor, float, get_instance, graph_plan, info, items_str, jobs, jobs_laps, params,
-    pipes, prompt, py_to_value, show, string, sync, warn, yes_no,
+    pipes, prompt, py_to_value, string, sync, warn, yes_no,
 };
 
 mod analysis;
@@ -318,15 +317,17 @@ fn member(rt: &mut Runtime<'_>, reference: &str) -> Result<(Instance, Pipe), Act
 
 use meerschaum_core::pipeline::EXECUTION_DEFAULTS;
 fn validate_execution_defaults(defaults: &BTreeMap<String, Json>) -> Result<(), ActionError> {
-    let unknown: Vec<_> = defaults
+    let unknown: Vec<&str> = defaults
         .keys()
-        .filter(|key| !EXECUTION_DEFAULTS.contains(&key.as_str()))
+        .map(String::as_str)
+        .filter(|key| !EXECUTION_DEFAULTS.contains(key))
         .collect();
     if unknown.is_empty() {
         Ok(())
     } else {
         Err(error(format!(
-            "Unsupported Pipeline execution defaults: {unknown:?}"
+            "Unsupported Pipeline execution defaults: {}",
+            unknown.join(", ")
         )))
     }
 }
@@ -383,6 +384,12 @@ fn selected(rt: &mut Runtime<'_>, refs: &[String]) -> Result<Vec<SelectedPipe>, 
         .collect()
 }
 
+/// `a -> b -> a`: the resolved cycle already ends with its first member.
+fn cycle_text(cycle: &[PipeRef]) -> String {
+    let members: Vec<String> = cycle.iter().map(ToString::to_string).collect();
+    members.join(" -> ")
+}
+
 /// Resolve each Pipeline with its own traversal before unioning several selections.
 fn resolve(
     rt: &mut Runtime<'_>,
@@ -392,15 +399,20 @@ fn resolve(
 ) -> Result<Vec<String>, ActionError> {
     let sub = resolve_graph(rt, instance, definition, args)?;
     if !sub.cycles.is_empty() {
-        return Err(error(format!("Dependency cycle: {:?}", sub.cycles)));
+        let cycles: Vec<String> = sub.cycles.iter().map(|cycle| cycle_text(cycle)).collect();
+        return Err(error(format!("Dependency cycle: {}", cycles.join("; "))));
     }
-    let errors: Vec<_> = sub
+    let errors: Vec<&str> = sub
         .warnings
         .iter()
+        .map(String::as_str)
         .filter(|warning| !warning.contains("crosses an integer/datetime axis; assuming"))
         .collect();
     if !errors.is_empty() {
-        return Err(error(format!("Unresolved dependency graph: {errors:?}")));
+        return Err(error(format!(
+            "Unresolved dependency graph: {}",
+            errors.join("; ")
+        )));
     }
     let refs: Vec<_> = sub.order.iter().map(ToString::to_string).collect();
     for reference in &definition.targets {

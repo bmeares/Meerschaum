@@ -241,7 +241,11 @@ pub(crate) fn inline_nulls<'p>(sql: &str, params: &'p [SqlParam]) -> (String, Ve
         let c = chars[i];
         if let Some(q) = quote {
             out.push(c);
-            if c == q {
+            // `]]` is one bracket inside a name (`''` and `""` close and reopen the same way).
+            if c == q && q == ']' && chars.get(i + 1) == Some(&q) {
+                out.push(q);
+                i += 1;
+            } else if c == q {
                 quote = None;
             }
             i += 1;

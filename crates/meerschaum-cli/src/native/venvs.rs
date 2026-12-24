@@ -770,10 +770,8 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         || words(args, "sub_args").iter().any(|a| a == "--dry")
     {
         return Ok(SuccessTuple::ok(format!(
-            "Would remove {total} package{} and {} empty virtual environment{} (dry run).",
-            plural(total),
-            orphans.len(),
-            plural(orphans.len())
+            "Would remove {} (dry run).",
+            pruned(total, orphans.len())
         )));
     }
 
@@ -785,10 +783,8 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         ));
     }
     let question = format!(
-        "Remove the above {total} package{} and {} empty virtual environment{}?\n    Packages will be reinstalled on demand by `attempt_import`.\n",
-        plural(total),
-        orphans.len(),
-        plural(orphans.len())
+        "Remove the above {}?\n    Packages will be reinstalled on demand by `attempt_import`.\n",
+        pruned(total, orphans.len())
     );
     if !yes_no(rt, &question, "n", yes, noask)? {
         return Ok(SuccessTuple::fail("Nothing was pruned."));
@@ -820,11 +816,7 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             Err(e) => failures.push(format!("{}: {}", plan.venv, e.message)),
         }
     }
-    let summary = format!(
-        "Removed {removed} package{} and {removed_venvs} empty virtual environment{}",
-        plural(removed),
-        plural(removed_venvs)
-    );
+    let summary = format!("Removed {}", pruned(removed, removed_venvs));
     if failures.is_empty() {
         Ok(SuccessTuple::ok(format!("{summary}.")))
     } else {
@@ -832,6 +824,17 @@ pub fn prune_venvs(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             "{summary}; failed:\n{}",
             failures.join("\n")
         )))
+    }
+}
+
+/// `2 packages and 1 empty virtual environment`, without a part that counts nothing.
+fn pruned(packages: usize, venvs: usize) -> String {
+    let packages_text = format!("{packages} package{}", plural(packages));
+    let venvs_text = format!("{venvs} empty virtual environment{}", plural(venvs));
+    match (packages, venvs) {
+        (_, 0) => packages_text,
+        (0, _) => venvs_text,
+        _ => format!("{packages_text} and {venvs_text}"),
     }
 }
 

@@ -720,3 +720,20 @@ fn a_writer_lost_with_its_runtime_is_replaced() {
     assert_eq!(fake.writes(), 1);
     assert_eq!(fake.stored(&pipe).unwrap().message, "o1");
 }
+
+/// `get_pipe_rowcount` answers `None` both for a missing table and for a count that failed; the
+/// checked count calls only the missing table empty.
+#[tokio::test]
+async fn an_undetermined_count_is_zero_only_without_a_table() {
+    let fake = Fake::new();
+    let pipe = Pipe::builder("plugin:src", "metric").build().unwrap();
+    let query = DataQuery::default();
+    assert!(fake.get_pipe_rowcount_checked(&pipe, &query).await.is_err());
+    fake.gone.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fake.get_pipe_rowcount_checked(&pipe, &query).await.unwrap(),
+        0
+    );
+    // An incremental copy would then read everything, so it needs a count.
+    assert!(fake.pipe_has_rows_checked(&pipe, None).await.is_err());
+}

@@ -313,6 +313,18 @@ impl ValkeyBackend for MemoryBackend {
         })
     }
 
+    async fn mget(&self, keys: &[String]) -> BackendResult<Vec<Option<String>>> {
+        self.with(|m| {
+            Ok(keys
+                .iter()
+                .map(|key| match m.get(key) {
+                    Some((Entry::Str(s), _)) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect())
+        })
+    }
+
     async fn set(&self, key: &str, value: &str) -> BackendResult<()> {
         self.fault("SET", key)?;
         self.with(|m| {

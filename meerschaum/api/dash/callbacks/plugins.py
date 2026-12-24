@@ -28,6 +28,7 @@ from dash import no_update
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 
+from meerschaum.api.dash import ui
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash._plugins import _lifecycle
 from meerschaum.api.dash._plugins._placement import can_edit_source
@@ -39,7 +40,7 @@ from meerschaum.api.dash.plugins import (
     build_installed_plugin_detail,
     build_installed_plugins_tab,
 )
-from meerschaum.api.dash.plugin_sources import language_logo, source_preview
+from meerschaum.api.dash.plugin_sources import language_label, source_preview
 import meerschaum.api.dash.plugin_publish as publishing
 from meerschaum.api.dash.pages.plugins import UPLOAD_PROMPT
 
@@ -106,17 +107,14 @@ def render_plugins_page(
     who = rights.viewer
     if who is None or not who.active or not who.can('plugins:read'):
         message = (
-            'Plugins are not available to your account.'
+            'Plugins are not available to your account'
             if who is not None and who.active
             else 'Sign in to see the plugins'
         )
         return (
-            html.Div(
-                [html.H5(message)] + ([] if who is not None and who.active else [
-                    dbc.Button('Sign in', href='/dash/login', color='primary'),
-                ]),
-                className='console-empty',
-            ),
+            ui.empty_state(message, None if who is not None and who.active else dbc.Button(
+                'Sign in', href='/dash/login', color='primary',
+            )),
             HIDDEN, 1, 1, HIDDEN, [], True, False, True, HIDDEN, [],
         )
     plugin_name = _parse_plugin_name_from_pathname(pathname)
@@ -155,10 +153,7 @@ def render_plugins_page(
         {} if show_search else HIDDEN,
         total_pages,
         page,
-        {
-            'justify-content': 'center',
-            'display': 'flex' if total_pages > 1 else 'none',
-        },
+        {} if total_pages > 1 else HIDDEN,
         no_update,
         True,
         False,
@@ -169,19 +164,8 @@ def render_plugins_page(
 
 
 def _new_plugin_button():
-    """The header's New plugin: a circled plus."""
-    return html.Button(
-        [
-            html.I(className='fa-solid fa-circle-plus', **{'aria-hidden': 'true'}),
-            html.Span('New plugin', className='visually-hidden'),
-        ],
-        id='plugins-new-button',
-        type='button',
-        n_clicks=0,
-        className='btn plugin-new-button',
-        title='New plugin',
-        **{'aria-label': 'New plugin'},
-    )
+    """The header's New plugin."""
+    return dbc.Button('New plugin', id='plugins-new-button', n_clicks=0, color='primary')
 
 
 @dash_app.callback(
@@ -357,7 +341,7 @@ def run_plugin_action(action: str, name: str, session_data: Optional[Dict[str, A
     if refusal:
         return alert_from_success_tuple((False, refusal)), no_update, no_update
     _lifecycle.forget_remote_versions(name)
-    if action == 'update':
+    if action in ('update', 'packages'):
         installed = {p['name'] for p in _lifecycle.get_installed_plugins(check_packages=False)}
         if name not in installed:
             return alert_from_success_tuple((False, f"Plugin '{name}' is not installed.")), no_update, no_update
@@ -389,7 +373,7 @@ def run_plugin_action(action: str, name: str, session_data: Optional[Dict[str, A
     prevent_initial_call=True,
 )
 def plugin_action_click(action_clicks, cancel_clicks, confirm_clicks, target, run, session_data):
-    """Update or install right away; Uninstall asks first."""
+    """Update, or install a plugin or its packages, right away; Uninstall asks first."""
     ctx = dash.callback_context
     if not ctx.triggered or not ctx.triggered[0]['value']:
         raise PreventUpdate
@@ -415,7 +399,7 @@ def plugin_action_click(action_clicks, cancel_clicks, confirm_clicks, target, ru
         if rights.viewer is None or not rights.viewer.active or not rights.can_manage(name):
             raise PreventUpdate
         return True, ['Uninstall plugin ', html.B(name), '?'], name, no_update, no_update, no_update
-    if action not in ('install', 'reinstall', 'update'):
+    if action not in _lifecycle.ACTION_WORDS:
         raise PreventUpdate
     alert, new_run, disabled = run_plugin_action(action, name, session_data)
     return no_update, no_update, no_update, alert, new_run, disabled
@@ -555,10 +539,7 @@ def _feature_options(choices):
 def _language_options(choices):
     return [
         {
-            'label': html.Span(
-                [language_logo(language), html.Span(language, **{'aria-hidden': 'true'})],
-                className='plugin-new-language',
-            ),
+            'label': language_label(language),
             'value': language,
         }
         for language in choices.get('languages', [])

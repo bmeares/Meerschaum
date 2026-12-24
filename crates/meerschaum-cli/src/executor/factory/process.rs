@@ -331,7 +331,10 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>();
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // `ESRCH`: it went between the open and the read.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {}
             Ok(current) => {
                 let current = current
                     .rsplit_once(')')

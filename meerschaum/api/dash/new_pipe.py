@@ -21,6 +21,7 @@ from meerschaum.api import CHECK_UPDATE
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
+from meerschaum.api.dash import ui
 dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 
 #: How many rows Preview shows.
@@ -108,6 +109,45 @@ def usable_connectors(connectors: List[str], viewer: Any) -> List[str]:
     ]
 
 
+#: The fields a refused registration may name, in the order of the form.
+ERROR_FIELDS: Tuple[str, ...] = ('connector', 'metric', 'location', 'instance', 'parameters')
+
+
+def error_texts(errors: Optional[Dict[str, str]] = None) -> List[str]:
+    """What each field of `ERROR_FIELDS` shows below it, from `{field: message}`."""
+    return [(errors or {}).get(field, '') for field in ERROR_FIELDS]
+
+
+def _error(field: str) -> Any:
+    return html.Div(id=f'new-pipe-{field}-error', className='pipes-field-error', role='alert')
+
+
+def _field(label: str, control: Any, error: Optional[str] = None) -> Any:
+    """A labelled control, with its error below it."""
+    return html.Div(
+        [dbc.Label(label, html_for=control.id), control] + ([_error(error)] if error else []),
+        className='new-pipe-field',
+    )
+
+
+def _editor(editor_id: str, mode: str, value: str, height: str, placeholder: str = '') -> Any:
+    return dash_ace.DashAceEditor(
+        id=editor_id,
+        value=value,
+        mode=mode,
+        theme='twilight',
+        tabSize=4,
+        width='100%',
+        height=height,
+        placeholder=placeholder,
+        showGutter=True,
+        showPrintMargin=False,
+        highlightActiveLine=True,
+        wrapEnabled=True,
+        style={'min-height': '120px'},
+    )
+
+
 def layout(
     instance_keys: str,
     allowed: bool = True,
@@ -118,164 +158,105 @@ def layout(
     viewer: Any = None,
 ) -> List[Any]:
     """
-    The form; Register stays disabled for sessions that may not register pipes. The keys may be
-    filled in (`/dash/pipes/new?connector_keys=...&metric_key=...&location_key=...`, the Register
-    button of an unregistered pipe's page). Team starts at the viewer's primary team and
-    Visibility at Team; Register and sync is for viewers who may sync.
+    The form, in order: the keys, the source, the columns, who may see the pipe, then Register.
+    The keys may be filled in (`/dash/pipes/new?connector_keys=...&metric_key=...&location_key=...`,
+    the Register button of an unregistered pipe's page). Team starts at the viewer's primary team
+    and Visibility at Team; Register and sync is for viewers who may sync.
     """
     from meerschaum.api.dash import access
     connectors = usable_connectors(connector_options(), viewer)
     teams, team = team_options(viewer)
     may_sync = viewer is None or viewer.can('pipes:write')
     may_define_sql = viewer is None or viewer.can('pipes:define_sql')
-    sql_editor = dash_ace.DashAceEditor(
-        id='new-pipe-query',
-        value='',
-        mode='sql',
-        theme='twilight',
-        tabSize=4,
-        width='100%',
-        height='220px',
-        placeholder='SELECT * FROM my_table',
-        showGutter=True,
-        showPrintMargin=False,
-        highlightActiveLine=True,
-        wrapEnabled=True,
-        style={'min-height': '120px'},
+
+    def _input(input_id: str, placeholder: str, value: Optional[str] = None, **kwargs: Any) -> Any:
+        return dbc.Input(
+            id=input_id, placeholder=placeholder, autocomplete='off',
+            value=(str(value).strip() if value else None), **kwargs
+        )
+
+    keys = html.Div(
+        [
+            _field('Connector', _input(
+                'new-pipe-connector', 'sql:main',
+                connector_keys or default_connector(connectors, instance_keys),
+                list='new-pipe-connectors',
+            ), 'connector'),
+            _field('Metric', _input('new-pipe-metric', 'weather', metric_key), 'metric'),
+            _field('Location', _input('new-pipe-location-key', 'None', location_key), 'location'),
+            _field('Instance', dbc.Select(
+                id='new-pipe-instance', options=instance_options(instance_keys), value=instance_keys,
+            ), 'instance'),
+        ],
+        className='new-pipe-fields',
     )
-    parameters_editor = dash_ace.DashAceEditor(
-        id='new-pipe-parameters',
-        value='{}',
-        mode='norm',
-        theme='twilight',
-        tabSize=4,
-        width='100%',
-        height='200px',
-        showGutter=True,
-        showPrintMargin=False,
-        highlightActiveLine=True,
-        wrapEnabled=True,
-        style={'min-height': '120px'},
+    source = [
+        html.Div(
+            [
+                dbc.Label('Query', html_for='new-pipe-query'),
+                _editor('new-pipe-query', 'sql', '', '220px', 'SELECT * FROM my_table'),
+                dbc.Button('Preview', id='new-pipe-preview', n_clicks=0, color='secondary'),
+                dcc.Loading(
+                    html.Div(id='new-pipe-preview-result'),
+                    type='dot',
+                    target_components={'new-pipe-preview-result': 'children'},
+                ),
+            ],
+            id='new-pipe-sql',
+            style=(None if may_define_sql else {'display': 'none'}),
+        ),
+        html.Details(
+            [html.Summary('Parameters'), _editor('new-pipe-parameters', 'norm', '{}', '200px')],
+            id='new-pipe-parameters-details',
+        ),
+        _error('parameters'),
+    ]
+    columns = html.Div(
+        [
+            _field('Datetime column', _input('new-pipe-datetime', 'None', list='new-pipe-columns')),
+            _field('ID column', _input('new-pipe-id', 'None', list='new-pipe-columns')),
+        ],
+        className='new-pipe-fields',
     )
-    field = lambda label, control, field_id, class_name='': html.Div(
-        [dbc.Label(label, html_for=field_id), control],
-        className=('new-pipe-field ' + class_name).strip(),
+    access_fields = html.Div(
+        [
+            _field('Team', dbc.Select(id='new-pipe-team', options=teams, value=team)),
+            _field('Visibility', dbc.Select(
+                id='new-pipe-visibility',
+                options=[{'label': label, 'value': value} for value, label in access.VISIBILITIES],
+                value='team',
+            )),
+        ],
+        className='new-pipe-fields',
     )
+    ### Buttons the viewer may not use are left out (the alert says why).
+    buttons = [dbc.Button(
+        'Register', id='new-pipe-register', n_clicks=0,
+        color=('secondary' if may_sync else 'primary'),
+    )] if allowed else []
+    if allowed and may_sync:
+        buttons.append(dbc.Button(
+            'Register and sync', id='new-pipe-register-sync', n_clicks=0, color='primary',
+        ))
     return [
         dcc.Location(id='new-pipe-location', refresh=False),
         dcc.Store(id='pipes-follow-store', storage_type='session'),
         dcc.Store(id='new-pipe-navigate-store', data=None),
         html.Datalist([html.Option(value=label) for label in connectors], id='new-pipe-connectors'),
         html.Datalist([], id='new-pipe-columns'),
-        html.Main(
-            [
-                dcc.Link('Pipes', href='/dash/pipes', className='pipes-breadcrumb'),
-                html.Div(html.H3('New pipe'), className='pipes-header'),
-                (dbc.Alert(reason, color='warning', id='new-pipe-refused') if not allowed else html.Div()),
-                html.Div(
-                    [
-                        field(
-                            'Connector',
-                            dbc.Input(id='new-pipe-connector', list='new-pipe-connectors',
-                                      placeholder='sql:main', autocomplete='off',
-                                      value=(str(connector_keys).strip() if connector_keys else
-                                             default_connector(connectors, instance_keys))),
-                            'new-pipe-connector',
-                        ),
-                        field('Metric', dbc.Input(id='new-pipe-metric', placeholder='weather', autocomplete='off',
-                                                  value=(str(metric_key) if metric_key else None)),
-                              'new-pipe-metric'),
-                        field('Location', dbc.Input(id='new-pipe-location-key', placeholder='None',
-                                                    autocomplete='off',
-                                                    value=(str(location_key) if location_key else None)),
-                              'new-pipe-location-key'),
-                        field(
-                            'Instance',
-                            dbc.Select(id='new-pipe-instance', options=instance_options(instance_keys),
-                                       value=instance_keys,
-                                       class_name='dbc_dark custom-select custom-select-sm'),
-                            'new-pipe-instance',
-                        ),
-                    ],
-                    className='new-pipe-keys',
-                ),
-                html.Div(
-                    [
-                        html.Div(
-                            [
-                                dbc.Label('Query', html_for='new-pipe-query'),
-                                sql_editor,
-                                html.Div(
-                                    dbc.Button('Preview', id='new-pipe-preview', n_clicks=0, size='sm',
-                                               color='secondary'),
-                                    className='new-pipe-preview-actions',
-                                ),
-                                dcc.Loading(
-                                    html.Div(id='new-pipe-preview-result', className='new-pipe-preview'),
-                                    type='dot',
-                                    target_components={'new-pipe-preview-result': 'children'},
-                                ),
-                            ],
-                            id='new-pipe-sql',
-                            style=(None if may_define_sql else {'display': 'none'}),
-                        ),
-                        html.Details(
-                            [html.Summary('Parameters'), parameters_editor],
-                            id='new-pipe-parameters-details',
-                            className='new-pipe-parameters',
-                        ),
-                    ],
-                    className='new-pipe-source',
-                ),
-                html.Div(
-                    [
-                        field('Datetime column', dbc.Input(id='new-pipe-datetime', list='new-pipe-columns',
-                                                           placeholder='None', autocomplete='off'),
-                              'new-pipe-datetime'),
-                        field('ID column', dbc.Input(id='new-pipe-id', list='new-pipe-columns',
-                                                     placeholder='None', autocomplete='off'),
-                              'new-pipe-id'),
-                    ],
-                    className='new-pipe-columns',
-                ),
-                html.Div(
-                    [
-                        field(
-                            'Team',
-                            dbc.Select(id='new-pipe-team', options=teams, value=team,
-                                       class_name='dbc_dark custom-select custom-select-sm'),
-                            'new-pipe-team',
-                        ),
-                        field(
-                            'Visibility',
-                            dbc.Select(
-                                id='new-pipe-visibility',
-                                options=[{'label': label, 'value': value}
-                                         for value, label in access.VISIBILITIES],
-                                value='team',
-                                class_name='dbc_dark custom-select custom-select-sm',
-                            ),
-                            'new-pipe-visibility',
-                        ),
-                    ],
-                    className='new-pipe-columns new-pipe-access',
-                ),
+        ui.page(
+            'New pipe',
+            ([] if allowed else [dbc.Alert(reason, color='warning', id='new-pipe-refused')]) + [
+                ui.section('Keys', keys),
+                ui.section('Source', source),
+                ui.section('Columns', columns),
+                ui.section('Access', access_fields),
                 html.Div(id='new-pipe-alert'),
-                ### Buttons the viewer may not use are left out (the alert above says why).
-                html.Div(
-                    ([
-                        dbc.Button('Register', id='new-pipe-register', n_clicks=0,
-                                   color=('secondary' if may_sync else 'primary')),
-                    ] if allowed else []) + ([
-                        dbc.Button('Register and sync', id='new-pipe-register-sync', n_clicks=0,
-                                   color='primary'),
-                    ] if (allowed and may_sync) else []),
-                    className='new-pipe-actions',
-                ),
+                html.Div(buttons, className='new-pipe-actions'),
             ],
+            back=('Pipes', '/dash/pipes'),
             id='new-pipe-page',
-            className='pipes-page new-pipe-page',
-            **{'data-sql': 'true'},
+            narrow=True,
         ),
     ]
 
@@ -415,30 +396,40 @@ def guess_datetime_column(df: Any) -> Optional[str]:
 def preview_table(df: Any) -> Any:
     """The preview's rows as a table (values as text)."""
     if df is None or len(df.columns) == 0:
-        return html.P('No columns.')
-    header = html.Thead(html.Tr([
-        html.Th([html.Code(str(col)), html.Span(str(df[col].dtype), className='new-pipe-dtype')])
+        return ui.empty_state('No columns')
+    import pandas as pd
+    aligned = [
+        ({'className': 'mrsm-num'} if pd.api.types.is_numeric_dtype(df[col])
+         and not pd.api.types.is_bool_dtype(df[col]) else {})
         for col in df.columns
-    ]))
-    body = html.Tbody([
-        html.Tr([html.Td('' if value is None else str(value)) for value in row])
+    ]
+    header = [
+        html.Th([str(col), html.Span(str(df[col].dtype), className='new-pipe-dtype')], **attributes)
+        for col, attributes in zip(df.columns, aligned)
+    ]
+    rows = [
+        html.Tr([
+            html.Td('' if value is None else str(value), **attributes)
+            for value, attributes in zip(row, aligned)
+        ])
         for row in df.astype(object).where(df.notna(), None).itertuples(index=False, name=None)
-    ]) if len(df) else html.Tbody(html.Tr(html.Td('No rows.', colSpan=len(df.columns))))
-    return html.Div(
-        html.Table([header, body], className='table table-sm pipes-preview-table'),
-        className='pipes-table-scroll',
-    )
+    ]
+    return ui.table(header, rows or [html.Tr(html.Td('No rows', colSpan=len(df.columns)))])
 
 
 # ------------------------------------------------------------------------------------------------
 # Register
 # ------------------------------------------------------------------------------------------------
 
-def parse_parameters_text(text: Optional[str]) -> Tuple[Optional[Dict[str, Any]], str]:
-    """`(parameters, message)` from the Parameters editor (JSON or YAML; empty is `{}`)."""
+def parse_parameters_text(text: Optional[str], required: bool = False) -> Tuple[Optional[Dict[str, Any]], str]:
+    """
+    `(parameters, message)` from the Parameters editor (JSON or YAML). A text that says nothing
+    (empty, comments, `null`) is `{}`, or refused when `required`, as it would delete them all.
+    """
+    nothing = (None, "Enter the parameters (`{}` for none).") if required else ({}, '')
     text = str(text or '').strip()
     if not text:
-        return {}, ''
+        return nothing
     try:
         if text.startswith('{'):
             value = json.loads(text)
@@ -448,7 +439,7 @@ def parse_parameters_text(text: Optional[str]) -> Tuple[Optional[Dict[str, Any]]
     except Exception as e:
         return None, f"The parameters are not valid JSON or YAML: {e}"
     if value is None:
-        return {}, ''
+        return nothing
     if not isinstance(value, dict):
         return None, "The parameters must be a dictionary."
     return value, ''

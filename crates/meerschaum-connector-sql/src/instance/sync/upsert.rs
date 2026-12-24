@@ -739,13 +739,12 @@ impl SqlConnector {
                 if count_all { written } else { input_count },
             ));
         }
-        let _ = self
-            .log_temporary_tables_creation(
-                std::slice::from_ref(&temp_target),
-                false,
-                !pipe.temporary,
-            )
-            .await;
+        let _ = Box::pin(self.log_temporary_tables_creation(
+            std::slice::from_ref(&temp_target),
+            false,
+            !pipe.temporary,
+        ))
+        .await;
         let temp_columns: Map = columns_map(sp)
             .into_iter()
             .filter(|(_, c)| update_df.contains(c))
@@ -816,34 +815,8 @@ impl SqlConnector {
             return Ok((false, temp_result.message, 0));
         }
 
-        // SQLite cannot use a plain key index for the COALESCE equality used by v4.
-        // Index the small staging table's exact expressions so a scattered update does not
-        // scan that table once per row in the (potentially very large) target date range.
-        // PARITY: retain v4's null-sentinel matching, including sentinel collisions.
-        if matches!(flavor, Flavor::Sqlite | Flavor::Geopackage) && args.null_indices && !upsert {
-            let expressions = args
-                .join_cols
-                .iter()
-                .filter_map(|column| {
-                    args.target_cols_types.get(column).map(|dtype| {
-                        format!(
-                            "COALESCE({}, {})",
-                            sql_item_name(column, flavor, None),
-                            crate::queries::update::get_null_replacement(dtype, Some(flavor))
-                        )
-                    })
-                })
-                .collect::<Vec<_>>();
-            if !expressions.is_empty() {
-                let index = sql_item_name(&format!("IX_{temp_target}_join"), flavor, None);
-                let table = sql_item_name(&temp_target, flavor, internal_schema.as_deref());
-                let _ = self
-                    .exec(&format!(
-                        "CREATE INDEX {index} ON {table} ({})",
-                        expressions.join(", ")
-                    ))
-                    .await;
-            }
+        if let Some(index) = null_match_index_query(&args) {
+            let _ = self.exec(&index).await;
         }
         let update_queries = get_update_queries(&args);
         let update_start = std::time::Instant::now();
@@ -851,8 +824,7 @@ impl SqlConnector {
         let update_success =
             results.len() == update_queries.len() && results.iter().all(Option::is_some);
         crate::facade::trace("sql: execute update", update_start);
-        let _ = self
-            .log_temporary_tables_creation(&[temp_target], true, !pipe.temporary)
+        let _ = Box::pin(self.log_temporary_tables_creation(&[temp_target], true, !pipe.temporary))
             .await;
         if !update_success {
             tracing::warn!("Failed to apply update to {pipe}.");
@@ -867,7 +839,43 @@ impl SqlConnector {
     }
 }
 
-/// Whether a key expression is a bare (possibly quoted) column name.
+/// The index on the staged rows that a SQLite update of a `null_indices` pipe needs, over the
+/// exact expressions it compares: `COALESCE(key, sentinel)` cannot use a plain index, and without
+/// one the staged table is read once per target row in the date range. `None` when the update
+/// matches the keys with `IS` ([`indexed_match_applies`]): that looks each staged row up in the
+/// target's own index and could not use this one.
+/// PARITY: the sentinels are v4's, including their collisions with real values.
+fn null_match_index_query(args: &UpdateQueriesArgs<'_>) -> Option<String> {
+    let flavor = args.flavor;
+    if !matches!(flavor, Flavor::Sqlite | Flavor::Geopackage)
+        || !args.null_indices
+        || args.upsert
+        || crate::queries::update::indexed_match_applies(args)
+    {
+        return None;
+    }
+    let expressions: Vec<String> = args
+        .join_cols
+        .iter()
+        .filter_map(|column| {
+            let dtype = args.target_cols_types.get(column)?;
+            Some(format!(
+                "COALESCE({}, {})",
+                sql_item_name(column, flavor, None),
+                crate::queries::update::get_null_replacement(dtype, Some(flavor))
+            ))
+        })
+        .collect();
+    (!expressions.is_empty()).then(|| {
+        format!(
+            "CREATE INDEX {} ON {} ({})",
+            sql_item_name(&format!("IX_{}_join", args.patch), flavor, None),
+            sql_item_name(args.patch, flavor, args.patch_schema),
+            expressions.join(", ")
+        )
+    })
+}
+
 /// The major version in PostgreSQL's `version()` text (`PostgreSQL 17.5 (Debian ...) on ...`),
 /// or in a bare version (`15.4`).
 pub(crate) fn postgres_major_version(version: &str) -> Option<u32> {
@@ -905,6 +913,7 @@ pub(crate) fn last_row_per_key(df: &Frame, keys: &[String]) -> Frame {
     df.take(&keep)
 }
 
+/// Whether a key expression is a bare (possibly quoted) column name.
 pub(super) fn is_plain_identifier(expr: &str) -> bool {
     let e = expr.trim();
     if let Some(inner) = e.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
@@ -1031,6 +1040,34 @@ pub(super) fn sqlite_index_key_list(sql: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod conflict_target_tests {
     use super::*;
+
+    #[test]
+    fn the_staged_rows_are_indexed_only_for_an_update_that_compares_sentinels() {
+        let types = |id: &str| -> IndexMap<String, String> {
+            [("id", id), ("v", "TEXT")]
+                .map(|(c, t)| (c.to_string(), t.to_string()))
+                .into()
+        };
+        let mut args = UpdateQueriesArgs::new("t", "p", vec!["id".into()], Flavor::Sqlite);
+        args.target_cols_types = types("INTEGER");
+        args.patch_cols_types = types("INTEGER");
+        // `f."id" IS p."id"`: the target's index answers it.
+        assert!(get_update_queries(&args)[0].contains("f.\"id\" IS p.\"id\""));
+        assert_eq!(null_match_index_query(&args), None);
+
+        // Columns that convert values differently compare with the sentinels.
+        args.patch_cols_types = types("TEXT");
+        let update = get_update_queries(&args).join("\n");
+        let index = null_match_index_query(&args).unwrap();
+        assert!(index.starts_with("CREATE INDEX \"IX_p_join\" ON \"p\" (COALESCE(\"id\", "));
+        let expression = &index[index.find("COALESCE").unwrap()..index.len() - 1];
+        assert!(
+            update.contains(&expression.replace("\"id\"", "p.\"id\"")),
+            "{expression} is not compared in {update}"
+        );
+        args.null_indices = false;
+        assert_eq!(null_match_index_query(&args), None);
+    }
 
     #[test]
     pub(super) fn key_expressions_name_their_columns() {

@@ -4,6 +4,72 @@
 
 ## Meerschaum 5
 
+### 5.3.0
+
+Redesigns the web console, with a light theme, an Overview that opens with what is failing, and charts and lineage on every pipe's page. Also fixes a security issue in how SQL names are quoted: upgrade any API that other people have accounts on, or that runs with `--no-auth`.
+
+#### Security
+
+- **Column and table names can no longer run as SQL.** A quote inside a column, table or schema name now stays part of the name on every SQL flavor. Before, an account that could write pipe data could change other tables on the instance (including user types) with a crafted column name, and an account that could only read could query them. Names without quotes are unchanged.
+- **The console's password reset checks the confirmation when it saves.** Editing the first field after confirming could save a password that was only typed once.
+
+#### Web console
+
+- **One design, dark or light.** Every page shares the same tables, forms and states, works on a phone, and follows the system's theme. Choose System, Light or Dark in the user menu or in Settings.
+- **The Overview starts with what needs attention.** Failing and stalled pipes, Pipelines and jobs are listed with their errors and a **Retry** button, and **Retry N pipes** syncs every failed pipe, then the pipes that waited on them. Failures caused by an upstream pipe are grouped under that pipe.
+- **Quick search with Ctrl+K** (Cmd+K on a Mac) finds pipes, Pipelines, jobs, connectors, plugins, pages and commands. Failed pipes and jobs are marked there; type `failing` to list them.
+- **Act on many pipes at once.** Select pipes across pages to sync, verify, tag or untag them together. The Pipes page stays quick with thousands of pipes: a search among 2,000 takes about 0.25 s (was 0.7 s).
+- **Charts and filters on a pipe's Data tab.** Plot any column over time, split it by another, and filter, sort and page the rows below. Drag over the chart to zoom in, and download exactly the rows you see as CSV. The address keeps the view, so a link opens the same chart.
+- **A pipe's Lineage tab is a graph** of its parents and children with the state of each, and the Runs tab opens every run in place. The pipe's Overview tab opens with its last sync and, after a failure, the whole error.
+- **A Pipeline's page says which pipe failed first and why.** The list is one table with each Pipeline's last run, members and schedule, phones show the stages as a list, and Explore lets you choose a pipe on the page.
+- **Jobs show their last result, next run and last error line.** **New job** previews the command and the schedule's next three runs, and logs can be followed, searched, copied and downloaded.
+- **Connectors are tested in their row**, next to their flavor and host. SQLite and DuckDB connectors show their database file.
+- **Plugins are listed in one table**, and administrators can install a plugin's missing packages there.
+- **The Terminal previews the command** before you run it, and choosing a flag no longer erases a value being typed.
+- **Fixed:** a pipe's recent rows left out rows older than the last ten minutes of data, unknown addresses showed an empty page, returning quickly to the Overview or Performance left it blank, and updating a SQL definition on the Terminal page replaced its `{{ Pipe() }}` references with table names.
+
+#### Commands
+
+- **Deletion prompts count what will be deleted.** `clear pipes` and a bounded `flush pipes` now apply `--params` to the row count and list them in the question. They warn about filters and dates that do not apply to a pipe, which the deletion ignores, and show `unknown` for a count that fails. `--begin` and `--end` values that are too large are refused instead of ignored.
+- **`clear pipes` works on Valkey instances.** It failed with a `WRONGTYPE` error for pipes with a datetime column, because the command did not load the pipe's registered columns.
+- **`clear pipelines` and `drop pipelines` say what they remove.** `clear` lists the range and filters. `drop` says that it drops whole tables and ignores `--begin`, `--end` and `--params`.
+- **`register token --nopretty` prints the token as JSON.** Before, it registered the token and then failed without showing the secret.
+
+    ```bash
+    mrsm register token --name ci -i api:main --nopretty | jq -r .api_key
+    ```
+
+- **`register connector` accepts the first connector of a type.** An unknown type now lists the known ones.
+- **The shell warns when `instance KEYS` is not configured** before it falls back to the default instance.
+
+#### Syncing
+
+- **In-place SQL syncs keep the declared types.** New rows are cast to the pipe's `dtypes`, `NUMERIC` columns keep their precision instead of becoming `DOUBLE`, and SQL Server keeps a table's indices when a column's type changes.
+- **A failed in-place sync that replaces rows keeps the old ones on MySQL and MariaDB.** The delete was saved before the insert ran, so an insert that failed left the range empty.
+- **In-place syncs clean up their staged tables.** If the process is killed during a sync, a later sync drops the tables it left behind once they are stale (24 hours by default). Before, they could stay in the database for good.
+- **Indexed columns on SQL Server can become text or JSON.** Such a column cannot be an index key, so it leaves the table's indices with a warning. A unique index refuses the change instead, with an error that names it.
+- **The first `compose up` syncs pipes in the right order.** Pipes were registered with their `{{ Pipe() }}` references already replaced by table names, so a child could sync before its parent and fail until the second `up`.
+- **Large syncs to an API on SQLite work.** Sending 100,000 rows failed with "Could not read your credentials", because a large SQLite transaction locked out every reader until it was saved.
+- **Read commands use a pipe's registered parameters on Valkey instances.** `show rowcounts` and similar commands counted without the pipe's datetime column and dtypes.
+
+#### Performance
+
+- **Updating existing rows on SQLite is much faster.** Syncing 20,000 changed rows takes 2.5 s instead of 27 s, and the time no longer grows with the square of the number of rows. Pipes need the index Meerschaum creates on their datetime and id columns.
+- **Syncs with nothing new take about half the time.** An idle sync of 50 pipes takes 1.9 s on PostgreSQL (was 3.7 s) and 5.6 s on SQLite (was 10.7 s).
+- **Run history and pipe lists load faster.** With 2,000 pipes, `show runs` takes about 90 ms on PostgreSQL (was 320 ms), the Overview's run activity 27 ms (was 400 ms), and `get_pipes(as_list=True)` 0.3 s (was 1.1 s).
+- **The API and console send compressed responses.** Text files and large pipe data use zstd or gzip: 100,000 rows of JSON are 1.1 MB instead of 11 MB, and a first visit to the console downloads 1 MB instead of 3.2 MB. `api:` connectors ask for compressed answers too. Browsers check static files again after an upgrade.
+
+    Behind NGINX, forward `X-Forwarded-For` and `Host` as in the [updated guide](https://meerschaum.io/reference/api-instance/nginx/), so that data is compressed for clients on other machines.
+- **Faster filters on lists of values.** Filtering 100,000 rows in memory by 250 values takes about 6 ms (was 170 to 450 ms), and by 20 values about 3 to 4 ms (was 18 to 47 ms). This affects Valkey pipes and `query_df`.
+- **Faster lookups of existing rows.** Building the request for the rows a sync may update takes 1 ms instead of 56 ms for 100,000 distinct object keys, and 8 ms instead of 19 ms for 100 distinct keys.
+- **Wide Pipelines start sooner.** A Pipeline with many pipes to sync starts the first ones while it still checks the rest.
+- **Pipelines read and write less engine state.** Plans read each pipe's latest sync time once instead of once for every child, and 201 pipes that sync at the same time record their progress in about 12 writes (was 207).
+- **Schedules that can never fire are recognized quickly.** `jan & feb` took more than ten seconds to report no next run.
+
+#### Installation
+
+Use `pip install meerschaum` or `cargo install meerschaum --locked` with Rust 1.95 or newer. Standalone Linux binaries require glibc 2.28 or newer. The macOS binaries are unsigned and have not been notarized.
+
 ### 5.2.11
 
 Cuts idle CPU, memory, connection and storage use on long-running instances.

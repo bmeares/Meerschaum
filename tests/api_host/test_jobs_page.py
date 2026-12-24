@@ -1,6 +1,6 @@
 """The Jobs page: Jobs and Runs tabs, and a job's logs viewed in a modal."""
 import json
-from tests.api_host._helpers import AS_VIEWER, run_python
+from tests.api_host._helpers import AS_VIEWER, FAKE_VIEWERS, extract_json, run_python
 
 
 def test_runs_is_a_tab_of_the_jobs_page(sandbox):
@@ -41,16 +41,14 @@ runs_page = cj.render_job_page_from_url('/dash/runs', {})
 tabs = find(jobs_page, 'jobs-page-tabs')
 runs_tabs = find(runs_page, 'jobs-page-tabs')
 
-### Jobs and runs land in their own tab: the jobs table and the runs' cards, from one listing.
+### Jobs and runs land in their own tab, both as the jobs table, from one listing.
 cj.get_job_snapshots = lambda: {
     'manual': SimpleNamespace(name='manual'),
     'execute-1': SimpleNamespace(name='execute-1'),
 }
 cj.is_automatic_job = lambda job: job.name.startswith('execute-')
 cj.job_visible_to_session = lambda job, session: True
-cj.build_job_card = lambda job, **kw: job.name
 cj.build_jobs_table = lambda jobs, **kw: [job.name for job in jobs]
-cj.build_cards_grid = lambda cards, n: list(cards)
 print('JSON:' + json.dumps({
     'runs_path': _paths['/dash/runs'] is pages.jobs.layout,
     'nav': sorted(_pages),
@@ -150,3 +148,144 @@ print('JSON:' + json.dumps(out))
     assert out['grown'] == [True, '\x1b[32mline 1\x1b[0m\nline 2\n', False]
     assert out['stopped'] == [False, True, True]
     assert out['closed'] == [None, None, True]
+
+
+def test_a_jobs_logs_and_errors_need_logs_read(sandbox):
+    """
+    A job's page has its logs, and a failing job its error line, only for a viewer with
+    `logs:read`; the page's refresh sends only what changed, and nothing to anyone else.
+    """
+    root, plugins = sandbox
+    result = run_python(root, plugins, FAKE_VIEWERS + '''
+import json
+from types import SimpleNamespace
+from dash.exceptions import PreventUpdate
+from meerschaum.api.dash import dash_app
+import meerschaum.api.dash._support as support
+import meerschaum.api.dash.callbacks.jobs as cj
+import meerschaum.api.dash.jobs as jm
+
+state = {'text': 'laps\\n  Could not reach the database.\\n', 'status': 'stopped'}
+def get_job(name, sysargs=None):
+    return SimpleNamespace(
+        name=name, sysargs=['sync', 'pipes'], label='sync pipes', status=state['status'],
+        began=None, paused=None, ended=None, stop_time=None, health=None,
+        result=(False, '(0 succeeded, 1 failed).'), exists=lambda: name == 'nightly',
+        get_logs=lambda: state['text'], get_daemon_properties=lambda: {},
+    )
+support.get_job = cj._get_job = get_job
+jm.jobs_route_group_allowed = lambda: True
+cj.job_visible_to_session = lambda job, session: True
+fake_viewers({
+    'reader': {'permissions': ['jobs:read', 'jobs:execute', 'logs:read']},
+    'blind': {'permissions': ['jobs:read']},
+})
+
+def session(who): return {'session-id': who}
+def refresh(who, meta):
+    try:
+        return [x if isinstance(x, (dict, int)) else 'no_update'
+                for x in cj.refresh_job_page_logs(1, meta, session(who))]
+    except PreventUpdate:
+        return 'prevented'
+
+out = {}
+for who in ('reader', 'blind'):
+    page = str(cj.render_job_page_from_url('/dash/jobs/nightly', session(who)))
+    out[who] = {
+        'logs': 'job-page-logs-view' in page,
+        'text': 'Could not reach' in page,
+        'start': "'action': 'start'" in page,
+        'delete': "'job-delete-button'" in page and 'DropdownMenuItem' in page,
+    }
+    rights = jm.job_rights(cj._viewer_of(who))
+    out[who]['row'] = 'Could not reach the database.' in str(
+        jm.build_job_row(get_job('nightly'), authenticated=True, rights=rights))
+missing = str(cj.render_job_page_from_url('/dash/jobs/nope', session('reader')))
+out['missing'] = 'Job not found' in missing
+meta = {'job': 'nightly', 'status': 'stopped', 'digest': cj._digest(state['text'])}
+out['same'] = refresh('reader', meta)
+state.update(text=state['text'] + 'more\\n', status='running')
+out['grown'] = refresh('reader', meta)
+out['refused'] = refresh('blind', meta)
+out['anonymous'] = refresh('nobody', meta)
+print('JSON:' + json.dumps(out))
+''')
+    out = extract_json(result)
+    assert out['reader'] == {'logs': True, 'text': True, 'start': True, 'delete': False, 'row': True}
+    assert out['blind'] == {'logs': False, 'text': False, 'start': False, 'delete': False, 'row': False}
+    assert out['missing']
+    assert out['same'] == ['no_update', 'no_update', 6000]
+    assert out['grown'][0]['status'] == 'running' and out['grown'][1]['text'].endswith('more\n')
+    assert out['grown'][2] == 1500
+    assert out['refused'] == out['anonymous'] == 'prevented'
+
+
+def test_the_error_line_of_a_jobs_output(sandbox):
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, '''
+import json
+from meerschaum.api.dash.job_logs import error_line
+stamp = '2026-10-27 11:58 | '
+log = '\\n'.join(stamp + line for line in [
+    ' ❌ Error while syncing \\x1b[1;37mPipe(\\x1b[0m\\'a\\', \\'b\\'):',
+    '    Could not stage new data from its SQL query definition.',
+    '  Could not stage new data from its        ',
+    '  SQL query definition.                    ',
+    ' 💢 It took 1.3 seconds to sync 1 pipe',
+    '    (0 succeeded, 1 failed).',
+    '',
+])
+print('JSON:' + json.dumps({
+    'log': error_line(log),
+    'colon': error_line('Failed to fetch data from sql:shop:\\n    the file is locked\\n'),
+    'summary': error_line('It took 1 second.\\n(0 succeeded, 1 failed).'),
+    'fine': error_line('Synced 3 pipes.'),
+    'twice': error_line("Pipe('a', 'b', instance='sql:x'): Failed to sync Pipe('a', 'b')."),
+    'once': error_line("Pipe('a', 'b'): Failed to sync Pipe('a', 'bc')."),
+    'none': error_line(None),
+}))
+'''))
+    assert out['log'] == 'Could not stage new data from its SQL query definition.'
+    assert out['colon'] == 'Failed to fetch data from sql:shop: the file is locked'
+    assert out['summary'] == out['fine'] == out['none'] == ''
+    ### A pipe is named once.
+    assert out['twice'] == "Failed to sync Pipe('a', 'b')."
+    assert out['once'] == "Pipe('a', 'b'): Failed to sync Pipe('a', 'bc')."
+
+
+def test_the_new_job_form_shows_a_schedules_next_runs(sandbox):
+    """The Schedule field takes what `-s` takes, and shows its next three runs or its problem."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, '''
+import json
+from datetime import datetime, timezone
+from meerschaum.api.dash.job_form import build_new_job_sysargs, schedule_summary
+now = datetime(2026, 10, 27, 11, 58, tzinfo=timezone.utc)
+def shown(schedule):
+    summary = schedule_summary(schedule, now=now)
+    if not summary: return []
+    children = summary.children
+    return [item.children for item in children] if isinstance(children, list) else children
+print('JSON:' + json.dumps({
+    'interval': shown('every 2 hours starting 2026-10-27 10:00'),
+    'now': shown('every 10 minutes')[0],
+    'cron': shown('0 6 * * 1'),
+    'zone': shown('daily and mon-fri starting 09:00 tz America/New_York'),
+    'never': shown('jan & feb'),
+    'jitter': len(shown('daily and mon-fri starting 09:00 tz America/New_York jitter 30')),
+    'bad': shown('every 10 lightyears'),
+    'empty': shown(' '),
+    'form': [build_new_job_sysargs(action='show version', repeat='schedule', schedule=s, omitted=frozenset())[0]
+             for s in ('0 6 * * 1', 'every 10 lightyears')],
+}))
+'''))
+    assert out['interval'] == ['Tue 27 Oct 12:00 UTC', 'Tue 27 Oct 14:00 UTC', 'Tue 27 Oct 16:00 UTC']
+    assert out['now'] == 'Now'
+    assert out['cron'] == ['Mon 02 Nov 06:00 UTC', 'Mon 09 Nov 06:00 UTC', 'Mon 16 Nov 06:00 UTC']
+    assert out['zone'][0] == 'Tue 27 Oct 09:00 UTC-0400' and out['zone'][-1] == 'Thu 29 Oct 09:00 UTC-0400'
+    assert out['never'] == 'No next run'
+    assert out['jitter'] == 3
+    assert out['bad'].startswith("Invalid interval 'lightyears'")
+    assert out['empty'] == []
+    assert out['form'] == [['show', 'version', '-s', '0 6 * * 1'], None]

@@ -2,8 +2,9 @@
  *
  * A Pipeline is read-only until Edit (`#pipelines-page[data-edit=true]`): then dragging a card
  * moves it (the shared layout, saved with Save), dragging from a card's handle to another card
- * proposes a parent -> child edge, and the menus offer Add Pipe and Remove from Pipeline. Zoom
- * and pan are remembered per Pipeline in this browser. */
+ * proposes a parent -> child edge, and the menus offer Add Pipe and Remove from Pipeline. The
+ * canvas opens fitted to its cards, and stays fitted until it is panned or zoomed. A phone shows
+ * the ordered list of stages (`.pipeline-stage-list`) until the canvas is asked for. */
 (function () {
     let runView = 'timeline';
     function setRunView(view) {
@@ -11,32 +12,77 @@
         document.querySelectorAll('.pipeline-run-detail').forEach(detail => {
             detail.dataset.runView = view;
             detail.querySelectorAll('button[data-run-view]').forEach(button => {
-                button.setAttribute('aria-selected', String(button.dataset.runView === view));
+                const selected = button.dataset.runView === view;
+                button.setAttribute('aria-selected', String(selected));
+                button.classList.toggle('active', selected);
             });
-            if (view === 'timeline') requestAnimationFrame(() => {
-                const plot = detail.querySelector('.js-plotly-plot');
-                if (plot && window.Plotly) window.Plotly.Plots.resize(plot);
-            });
+            if (view === 'timeline') resizePlots(detail);
         });
     }
+    function resizePlots(element) {
+        requestAnimationFrame(() => element?.querySelectorAll('.js-plotly-plot').forEach(plot => {
+            if (window.Plotly && plot.offsetWidth) window.Plotly.Plots.resize(plot);
+        }));
+    }
+    // The figures arrive in tokens (`pipeline_runs.figure_slot`): each is drawn in the theme's
+    // colors, and again when the theme changes.
+    const figures = {};
+    window.mrsmDrawPipelineFigure = function (id, figure) {
+        if (!figure) return window.dash_clientside.no_update;
+        figures[id] = figure;
+        return {type: 'Graph', namespace: 'dash_core_components', props: {
+            id: id, figure: paintFigure(id, figure), style: {height: figure.layout.height + 'px'},
+            config: {displayModeBar: false, scrollZoom: false, doubleClick: false}}};
+    };
+    // As many times under it as fit side by side (Plotly turns more to fit); fewer than four could be none.
+    function paintFigure(id, figure) {
+        const painted = window.mrsmTheme.figure(figure);
+        const width = document.getElementById(id + '-slot')?.offsetWidth || Math.min(window.innerWidth, 1200);
+        const names = figure.layout.yaxis?.visible === false ? 0 : 6.5 * Math.max(0, ...(figure.data[0]?.y || []).map(name => String(name).length));
+        // Names that would take the width of the bars go above them.
+        const above = names > 0 && (width < 600 || names > width * .4);
+        if (above) {
+            painted.data = painted.data.map(trace => ({...trace, offset: 0, width: .42}));
+            // (As labels inside the axis they would hide the times under them.)
+            painted.layout.yaxis = {...painted.layout.yaxis, showticklabels: false};
+            painted.layout.annotations = figure.data[0].y.map(name => ({
+                text: name, y: name, x: 0, xref: 'paper', xanchor: 'left', yanchor: 'bottom', showarrow: false}));
+        }
+        const room = above ? width : width - names;
+        painted.layout.xaxis = {...painted.layout.xaxis, tickangle: 0, nticks: Math.max(4, Math.floor(room / 100))};
+        return painted;
+    }
+    function repaintFigures() {
+        for (const [id, figure] of Object.entries(figures))
+            if (document.getElementById(id)) window.dash_clientside.set_props(id, {figure: paintFigure(id, figure)});
+    }
+    window.addEventListener('mrsm-theme-change', repaintFigures);
+    let painting = 0, paintedWidth = window.innerWidth;
+    window.addEventListener('resize', () => {
+        if (window.innerWidth === paintedWidth) return;
+        paintedWidth = window.innerWidth;
+        clearTimeout(painting);
+        painting = setTimeout(repaintFigures, 200);
+    });
     function page() { return document.getElementById('pipelines-page'); }
     function editing() { return page()?.dataset.edit === 'true'; }
     function setView(view) {
         const element = page();
         if (!element) return;
+        if (element.dataset.view === view) return;
         element.dataset.view = view;
-        for (const value of ['workspace', 'runs']) document.getElementById('pipeline-view-' + value)?.setAttribute('aria-selected', String(value === view));
-        if (view === 'runs') requestAnimationFrame(() => {
-            document.querySelectorAll('#pipeline-runs-panel .js-plotly-plot').forEach(plot => {
-                if (window.Plotly) window.Plotly.Plots.resize(plot);
-            });
-        });
+        for (const value of ['workspace', 'runs']) {
+            const tab = document.getElementById('pipeline-view-' + value);
+            tab?.setAttribute('aria-selected', String(value === view));
+            tab?.classList.toggle('active', value === view);
+        }
+        // The server reads the runs' details and history only while they are shown.
+        window.dash_clientside.set_props('pipeline-view', {data: view});
+        if (view === 'runs') resizePlots(document.getElementById('pipeline-runs-panel'));
     }
     function setPane(pane) {
         const workspace = document.getElementById('pipeline-workspace');
-        if (!workspace) return;
-        workspace.dataset.pane = pane;
-        if (pane === 'graph') requestAnimationFrame(() => document.getElementById('pipeline-fit')?.click());
+        if (workspace) workspace.dataset.pane = pane;
     }
     function exitFullscreen() {
         if (document.fullscreenElement?.id === 'pipeline-workspace') document.exitFullscreen().catch(() => {});
@@ -104,27 +150,39 @@
         else window.dash_clientside.set_props('pipeline-node-alert', {children: 'No output for this Pipe yet.'});
         dock.scrollIntoView({block: 'nearest'});
     }
+    // A state as `ui.status()` shows it: its word, and the class of its kind.
+    function stateLabel(status) {
+        const text = status.replaceAll('_', ' ');
+        return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+    function paintStage(element, ref, statuses) {
+        const kinds = JSON.parse(document.getElementById('pipeline-canvas-world')?.dataset.stateKinds || '{}');
+        const status = (statuses || {})[ref] || '';
+        element.dataset.status = status;
+        element.dataset.kind = status ? kinds[status] || 'none' : 'none';
+        const badge = element.querySelector('.pipeline-live-status');
+        if (badge) {
+            badge.className = 'mrsm-status mrsm-status-' + element.dataset.kind + ' pipeline-live-status';
+            badge.textContent = status ? stateLabel(status) : 'Not run';
+        }
+        // The reason is the finished run's: a stage which is running again has none yet.
+        const reason = element.querySelector('.pipeline-stage-reason');
+        const text = element.dataset.kind === 'bad' || element.dataset.kind === 'warn' ? (window._mrsmPipelineReasons || {})[ref] || '' : '';
+        if (reason) { reason.textContent = text; reason.title = text; }
+        return status;
+    }
     window.mrsmPaintPipelineStatuses = function (statuses) {
-        const colors = {running:'#3486bd', succeeded:'#2e9e5b', failed:'#d1495b',
-                        upstream_failed:'#d1495b', flush_pending:'#e0a526', rebuild_pending:'#e0a526',
-                        cancelled:'#9aa5b1', skipped:'#9aa5b1', pending:'#e0a526'};
         document.querySelectorAll('.pipeline-stage:not(.pipeline-placeholder)').forEach(card => {
-            if (!card.dataset.plannedColor) card.dataset.plannedColor = card.style.getPropertyValue('--stage-color');
-            const status = (statuses || {})[card.dataset.ref];
-            card.dataset.status = status || '';
-            let badge = card.querySelector('.pipeline-live-status');
-            if (!status) {
-                card.style.setProperty('--stage-color', card.dataset.plannedColor);
-                if (badge) badge.remove();
-                return;
-            }
-            card.style.setProperty('--stage-color', colors[status] || '#9aa5b1');
-            const label = card.querySelector('code');
-            if (label) card.title = label.textContent + ' — ' + status;
-            if (!badge) { badge = document.createElement('small'); badge.className = 'pipeline-live-status'; card.appendChild(badge); }
-            badge.textContent = status.replaceAll('_', ' ');
+            if (!card.querySelector('.pipeline-live-status')) return;
+            const status = paintStage(card, card.dataset.ref, statuses);
+            const label = card.querySelector('code')?.textContent || '';
+            card.title = label + (status ? ' — ' + stateLabel(status) : '');
+            card.setAttribute('aria-label', 'Inspect ' + label + (status ? ', ' + stateLabel(status) : ''));
         });
-        document.getElementById('pipeline-canvas')?._mrsmFilter?.();
+        document.querySelectorAll('.pipeline-stage-row[data-stage]').forEach(row => paintStage(row, row.dataset.stage, statuses));
+        const canvas = document.getElementById('pipeline-canvas');
+        canvas?._mrsmDrawEdges?.();
+        canvas?._mrsmFilter?.();
     };
     // Canvas tools are delegated (see the document listeners below), so a re-rendered button
     // works at once and always acts on the canvas mounted now.
@@ -137,7 +195,7 @@
         if (element && element._mrsmViewSearch !== location.search) {
             element._mrsmViewSearch = location.search;
             const query = new URLSearchParams(location.search);
-            if (query.has('run_id') || ['status', 'pipe'].some(key => query.has(key))) setView('runs');
+            if (query.get('tab') === 'runs' || ['run_id', 'status', 'pipe'].some(key => query.has(key))) setView('runs');
         }
         openRequested();
         const workspace = document.getElementById('pipeline-workspace');
@@ -170,33 +228,27 @@
         let proposal = null;
         function drawEdges() {
             svg.replaceChildren();
-            const curve = (x, y, u, v, color, dashed) => {
+            const line = (d, state) => {
                 const path = document.createElementNS(ns, 'path');
+                path.setAttribute('d', d);
+                path.setAttribute('class', 'pipeline-edge pipeline-edge-' + state);
+                svg.appendChild(path);
+            };
+            const curve = (x, y, u, v, state) => {
                 // End the curve before a straight landing, so its tangent never crosses the arrow.
                 const landing = u - 16, middle = (x + landing) / 2;
-                path.setAttribute('d', `M${x},${y} C${middle},${y} ${middle},${v} ${landing},${v} L${u-7},${v}`);
-                path.setAttribute('fill', 'none'); path.setAttribute('stroke', color);
-                path.setAttribute('stroke-width', '2');
-                path.setAttribute('stroke-linecap', 'round');
-                if (dashed) path.setAttribute('stroke-dasharray', '6 5');
-                svg.appendChild(path);
-                const arrow = document.createElementNS(ns, 'path');
-                arrow.setAttribute('d', `M${u-8},${v-5} L${u},${v} L${u-8},${v+5}`);
-                arrow.setAttribute('fill', 'none');
-                arrow.setAttribute('stroke', dashed ? color : '#a7c8df');
-                arrow.setAttribute('stroke-width', '2');
-                arrow.setAttribute('stroke-linecap', 'round');
-                arrow.setAttribute('stroke-linejoin', 'round');
-                svg.appendChild(arrow);
+                line(`M${x},${y} C${middle},${y} ${middle},${v} ${landing},${v} L${u-3},${v}`, state);
+                line(`M${u-8},${v-5} L${u},${v} L${u-8},${v+5}`, state + ' pipeline-edge-arrow');
             };
             for (const edge of JSON.parse(world.dataset.edges || '[]')) {
                 const a = cards.get(edge.parent), b = cards.get(edge.child);
                 if (!a || !b) continue;
                 curve(a.offsetLeft + a.offsetWidth, a.offsetTop + a.offsetHeight/2,
-                      b.offsetLeft - 8, b.offsetTop + b.offsetHeight/2, '#809aad', false);
+                      b.offsetLeft - 8, b.offsetTop + b.offsetHeight/2, a.dataset.kind === 'bad' ? 'bad' : 'plain');
             }
-            if (proposal) curve(proposal.x, proposal.y, proposal.u, proposal.v, '#e0a526', true);
+            if (proposal) curve(proposal.x, proposal.y, proposal.u, proposal.v, 'proposed');
         }
+        canvas._mrsmDrawEdges = drawEdges;
         drawEdges();
         world.prepend(svg);
         // Discarding unsaved moves puts every card back where the saved layout has it.
@@ -211,10 +263,12 @@
             });
             drawEdges();
         };
-        const viewportKey = 'mrsm-pipeline-viewport:' + (world.dataset.registry || '') + '|' + (world.dataset.pipeline || world.dataset.focus || location.pathname);
-        let saved = {};
-        try { saved = JSON.parse(localStorage.getItem(viewportKey) || '{}'); } catch (_) {}
-        let scale = saved.scale || 1, x = saved.x || 0, y = saved.y || 0;
+        const viewportKey = (world.dataset.registry || '') + '|' + (world.dataset.pipeline || world.dataset.focus || location.pathname);
+        // Kept through re-renders of this page. `moved`: panned or zoomed, so no longer refitted.
+        const holder = canvas.closest('main') || document.body;
+        if (holder._mrsmViewport?.key !== viewportKey) holder._mrsmViewport = {key: viewportKey, moved: false};
+        const viewport = holder._mrsmViewport;
+        let scale = viewport.scale || 1, x = viewport.x || 0, y = viewport.y || 0;
         // A gesture outlives a re-render (an edit's draft re-renders the canvas, sometimes the
         // canvas element itself): it lives on the page, and a replaced card is found by its Pipe.
         const g = window._mrsmCanvasGesture = window._mrsmCanvasGesture || {drag: null, moved: false};
@@ -234,32 +288,42 @@
         }
         const draw = () => {
             world.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
-            try { localStorage.setItem(viewportKey, JSON.stringify({scale, x, y})); } catch (_) {}
+            Object.assign(viewport, {scale, x, y});
         };
         const zoom = factor => {
             const next = Math.max(.15, Math.min(2, scale * factor));
             x = canvas.clientWidth/2 - (canvas.clientWidth/2-x)*next/scale;
             y = canvas.clientHeight/2 - (canvas.clientHeight/2-y)*next/scale;
-            scale = next; draw();
+            scale = next; viewport.moved = true; draw();
         };
+        const show = (shown, limit) => {
+            if (!shown.length || !canvas.clientWidth) return;
+            const left = Math.min(...shown.map(node => node.offsetLeft)) - 24;
+            const top = Math.min(...shown.map(node => node.offsetTop)) - 24;
+            const right = Math.max(...shown.map(node => node.offsetLeft + node.offsetWidth)) + 24;
+            const bottom = Math.max(...shown.map(node => node.offsetTop + node.offsetHeight)) + 24;
+            scale = Math.max(.15, Math.min(limit, canvas.clientWidth / (right-left), canvas.clientHeight / (bottom-top)));
+            x = canvas.clientWidth/2 - (left+right)/2*scale;
+            y = canvas.clientHeight/2 - (top+bottom)/2*scale; draw();
+        };
+        const focused = currentCards.find(card => card.dataset.ref === (world.dataset.focus || window._mrsmPipelineSelectedRef));
+        if (focused) focused.setAttribute('aria-pressed', 'true');
         const fit = () => {
-            const visibleCards = Array.from(cards.values()).filter(card => getComputedStyle(card).visibility !== 'hidden');
-            const minX = Math.min(0, ...visibleCards.map(card => card.offsetLeft));
-            const minY = Math.min(0, ...visibleCards.map(card => card.offsetTop));
-            const maxX = Math.max(world.offsetWidth, ...visibleCards.map(card => card.offsetLeft + card.offsetWidth));
-            const maxY = Math.max(world.offsetHeight, ...visibleCards.map(card => card.offsetTop + card.offsetHeight));
-            scale = Math.min(1, canvas.clientWidth / Math.max(1, maxX-minX+32), canvas.clientHeight / Math.max(1, maxY-minY+32));
-            x = (canvas.clientWidth-(maxX-minX)*scale)/2-minX*scale;
-            y = (canvas.clientHeight-(maxY-minY)*scale)/2-minY*scale; draw();
+            viewport.moved = false;
+            // Not by computed visibility: a page still loading hides the whole canvas.
+            show(currentCards.concat(Array.from(world.querySelectorAll('.pipeline-group')))
+                .filter(node => !node.matches('.pipeline-groups-collapsed .pipeline-stage[data-grouped=true]')), 1);
         };
+        // A graph too large to read when it fits opens on the pipe it is about.
+        const open = () => { fit(); if (scale < .4 && world.dataset.focus && focused) show([focused], .6); };
         on('pipeline-fit', fit);
         canvas._mrsmResizeObserver?.disconnect();
-        let lastWidth = 0, lastHeight = 0, fitted = !!saved.scale;
+        let lastWidth = 0, lastHeight = 0;
         canvas._mrsmResizeObserver = new ResizeObserver(entries => {
             const {width, height} = entries[0].contentRect;
             if (!width || !height || (width === lastWidth && height === lastHeight)) return;
             lastWidth = width; lastHeight = height;
-            if (!fitted) { fitted = true; requestAnimationFrame(fit); }
+            if (!viewport.moved && !g.drag) open();
         });
         canvas._mrsmResizeObserver.observe(canvas);
         on('pipeline-fullscreen', async () => {
@@ -273,22 +337,39 @@
         });
         on('pipeline-center', () => {
             const selected = Array.from(cards.values()).filter(card => card.getAttribute('aria-pressed') === 'true');
-            if (selected.length) {
-                const left = Math.min(...selected.map(card => card.offsetLeft));
-                const right = Math.max(...selected.map(card => card.offsetLeft + card.offsetWidth));
-                const top = Math.min(...selected.map(card => card.offsetTop));
-                const bottom = Math.max(...selected.map(card => card.offsetTop + card.offsetHeight));
-                scale = Math.min(1, canvas.clientWidth / (right-left+80), canvas.clientHeight / (bottom-top+80));
-                x = canvas.clientWidth/2 - (left+right)/2*scale;
-                y = canvas.clientHeight/2 - (top+bottom)/2*scale; draw();
-            }
+            viewport.moved = true;
+            show(selected, 1);
         });
+        // A phone's choice between the list of stages and the canvas.
+        const showStages = kind => {
+            holder._mrsmStages = kind;
+            const shell = canvas.closest('.pipeline-canvas-shell');
+            shell.dataset.stages = kind;
+            for (const value of ['list', 'canvas'])
+                document.getElementById('pipeline-show-' + value)?.setAttribute('aria-pressed', String(value === kind));
+        };
+        on('pipeline-show-list', () => showStages('list'));
+        on('pipeline-show-canvas', () => showStages('canvas'));
+        showStages(holder._mrsmStages || 'list');
+        // A card reached with Tab comes into view.
+        canvas._mrsmReveal = card => {
+            canvas.scrollLeft = canvas.scrollTop = 0;
+            const box = card.getBoundingClientRect(), frame = canvas.getBoundingClientRect();
+            if (box.left >= frame.left && box.right <= frame.right && box.top >= frame.top && box.bottom <= frame.bottom) return;
+            viewport.moved = true;
+            x += frame.left + frame.width/2 - (box.left + box.right)/2;
+            y += frame.top + frame.height/2 - (box.top + box.bottom)/2; draw();
+        };
         on('pipeline-add-node', openEditor);
         const filter = () => cards.forEach(card => {
             const text = (document.getElementById('pipeline-canvas-search')?.value || '').toLowerCase();
             const wanted = document.getElementById('pipeline-canvas-status')?.value;
             const status = (window._mrsmPipelineStatuses || {})[card.dataset.ref];
-            card.classList.toggle('pipeline-search-hidden', !card.textContent.toLowerCase().includes(text) || !!(wanted && wanted !== status));
+            const hidden = !(card.querySelector('code') || card).textContent.toLowerCase().includes(text) || !!(wanted && wanted !== status);
+            card.classList.toggle('pipeline-search-hidden', hidden);
+            document.querySelectorAll('.pipeline-stage-row[data-stage]').forEach(row => {
+                if (row.dataset.stage === card.dataset.ref) row.parentElement.hidden = hidden;
+            });
         });
         canvas._mrsmFilter = filter;
         on('pipeline-collapse-groups', () => world.classList.toggle('pipeline-groups-collapsed'));
@@ -305,7 +386,7 @@
             menu.style.left = Math.min(left, innerWidth - 230) + 'px';
             menu.style.top = Math.min(top, innerHeight - 220) + 'px';
             const button = (label, fn) => {
-                const b = document.createElement('button'); b.textContent = ({'Inspect Pipe':'ⓘ ', 'View output':'▤ ', 'Remove from Pipeline':'− ', 'Add Pipe':'+ '}[label] || '▶ ') + label; b.setAttribute('role', 'menuitem');
+                const b = document.createElement('button'); b.textContent = label; b.setAttribute('role', 'menuitem');
                 b.onclick = () => { menu.remove(); fn(); }; menu.appendChild(b);
             };
             if (node) {
@@ -378,7 +459,7 @@
                     scale = Math.max(.15, Math.min(2, g.pinch.scale * Math.hypot(b.x-a.x, b.y-a.y) / g.pinch.distance));
                     x = (a.x+b.x)/2 - box.left - g.pinch.worldX*scale;
                     y = (a.y+b.y)/2 - box.top - g.pinch.worldY*scale;
-                    draw(); return;
+                    viewport.moved = true; draw(); return;
                 }
             }
             // A press that landed on a card while it was being replaced never reached the canvas:
@@ -399,8 +480,8 @@
                 g.drag.lastTop = g.drag.top + (e.clientY-g.drag.startY)/scale;
                 g.drag.node.style.left = g.drag.lastLeft + 'px';
                 g.drag.node.style.top = g.drag.lastTop + 'px';
-                drawEdges();
-            } else { x=e.clientX-g.drag.x; y=e.clientY-g.drag.y; draw(); }
+                viewport.moved = true; drawEdges();
+            } else { x=e.clientX-g.drag.x; y=e.clientY-g.drag.y; viewport.moved = true; draw(); }
         };
         canvas.onpointerup = e => {
             g.touches.delete(e.pointerId);
@@ -450,7 +531,7 @@
             if (e.key === '+' || e.key === '=') zoom(1.25);
             else if (e.key === '-') zoom(.8);
             else if (e.key === '0') fit();
-            else if (e.key.startsWith('Arrow')) {e.preventDefault();x += e.key==='ArrowLeft'?40:e.key==='ArrowRight'?-40:0;y += e.key==='ArrowUp'?40:e.key==='ArrowDown'?-40:0;draw();}
+            else if (e.key.startsWith('Arrow')) {e.preventDefault();x += e.key==='ArrowLeft'?40:e.key==='ArrowRight'?-40:0;y += e.key==='ArrowUp'?40:e.key==='ArrowDown'?-40:0;viewport.moved = true;draw();}
         };
         canvas.onclick = e => {
             if (e.detail !== 0 && (g.suppressTouchClick || g.moved)) {
@@ -474,14 +555,8 @@
                 document.getElementById('pipeline-workspace')?.classList.add('pipeline-has-selection');
             }
         };
-        const focused = Array.from(cards.values()).find(card => card.dataset.ref === (world.dataset.focus || window._mrsmPipelineSelectedRef));
-        if (focused && !saved.scale) {
-            x = canvas.clientWidth/2 - (focused.offsetLeft + focused.offsetWidth/2)*scale;
-            y = canvas.clientHeight/2 - (focused.offsetTop + focused.offsetHeight/2)*scale;
-            focused.setAttribute('aria-pressed', 'true');
-        }
-        window.mrsmPaintPipelineStatuses(window._mrsmPipelineStatuses);
-        draw();
+        window.mrsmPaintPipelineStatuses({...window._mrsmPipelineStatuses, ...window.mrsmLiveRunStatuses?.()});
+        if (viewport.moved) draw(); else open();
         // These cards are wired up (tests wait for it after a re-render).
         world.dataset.mounted = 'true';
     }
@@ -540,8 +615,18 @@
     document.addEventListener('click', e => {
         const runViewButton = e.target.closest('.pipeline-run-detail button[data-run-view]');
         if (runViewButton) setRunView(runViewButton.dataset.runView);
-        const runLink = e.target.closest('.pipeline-run-link[data-run-id]');
-        if (runLink) { e.preventDefault(); window.dash_clientside.set_props('pipeline-selected-run', {data:runLink.dataset.runId}); return; }
+        const runLink = e.target.closest('a[data-run-id]');
+        if (runLink && page() && !e.ctrlKey && !e.metaKey) {
+            e.preventDefault();
+            window.dash_clientside.set_props('pipeline-selected-run', {data:runLink.dataset.runId});
+            setView('runs');
+            return;
+        }
+        const row = e.target.closest('.pipeline-stage-row[data-stage]');
+        if (row) {
+            Array.from(document.querySelectorAll('.pipeline-stage')).find(card => card.dataset.ref === row.dataset.stage)?.click();
+            return;
+        }
         if (e.target.closest('#pipeline-recent-runs')) {
             window.dash_clientside.set_props('pipeline-selected-run', {data:null});
             const query = new URLSearchParams(location.search); query.delete('run_id');
@@ -569,6 +654,10 @@
         const icon = e.target.closest('.pipeline-node-output-icon');
         if (icon) { e.preventDefault(); e.stopPropagation(); showOutput(icon.closest('.pipeline-stage').dataset.ref); }
     }, true);
+    document.addEventListener('focusin', e => {
+        const card = e.target.closest?.('.pipeline-stage');
+        if (card && card.matches(':focus-visible')) document.getElementById('pipeline-canvas')?._mrsmReveal?.(card);
+    });
     document.addEventListener('toggle', e => {
         if (e.target.id === 'pipeline-draft-editor')
             document.getElementById('pipeline-add-node')?.setAttribute('aria-expanded', String(e.target.open));

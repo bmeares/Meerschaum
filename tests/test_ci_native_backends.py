@@ -42,11 +42,14 @@ def test_every_native_test_names_a_real_target_module_and_test():
         else:
             # A suite runs only the module (and test) its filter names, never the whole bundle.
             assert test.filter and '::' in test.filter, f'{name}: a suite target needs a module filter'
-            module = test.filter.split('::')[0]
-            declared = re.findall(r'^\s*(?:pub\s+)?mod\s+(\w+)\s*;', source.read_text(), re.M)
-            assert module in declared, f'{name}: {source} does not declare `mod {module};`'
-            module_file = source.parent / f'{module}.rs'
-            assert module_file.is_file(), f'{name}: missing {module_file}'
+            module_file, folder = source, source.parent
+            for module in test.filter.split('::')[:-1]:
+                declared = re.findall(r'^\s*(?:pub\s+)?mod\s+(\w+)\s*;', module_file.read_text(), re.M)
+                assert module in declared, f'{name}: {module_file} does not declare `mod {module};`'
+                choices = [folder / f'{module}.rs', folder / module / 'mod.rs']
+                module_file = next((path for path in choices if path.is_file()), None)
+                assert module_file is not None, f'{name}: missing {choices}'
+                folder = folder / module
         text = module_file.read_text()
         test_name = (test.filter or '').split('::')[-1]
         if test_name:
@@ -152,6 +155,7 @@ def test_native_connections_drop_ambient_credentials_and_use_distinct_valkey_dat
     assert not set(native_backends.APPEND_URIS.values()) & env.keys()
     assert env['MRSM_VALKEY_TEST_URL'] == 'redis://127.0.0.1:43104/12'
     assert env['MRSM_VALKEY_FIRST_USER_TEST_URL'] == 'redis://127.0.0.1:43104/13'
+    assert env['MRSM_TEST_VALKEY_URI'] == 'redis://127.0.0.1:43104/14'
     with_python = native_environment(tmp_path, ports, {'PATH': '/usr/bin', 'MRSM_PYTHON': '/opt/venv/bin/python'})
     assert with_python['MRSM_PYTHON'] == '/opt/venv/bin/python'
     assert with_python['PYTHONPATH'] == str(REPO)

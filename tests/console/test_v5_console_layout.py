@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.console.conftest import Server, Tab
+from tests.console.conftest import Server, Tab, show_canvas
 from tests.console.test_console import SETUP_PIPES
 
 pytestmark = pytest.mark.console
@@ -55,6 +55,7 @@ assert mrsm.Pipeline('alpha', instance=conn).sync().success
 def open_canvas(tab):
     tab.goto_until('/dash/pipelines/alpha', '#pipelines-page',
                    "document.getElementById('pipeline-canvas-world')?.dataset.mounted === 'true'")
+    show_canvas(tab.page)
 
 
 @pytest.mark.parametrize('width', [375, 768, 1440, 1920, 2560])
@@ -65,11 +66,13 @@ def test_full_width_pages_and_view_options_never_move(layout_server, browser, wi
         tab.login(path='/dash')
         page = tab.page
         geometry = {'width': width}
-        for route, selector in [('/dash/pipes', '#pipes-page'),
-                                ('/dash/pipelines', '#pipelines-list-page')]:
+        ### A page on the shared parts (`ui.page`) is centered and at most 1600 px wide.
+        for route, selector, page_width in [('/dash/pipes', '#pipes-page', min(width, 1600)),
+                                            ('/dash/pipelines', '#pipelines-list-page', min(width, 1600))]:
             tab.goto(route, selector)
             box = page.locator(selector).bounding_box()
-            assert abs(box['width'] - width) <= 1, (route, box)
+            assert abs(box['width'] - page_width) <= 1, (route, box)
+            assert abs(box['x'] - (width - page_width) / 2) <= 1, (route, box)
             geometry[route] = box
             if route.endswith('pipelines'):
                 table = page.locator('.pipelines-runbook')
@@ -141,7 +144,7 @@ def test_runbook_search_sort_details_navigation_and_viewer_acl(layout_server, br
         requests = []
         page.on('request', lambda request: requests.append(request.url) if request.method == 'POST' else None)
         page.locator('#pipelines-search').fill('w7child')
-        page.wait_for_function("document.getElementById('pipelines-visible-count').textContent === '1 of 3 Pipelines'")
+        page.wait_for_function("document.getElementById('pipelines-visible-count').textContent === '1 of 3'")
         assert page.locator('.pipeline-list-entry:visible').get_attribute('data-pipeline') == 'alpha'
         page.locator('#pipelines-search').fill('no such pipeline')
         page.locator('#pipelines-no-matches').wait_for()
@@ -168,8 +171,9 @@ def test_runbook_search_sort_details_navigation_and_viewer_acl(layout_server, br
         entry.locator('.pipeline-member-preview').wait_for(state='hidden')
         for link in entry.locator('.pipeline-list-actions a').all():
             assert 'instance=sql%3Aw7console' in link.get_attribute('href')
-        entry.locator('a:text-is("Open")').click()
+        entry.locator('a:text-is("alpha")').click()
         page.wait_for_url('**/dash/pipelines/alpha?instance=sql%3Aw7console')
+        show_canvas(page)
         page.locator('.pipeline-stage').first.wait_for(timeout=30000)
         assert not page.locator('#pipeline-edit-toggle').is_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -203,7 +207,7 @@ def test_runbook_history_link_opens_the_selected_run(layout_server, browser):
         page.wait_for_url(lambda url: urlparse(url).path == '/dash/pipelines/alpha'
                           and parse_qs(urlparse(url).query).get('run_id') == [run_id], timeout=5000)
         page.wait_for_selector('#pipelines-gantt .barlayer .point', timeout=30000)
-        assert run_id in page.locator('#pipelines-gantt .gtitle').text_content()
+        assert run_id in page.locator('#pipeline-run-title').text_content()
         assert not tab.errors, tab.errors
     finally:
         context.close()

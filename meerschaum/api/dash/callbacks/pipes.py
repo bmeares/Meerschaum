@@ -18,163 +18,23 @@ import dash_bootstrap_components as dbc
 import meerschaum as mrsm
 from meerschaum.api.dash import dash_app
 from meerschaum.api.dash.components import alert_from_success_tuple
-from meerschaum.api.dash.pipes import (
-    build_relations_body,
-    add_pipe_relation,
-    remove_pipe_relation,
-)
-from meerschaum.api.dash import access, pipes_table, pipe_detail, new_pipe
+from meerschaum.api.dash.pipes import add_pipe_relation, build_relations_body, remove_pipe_relation
+from meerschaum.api.dash import access, pipes_table, pipes_table_html, pipe_detail, new_pipe, editors
+from meerschaum.api.dash.callbacks import pipe_data as _pipe_data, pipes_bulk as _pipes_bulk, pipes_filters as _pipes_filters
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-
-#: The keys filters' dropdowns, in order.
-KEY_FILTERS = (
-    ('connector_keys', 'pipes-connector-keys-dropdown'),
-    ('metric_keys', 'pipes-metric-keys-dropdown'),
-    ('location_keys', 'pipes-location-keys-dropdown'),
-    ('tags', 'pipes-tags-dropdown'),
-)
+_pipe_data.register_callbacks(dash_app)
+_pipes_bulk.register_callbacks(dash_app)
+_pipes_filters.register_callbacks(dash_app)
 
 #: The direction a column sorts in when its header is first clicked.
 DEFAULT_ASCENDING = {'pipe': True, 'rows': False, 'sync_time': False, 'status': True, 'team': True}
 
 
-def _is_table_path(pathname: Optional[str]) -> bool:
-    return str(pathname or '').rstrip('/') == '/dash/pipes'
-
-
 # ------------------------------------------------------------------------------------------------
 # The table
 # ------------------------------------------------------------------------------------------------
-
-@dash_app.callback(
-    *[Output(dropdown_id, 'options') for _, dropdown_id in KEY_FILTERS],
-    *[Output(dropdown_id, 'value') for _, dropdown_id in KEY_FILTERS],
-    Input('pipes-location', 'pathname'),
-    State('pipes-location', 'search'),
-    State('pipes-page-meta', 'data'),
-    State('session-store', 'data'),
-)
-def init_pipes_filters(pathname, search, page_meta, session_data):
-    """Fill the key and tag filters from the URL and the instance's keys."""
-    viewer = access.resolve_viewer(session_data)
-    if not _is_table_path(pathname) or not viewer.can_read_pipes:
-        raise PreventUpdate
-    filters = pipes_table.filters_from_search(search)
-    instance_keys = (page_meta or {}).get('instance') or pipes_table.global_instance_keys()
-    from meerschaum.api.dash import engine
-    try:
-        options = pipes_table.filter_options(
-            engine.get_instance(instance_keys, strict=True),
-            viewer=viewer,
-        )
-    except Exception:
-        options = {key: [] for key, _ in KEY_FILTERS}
-    out_options, out_values = [], []
-    for key, _ in KEY_FILTERS:
-        selected = [str(value) for value in filters.get(key, [])]
-        out_options.append(sorted(set(options.get(key, [])) | set(selected), key=str.lower))
-        out_values.append(selected)
-    return (*out_options, *out_values)
-
-
-@dash_app.callback(
-    Output('pipes-location', 'search'),
-    Input('pipes-connector-keys-dropdown', 'value', allow_optional=True),
-    Input('pipes-metric-keys-dropdown', 'value', allow_optional=True),
-    Input('pipes-location-keys-dropdown', 'value', allow_optional=True),
-    Input('pipes-tags-dropdown', 'value', allow_optional=True),
-    Input('pipes-status-select', 'value', allow_optional=True),
-    Input('pipes-clear-all-button', 'n_clicks', allow_optional=True),
-    Input('pipes-scope-select', 'value', allow_optional=True),
-    State('pipes-location', 'search'),
-    State('pipes-page-meta', 'data'),
-    State('pipes-search', 'value', allow_optional=True),
-    prevent_initial_call=True,
-)
-def update_location_on_pipes_filter_change(
-    connector_keys: Optional[List[str]],
-    metric_keys: Optional[List[str]],
-    location_keys: Optional[List[str]],
-    tags: Optional[List[str]],
-    status: Optional[str],
-    clear_all_button_n_clicks: Optional[int],
-    scope: Optional[str],
-    current_search: Optional[str],
-    page_meta: Optional[Dict[str, Any]],
-    search_text: Optional[str] = None,
-):
-    """
-    Keep the filters in the URL (`?connector_keys=...&tags=...&status=...&scope=mine&q=...`), so
-    a filtered table can be shared; a deep link's `instance` stays. Typing in the search box
-    updates `q` in place (below), without a history entry per word.
-    """
-    if dash.callback_context.triggered_id == 'pipes-clear-all-button':
-        if not clear_all_button_n_clicks:
-            raise PreventUpdate
-        connector_keys, metric_keys, location_keys, tags, status = [], [], [], [], 'any'
-        search_text = ''
-        scope = 'all'
-    page_meta = page_meta or {}
-    instance = page_meta.get('instance', None)
-    if instance == page_meta.get('global', None):
-        instance = None
-    search = pipes_table.search_from_filters(
-        connector_keys, metric_keys, location_keys, tags, status, instance=instance, q=search_text,
-        scope=scope,
-    )
-    if search == (current_search or ''):
-        raise PreventUpdate
-    return search
-
-
-### The search is in the URL (`?q=`) so a searched table can be shared. Typing replaces the
-### current history entry (the filters above add one per change). `dcc.Location` compares its
-### props with the address bar and pushes its own `href` back when they differ, so its props are
-### set to the new address too (the rows are not read again: `load_pipes_rows`).
-dash_app.clientside_callback(
-    """
-    function(text) {
-        if (window.location.pathname.replace(/\\/+$/, '') !== '/dash/pipes') {
-            return dash_clientside.no_update;
-        }
-        const q = String(text || '').trim();
-        const parts = window.location.search.replace(/^\\?/, '').split('&')
-            .filter(part => part && part.split('=')[0] !== 'q');
-        if (q) parts.push('q=' + encodeURIComponent(q).replace(/%20/g, '+'));
-        const search = parts.length ? '?' + parts.join('&') : '';
-        if (search === window.location.search) {
-            return dash_clientside.no_update;
-        }
-        window.history.replaceState(
-            window.history.state, '', window.location.pathname + search + window.location.hash,
-        );
-        dash_clientside.set_props(
-            'pipes-location', {search: window.location.search, href: window.location.href},
-        );
-        return dash_clientside.no_update;
-    }
-    """,
-    Output('pipes-search-url', 'children'),
-    Input('pipes-search', 'value'),
-)
-
-
-@dash_app.callback(
-    *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
-    Output('pipes-status-select', 'value'),
-    Output('pipes-search', 'value'),
-    Output('pipes-scope-select', 'value'),
-    Input('pipes-clear-all-button', 'n_clicks'),
-    prevent_initial_call=True,
-)
-def clear_pipes_filters(n_clicks):
-    """Clear all: no keys, tags, status, owner filter or search."""
-    if not n_clicks:
-        raise PreventUpdate
-    return [], [], [], [], 'any', '', 'all'
-
 
 @dash_app.callback(
     Output('pipes-rows-store', 'data'),
@@ -185,19 +45,29 @@ def clear_pipes_filters(n_clicks):
     State('pipes-page-meta', 'data'),
     State('session-store', 'data'),
     State('pipes-rows-store', 'data'),
+    Input('pipes-tags-changed', 'data'),
+    Input('pipes-bulk-finished', 'data'),
 )
-def load_pipes_rows(search, refresh_clicks, pathname, page_meta, session_data, rows_store=None):
+def load_pipes_rows(
+    search, refresh_clicks, pathname, page_meta, session_data, rows_store=None, tags_changed=None,
+    bulk_finished=None,
+):
     """
-    List the pipes matching the URL's filters (keys, tags and targets only: fast). Refresh starts
-    a new `generation`, which drops the statistics computed so far. A URL that changed only its
-    search or status keeps the rows (those narrow the table without a new read).
+    Read the pipes matching the URL's filters (keys, tags and targets only: fast) and tell the
+    page which rows it shows: they stay on the server (`pipes_table.store_rows`). Refresh, and an
+    action on the selected pipes, forget every statistic. A URL that changed only its search or
+    status keeps the rows (those narrow the table without a new read).
     """
     viewer = access.resolve_viewer(session_data)
-    if not _is_table_path(pathname) or not viewer.can_read_pipes:
+    if not _pipes_filters.is_table_path(pathname) or not viewer.can_read_pipes:
         raise PreventUpdate
-    refreshed = dash.callback_context.triggered_id == 'pipes-refresh-button'
-    if refreshed:
-        if not refresh_clicks:
+    refreshed = {
+        'pipes-refresh-button': refresh_clicks,
+        'pipes-tags-changed': tags_changed,
+        'pipes-bulk-finished': bulk_finished,
+    }.get(dash.callback_context.triggered_id)
+    if refreshed is not None:
+        if not refreshed:
             raise PreventUpdate
         pipes_table.clear_cache()
     filters = pipes_table.filters_from_search(search)
@@ -209,50 +79,32 @@ def load_pipes_rows(search, refresh_clicks, pathname, page_meta, session_data, r
         and rows_store.get('rows_key') == rows_key
     ):
         raise PreventUpdate
-    from meerschaum.api.dash import engine
+    store = {
+        'instance': instance_keys,
+        'filters': {key: filters[key] for key, _ in _pipes_filters.KEY_FILTERS},
+        ### A failed read (no key) is tried again on the next change of the URL.
+        'rows_key': None,
+        'loaded': time.time(),
+        ### Whether the Team column has anything to say.
+        'teams': bool(viewer.own_teams),
+    }
     if not refreshed and (page_meta or {}).get('instance_blocked'):
-        store = {
-            'instance': instance_keys,
-            'rows': [],
-            'search': search or '',
-            'rows_key': None,
-            'loaded': time.time(),
-            'generation': int(refresh_clicks or 0),
-            'me': pipes_table.viewer_summary(viewer),
-            'teams': bool(viewer.own_teams),
-        }
         return store, []
+    from meerschaum.api.dash import engine
     instance = None
     try:
         instance = engine.get_instance(instance_keys, strict=True)
         rows = pipes_table.list_rows(
-            instance,
-            connector_keys=filters['connector_keys'],
-            metric_keys=filters['metric_keys'],
-            location_keys=filters['location_keys'],
-            tags=filters['tags'],
-            viewer=viewer,
+            instance, viewer=viewer, max_age=_pipes_filters.SAME_LOAD_SECONDS, **store['filters'],
         )
-        alert = []
     except Exception as e:
-        rows = []
-        alert = alert_from_success_tuple((
+        return store, alert_from_success_tuple((
             False,
             f"Failed to get pipes for instance '{instance_keys}':\n{pipes_table.error_text(e, instance)}",
         ))
-    store = {
-        'instance': instance_keys,
-        'rows': rows,
-        'search': search or '',
-        ### A failed read is tried again on the next change of the URL.
-        'rows_key': (None if alert else rows_key),
-        'loaded': time.time(),
-        'generation': int(refresh_clicks or 0),
-        ### Mine / My teams, and whether the Team column has anything to say.
-        'me': pipes_table.viewer_summary(viewer),
-        'teams': bool(any(row.get('team') for row in rows) or viewer.own_teams),
-    }
-    return store, alert
+    store['rows_key'] = rows_key
+    store['teams'] = bool(store['teams'] or any(row.get('team') for row in rows))
+    return store, []
 
 
 def _sort_args(sort: Optional[Dict[str, Any]]):
@@ -270,7 +122,8 @@ def _sort_args(sort: Optional[Dict[str, Any]]):
 dash_app.clientside_callback(
     """
     function(rendered) {
-        if (!rendered) return dash_clientside.no_update;
+        if (window.mrsmPipes) window.mrsmPipes.rendered(rendered);
+        if (!rendered || rendered.complete) return dash_clientside.no_update;
         setTimeout(function () {
             if (window.location.pathname.replace(/\\/+$/, '') !== '/dash/pipes'
                 || !document.getElementById('pipes-table-body')) return;
@@ -291,46 +144,34 @@ dash_app.clientside_callback(
     State('pipes-sort-store', 'data'),
     State('pipes-search', 'value'),
     State('pipes-status-select', 'value'),
-    State('pipes-stats-store', 'data'),
     State('session-store', 'data'),
     State('pipes-scope-select', 'value', allow_optional=True),
     prevent_initial_call=True,
 )
-def fill_pipes_stats(rendered, rows_store, sort, search, status, stats, session_data, scope=None):
+def fill_pipes_stats(rendered, rows_store, sort, search, status, session_data, scope=None):
     """
-    After the table renders (its keys first), fill the slow columns (rows, sync time, status,
-    jobs) of the rows on screen, or of every matching row when sorting by one of them or
-    filtering by status; the table renders again with them. Only pipes the viewer may see are
-    read (`pipes_table.compute_stats` checks the store's rows again).
+    After the table renders, read the slow columns (rows, sync time) of the rows on screen, or of
+    every matching row when sorting by one of them or listing the pipes never synced; the table
+    then renders again with what the server knows. A long read answers in steps
+    (`STATS_BUDGET_SECONDS`), and asks for the next one the same way.
     """
     viewer = access.resolve_viewer(session_data)
     if not rows_store or not isinstance(rendered, dict) or not viewer.can_read_pipes:
         raise PreventUpdate
-    generation = rows_store.get('generation', 0)
-    if rendered.get('generation', 0) != generation:
+    try:
+        instance, rows = pipes_table.store_rows(rows_store, viewer=viewer)
+    except Exception:
         raise PreventUpdate
-    current = _stats_of(stats, rows_store)
     column, ascending = _sort_args(sort)
-    needed = pipes_table.rows_needing_stats(
-        rows_store.get('rows') or [], current, search, status, column, ascending,
-        int(rendered.get('page') or 1), scope=scope, me=rows_store.get('me'),
-    )
-    if not needed:
+    needed, _ = pipes_table.rows_needing_stats(
+        rows, pipes_table.known_stats(instance, rows), search, status, column, ascending,
+        int(rendered.get('page') or 1), scope=scope, me=pipes_table.viewer_summary(viewer),
+    ) if rows else ([], 0)
+    if not needed or not pipes_table.compute_stats(
+        str(instance), needed, viewer=viewer, budget=pipes_table.STATS_BUDGET_SECONDS,
+    ):
         raise PreventUpdate
-    current = dict(current)
-    current.update(pipes_table.compute_stats(
-        rows_store.get('instance'), needed, viewer=viewer,
-    ))
-    return {'generation': generation, 'stats': current}
-
-
-def _stats_of(stats_store, rows_store) -> Dict[str, Any]:
-    """The statistics of the rows' generation (none after a Refresh)."""
-    if not isinstance(stats_store, dict) or not rows_store:
-        return {}
-    if stats_store.get('generation', 0) != rows_store.get('generation', 0):
-        return {}
-    return stats_store.get('stats', None) or {}
+    return {'at': time.time()}
 
 
 @dash_app.callback(
@@ -348,40 +189,58 @@ def _stats_of(stats_store, rows_store) -> Dict[str, Any]:
     Input('pipes-pagination', 'active_page'),
     Input('pipes-scope-select', 'value', allow_optional=True),
     State('pipes-page-meta', 'data'),
+    State('session-store', 'data'),
 )
-def render_pipes_table(rows_store, stats, search, status, sort, page, scope, page_meta):
+def render_pipes_table(rows_store, stats_read, search, status, sort, page, scope, page_meta, session_data=None):
     """
-    Search, filter, sort and page the rows (the table's HTML); `pipes-render-done` then asks for
-    the statistics the page still needs (above).
+    Search, filter, sort and page the rows (the table's HTML) with what is known of them;
+    `pipes-render-done` then asks for the statistics the page still needs (above).
     """
-    if not rows_store:
+    viewer = access.resolve_viewer(session_data)
+    if not rows_store or not viewer.can_read_pipes:
         raise PreventUpdate
     if dash.callback_context.triggered_id in (
         'pipes-search', 'pipes-status-select', 'pipes-sort-store', 'pipes-scope-select',
     ):
         page = 1
-    rows = rows_store.get('rows') or []
-    stats = _stats_of(stats, rows_store)
+    try:
+        instance, rows = pipes_table.store_rows(rows_store, viewer=viewer)
+    except Exception:
+        instance, rows = None, []
+    stats = pipes_table.known_stats(instance, rows) if rows else {}
     column, ascending = _sort_args(sort)
-    me = rows_store.get('me')
+    me = pipes_table.viewer_summary(viewer)
     page_rows, page, num_pages, num_matching = pipes_table.visible_rows(
         rows, stats, search, status, column, ascending, page or 1, scope=scope, me=me,
     )
-    filtering = status not in (None, '', 'any')
-    show_team = bool(rows_store.get('teams', True))
-    table = pipes_table.render_table_html(
+    needed, candidates = pipes_table.rows_needing_stats(
+        rows, stats, search, status, column, ascending, page, scope=scope, me=me,
+    ) if rows else ([], 0)
+    ### An order (or a list of pipes never synced) that is not known yet is not shown.
+    loading = bool(needed and candidates)
+    if page_rows and not loading:
+        jobs = pipes_table.get_jobs_index(str(instance), page_rows)
+        stats.update({row['ref']: {**stats[row['ref']], 'jobs': jobs.get(row['ref'], [])} for row in page_rows})
+    table = pipes_table_html.render_table_html(
         page_rows, stats, (page_meta or {}).get('global'),
         sort={'column': column, 'ascending': ascending},
         empty_text=('No pipes match.' if rows else 'No pipes yet.'),
-        loading=(filtering and any(
-            row['ref'] not in stats
-            for row in pipes_table.filter_scope(pipes_table.search_rows(rows, search), scope, me)
-        )),
-        show_team=show_team,
+        loading=loading,
+        progress=(f"{candidates - len(needed):,} of {candidates:,}" if loading else ''),
+        show_team=bool(rows_store.get('teams', True)),
+        selectable=viewer.can('pipes:write'),
     )
     summary = pipes_table.summary_text(num_matching, len(rows), page, num_pages)
-    rendered = {'generation': rows_store.get('generation', 0), 'page': page, 'at': time.time()}
-    return table, summary, num_pages, page, num_pages <= 1, rendered
+    rendered = {
+        'page': page,
+        'at': time.time(),
+        'complete': not needed,
+        ### What the selected rows were chosen from (`assets/pipes.js` drops them when it changes).
+        'filters': json.dumps([rows_store.get('rows_key'), str(search or '').split(), status, scope]),
+        'matching': num_matching,
+        'most': _pipes_bulk.pipes_bulk.MAX_SELECTED,
+    }
+    return table, summary, num_pages, page, num_pages <= 1 or loading, rendered
 
 
 @dash_app.callback(
@@ -447,8 +306,9 @@ def _meta_pipe(meta: Optional[Dict[str, Any]], session_data: Optional[Dict[str, 
     Input('pipe-detail-refresh', 'data'),
     State('pipe-detail-meta', 'data'),
     State('session-store', 'data'),
+    State('pipe-data-view', 'data'),
 )
-def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data):
+def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data, view=None):
     """
     The active tab (re-read after an action finishes), tagged with the tab and Edit mode it was
     built for: a slow tab answered after the next one was chosen is not shown (see below). It
@@ -488,6 +348,7 @@ def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data):
     try:
         children = pipe_detail.build_tab(
             tab, pipe, edit=bool(edit), state=state, can_register=can_register, rights=rights,
+            view=view, viewer=viewer,
         )
     except Exception as e:
         children = alert_from_success_tuple((False, f"Could not load this tab: {e}"))
@@ -518,19 +379,6 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
-    Output('pipe-detail-tab-runs', 'tab_style'),
-    Input('pipe-detail-meta', 'data'),
-    State('session-store', 'data'),
-)
-def show_runs_tab(meta, session_data):
-    """Runs appears only on instances that keep engine runs."""
-    if not access.resolve_viewer(session_data).can_read_pipes:
-        raise PreventUpdate
-    pipe = _meta_pipe(meta, session_data)
-    return {} if pipe_detail.runs_available(pipe.instance_connector) else {'display': 'none'}
-
-
 dash_app.clientside_callback(
     """
     function(tab) {
@@ -539,6 +387,8 @@ dash_app.clientside_callback(
         const url = new URL(window.location.href);
         if (tab === 'overview') url.searchParams.delete('tab');
         else url.searchParams.set('tab', tab);
+        // The Data tab's view stays in its store and returns to the URL with the tab.
+        if (tab !== 'data') dash_clientside.mrsmPipeData.keys.forEach((key) => url.searchParams.delete(key));
         if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url.href);
         const page = document.getElementById('pipe-detail-page');
         if (page) page.dataset.tab = tab;
@@ -580,7 +430,7 @@ def toggle_pipe_edit(n_clicks, edit, active_tab, session_data, meta=None):
         ('Done' if edit else 'Edit'),
         ('warning' if edit else 'secondary'),
         (tab if tab != active_tab else dash.no_update),
-        'pipes-page pipes-detail-page' + (' pipes-editing' if edit else ''),
+        pipe_detail.PAGE_CLASS + (' pipes-editing' if edit else ''),
     )
 
 
@@ -933,34 +783,26 @@ dash_app.clientside_callback(
 
 @dash_app.callback(
     Output('pipe-fetch-alert', 'children'),
+    Output('pipe-fetch-editor', 'value'),
+    Output('pipe-fetch-base', 'data'),
     Input('pipe-fetch-update', 'n_clicks'),
     State('pipe-fetch-editor', 'value'),
+    State('pipe-fetch-base', 'data'),
     State('pipe-detail-meta', 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_fetch(n_clicks, text, meta, session_data):
-    """Update a non-SQL pipe's `fetch` parameters (Definition, in Edit mode)."""
+def update_pipe_fetch(n_clicks, text, base_text, meta, session_data):
+    """Save what was changed of a non-SQL pipe's `fetch` parameters (Definition, in Edit mode)."""
     if not n_clicks:
         raise PreventUpdate
     viewer = access.resolve_viewer(session_data)
     allowed, reason = viewer.can_write_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason))
+        return alert_from_success_tuple((False, reason)), dash.no_update, dash.no_update
     pipe = _meta_pipe(meta, session_data)
-    fetch, message = new_pipe.parse_parameters_text(text)
-    if fetch is None:
-        return alert_from_success_tuple((False, message.replace('parameters', '`fetch` parameters')))
-    from copy import deepcopy
-    from meerschaum.api.dash import pipe_writes
-    parameters = deepcopy(pipe.get_parameters(apply_symlinks=False, refresh=True) or {})
-    if fetch:
-        parameters['fetch'] = fetch
-    else:
-        parameters.pop('fetch', None)
-    return alert_from_success_tuple(
-        pipe_writes.save_parameters(pipe, parameters, viewer=viewer)
-    )
+    result, text, base = editors.save_parameters_text(pipe, text, base_text, viewer, key='fetch')
+    return alert_from_success_tuple(result), text, base
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1132,11 +974,14 @@ def save_pipe_locks(n_clicks, locks, meta, session_data):
 dash_app.clientside_callback(
     """
     function(connector) {
-        // The query and Preview are for `sql:` connectors.
-        return !String(connector || '').trim().startsWith('sql:');
+        // The query is for `sql:` connectors; the others start from their parameters.
+        const keys = String(connector || '').trim();
+        const other = !keys.startsWith('sql:') && !'sql:'.startsWith(keys);
+        return [other, other];
     }
     """,
     Output('new-pipe-sql', 'hidden'),
+    Output('new-pipe-parameters-details', 'open'),
     Input('new-pipe-connector', 'value'),
 )
 
@@ -1167,19 +1012,12 @@ def preview_new_pipe(n_clicks, connector_keys, query, instance_keys, datetime_co
     except Exception as e:
         return alert_from_success_tuple((False, str(e))), dash.no_update, dash.no_update
     ### The query runs with the connector's credentials: the same checks as a SQL definition.
-    refusal = new_pipe.preview_refusal(
-        viewer, connector_keys, query, instance_keys,
-    )
-    if refusal:
-        return (
-            dbc.Alert(refusal, color='danger', id='new-pipe-preview-error', className='new-pipe-preview-error'),
-            dash.no_update,
-            dash.no_update,
-        )
-    df, message = new_pipe.preview_query(connector_keys, query, instance_keys)
+    df, message = None, new_pipe.preview_refusal(viewer, connector_keys, query, instance_keys)
+    if not message:
+        df, message = new_pipe.preview_query(connector_keys, query, instance_keys)
     if df is None:
         return (
-            dbc.Alert(message, color='danger', id='new-pipe-preview-error', className='new-pipe-preview-error'),
+            dbc.Alert(message, color='danger', id='new-pipe-preview-error'),
             dash.no_update,
             dash.no_update,
         )
@@ -1194,9 +1032,7 @@ def preview_new_pipe(n_clicks, connector_keys, query, instance_keys, datetime_co
 
 @dash_app.callback(
     Output('new-pipe-alert', 'children'),
-    Output('new-pipe-connector', 'invalid'),
-    Output('new-pipe-metric', 'invalid'),
-    Output('new-pipe-location-key', 'invalid'),
+    *(Output(f'new-pipe-{field}-error', 'children') for field in new_pipe.ERROR_FIELDS),
     Output('new-pipe-navigate-store', 'data'),
     Output('pipes-follow-store', 'data'),
     Input('new-pipe-register', 'n_clicks', allow_optional=True),
@@ -1226,37 +1062,36 @@ def register_new_pipe(
     clicks = {'new-pipe-register': register_clicks, 'new-pipe-register-sync': register_sync_clicks}
     if not clicks.get(trigger):
         raise PreventUpdate
-    no = dash.no_update
+
+    def refuse(message=None, **errors):
+        """`errors` below their fields, `message` (of no single field) above the buttons."""
+        alert = alert_from_success_tuple((False, message)) if message else []
+        return (alert, *new_pipe.error_texts(errors), dash.no_update, dash.no_update)
+
     viewer = access.resolve_viewer(session_data)
     allowed, reason = viewer.can_register_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason)), no, no, no, no, no
+        return refuse(reason)
     keys, errors = new_pipe.validate_keys(connector_keys, metric_key, location_key)
     if keys is None:
-        return (
-            dbc.Alert(' '.join(errors.values()), color='danger', id='new-pipe-error'),
-            'connector' in errors, 'metric' in errors, 'location' in errors, no, no,
-        )
+        return refuse(**errors)
     connector_keys, metric_key, location_key = keys
     from meerschaum.api.dash import engine
     try:
         instance_keys = str(engine.get_instance(instance_keys, strict=True))
     except Exception as e:
-        return alert_from_success_tuple((False, str(e))), False, False, False, no, no
+        return refuse(instance=str(e))
     parameters, message = new_pipe.build_parameters(
         connector_keys, query, datetime_column, id_column, parameters_text,
     )
     if parameters is None:
-        return alert_from_success_tuple((False, message)), False, False, False, no, no
+        return refuse(parameters=message)
     (success, message), pipe = new_pipe.register_pipe(
         connector_keys, metric_key, location_key, instance_keys, parameters,
         viewer=viewer, team=team, visibility=visibility,
     )
     if not success:
-        return (
-            dbc.Alert(message, color='danger', id='new-pipe-error'),
-            False, ('already registered' in message), False, no, no,
-        )
+        return refuse(metric=message) if 'already registered' in message else refuse(message)
     pipes_table.clear_cache()
     ref = pipes_table.make_ref(instance_keys, connector_keys, metric_key, location_key)
     follow = None
@@ -1269,7 +1104,7 @@ def register_new_pipe(
         else:
             follow = store
     href = pipes_table.pipe_path(connector_keys, metric_key, location_key, instance_keys)
-    return [], False, False, False, href, follow
+    return ([], *new_pipe.error_texts(), href, follow)
 
 
 # ------------------------------------------------------------------------------------------------

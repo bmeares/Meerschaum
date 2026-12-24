@@ -487,7 +487,8 @@ pub fn get_pipe_size_queries(
     database: Option<&str>,
 ) -> Vec<String> {
     let flavor = ctx.flavor;
-    let name = pipe_name(ctx, pipe);
+    // Every query below reads the name inside a string literal.
+    let name = pipe_name(ctx, pipe).replace('\'', "''");
     let mut queries = Vec::new();
     if let Some(template) = flavor.hypertable_query_template() {
         queries.push(meerschaum_core::pyfmt::py_format(
@@ -521,8 +522,7 @@ pub fn get_pipe_size_queries(
             }
         }
         Flavor::Mssql => queries.push(format!(
-            "SELECT SUM(reserved_page_count) * 8192\nFROM sys.dm_db_partition_stats\nWHERE object_id = OBJECT_ID('{}')",
-            name.replace('\'', "''")
+            "SELECT SUM(reserved_page_count) * 8192\nFROM sys.dm_db_partition_stats\nWHERE object_id = OBJECT_ID('{name}')"
         )),
         Flavor::Sqlite | Flavor::Geopackage => queries.push(format!(
             "SELECT SUM(pgsize) FROM dbstat WHERE name = '{}'",

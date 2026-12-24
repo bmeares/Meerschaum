@@ -5,7 +5,7 @@
 """
 The console's **Users & Teams** page (`/dash/users`, `/dash/teams`):
 
-- **Users**: the users of the API's user store as a table (User, Type, Role, Teams, Email) and,
+- **Users**: the users of the API's user store as a table (User, Role, Teams, Email) and,
   for administrators, Add user, Edit (type, role preset and permissions grid, teams, primary
   team), Reset password and Delete;
 - **Teams**: the teams (Everyone first), with New team, Rename and Delete for administrators and
@@ -25,19 +25,19 @@ import json
 import re
 
 import meerschaum as mrsm
-from meerschaum.utils.typing import List, Tuple, SuccessTuple, Optional, WebState, Dict, Any
+from meerschaum.utils.typing import List, Tuple, SuccessTuple, Optional, Dict, Any
 from meerschaum.utils.packages import import_dcc, import_html
 from meerschaum.api import get_api_connector, CHECK_UPDATE
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 from meerschaum.core import Plugin, User
 from meerschaum.api.dash import debug
-from meerschaum.api.dash import access, teams as team_records
+from meerschaum.api.dash import access, ui, teams as team_records
 from meerschaum.api.dash import team_setup
-from meerschaum.api.dash.team_widgets import team_badges, team_secrets_button
+from meerschaum.api.dash.passwords import validate_password
+from meerschaum.api.dash.team_widgets import team_secrets_button
 
 USERS_PER_PAGE: int = 50
-USERS_GRID_COLUMNS: int = 3
 
 #: The user types the console offers (`None` in the users table reads as `user`).
 USER_TYPES: Tuple[str, str] = ('user', 'admin')
@@ -266,17 +266,6 @@ def validate_new_user(username: str, password: str, confirm: Optional[str], emai
         return False, password_message
     if email and not EMAIL_REGEX.match(str(email).strip()):
         return False, f"'{email}' is not a valid email address."
-    return True, "Success"
-
-
-def validate_password(password: Optional[str], confirm: Optional[str]) -> SuccessTuple:
-    """A password long enough, typed twice the same."""
-    from meerschaum._internal.static import STATIC_CONFIG
-    min_length = STATIC_CONFIG['users']['min_password_length']
-    if not password or len(password) < min_length:
-        return False, f"Passwords must have at least {min_length} characters."
-    if confirm is not None and password != confirm:
-        return False, "The passwords do not match."
     return True, "Success"
 
 
@@ -516,15 +505,6 @@ def _get_user_plugins(username: str) -> List[str]:
     )
 
 
-def build_user_type_badge(user_type: str) -> Any:
-    return dbc.Badge(
-        user_type,
-        color=('warning' if user_type == 'admin' else 'secondary'),
-        text_color=('dark' if user_type == 'admin' else None),
-        class_name='user-type-badge',
-    )
-
-
 def role_label(row: Dict[str, Any]) -> str:
     """`Admin`, `Editor`, `Custom`, ...: the row's role in words."""
     if row.get('type') == 'admin' or row.get('role') == 'admin':
@@ -533,24 +513,18 @@ def role_label(row: Dict[str, Any]) -> str:
 
 
 def build_role_cell(row: Dict[str, Any]) -> Any:
-    """The Role cell: the role, marked `default` when the user has no role of their own."""
-    children: List[Any] = [html.Span(role_label(row), className='user-role')]
-    if row.get('type') != 'admin' and not row.get('explicit'):
-        children.append(dbc.Badge('default', color='secondary', class_name='ms-1 user-role-default'))
-    return children
+    """The Role cell: the role, and whether it is the default role (the user has none of their own)."""
+    label = role_label(row)
+    if row.get('type') != 'admin' and not row.get('explicit') and label != 'Default':
+        return f"{label} (default)"
+    return label
 
 
 def build_teams_cell(teams: Dict[str, str]) -> Any:
     """The user's teams (a manager's marked), or Everyone."""
-    if not teams:
-        return html.Span(access.EVERYONE, className='text-muted user-team')
-    return [
-        html.Span(
-            [team] + ([html.Span(' manager', className='user-team-role')] if role == 'manager' else []),
-            className='user-team',
-        )
-        for team, role in teams.items()
-    ]
+    return ', '.join(
+        team + (' (manager)' if role == 'manager' else '') for team, role in teams.items()
+    ) or access.EVERYONE
 
 
 def build_user_row_menu(username: str) -> Any:
@@ -558,21 +532,12 @@ def build_user_row_menu(username: str) -> Any:
     item = lambda label, action, **kw: dbc.DropdownMenuItem(
         label, id={'type': 'user-action', 'action': action, 'index': username}, **kw,
     )
-    return dbc.DropdownMenu(
-        [
-            item('Edit', 'edit'),
-            item('Reset password', 'password'),
-            dbc.DropdownMenuItem(divider=True),
-            item('Delete', 'delete', class_name='text-danger'),
-        ],
-        label='⋮',
-        toggle_class_name='job-row-menu-toggle',
-        color='link',
-        size='sm',
-        align_end=True,
-        menu_variant='dark',
-        class_name='user-row-menu',
-    )
+    return ui.row_menu([
+        item('Edit', 'edit'),
+        item('Reset password', 'password'),
+        dbc.DropdownMenuItem(divider=True),
+        item('Delete', 'delete', class_name='text-danger'),
+    ], label=f'Actions for {username}')
 
 
 def build_users_table(
@@ -581,78 +546,31 @@ def build_users_table(
     show_email: bool,
 ) -> Any:
     """
-    The users as a table: User, then for administrators Type and Role; Teams; Email (for
-    administrators and team managers, each address only where they may see it); and the
-    administrators' menu.
+    The users as a table: User, then for administrators Role; Teams; Email (for administrators
+    and team managers, each address only where they may see it); and the administrators' menu.
     """
     who, me, admin = _viewer_fields(who)
-    header = [html.Th('User')]
-    if admin:
-        header += [html.Th('Type'), html.Th('Role')]
-    header.append(html.Th('Teams'))
-    if show_email:
-        header.append(html.Th('Email'))
-    if admin:
-        header.append(html.Th(html.Span('Actions', className='visually-hidden')))
+    header = (
+        ['User'] + (['Role'] if admin else []) + ['Teams'] + (['Email'] if show_email else [])
+        + ([html.Span('Actions', className='visually-hidden')] if admin else [])
+    )
     body = []
     for row in rows:
         name = row['username']
-        cells = [
-            html.Td([
-                html.A(name, href='/dash/users/' + name, className='console-name-link'),
-            ] + ([' ', dbc.Badge('you', color='info', class_name='ms-1')] if me and name == me else [])),
-        ]
+        cells = [html.Td(
+            [html.A(name, href='/dash/users/' + name, className='console-name-link')]
+            + ([html.Span(' (you)', className='text-muted')] if me and name == me else [])
+        )]
         if admin:
-            cells += [
-                html.Td(build_user_type_badge(row['type'])),
-                html.Td(build_role_cell(row), className='user-role-cell'),
-            ]
-        cells.append(html.Td(build_teams_cell(row.get('teams') or {}), className='user-teams'))
+            cells.append(ui.cell('Role', build_role_cell(row)))
+        cells.append(ui.cell('Teams', build_teams_cell(row.get('teams') or {})))
         if show_email:
             email = row['email'] if (admin or email_visible(who, row)) else None
-            cells.append(html.Td(email or '', className='user-email'))
+            cells.append(ui.cell('Email', email or None))
         if admin:
-            cells.append(html.Td(build_user_row_menu(name), className='users-row-menu-cell'))
+            cells.append(html.Td(build_user_row_menu(name), className='mrsm-cell-actions'))
         body.append(html.Tr(cells, id={'type': 'user-row', 'index': name}))
-    return html.Div(
-        dbc.Table(
-            [html.Thead(html.Tr(header)), html.Tbody(body)],
-            hover=True,
-            size='sm',
-            class_name='console-table users-table',
-            id='users-table',
-        ),
-        className='console-table-scroll',
-    )
-
-
-def get_users_cards(
-    state: Optional[WebState] = None,
-    search_term: Optional[str] = None,
-    page: int = 1,
-    per_page: int = 12,
-) -> Tuple[List[dbc.Card], List[SuccessTuple], int, int]:
-    """
-    Return the cards, alerts, total page count, and total user count for the users listing
-    (the web terminal page's Users button): the users the session's viewer may see.
-    """
-    alerts: List[SuccessTuple] = []
-    session = (state or {}).get('session-store.data', None) if isinstance(state, dict) else None
-    who = access.resolve_viewer(session, fresh=True)
-    rows = visible_user_rows(get_user_rows(), who)
-    all_names = sorted(row['username'] for row in rows)
-    if search_term:
-        all_names = [name for name in all_names if search_term.lower() in name.lower()]
-    total = len(all_names)
-    if per_page <= 0:
-        per_page = 12
-    total_pages = max(1, (total + per_page - 1) // per_page)
-    page = max(1, min(page, total_pages))
-    start = (page - 1) * per_page
-    page_names = all_names[start:start + per_page]
-
-    cards = [_build_user_card(name) for name in page_names]
-    return cards, alerts, total_pages, total
+    return ui.table(header, body, className='mrsm-table-list', id='users-table')
 
 
 def build_users_listing(
@@ -685,7 +603,7 @@ def build_users_listing(
     page_rows = rows[(page - 1) * USERS_PER_PAGE:page * USERS_PER_PAGE]
     if not page_rows:
         title = f"No users match '{search_term}'." if search_term else 'No users'
-        return html.Div(html.H5(title), className='console-empty'), total_pages, total
+        return ui.empty_state(title), total_pages, total
     return (
         build_users_table(
             page_rows,
@@ -697,120 +615,40 @@ def build_users_listing(
     )
 
 
-def _build_user_card(
-    username: str,
-    *,
-    detail: bool = False,
-    row: Optional[Dict[str, Any]] = None,
-    show_email: bool = False,
-    show_type: bool = False,
-) -> dbc.Card:
-    """
-    Build a single user card. If ``detail`` is True, also list the user's teams and plugins.
-    """
-    title_el = (
-        html.H3(username, style={'margin': 0})
-        if detail
-        else html.H5(username, style={'margin': 0})
-    )
-    title_link = html.A(
-        title_el,
-        href='/dash/users/' + username,
-        style={'text-decoration': 'none', 'color': 'inherit'},
-    )
-
-    header = [title_link]
-    if row is not None and show_type:
-        header = [
-            html.Div(
-                [
-                    title_link,
-                    html.Div(
-                        [build_user_type_badge(row['type']),
-                         html.Span(role_label(row), className='user-role ms-2')],
-                        className='d-flex align-items-center',
-                    ),
-                ],
-                className='d-flex align-items-center justify-content-between gap-2',
-            )
-        ]
-    body_children: List[Any] = []
-    if show_email and row is not None and row.get('email'):
-        body_children.append(html.P(row['email'], className='text-muted user-email mb-2'))
-    if detail:
-        if row is not None:
-            body_children += [
-                html.H5('Teams', style={'margin-bottom': '0.5em'}),
-                html.Div(build_teams_cell(row.get('teams') or {}), className='user-teams mb-3'),
-            ]
-        plugin_names = _get_user_plugins(username)
-        body_children += [
-            html.H5('Plugins', style={'margin-bottom': '0.5em'}),
-        ]
-        if plugin_names:
-            body_children.append(
-                html.Ul([
-                    html.Li(
-                        html.A(name, href='/dash/plugins/' + name)
-                    )
-                    for name in plugin_names
-                ])
-            )
-        else:
-            body_children.append(
-                html.P('No published plugins.', className='text-muted')
-            )
-
-    return dbc.Card(
-        [
-            dbc.CardHeader(header),
-            dbc.CardBody(body_children),
-        ],
-        id=username + '_user_card',
-        class_name='plugin-card' + (' plugin-card-detail' if detail else ''),
-    )
-
-
 def build_user_detail(username: str, viewer_info: Optional[access.Viewer] = None) -> Any:
     """
     Build the detail view for a single user (shareable URL): only a user the viewer may see.
     """
     _, viewer_username, is_admin = _viewer_fields(viewer_info)
-    back_button = dbc.Button(
-        '← Users',
-        href='/dash/users',
-        color='link',
-        size='lg',
-        class_name='plugin-back-button',
-    )
+    back = ('Users', '/dash/users')
     try:
         teams = team_records.list_teams()
     except Exception:
         teams = []
     rows = {row['username']: row for row in visible_user_rows(get_user_rows(teams=teams), viewer_info, teams)}
     if username not in rows:
-        return html.Div([
-            back_button,
-            html.Br(),
-            html.Br(),
-            html.H3(f"404: User '{username}' not found."),
-        ], className='plugin-detail-wrapper')
+        return ui.page_header(f"404: User '{username}' not found.", back=back)
 
     row = rows[username]
     is_self = username == viewer_username
+    facts = []
+    if is_admin or is_self:
+        facts.append(('Role', build_role_cell(row)))
+    facts.append(('Teams', build_teams_cell(row.get('teams') or {})))
+    if row.get('email') and (is_admin or is_self or email_visible(viewer_info, row)):
+        facts.append(('Email', row['email']))
+    plugin_names = _get_user_plugins(username)
+    links: List[Any] = []
+    for name in plugin_names:
+        links += ([', '] if links else []) + [dcc.Link(name, href='/dash/plugins/' + name)]
+    facts.append(('Plugins', links or 'None'))
     return html.Div([
-        back_button,
-        html.Br(),
-        html.Br(),
-        _build_user_card(
-            username,
-            detail=True,
-            row=row,
-            show_email=bool(is_admin or is_self or email_visible(viewer_info, row)),
-            show_type=bool(is_admin or is_self),
+        ui.page_header(username, back=back),
+        html.Dl(
+            [item for label, value in facts for item in (html.Dt(label), html.Dd(value))],
+            className='mrsm-panel user-facts',
         ),
-        html.Br(),
-    ], className='plugin-detail-wrapper')
+    ])
 
 
 def build_teams_table(
@@ -825,18 +663,18 @@ def build_teams_table(
     """
     _, username, is_admin = _viewer_fields(who)
     pipe_counts = pipe_counts or {}
-    header = [html.Th('Team'), html.Th('Members'), html.Th('Managers'), html.Th('Pipes'),
-              html.Th(html.Span('Actions', className='visually-hidden'))]
+    header = [
+        'Team', html.Th('Members', className='mrsm-num'), 'Managers',
+        html.Th('Pipes', className='mrsm-num'), 'Isolated', 'Default instance',
+        html.Th(html.Span('Actions', className='visually-hidden')),
+    ]
     body = []
     for team in teams:
         name = team['name']
         members = team['members']
+        attributes = team.get('attributes', None) or {}
         managers = sorted(username for username, role in members.items() if role == 'manager')
-        if team['builtin']:
-            members_text = (f"{users_count} users" if users_count is not None else 'Every user')
-        else:
-            count = len(members)
-            members_text = f"{count} member{'s' if count != 1 else ''}"
+        count = users_count if team['builtin'] else len(members)
         items = []
         if may_manage_team(who, team):
             items.append(dbc.DropdownMenuItem(
@@ -858,38 +696,23 @@ def build_teams_table(
                     class_name='text-danger',
                 ),
             ]
-        menu = dbc.DropdownMenu(
-            items,
-            label='⋮',
-            toggle_class_name='job-row-menu-toggle',
-            color='link',
-            size='sm',
-            align_end=True,
-            menu_variant='dark',
-            class_name='team-row-menu',
-        ) if items else ''
+        pipes_count = pipe_counts.get(None if team['builtin'] else name, 0)
         body.append(html.Tr(
             [
-                html.Td([html.Span(name, className='team-name')] + (
-                    [dbc.Badge('built-in', color='secondary', class_name='ms-1')] if team['builtin'] else []
-                ) + team_badges(team)),
-                html.Td(members_text, className='team-members'),
-                html.Td(', '.join(managers), className='team-managers'),
-                html.Td(f"{pipe_counts.get(None if team['builtin'] else name, 0):,}", className='team-pipes'),
-                html.Td(menu, className='users-row-menu-cell'),
+                html.Td(html.Span(name, className='team-name')),
+                ui.cell('Members', f'{count:,}' if count is not None else 'Every user', className='mrsm-num'),
+                ui.cell('Managers', ', '.join(managers) or None),
+                ui.cell('Pipes', f'{pipes_count:,}', className='mrsm-num'),
+                ui.cell('Isolated', 'Yes' if attributes.get('isolated') and not team['builtin'] else None),
+                ui.cell('Default instance', attributes.get('instance') or None),
+                html.Td(
+                    ui.row_menu(items, label=f'Actions for {name}') if items else None,
+                    className='mrsm-cell-actions',
+                ),
             ],
             id={'type': 'team-row', 'index': name},
         ))
-    return html.Div(
-        dbc.Table(
-            [html.Thead(html.Tr(header)), html.Tbody(body)],
-            hover=True,
-            size='sm',
-            class_name='console-table teams-table',
-            id='teams-table',
-        ),
-        className='console-table-scroll',
-    )
+    return ui.table(header, body, className='mrsm-table-list', id='teams-table')
 
 
 def build_team_settings_fields(prefix: str) -> List[Any]:
@@ -901,13 +724,13 @@ def build_team_settings_fields(prefix: str) -> List[Any]:
     return [
         dbc.Switch(id=f'{prefix}-isolated', label="Hide Everyone's pipes, jobs, connectors and plugins",
                    value=True, class_name='team-setting-switch'),
-        _field('Connectors', dcc.Dropdown(
+        ui.field('Connectors', dcc.Dropdown(
             id=f'{prefix}-connectors', multi=True, options=[], value=[],
-            placeholder='None', className='dbc_dark team-setting-dropdown',
+            placeholder='None',
         ), f'{prefix}-connectors'),
-        _field('Plugins', dcc.Dropdown(
+        ui.field('Plugins', dcc.Dropdown(
             id=f'{prefix}-plugins', multi=True, options=[], value=[],
-            placeholder='None', className='dbc_dark team-setting-dropdown',
+            placeholder='None',
         ), f'{prefix}-plugins'),
         dbc.Switch(id=f'{prefix}-plugins-write', label='Members install, edit and upload plugins',
                    value=False, class_name='team-setting-switch'),
@@ -924,27 +747,23 @@ def build_team_members_editor(team: Dict[str, Any], user_names: List[str]) -> An
         if team['builtin'] and role != 'manager':
             continue
         rows.append(html.Tr([
-            html.Td(username, className='team-member-name'),
+            html.Td(username),
             html.Td(dbc.Select(
                 id={'type': 'team-member-role', 'index': username},
                 options=[{'label': 'Member', 'value': 'member'}, {'label': 'Manager', 'value': 'manager'}]
                 if not team['builtin'] else [{'label': 'Manager', 'value': 'manager'},
                                                {'label': 'Member', 'value': 'member'}],
                 value=role,
-                size='sm',
-                class_name='dbc_dark custom-select custom-select-sm',
+                class_name='custom-select',
             )),
             html.Td(dbc.Button(
                 'Remove', id={'type': 'team-member-remove', 'index': username},
                 color='link', size='sm', class_name='text-danger',
-            ), className='users-row-menu-cell'),
+            ), className='mrsm-cell-actions'),
         ], id={'type': 'team-member-row', 'index': username}))
     listed = set(team['members'])
     candidates = [name for name in user_names if name not in listed]
-    table = dbc.Table(
-        [html.Tbody(rows)], size='sm', class_name='console-table team-members-table',
-        id='team-members-table',
-    ) if rows else None
+    table = ui.table(['Member', 'Role', ''], rows, id='team-members-table') if rows else None
     if not candidates:
         return html.Div([table])
     add_row = html.Div(
@@ -956,7 +775,7 @@ def build_team_members_editor(team: Dict[str, Any], user_names: List[str]) -> An
                 placeholder='User',
                 searchable=True,
                 clearable=True,
-                className='dbc_dark team-add-member',
+                className='team-add-member',
             ),
             dbc.Select(
                 id='team-add-role',
@@ -965,10 +784,9 @@ def build_team_members_editor(team: Dict[str, Any], user_names: List[str]) -> An
                     else [{'label': 'Member', 'value': 'member'}, {'label': 'Manager', 'value': 'manager'}]
                 ),
                 value=('manager' if team['builtin'] else 'member'),
-                size='sm',
-                class_name='dbc_dark custom-select custom-select-sm team-add-role',
+                class_name='custom-select team-add-role',
             ),
-            dbc.Button('Add', id='team-add-button', color='primary', size='sm', n_clicks=0),
+            dbc.Button('Add', id='team-add-button', color='primary', n_clicks=0),
         ],
         className='team-add-row',
     )
@@ -992,10 +810,6 @@ def _modal(modal_id: str, title_id: str, body: List[Any], footer: List[Any], siz
         size=size,
         class_name='users-modal',
     )
-
-
-def _field(label: str, control: Any, field_id: Optional[str] = None) -> Any:
-    return html.Div([dbc.Label(label, html_for=field_id), control], className='new-job-field')
 
 
 def build_permissions_grid(grid_id: Any, values: Optional[List[str]] = None) -> Any:
@@ -1029,16 +843,16 @@ def build_users_modals() -> List[Any]:
             'users-add-modal', 'users-add-title',
             [
                 html.Div(id='users-add-alert'),
-                _field('Username', dbc.Input(id='users-add-username', autoComplete='off'), 'users-add-username'),
-                _field('Password', dbc.Input(id='users-add-password', type='password', autoComplete='new-password'), 'users-add-password'),
-                _field('Confirm password', dbc.Input(id='users-add-confirm', type='password', autoComplete='new-password'), 'users-add-confirm'),
-                _field('Type', dbc.RadioItems(id='users-add-type', options=type_options, value='user', inline=True)),
-                _field('Role', dbc.Select(id='users-add-role', options=[
+                ui.field('Username', dbc.Input(id='users-add-username', autoComplete='off'), 'users-add-username'),
+                ui.field('Password', dbc.Input(id='users-add-password', type='password', autoComplete='new-password'), 'users-add-password'),
+                ui.field('Confirm password', dbc.Input(id='users-add-confirm', type='password', autoComplete='new-password'), 'users-add-confirm'),
+                ui.field('Type', dbc.RadioItems(id='users-add-type', options=type_options, value='user', inline=True)),
+                ui.field('Role', dbc.Select(id='users-add-role', options=[
                     option for option in role_options if option['value'] != 'custom'
-                ], value='default', class_name='dbc_dark custom-select'), 'users-add-role'),
-                _field('Teams', dcc.Dropdown(id='users-add-teams', options=[], value=[], multi=True,
-                                             placeholder=access.EVERYONE, className='dbc_dark')),
-                _field('Email', dbc.Input(id='users-add-email', type='email', placeholder='name@example.com', autoComplete='off'), 'users-add-email'),
+                ], value='default', class_name='custom-select'), 'users-add-role'),
+                ui.field('Teams', dcc.Dropdown(id='users-add-teams', options=[], value=[], multi=True,
+                                             placeholder=access.EVERYONE)),
+                ui.field('Email', dbc.Input(id='users-add-email', type='email', placeholder='name@example.com', autoComplete='off'), 'users-add-email'),
             ],
             [
                 dbc.Button('Cancel', id='users-add-cancel', color='secondary'),
@@ -1049,21 +863,21 @@ def build_users_modals() -> List[Any]:
             'users-edit-modal', 'users-edit-title',
             [
                 html.Div(id='users-edit-alert'),
-                _field('Type', dbc.RadioItems(id='users-edit-type', options=type_options, value='user', inline=True)),
+                ui.field('Type', dbc.RadioItems(id='users-edit-type', options=type_options, value='user', inline=True)),
                 html.Div(
                     [
-                        _field('Role', dbc.Select(id='users-edit-role', options=role_options, value='default',
-                                                  class_name='dbc_dark custom-select'), 'users-edit-role'),
+                        ui.field('Role', dbc.Select(id='users-edit-role', options=role_options, value='default',
+                                                  class_name='custom-select'), 'users-edit-role'),
                         build_permissions_grid('users-edit-permissions'),
                     ],
                     id='users-edit-rights',
                 ),
-                _field('Teams', dcc.Dropdown(id='users-edit-teams', options=[], value=[], multi=True,
-                                             placeholder=access.EVERYONE, className='dbc_dark')),
-                _field('Manages', dcc.Dropdown(id='users-edit-manages', options=[], value=[], multi=True,
-                                               placeholder='No teams', className='dbc_dark')),
-                _field('Primary team', dbc.Select(id='users-edit-primary', options=[], value=access.EVERYONE,
-                                                  class_name='dbc_dark custom-select'), 'users-edit-primary'),
+                ui.field('Teams', dcc.Dropdown(id='users-edit-teams', options=[], value=[], multi=True,
+                                             placeholder=access.EVERYONE)),
+                ui.field('Manages', dcc.Dropdown(id='users-edit-manages', options=[], value=[], multi=True,
+                                               placeholder='No teams')),
+                ui.field('Primary team', dbc.Select(id='users-edit-primary', options=[], value=access.EVERYONE,
+                                                  class_name='custom-select'), 'users-edit-primary'),
             ],
             [
                 dbc.Button('Cancel', id='users-edit-cancel', color='secondary'),
@@ -1075,8 +889,8 @@ def build_users_modals() -> List[Any]:
             'users-password-modal', 'users-password-title',
             [
                 html.Div(id='users-password-alert'),
-                _field('New password', dbc.Input(id='users-password-value', type='password', autoComplete='new-password'), 'users-password-value'),
-                _field('Confirm password', dbc.Input(id='users-password-confirm', type='password', autoComplete='new-password'), 'users-password-confirm'),
+                ui.field('New password', dbc.Input(id='users-password-value', type='password', autoComplete='new-password'), 'users-password-value'),
+                ui.field('Confirm password', dbc.Input(id='users-password-confirm', type='password', autoComplete='new-password'), 'users-password-confirm'),
             ],
             [
                 dbc.Button('Cancel', id='users-password-cancel', color='secondary'),
@@ -1087,8 +901,8 @@ def build_users_modals() -> List[Any]:
             'users-delete-modal', 'users-delete-title',
             [
                 html.Div(id='users-delete-alert'),
-                dbc.Label(['Type ', html.Code(id='users-delete-name'), ' to confirm']),
-                dbc.Input(id='users-delete-input', autoComplete='off'),
+                ui.field(['Type ', html.Code(id='users-delete-name'), ' to confirm'],
+                         dbc.Input(id='users-delete-input', autoComplete='off'), 'users-delete-input'),
             ],
             [
                 dbc.Button('Cancel', id='users-delete-cancel', color='secondary'),
@@ -1099,8 +913,8 @@ def build_users_modals() -> List[Any]:
             'teams-new-modal', 'teams-new-title',
             [
                 html.Div(id='teams-new-alert'),
-                _field('Name', dbc.Input(id='teams-new-name', autoComplete='off'), 'teams-new-name'),
-                _field('Storage', dbc.RadioItems(
+                ui.field('Name', dbc.Input(id='teams-new-name', autoComplete='off'), 'teams-new-name'),
+                ui.field('Storage', dbc.RadioItems(
                     id='teams-new-storage',
                     options=[{'label': label, 'value': value}
                              for value, label in team_setup.STORAGE_CHOICES],
@@ -1110,9 +924,9 @@ def build_users_modals() -> List[Any]:
                 ), 'teams-new-storage'),
                 html.Div(
                     [
-                        _field('Branch from', dbc.Select(id='teams-new-base', options=[], class_name='dbc_dark custom-select'),
+                        ui.field('Branch from', dbc.Select(id='teams-new-base', options=[], class_name='custom-select'),
                                'teams-new-base'),
-                        _field(html.Span('Database name', id='teams-new-database-label'),
+                        ui.field(html.Span('Database name', id='teams-new-database-label'),
                                dbc.Input(id='teams-new-database', autoComplete='off'),
                                'teams-new-database'),
                     ],
@@ -1120,7 +934,7 @@ def build_users_modals() -> List[Any]:
                     hidden=True,
                 ),
                 html.Div(
-                    _field('Default instance', dbc.Select(id='teams-new-instance', options=[], class_name='dbc_dark custom-select'),
+                    ui.field('Default instance', dbc.Select(id='teams-new-instance', options=[], class_name='custom-select'),
                            'teams-new-instance'),
                     id='teams-new-instance-fields',
                 ),
@@ -1136,7 +950,7 @@ def build_users_modals() -> List[Any]:
             [
                 html.Div(id='teams-settings-alert'),
                 html.Div(id='teams-settings-database', className='team-settings-database'),
-                _field('Default instance', dbc.Select(id='teams-settings-instance', options=[], class_name='dbc_dark custom-select'),
+                ui.field('Default instance', dbc.Select(id='teams-settings-instance', options=[], class_name='custom-select'),
                        'teams-settings-instance'),
                 *build_team_settings_fields('teams-settings'),
                 dcc.Store(id='teams-settings-target'),
@@ -1150,7 +964,7 @@ def build_users_modals() -> List[Any]:
             'teams-rename-modal', 'teams-rename-title',
             [
                 html.Div(id='teams-rename-alert'),
-                _field('New name', dbc.Input(id='teams-rename-name', autoComplete='off'), 'teams-rename-name'),
+                ui.field('New name', dbc.Input(id='teams-rename-name', autoComplete='off'), 'teams-rename-name'),
             ],
             [
                 dbc.Button('Cancel', id='teams-rename-cancel', color='secondary'),
@@ -1162,8 +976,8 @@ def build_users_modals() -> List[Any]:
             [
                 html.Div(id='teams-delete-alert'),
                 html.P(id='teams-delete-consequence'),
-                dbc.Label(['Type ', html.Code(id='teams-delete-name'), ' to confirm']),
-                dbc.Input(id='teams-delete-input', autoComplete='off'),
+                ui.field(['Type ', html.Code(id='teams-delete-name'), ' to confirm'],
+                         dbc.Input(id='teams-delete-input', autoComplete='off'), 'teams-delete-input'),
             ],
             [
                 dbc.Button('Cancel', id='teams-delete-cancel', color='secondary'),

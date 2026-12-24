@@ -155,6 +155,8 @@ pub trait ValkeyBackend: Send + Sync {
     async fn ping(&self) -> BackendResult<bool>;
     /// `GET key`.
     async fn get(&self, key: &str) -> BackendResult<Option<String>>;
+    /// `MGET key [key ...]`: one value per key, `None` for a key that is missing or not a string.
+    async fn mget(&self, keys: &[String]) -> BackendResult<Vec<Option<String>>>;
     /// `SET key value`.
     async fn set(&self, key: &str, value: &str) -> BackendResult<()>;
     /// Replace a string value only when the key still contains the expected document.

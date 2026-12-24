@@ -518,3 +518,50 @@ fn delete_pipeline_selection_skips_missing_names_and_bare_delete_selects_all() {
     assert!(env.pipe_parameters("kept", "sql:local").is_object());
     assert!(!env.run(&["delete", "pipelines", "--yes"]).status.success());
 }
+
+/// `clear` shows the range it deletes; `drop` takes whole tables whatever the flags say.
+#[test]
+fn destructive_previews_say_what_is_deleted() {
+    let env = Env::new();
+    env.ok(&["sql", "local", "CREATE TABLE a (id INTEGER, ts TIMESTAMP)"]);
+    env.ok(&["sql", "local", "CREATE TABLE b (id INTEGER)"]);
+    for name in ["a", "b"] {
+        env.register_pipe(
+            name,
+            "sql:local",
+            json!({"columns":{"id":"id"},"target":name,"sql":"SELECT 1 AS id"}),
+        );
+    }
+    env.register_pipeline("daily", json!({"targets":["sql:local|sql:local|a|None"]}));
+    env.register_pipeline("plain", json!({"targets":["sql:local|sql:local|b|None"]}));
+    let filters = ["--begin", "2024-01-01", "--params", r#"{"id":1}"#];
+    let preview = |action: &str, name: &str, filters: &[&str]| {
+        let args = [&[action, "pipelines", name], filters].concat();
+        let out = env.run(&args);
+        let text = [out.stdout, out.stderr].concat();
+        String::from_utf8_lossy(&text).to_string()
+    };
+    let clear = preview("clear", "plain", &filters[..2]);
+    assert!(
+        clear.contains("THIS WILL DELETE THE ENTIRE TABLE!"),
+        "{clear}"
+    );
+    assert!(clear.contains("Unbounded (delete all rows)!"), "{clear}");
+    assert!(!clear.contains("Newer than"), "{clear}");
+    let clear = preview("clear", "daily", &filters);
+    assert!(clear.contains("Using column \"ts\""), "{clear}");
+    assert!(
+        clear.contains("Newer than (>=) 2024-01-01 00:00:00"),
+        "{clear}"
+    );
+    assert!(clear.contains(r#"Matching params: {"id": 1}"#), "{clear}");
+    let clear = preview("clear", "daily", &[]);
+    assert!(clear.contains("Unbounded (delete all rows)!"), "{clear}");
+    let drop = preview("drop", "daily", &filters);
+    assert!(
+        drop.contains("whole table is dropped. --begin, --end and --params are ignored."),
+        "{drop}"
+    );
+    assert!(!drop.contains("2024-01-01"), "{drop}");
+    assert!(!preview("drop", "daily", &[]).contains("ignored"));
+}

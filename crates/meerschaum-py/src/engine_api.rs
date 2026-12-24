@@ -607,6 +607,13 @@ fn reader(py: Python<'_>, request: &Json) -> PyResult<(Session, EngineReader)> {
     Ok((session, EngineReader::new(built.registry, built.config)))
 }
 
+/// A reader of the instance's own history: no pipes are read and no source connectors are built.
+fn history_reader(py: Python<'_>, request: &Json) -> PyResult<(Session, EngineReader)> {
+    let mut request = request.clone();
+    request["targets"] = json!([]);
+    reader(py, &request)
+}
+
 /// Resolve only the requested metrics instance, without building a source graph.
 pub(crate) fn metrics_instance(
     py: Python<'_>,
@@ -627,7 +634,7 @@ pub(crate) fn metrics_instance(
 #[pyfunction]
 pub fn engine_runs(py: Python<'_>, request: &str) -> PyResult<String> {
     let request = parse_request(request)?;
-    let (session, reader) = reader(py, &request)?;
+    let (session, reader) = history_reader(py, &request)?;
     let status = match str_field(&request, "status") {
         Some("running") => Some(RunStatus::Running),
         Some("succeeded") => Some(RunStatus::Succeeded),
@@ -673,7 +680,7 @@ pub fn engine_run_activity(py: Python<'_>, request: &str) -> PyResult<String> {
             .ok_or_else(|| value_err("`limit` must be a non-negative integer."))?
             as usize,
     };
-    let (session, reader) = reader(py, &request)?;
+    let (session, reader) = history_reader(py, &request)?;
     let activity = py
         .detach(|| session.block_on(reader.run_activity(since, bucket_seconds, limit)))
         .map_err(|e| runtime_err(e.to_string()))?;
@@ -726,7 +733,7 @@ pub fn engine_health(py: Python<'_>, request: &str) -> PyResult<String> {
         visible,
         limit: count("limit", 20_000, 200_000)?,
     };
-    let (session, reader) = reader(py, &request)?;
+    let (session, reader) = history_reader(py, &request)?;
     let health = py
         .detach(|| session.block_on(reader.health(&query)))
         .map_err(|e| runtime_err(e.to_string()))?;
@@ -760,7 +767,7 @@ pub fn engine_run_generations(py: Python<'_>, request: &str) -> PyResult<String>
 #[pyfunction]
 pub fn engine_run_detail(py: Python<'_>, request: &str) -> PyResult<String> {
     let request = parse_request(request)?;
-    let (session, reader) = reader(py, &request)?;
+    let (session, reader) = history_reader(py, &request)?;
     let run_id = str_field(&request, "run_id").ok_or_else(|| value_err("`run_id` is required."))?;
     let detail = py
         .detach(|| session.block_on(reader.run_detail(run_id)))
@@ -772,7 +779,7 @@ pub fn engine_run_detail(py: Python<'_>, request: &str) -> PyResult<String> {
 #[pyfunction]
 pub fn engine_run_events(py: Python<'_>, request: &str) -> PyResult<String> {
     let request = parse_request(request)?;
-    let (session, reader) = reader(py, &request)?;
+    let (session, reader) = history_reader(py, &request)?;
     let run_id = str_field(&request, "run_id").ok_or_else(|| value_err("`run_id` is required."))?;
     let after = request.get("after_seq").and_then(Json::as_u64);
     let rows = py

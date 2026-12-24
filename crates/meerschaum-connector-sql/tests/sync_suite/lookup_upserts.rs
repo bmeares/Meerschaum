@@ -272,7 +272,19 @@ flavor_tests!(
                 Some(meerschaum_connector_sql::driver::SqlValue::Float(value))
             );
         }
-        // A real change to textual data must still evolve a dynamic schema.
+        // Textual data is no declared `float`: the sync is refused and the table stays as it is.
+        // A pipe which declares nothing evolves its schema.
+        let mut undeclared = target_params.clone();
+        undeclared["dtypes"] = serde_json::json!({"id": "int"});
+        let mut dynamic = c.pipe(
+            &c.conn.keys(),
+            "dynamic_target",
+            None,
+            &undeclared.to_string(),
+        );
+        ok(c.conn
+            .sync_mut(&mut dynamic, rows(2.5), &SyncOptions::default())
+            .await);
         assert!(
             c.conn
                 .exec(&format!(
@@ -287,26 +299,44 @@ flavor_tests!(
                 .await
                 .is_some()
         );
-        ok(c.conn
-            .sync_pipe_inplace_observed(
-                &destination,
-                None,
-                Bound::None,
-                Bound::None,
-                true,
-                &changes,
-            )
-            .await);
-        let textual = c.conn.value(&format!("SELECT v FROM {target}")).await;
-        for pipe in [&destination, &source] {
+        let textual_changes = Changes::default();
+        let sync = async |pipe, changes| {
+            c.conn
+                .sync_pipe_inplace_observed(pipe, None, Bound::None, Bound::None, true, changes)
+                .await
+        };
+        let refused = sync(&destination, &changes).await;
+        assert!(!refused.success);
+        for expected in ["'v'", "'float'", "textual value"] {
+            assert!(refused.message.contains(expected), "{}", refused.message);
+        }
+        let types = c
+            .conn
+            .get_table_cols_types(&sp.target, Some("public"))
+            .await;
+        stored_types.push(types["v"].to_uppercase());
+        assert_eq!(
+            c.conn
+                .value(&format!("SELECT v::double precision FROM {target}"))
+                .await,
+            Some(meerschaum_connector_sql::driver::SqlValue::Float(2.5))
+        );
+        ok(sync(&dynamic, &textual_changes).await);
+        let dynamic_table = c.conn.pipe_table_name(&c.conn.sql_pipe(&dynamic).unwrap());
+        let textual = c
+            .conn
+            .value(&format!("SELECT v FROM {dynamic_table}"))
+            .await;
+        for pipe in [&dynamic, &destination, &source] {
             ok(c.conn.drop_pipe(pipe).await);
         }
         assert_eq!(
             stored_types,
-            vec!["NUMERIC"; 3],
+            vec!["NUMERIC"; 4],
             "Compatible numeric input must not rewrite the destination schema."
         );
-        assert_eq!(*changes.0.lock().unwrap(), vec![0, 1, 0, 1]);
+        assert_eq!(*changes.0.lock().unwrap(), vec![0, 1, 0]);
+        assert_eq!(*textual_changes.0.lock().unwrap(), vec![1]);
         assert_eq!(
             textual,
             Some(meerschaum_connector_sql::driver::SqlValue::Text(

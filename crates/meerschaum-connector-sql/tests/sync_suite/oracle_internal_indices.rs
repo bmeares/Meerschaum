@@ -340,10 +340,13 @@ async fn oracle_internal_limits_keep_large_pages_and_default_lookahead() {
         .get_engine_metrics(&MetricsQuery::default())
         .await
         .unwrap();
-    assert_eq!(default.summary.syncs, 1000);
+    assert_eq!(
+        default.summary.syncs, 1005,
+        "the totals cover the whole window"
+    );
     assert_eq!(default.history.len(), 1000);
     assert!(
-        default.truncated,
+        default.truncated && default.history_truncated,
         "the 1001st lookahead row must remain visible to truncation"
     );
     let complete = conn

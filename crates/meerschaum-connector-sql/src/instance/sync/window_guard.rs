@@ -532,6 +532,7 @@ impl SqlConnector {
             pipe_dtypes: state.dtypes.clone(),
             explicit_dtypes: state.explicit_dtypes.clone(),
             new_special_cols,
+            keep_stored: Vec::new(),
             session_id: "window-read-only-plan".into(),
         };
         if !state.exists {

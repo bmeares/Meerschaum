@@ -3,6 +3,7 @@
 
 use super::analysis::change_tag;
 use super::*;
+use crate::native::deletion;
 
 pub(super) fn scheduled_reference(
     args: &[String],
@@ -154,17 +155,42 @@ pub(super) fn destructive(
         ));
         frozen.push((inst, pipe));
     }
-    let query = DataQuery {
-        begin: super::show::bound(args, "begin"),
-        end: super::show::bound(args, "end"),
-        params: super::params(args),
-        ..Default::default()
+    let query = deletion::deletion_query(args)?;
+    let scope = if action == "drop" {
+        let filtered = query.begin.is_some()
+            || query.end.is_some()
+            || query.params.as_ref().is_some_and(|p| !p.is_empty());
+        format!(
+            "Each member's whole table is dropped.{}",
+            if filtered {
+                " --begin, --end and --params are ignored."
+            } else {
+                ""
+            }
+        )
+    } else {
+        let applied = frozen
+            .iter()
+            .map(|(inst, pipe)| deletion::applied(rt, inst, pipe, &query))
+            .collect();
+        // There is no row count here, and an API does not say what its instance is.
+        if frozen.iter().any(|(inst, _)| inst.type_name() == "api")
+            && (query.params.is_some() || (query.begin.is_none() && query.end.is_some()))
+        {
+            warn(
+                rt,
+                "If an API's instance is Valkey, it ignores --params on a column that no row in the \
+                 range has, and --end without --begin includes its whole second.",
+            );
+        }
+        format!(
+            "Rows are deleted in the following range:\n{}",
+            deletion::range_text(args, &applied)
+        )
     };
     rt.print(&format!(
-        "{action}: {} explicit members; traversal excluded. Bounds: {:?} to {:?}.\n",
+        "{action}: {} explicit members; traversal excluded. {scope}\n",
         frozen.len(),
-        query.begin,
-        query.end
     ));
     if !confirm(
         rt,

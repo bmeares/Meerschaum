@@ -114,10 +114,11 @@ def apply_edits(edits, roots, viewer=None):
             pipe = make_pipe(ref)
             from meerschaum.core.Pipeline._saved import _mutation_lock
             with _mutation_lock(pipe.instance_connector, pipe):
-                if fingerprint(dict(pipe.get_parameters(apply_symlinks=False))) != edit['baseline']:
+                current = deepcopy(dict(pipe.get_parameters(apply_symlinks=False)))
+                if fingerprint(current) != edit['baseline']:
                     raise ValueError('Parameters changed since validation.')
                 success, message = pipe_writes.save_parameters(
-                    pipe, deepcopy(edit['parameters']), viewer=viewer,
+                    pipe, deepcopy(edit['parameters']), viewer=viewer, base=current,
                 )
             results.append((ref, bool(success), str(message)))
         except Exception as exc:
@@ -138,3 +139,16 @@ def set_raw_query(parameters, query):
     else:
         key = next((key for key in ('definition', 'query', 'sql') if key in parameters), 'sql')
         parameters[key] = query
+
+
+def draft_snapshot(value):
+    """The parts of a definition (or a draft) that Edit mode changes and undoes."""
+    empty = {'targets': [], 'pipe_edits': {}, 'new_pipes': {}}
+    return {key: deepcopy((value or {}).get(key, empty.get(key)))
+            for key in ('targets', 'parents', 'children', 'pipe_edits', 'new_pipes')}
+
+
+def initial_draft(definition):
+    """The draft of a Pipeline before any edit: its saved definition, with nothing to undo."""
+    return {**draft_snapshot(definition), 'undo': [], 'redo': [], 'active': bool(definition),
+            'definition_id': (definition or {}).get('id', (definition or {}).get('name'))}

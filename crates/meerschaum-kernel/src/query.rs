@@ -11,6 +11,8 @@
 //! such as `'None'` or `'NA'` is a value: `{'id': 'NA'}` matches the text `NA`. Python `None`
 //! still matches nulls there.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 use polars::prelude::DataType;
 
@@ -129,6 +131,43 @@ fn select_omit(df: &mut Frame, select: Option<&Vec<String>>, omit: Option<&Vec<S
             if om.contains(&col) {
                 df.drop(&col);
             }
+        }
+    }
+}
+
+/// Shorter lists are scanned: a few comparisons cost less than hashing the cell.
+const MIN_HASHED_MEMBERS: usize = 8;
+
+/// The non-null values of a list param, for membership tests against many cells.
+struct Members<'a> {
+    values: Vec<&'a Value>,
+    /// The same values hashed, when that gives the scan's answers (see [`Members::new`]).
+    hashed: Option<HashSet<&'a Value>>,
+    has_na: bool,
+}
+
+impl<'a> Members<'a> {
+    /// A list of one type is hashed. A mixed list is scanned, because `Value` equality is not
+    /// transitive across types (`2**53` and `2**53 + 1` both equal the float `2.0**53`), and so
+    /// is JSON, which hashes its text but ignores key order when compared.
+    fn new(vals: &'a [Value]) -> Self {
+        let values: Vec<&Value> = vals.iter().filter(|v| !v.is_na()).collect();
+        let hashable = values.len() >= MIN_HASHED_MEMBERS
+            && !matches!(values[0], Value::Json(_))
+            && values
+                .iter()
+                .all(|v| std::mem::discriminant(*v) == std::mem::discriminant(values[0]));
+        Members {
+            hashed: hashable.then(|| values.iter().copied().collect()),
+            has_na: values.len() < vals.len(),
+            values,
+        }
+    }
+
+    fn contains(&self, cell: &Value) -> bool {
+        match &self.hashed {
+            Some(hashed) => hashed.contains(cell),
+            None => self.values.contains(&cell),
         }
     }
 }
@@ -309,31 +348,38 @@ pub fn query_df(df: &Frame, opts: &QueryOptions) -> Result<QueryResult, EnforceE
             data.polars_dtype(),
             Some(DataType::Float32 | DataType::Float64)
         );
-        let cells = data.values();
-        let isin = |cell: &Value, set: &[Value]| -> bool {
-            if coerce_types {
-                match astype_str(cell) {
-                    None => false,
-                    Some(s) => set.iter().any(|v| v.py_str() == s),
-                }
-            } else if cell.is_na() {
-                // PARITY: NaN in a float64 column never matches `pd.NA`; other nullable columns
-                // (`Int64`, `boolean`, `str`, `object`) do.
-                !is_float && set.iter().any(Value::is_na)
-            } else {
-                set.iter().any(|v| !v.is_na() && *v == *cell)
-            }
-        };
+        let cells = data.values_ref();
         if in_vals.is_empty() && ex_vals.is_empty() {
             continue;
         }
-        let m: Vec<bool> = cells
-            .iter()
-            .map(|c| {
-                (in_vals.is_empty() || isin(c, &in_vals))
-                    && (ex_vals.is_empty() || !isin(c, &ex_vals))
-            })
-            .collect();
+        let m: Vec<bool> = if coerce_types {
+            let texts = |vals: &[Value]| vals.iter().map(Value::py_str).collect::<HashSet<_>>();
+            let (in_set, ex_set) = (texts(&in_vals), texts(&ex_vals));
+            cells
+                .iter()
+                .map(|c| {
+                    let text = astype_str(c);
+                    let isin =
+                        |set: &HashSet<String>| text.as_ref().is_some_and(|t| set.contains(t));
+                    (in_set.is_empty() || isin(&in_set)) && !isin(&ex_set)
+                })
+                .collect()
+        } else {
+            // A negated value turns on `coerce_types`, so there are only `in_vals` here.
+            let members = Members::new(&in_vals);
+            cells
+                .iter()
+                .map(|c| {
+                    if c.is_na() {
+                        // PARITY: NaN in a float64 column never matches `pd.NA`; other nullable
+                        // columns (`Int64`, `boolean`, `str`, `object`) do.
+                        !is_float && members.has_na
+                    } else {
+                        members.contains(c)
+                    }
+                })
+                .collect()
+        };
         and_mask(m);
     }
 
@@ -452,5 +498,54 @@ mod tests {
         assert_eq!(ids(&[("id", null)], &["id"]), vec![2]);
         // Other columns keep v4's rule.
         assert_eq!(ids(&[("other", none)], &["id"]), vec![2]);
+    }
+    /// Hashing a list answers exactly as scanning it does, for every pair of values that
+    /// equality or hashing treats specially.
+    #[test]
+    fn hashed_members_match_a_scan() {
+        let big = 1_i64 << 53;
+        let json = |text: &str| Value::json(serde_json::from_str(text).unwrap());
+        let decimal = |text: &str| Value::Decimal(crate::decimal::Decimal::parse(text).unwrap());
+        let ints: Vec<Value> = (0..8).chain([big, big + 1]).map(Value::Int).collect();
+        let floats: Vec<Value> = (0..8)
+            .map(|i| Value::Float(i as f64))
+            .chain([Value::Float(-0.0), Value::Float(big as f64)])
+            .collect();
+        let texts: Vec<Value> = (0..9).map(|i| Value::Str(i.to_string())).collect();
+        let decimals: Vec<Value> = (0..9).map(|i| decimal(&format!("1.{i}"))).collect();
+        let jsons: Vec<Value> = (0..9)
+            .map(|i| json(&format!(r#"{{"a": {i}, "b": 2}}"#)))
+            .collect();
+        let mixed = [ints.clone(), vec![Value::Float(big as f64)]].concat();
+        let mut cells = vec![
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Float(0.5),
+            Value::Int(big + 2),
+            json(r#"{"b": 2, "a": 1}"#),
+            decimal("1.10"),
+        ];
+        for list in [&ints, &floats, &texts, &decimals, &jsons] {
+            cells.extend(list.iter().cloned());
+        }
+        for (list, hashed) in [
+            (&ints, true),
+            (&floats, true),
+            (&texts, true),
+            (&decimals, true),
+            (&jsons, false),
+            (&mixed, false),
+            (&ints[..3].to_vec(), false),
+        ] {
+            let members = Members::new(list);
+            assert_eq!(members.hashed.is_some(), hashed, "{list:?}");
+            for cell in &cells {
+                assert_eq!(
+                    members.contains(cell),
+                    list.contains(cell),
+                    "{cell:?} in {list:?}"
+                );
+            }
+        }
     }
 }

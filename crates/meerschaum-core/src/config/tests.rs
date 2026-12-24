@@ -83,6 +83,38 @@ fn defaults_have_markers_resolved() {
     );
 }
 
+/// The lookup of a v5-only default skips the symlink substitution of the defaults, so none of
+/// them may hold a symlink; and it reads or fills in no other key.
+#[test]
+fn v5_only_defaults_are_answered_without_the_other_defaults() {
+    let defaults = ConfigValue::map_from_value(&default_config("/root", 8, false));
+    for path in V5_ONLY_DEFAULT_PATHS {
+        let section = defaults
+            .get(path[0])
+            .and_then(|value| value.get_path(&path[1..]))
+            .expect("the section is in the defaults");
+        assert!(!section.contains_text("MRSM{"), "{path:?}");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut options = ConfigOptions::with_env(vec![(
+        "MRSM_ROOT_DIR".into(),
+        root.path().display().to_string(),
+    )]);
+    options.allow_writes = false;
+    let config = Config::new(options).unwrap();
+    let mut patch = Map::new();
+    patch.insert("system".into(), Value::Map(Map::new()));
+    config.set_config(patch);
+    let before = config.snapshot();
+    assert_eq!(
+        config.get(&["system", "engine", "flat_ledger"]),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(config.get(&["system", "engine", "no_such_key"]), None);
+    assert_eq!(config.snapshot(), before);
+}
+
 #[test]
 fn missing_legacy_defaults_and_connector_refresh_keep_execution_aliases_atomic() {
     use crate::team_scope::api_execution::{Alias, VERSION};

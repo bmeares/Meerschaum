@@ -7,7 +7,7 @@ use meerschaum_connector_sql::uri::{ConnectionSpec, ConnectorAttributes, Invalid
 use meerschaum_core::SuccessTuple;
 use meerschaum_core::value::{Map, Value};
 
-use crate::builtin::{ActionError, ActionResult};
+use crate::builtin::ActionResult;
 use crate::dispatch::Runtime;
 use crate::format::rich::console::Renderable;
 use crate::format::rich::pretty::PyObj;
@@ -299,32 +299,46 @@ pub fn register_connector_keys(
         ));
     }
     let keys = &all_keys[0];
-    if keys.matches(':').count() != 1 {
+    let Some((type_, label)) = keys
+        .split_once(':')
+        .filter(|(t, l)| !t.is_empty() && !l.is_empty() && !l.contains(':'))
+    else {
         return Ok(SuccessTuple::fail(
             "Connector keys must be in the format `type:label`.",
         ));
-    }
-    let (type_, label) = keys.split_once(':').expect("one colon");
+    };
     let mut mrsm_config = meerschaum_section(rt);
     let connectors = mrsm_config
         .entry("connectors".to_string())
         .or_insert_with(|| Value::Map(Map::new()));
-    // PARITY: `if type_ not in mrsm_config['connectors']: mrsm_config['connectors'] = {}`
-    // (`actions/register.py`) empties the section, and the next line raises `KeyError`.
-    let Some(existing_type) = connectors.get(type_).cloned() else {
-        return Err(ActionError::new("KeyError", format!("'{type_}'")));
-    };
+    if !matches!(connectors, Value::Map(_)) {
+        return Ok(SuccessTuple::fail(
+            "The `meerschaum:connectors` configuration must be a mapping.",
+        ));
+    }
+    // PARITY: v4 raises a `KeyError` for the first connector of a type.
+    let existing_type = connectors.get(type_).cloned().unwrap_or(Value::Null);
+    if !matches!(existing_type, Value::Null | Value::Map(_)) {
+        return Ok(SuccessTuple::fail(format!(
+            "The `meerschaum:connectors:{type_}` configuration must be a mapping."
+        )));
+    }
+    if matches!(existing_type, Value::Null) {
+        let types = super::bootstrap::connector_types(rt);
+        if !types.iter().any(|known| known == type_) {
+            return Ok(SuccessTuple::fail(format!(
+                "Unknown connector type '{type_}'. Known types: {}.",
+                types.join(", ")
+            )));
+        }
+    }
     let mut is_new = true;
     if let Some(existing) = existing_type.get(label) {
-        let new_params = params.clone().map(Value::Map).unwrap_or(Value::Null);
+        let new_params = Value::Map(params.clone().unwrap_or_default());
         if *existing == new_params {
             return Ok(SuccessTuple::ok("Connector exists, nothing to do."));
         }
         let existing = existing.clone();
-        let shown_new = match &params {
-            Some(p) => Value::Map(p.clone()),
-            None => Value::Map(Map::new()),
-        };
         let text = rt.with_formatter(|f| {
             let mut table = Table::new();
             table.box_chars = Some(MINIMAL);
@@ -336,7 +350,7 @@ pub fn register_connector_keys(
             }
             table.add_row(vec![
                 Some(Box::new(super::rich_json::json_text(&existing)) as Box<dyn Renderable>),
-                Some(Box::new(super::rich_json::json_text(&shown_new))),
+                Some(Box::new(super::rich_json::json_text(&new_params))),
             ]);
             f.console().print(&table)
         });
@@ -353,7 +367,7 @@ pub fn register_connector_keys(
         }
         is_new = false;
     }
-    let value = params.map(Value::Map).unwrap_or(Value::Null);
+    let value = Value::Map(params.unwrap_or_default());
     if let Some(Value::Map(connectors)) = mrsm_config.get_mut("connectors") {
         match connectors.get_mut(type_) {
             Some(Value::Map(by_label)) => {

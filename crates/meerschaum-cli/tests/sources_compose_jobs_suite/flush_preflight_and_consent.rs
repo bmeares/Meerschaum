@@ -9,8 +9,9 @@
 //! - Unbounded `flush pipes` checks `LockOp::Flush` upfront (refusing `sync`-locked pipes without
 //!   dropping them) and swaps atomically via a shadow table (preserving live rows on sync failure).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use meerschaum_connector_sql::{
     SqlConnector,
@@ -1274,3 +1275,179 @@ fn console_flush_and_accept_sysargs_execute_graph_planner_end_to_end() {
 }
 
 mod fail_closed;
+
+/// The deletion prompt counts with the query it deletes with, and never calls a failed count 0.
+#[test]
+fn deletion_prompts_count_the_filtered_rows_and_admit_what_they_cannot_count() {
+    let sb = Sandbox::new();
+    sb.exec_sql(&[
+        "CREATE TABLE kept (id INTEGER, v INTEGER)",
+        "INSERT INTO kept VALUES (1, 1), (2, 1), (3, 2)",
+        "CREATE TABLE other (id INTEGER)",
+        "INSERT INTO other VALUES (1)",
+        "CREATE TABLE timed (id INTEGER, created TIMESTAMP, updated TIMESTAMP)",
+        "INSERT INTO timed VALUES (1, '2024-01-01 00:00:00', '2024-01-03 00:00:00'), \
+         (2, '2024-01-03 00:00:00', '2024-01-03 00:00:00')",
+        "CREATE TABLE gone (id INTEGER)",
+        "CREATE VIEW broken AS SELECT id FROM gone",
+        "DROP TABLE gone",
+    ]);
+    for metric in ["kept", "other", "broken", "absent"] {
+        sb.register_sql_pipe(
+            metric,
+            serde_json::json!({"columns": {"id": "id"}, "target": metric, "sql": "SELECT 1 AS id"}),
+        );
+    }
+    sb.register_sql_pipe(
+        "timed",
+        serde_json::json!({
+            "columns": {"id": "id"},
+            "dtypes": {"updated": "datetime"},
+            "target": "timed",
+            "sql": "SELECT 1 AS id",
+        }),
+    );
+    // The deletion finds these columns through a reference and through a role's dtype.
+    for (name, columns) in [
+        ("timed", serde_json::json!({"datetime": "updated"})),
+        ("seq", serde_json::json!({"datetime": "id"})),
+    ] {
+        sb.register_sql_pipe(
+            &format!("base_{name}"),
+            serde_json::json!({"columns": columns, "target": "timed"}),
+        );
+        sb.register_sql_pipe(
+            &format!("child_{name}"),
+            serde_json::json!({
+                "reference": {"connector": "sql:local", "metric": format!("base_{name}")},
+                "target": "timed",
+            }),
+        );
+    }
+    sb.register_sql_pipe(
+        "text_role",
+        serde_json::json!({
+            "columns": {"value": "created", "other": "updated"},
+            "dtypes": {"value": "string", "other": "string"},
+            "target": "timed",
+        }),
+    );
+    let prompt = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mrsm-cli"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &sb.root)
+            .env("MRSM_ROOT_DIR", &sb.root)
+            .env("MRSM_PLUGINS_DIR", &sb.plugins)
+            .env("MRSM_CONFIG", Sandbox::default_config())
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+        let out = combined(&child.wait_with_output().unwrap());
+        assert!(out.contains("No rows were deleted."), "{args:?}\n{out}");
+        out
+    };
+    for action in ["clear", "flush"] {
+        let out = prompt(&[action, "pipes", "-m", "kept", "--params", r#"{"v":1}"#]);
+        assert!(out.contains("delete 2 rows across 1 pipe "), "{out}");
+        assert!(out.contains(r#"Matching params: {"v": 1}"#), "{out}");
+        assert!(!out.contains("Unbounded"), "{out}");
+    }
+    // The deletion ignores a filter on a column which the pipe does not have, so the prompt does too.
+    let entire = "THIS WILL DELETE THE ENTIRE TABLE!";
+    for action in ["clear", "flush"] {
+        let out = prompt(&[action, "pipes", "-m", "kept", "--params", r#"{"vv":1}"#]);
+        assert!(out.contains("does not have: 'vv'."), "{out}");
+        assert!(out.contains(entire), "{out}");
+        assert!(out.contains("delete 3 rows across 1 pipe "), "{out}");
+        assert!(!out.contains("Matching params"), "{out}");
+    }
+    let out = prompt(&[
+        "clear",
+        "pipes",
+        "-m",
+        "kept",
+        "other",
+        "--params",
+        r#"{"v":1}"#,
+        "--begin",
+        "2024-01-01",
+    ]);
+    assert!(out.contains("delete 3 rows across 2 pipes "), "{out}");
+    assert_eq!(out.matches(entire).count(), 1, "{out}");
+    assert_eq!(
+        out.matches("Ignoring datetime bounds...").count(),
+        2,
+        "{out}"
+    );
+    assert!(!out.contains("Newer than"), "{out}");
+    // A pipe without a table has no rows to filter.
+    let out = prompt(&[
+        "clear",
+        "pipes",
+        "-m",
+        "kept",
+        "absent",
+        "--params",
+        r#"{"vv":1}"#,
+    ]);
+    assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
+    // The bounds use the table's first datetime column, not the configured one.
+    let out = prompt(&["clear", "pipes", "-m", "timed", "--end", "2024-01-02"]);
+    assert!(out.contains("Using column \"created\""), "{out}");
+    assert!(out.contains("delete 1 rows across 1 pipe "), "{out}");
+    assert!(out.contains("Older than (<)"), "{out}");
+    assert!(!out.contains(entire), "{out}");
+    for (metric, end, rows) in [("child_timed", "2024-01-02", 0), ("child_seq", "2", 1)] {
+        let out = prompt(&["clear", "pipes", "-m", metric, "--end", end]);
+        assert!(!out.contains("datetime"), "{out}");
+        assert!(
+            out.contains(&format!("delete {rows} rows across 1 pipe ")),
+            "{out}"
+        );
+        assert!(out.contains("Older than (<)"), "{out}");
+    }
+    let out = prompt(&["clear", "pipes", "-m", "text_role", "--end", "2024-01-02"]);
+    assert!(out.contains("delete 2 rows across 1 pipe "), "{out}");
+    assert!(out.contains(entire), "{out}");
+    // A pipe without a table adds nothing to the range.
+    let out = prompt(&[
+        "clear",
+        "pipes",
+        "-m",
+        "kept",
+        "absent",
+        "--begin",
+        "2024-01-01",
+    ]);
+    assert_eq!(out.matches(entire).count(), 1, "{out}");
+    assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
+    let huge = ["--begin", "9223372036854775808"];
+    for action in ["clear", "flush"] {
+        let out = sb.run(&[&[action, "pipes", "-m", "kept", "--yes"], &huge[..]].concat());
+        assert!(!out.status.success());
+        assert!(
+            combined(&out).contains("is not a usable bound"),
+            "{}",
+            combined(&out)
+        );
+    }
+    assert_eq!(sb.query_ids("kept"), vec![1, 2, 3]);
+    let out = prompt(&["clear", "pipes", "-m", "kept", "absent"]);
+    assert!(out.contains("delete 3 rows across 2 pipes "), "{out}");
+    assert!(out.contains("Unbounded (delete all rows)!"), "{out}");
+    assert!(!out.contains("unknown"), "{out}");
+    let out = prompt(&["clear", "pipes", "-m", "kept", "broken"]);
+    assert!(
+        out.contains("delete at least 3 rows (1 pipe not counted) across 2 pipes "),
+        "{out}"
+    );
+    assert!(out.contains("Could not count the rows of"), "{out}");
+    let out = prompt(&["clear", "pipes", "-m", "broken"]);
+    assert!(out.contains("delete an unknown number of rows"), "{out}");
+    assert_eq!(sb.query_ids("kept"), vec![1, 2, 3]);
+}

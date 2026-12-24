@@ -38,7 +38,7 @@ def test_new_job_form_builds_the_start_job_command(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
-from meerschaum.api.dash.jobs import (
+from meerschaum.api.dash.job_form import (
     build_new_job_sysargs, job_command_preview, validate_new_job_name, job_action_options,
     action_selects_pipes, action_selects_pipeline,
 )
@@ -108,7 +108,7 @@ from meerschaum.api import get_api_connector
 from meerschaum.api.dash import dash_app
 from meerschaum.core.Pipeline._saved import save_pipeline
 import meerschaum.api.dash.callbacks.jobs as cj
-from meerschaum.api.dash.jobs import pipes_keys_options
+from meerschaum.api.dash.job_form import pipes_keys_options
 
 conn = get_api_connector()
 for keys, tags in (
@@ -124,7 +124,7 @@ as_viewer()
 cj._new_job_instance = lambda: conn
 cj.dash = SimpleNamespace(callback_context=SimpleNamespace(triggered_id='jobs-new-button'))
 session = {'session-id': 'sid'}
-opened = cj.toggle_new_job_modal(1, None, None, session)
+opened = cj.toggle_new_job_modal(1, None, session)
 
 def preview(**kw):
     fields = dict(
@@ -133,13 +133,18 @@ def preview(**kw):
         name='c-job',
     )
     fields.update(kw)
-    return cj.preview_new_job(*fields.values(), session)[0]
+    return cj.preview_new_job(*fields.values(), session)
 
 previews = [
     preview(connector_keys=['c-demo:sales']),
     preview(metric_keys=["o'brien metric"], location_keys=['None'], tags=['retail']),
     preview(action='sync pipelines', pipeline='c-line'),
 ]
+### The command shows while the schedule or the name is missing or wrong; the job cannot be created.
+unready = [[shown[0], 'invalid' in shown[1], shown[2], shown[-1]] for shown in (
+    preview(repeat='schedule'), preview(repeat='schedule', schedule='every 10 lightyears'),
+    preview(name='two words'), preview(arguments='--name x'),
+)]
 
 class Down:
     def __str__(self):
@@ -155,9 +160,9 @@ class Plain:
         return [('a', 'b', 'None'), ('c', 'd', 'e')]
 
 cj._new_job_instance = lambda: Down()
-failed = cj.toggle_new_job_modal(1, None, None, session)
+failed = cj.toggle_new_job_modal(1, None, session)
 cj._new_job_instance = lambda: Plain()
-plain = cj.toggle_new_job_modal(1, None, None, session)
+plain = cj.toggle_new_job_modal(1, None, session)
 
 print('JSON:' + json.dumps({
     'alert': opened[4],
@@ -166,7 +171,8 @@ print('JSON:' + json.dumps({
     'locations': opened[7],
     'tags': opened[8],
     'pipelines': opened[9],
-    'previews': previews,
+    'previews': [shown[0] for shown in previews],
+    'unready': unready,
     'quoted_metric': shlex.quote("o'brien metric"),
     'failed_alert': str(failed[4]),
     'failed_connectors': failed[5],
@@ -193,6 +199,13 @@ print('JSON:' + json.dumps({
         f"mrsm sync pipes -m {out['quoted_metric']} -l None -t retail -i sql:apihosttest --name c-job -d"
     )
     assert out['previews'][2] == 'mrsm sync pipelines c-line -i sql:apihosttest --name c-job -d'
+    command = 'mrsm sync pipes -i sql:apihosttest '
+    assert out['unready'] == [
+        [command + "-s '…' --name c-job -d", False, True, ''],
+        [command + "-s 'every 10 lightyears' --name c-job -d", False, True, ''],
+        [command + "--name 'two words' -d", False, True, 'Job names cannot contain spaces or slashes.'],
+        ["Remove '--name' from the arguments: the form sets it.", True, True, ''],
+    ]
     assert 'database is down' in out['failed_alert'] and 'sql:down' in out['failed_alert']
     assert out['failed_connectors'] == []
     ### Without parameters in the keys, each pipe's parameters are read (its access decides
@@ -281,21 +294,21 @@ print('JSON:' + json.dumps(out))
 
 def test_job_status_dot_follows_the_health_state(sandbox):
     """
-    A job card's status line (the Runs tab, a job's page): its dot and color follow the job's
-    state, so a running job that fails or stalls is not shown with its process's green (the
-    Overview's colors: red, amber), and its text is the state's one word.
+    The state of a job's page and card: its color (`ui.status`) follows the job's state, so a
+    running job that fails or stalls does not look like a healthy one, and its text is the
+    state's one word.
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
 from types import SimpleNamespace
-from meerschaum.api.dash.jobs import build_status_children, STATUS_EMOJI
+from meerschaum.api.dash.jobs import build_status_children
 
 def line(status, health=None, result=(True, 'ok')):
     job = SimpleNamespace(status=status, sysargs=['sync', 'pipes'], health=health, result=result,
                           stop_time=None)
-    p = build_status_children(job)
-    return {'dot': p.children[0].children, 'class': p.className.split(), 'text': p.children[2].children}
+    status = build_status_children(job)
+    return [status.children, status.className.split()]
 
 print('JSON:' + json.dumps({
     'running': line('running', {'state': 'healthy', 'consecutive_failures': 0}),
@@ -304,20 +317,14 @@ print('JSON:' + json.dumps({
     'paused': line('paused', {'state': 'healthy'}),
     'stopped': line('stopped', {}),
     'failed': line('stopped', {}, result=(False, 'boom')),
-    'emoji': STATUS_EMOJI,
 }))
 '''))
-    emoji = out['emoji']
-    assert out['running']['dot'] == emoji['running'] and out['running']['text'] == 'Running'
-    assert {'running-job', 'job-state-running'} <= set(out['running']['class'])
-    assert out['failing']['dot'] == '🔴' and out['failing']['text'] == 'Failing'
-    assert 'job-state-failing' in out['failing']['class'] and 'running-job' not in out['failing']['class']
-    assert out['stalled']['dot'] == '🟠' and 'job-state-stalled' in out['stalled']['class']
-    assert 'running-job' not in out['stalled']['class']
-    assert out['paused']['dot'] == emoji['paused'] and 'paused-job' in out['paused']['class']
-    assert out['stopped']['dot'] == emoji['stopped'] and 'stopped-job' in out['stopped']['class']
-    assert out['failed']['dot'] == '🔴' and 'job-state-failed' in out['failed']['class']
-    assert out['failed']['text'] == 'Failed'
+    kinds = {
+        'running': ('Running', 'run'), 'failing': ('Failing', 'bad'), 'stalled': ('Stalled', 'warn'),
+        'paused': ('Paused', 'paused'), 'stopped': ('Stopped', 'idle'), 'failed': ('Failed', 'bad'),
+    }
+    for state, (word, kind) in kinds.items():
+        assert out[state] == [word, ['mrsm-status', f'mrsm-status-{kind}', f'job-state-{state}']]
 
 
 def test_new_job_and_job_buttons_start_jobs_through_the_server(sandbox):
@@ -475,7 +482,7 @@ def rows(component):
         cid = getattr(c, 'id', None)
         if isinstance(cid, dict) and cid.get('type') == 'job-row':
             cells = c.children
-            out.append([cid['index'], c.className, cells[1].children.children, cells[3].children.children])
+            out.append([cid['index'], c.className, cells[1].children.children, cells[4].children.children])
     return out
 
 def fake(name, status='stopped'):
@@ -523,6 +530,7 @@ print('JSON:' + json.dumps({
     'empty_text': str(empty),
     'stopped': len(stopped_names),
     'failing': failing_names,
+    'failing_rows': [row[:3] for row in rows(failing)],
     'stalled': str(stalled),
     'empty_groups': empty_groups,
     'filter_hidden': filter_hidden,
@@ -536,16 +544,20 @@ print('JSON:' + json.dumps({
         ['c-paused', 'job-row job-group-paused', 'Paused', 'sync pipes -m c-paused'],
     ]
     assert out['groups'] == [
+        ['failed', 'jobs-group-row jobs-group-failed jobs-group-empty'],
         ['running', 'jobs-group-row jobs-group-running'],
         ['paused', 'jobs-group-row jobs-group-paused'],
         ['stopped', 'jobs-group-row jobs-group-stopped'],
     ]
     assert out['totals'] == [3, 12] and out['many_rows'] == 12
     assert out['filtered'] == ['job-10', 'job-11']
-    ### A running job's menu: Pause, Stop, Restart; a stopped one's: Start.
-    assert out['row_menu'] == ['pause', 'stop', 'restart']
-    assert 'No jobs' in out['empty_text'] and 'New job' in out['empty_text']
+    ### A running job's button is Stop, and its menu has Pause and Restart.
+    assert out['row_menu'] == ['stop', 'pause', 'restart']
+    ### New job is the page's one button, in its header.
+    assert 'No jobs' in out['empty_text'] and 'New job' not in out['empty_text']
     assert out['stopped'] == 9 and out['failing'] == ['job-3']
+    ### A job that stopped with a failure is in a group of its own.
+    assert out['failing_rows'] == [['job-3', 'job-row job-group-failed', 'Failed']]
     assert 'No stalled jobs' in out['stalled']
     assert ['running', 'jobs-group-row jobs-group-running jobs-group-empty'] in out['empty_groups']
     assert out['filter_hidden'] == [True, False]
@@ -700,7 +712,7 @@ def plugins_root():
 def test_installed_plugins_list_kinds_versions_and_provides(sandbox, plugins_root):
     root, plugins = plugins_root
     out = extract_json(run_python(root, plugins, '''
-import json
+import json, re
 from meerschaum.api.dash.plugins import build_installed_plugins_table
 from meerschaum.api.dash._plugins import _lifecycle as mp
 from meerschaum.api.dash._plugins._lifecycle import (
@@ -718,6 +730,9 @@ out = {
     'not_loaded': {name: p.get('not_loaded') for name, p in listed.items()},
     'table_admin': str(build_installed_plugins_table(list(listed.values()), admin=True)).count("'plugin-action'"),
     'table_user': str(build_installed_plugins_table(list(listed.values()), admin=False)).count("'plugin-action'"),
+    'table_manager': sorted(re.findall("'action': '([a-z]+)'", str(
+        build_installed_plugins_table(list(listed.values()), manageable=['py_pkg'])
+    ))),
 }
 print('JSON:' + json.dumps(out))
 '''))
@@ -736,14 +751,16 @@ print('JSON:' + json.dumps(out))
     assert out['origin'] == 'api:mrsm'
     assert out['import_error'] == 'ImportError: nope'
     assert out['not_loaded']['rs_single'] is True and not out['not_loaded']['rs_dir']
-    ### Update (with an origin) and Uninstall for administrators only.
-    assert out['table_admin'] == 5 and out['table_user'] == 0
+    ### Update (with an origin), Install packages (when some are missing) and Uninstall for
+    ### administrators only; whoever manages one plugin gets no Install packages.
+    assert out['table_admin'] == 6 and out['table_user'] == 0
+    assert out['table_manager'] == ['uninstall', 'update']
 
 
-def test_plugin_cards_name_each_publisher_and_offer_edits_to_its_owner(own_sandbox):
+def test_published_plugins_name_their_publisher_and_offer_edits_to_its_owner(own_sandbox):
     """
-    Each card and detail page names its plugin's own publisher; only that owner may edit or
-    delete it.
+    Each row and page names its plugin's own publisher; only that owner may delete it, and edit it
+    on its page.
     """
     root, plugins = own_sandbox
     out = extract_json(run_python(root, plugins, '''
@@ -774,50 +791,49 @@ def text(node):
     children = getattr(node, 'children', None)
     return children if isinstance(children, str) else ''
 
-def view(card):
-    nodes = list(walk(card))
-    authors = [n for n in nodes if getattr(n, 'className', None) == 'plugin-author']
+def view(part):
+    nodes = list(walk(part))
+    ids = [n.id for n in nodes if isinstance(getattr(n, 'id', None), dict)]
     return {
-        'author': [[text(n) for n in walk(a) if text(n).strip()][-1] for a in authors],
-        'properties': [text(n) for n in nodes if type(n).__name__ in ('Dt', 'Dd')],
-        'edit': any(
-            isinstance(getattr(n, 'id', None), dict) and n.id.get('type') == 'edit-button'
-            for n in nodes
-        ),
-        'delete': [
-            n.children for n in nodes
-            if isinstance(getattr(n, 'id', None), dict) and n.id.get('type') == 'plugin-delete'
-        ],
+        'publisher': [n.children for n in nodes if str(getattr(n, 'href', '')).startswith('/dash/users/')],
+        'edit': any(i.get('type') == 'edit-button' for i in ids),
+        'delete': [i['index'] for i in ids if i.get('type') == 'plugin-delete'],
     }
 
-out = {}
-for name in ('alice_plugin', 'bob_plugin', 'unpublished_plugin'):
-    out[name] = {
-        'card': view(dp._build_plugin_card(name, 'pub-alice')),
-        'detail': view(dp._build_plugin_card(name, 'pub-alice', detail=True)),
-    }
+class Viewer:
+    username = 'pub-alice'
+
+class Rights:
+    """Alice, who may see every plugin and manage none."""
+    viewer = Viewer()
+    manages_everything = can_manage_any = False
+    can_see = staticmethod(lambda name: True)
+    visible_names = staticmethod(list)
+    can_read_source = staticmethod(lambda kind, name=None: False)
+
+names = ('alice_plugin', 'bob_plugin')
+out = {
+    'rows': {
+        name: view(dp.build_repository_table([dp._repository_record(name)], 'pub-alice'))
+        for name in names + ('unpublished_plugin',)
+    },
+    'signed_out': view(dp.build_repository_table([dp._repository_record('unpublished_plugin')], None)),
+    'pages': {name: view(dp.build_plugin_detail(name, Rights())) for name in names},
+    'listing': view(dp.build_plugins_listing(None, Rights())[0]),
+}
 out['user_plugins'] = {name: du._get_user_plugins(name) for name in ('pub-alice', 'pub-bob')}
 out['edit_own'] = update_plugin_description('alice_plugin', 'mine', 'pub-alice', conn=conn)[0]
 out['edit_other'] = update_plugin_description('bob_plugin', 'not mine', 'pub-alice', conn=conn)[0]
 out['bob_description'] = conn.get_plugin_attributes(Plugin('bob_plugin')).get('description')
 print('JSON:' + json.dumps(out))
 '''))
-    assert out['alice_plugin']['card'] == {
-        'author': ['pub-alice'], 'properties': [], 'edit': True, 'delete': ['Delete'],
-    }
-    assert out['bob_plugin']['card'] == {
-        'author': ['pub-bob'], 'properties': [], 'edit': False, 'delete': [],
-    }
-    assert out['unpublished_plugin']['card'] == {
-        'author': ['—'], 'properties': [], 'edit': False, 'delete': [],
-    }
-    publisher = lambda name: dict(zip(*[iter(out[name]['detail']['properties'])] * 2))['Publisher']
-    assert publisher('alice_plugin') == 'pub-alice'
-    assert publisher('bob_plugin') == 'pub-bob'
-    assert publisher('unpublished_plugin') == '—'
-    assert out['alice_plugin']['detail']['edit'] and not out['bob_plugin']['detail']['edit']
-    assert out['alice_plugin']['detail']['delete'] == ['Delete']
-    assert out['bob_plugin']['detail']['delete'] == []
+    alice = {'publisher': ['pub-alice'], 'edit': False, 'delete': ['alice_plugin']}
+    bob = {'publisher': ['pub-bob'], 'edit': False, 'delete': []}
+    nobody = {'publisher': [], 'edit': False, 'delete': []}
+    assert out['rows'] == {'alice_plugin': alice, 'bob_plugin': bob, 'unpublished_plugin': nobody}
+    assert out['signed_out'] == nobody
+    assert out['pages'] == {'alice_plugin': {**alice, 'edit': True}, 'bob_plugin': bob}
+    assert out['listing']['delete'] == ['alice_plugin']
     assert out['user_plugins'] == {'pub-alice': ['alice_plugin'], 'pub-bob': ['bob_plugin']}
     assert out['edit_own'] is True and out['edit_other'] is False
     assert out['bob_description'] is None
@@ -893,7 +909,7 @@ button = find(pages.tokens.layout, 'tokens-create-button')
 as_viewer()
 ct.get_tokens_table = lambda session_id: ([], [])
 ct.get_user_from_session = lambda session_id: None
-empty = ct.refresh_tokens_button_click(None, {'session-id': 'x'})
+empty = ct.render_tokens(0, {'session-id': 'x'})
 conn = get_api_connector()
 conn.register_user(User('c-tok-admin', 'correct-horse-1', type='admin', instance=conn))
 conn.register_user(User('c-tok-user', 'correct-horse-1', attributes={'scopes': ['pipes:read', 'jobs:read']}, instance=conn))

@@ -26,6 +26,8 @@ pub struct Ask {
     pub no_detect_password: bool,
     /// `noask=True`.
     pub noask: bool,
+    /// Print the question on stderr, so stdout holds only the action's output (`--nopretty`).
+    pub on_stderr: bool,
     /// Suggestions for a filtering dropdown (any answer is still accepted).
     pub suggestions: Vec<String>,
 }
@@ -173,6 +175,12 @@ pub fn ask(rt: &mut Runtime<'_>, question: &str, options: &Ask) -> Result<String
         String::new()
     } else {
         let text = question_text(rt, &question, !options.no_icon);
+        let text = if options.on_stderr {
+            rt.eprint(&text);
+            String::new()
+        } else {
+            text
+        };
         crate::format::progress::suspend();
         let read = if is_password {
             rt.host.read_secret(&text)
@@ -209,6 +217,18 @@ pub fn choose(
     choices: &[String],
     default: Option<&str>,
     numeric: bool,
+) -> Result<Option<String>, ActionError> {
+    choose_on(rt, question, choices, default, numeric, false)
+}
+
+/// [`choose`], with the menu and the question on stderr when `on_stderr`.
+pub fn choose_on(
+    rt: &mut Runtime<'_>,
+    question: &str,
+    choices: &[String],
+    default: Option<&str>,
+    numeric: bool,
+    on_stderr: bool,
 ) -> Result<Option<String>, ActionError> {
     let noask = check_noask(rt, false);
     if choices.is_empty() {
@@ -264,8 +284,14 @@ pub fn choose(
                 },
             )
         });
-        rt.print(&text);
-        let mut options_ask = Ask::new().noask(noask).suggestions(choices.to_vec());
+        let mut options_ask = Ask::new().noask(noask);
+        if on_stderr {
+            rt.eprint(&text);
+            options_ask.on_stderr = true;
+        } else {
+            rt.print(&text);
+            options_ask = options_ask.suggestions(choices.to_vec());
+        }
         if let Some((shown, label)) = &default_tuple {
             options_ask = options_ask.default(shown.clone());
             options_ask.default_label = label.clone();

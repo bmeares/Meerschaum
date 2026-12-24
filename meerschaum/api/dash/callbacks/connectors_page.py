@@ -14,7 +14,7 @@ from dash.exceptions import PreventUpdate
 
 from meerschaum.utils.typing import Any, Dict, Optional
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash import dash_app, ui
 from meerschaum.utils.packages import import_html
 html = import_html(check_update=CHECK_UPDATE)
 
@@ -36,8 +36,6 @@ def _connector_row(keys, session, details=False):
     Output('connector-info-modal','is_open'),
     Output('connector-info-title','children'),
     Output('connector-info-body','children'),
-    Output('connector-info-footer','children'),
-    Output('connector-info-footer','style'),
     Input({'type':'connector-info-button','index':ALL},'n_clicks'),
     State('session-store','data'),
     prevent_initial_call=True,
@@ -51,11 +49,9 @@ def connector_info_click(clicks, session):
         raise PreventUpdate
     try:
         row, who = _connector_row(trigger.get('index'), session)
-        body, footer = connector_info(row, who.can_see_connector_details, who.can_test_connectors)
-        return True, html.Code(row['keys']), body, footer, ({} if footer else {'display': 'none'})
+        return True, html.Code(row['keys']), connector_info(row, who.can_see_connector_details)
     except Exception:
-        return (True,'Connector',dbc.Alert('This connector is not available.',color='secondary'),
-                [],{'display':'none'})
+        return True, 'Connector', dbc.Alert('This connector is not available.', color='secondary')
 
 
 dash_app.clientside_callback(
@@ -89,26 +85,20 @@ dash_app.clientside_callback(
     prevent_initial_call=True,
 )
 def test_connection_click(n_clicks: Optional[int], session_data: Optional[Dict[str, Any]]):
-    """Test a connector (administrators only) and show the result under its button."""
+    """Test a connector (administrators only) and keep the result in its row."""
     if not n_clicks:
         raise PreventUpdate
     from meerschaum.api.dash.access import resolve_viewer
     who = resolve_viewer(session_data, fresh=True)
     if not who.can_test_connectors:
-        return html.Span(
-            'Only administrators can test connections.',
-            className='connectors-test-failure',
-        )
+        return ui.status('failed', 'Only administrators can test connections.')
     triggered = dash.ctx.triggered_id
     keys = triggered.get('index', None) if isinstance(triggered, dict) else None
     from meerschaum.api.dash.connector_listing import list_connectors, test_connector
     known = {row['keys']: row for row in list_connectors()}
     if not keys or keys not in known or not known[keys].get('testable', False):
-        return html.Span("This connector cannot be tested.", className='connectors-test-failure')
+        return ui.status('failed', "This connector cannot be tested.")
     result = test_connector(keys)
     if result['success']:
-        return html.Span(
-            f"Connected in {result['seconds']:.2f} s",
-            className='connectors-test-success',
-        )
-    return html.Span(result['message'], className='connectors-test-failure')
+        return ui.status('ok', f"Connected in {result['seconds']:.2f} s")
+    return ui.status('failed', result['message'])

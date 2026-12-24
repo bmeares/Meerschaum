@@ -147,6 +147,11 @@ pub trait StateWriter: Send + Sync {
     /// Upsert a run and the supplied node rows; omitted nodes remain unchanged.
     fn record_run(&self, run: &RunRecord) -> impl Future<Output = Result<(), StateError>> + Send;
 
+    /// Upsert the node rows of a run whose header is stored and has not changed.
+    fn record_nodes(&self, run: &RunRecord) -> impl Future<Output = Result<(), StateError>> + Send {
+        self.record_run(run)
+    }
+
     /// Record a node's final sync outcome (after every window and retry) in its pipe's sync
     /// status ([`crate::status`]). Best effort and immediate: an
     /// implementation that writes to an instance hands the write to the background (see
@@ -186,6 +191,15 @@ pub struct MemoryStateData {
 #[derive(Debug, Default)]
 pub struct MemoryState {
     inner: Mutex<MemoryStateData>,
+    /// Every write of a run, oldest first: whether it wrote the header, and its node rows.
+    #[cfg(test)]
+    pub(crate) run_writes: Mutex<Vec<(bool, Vec<crate::runs::NodeRow>)>>,
+    /// How long each read of an edge cursor takes.
+    #[cfg(test)]
+    pub(crate) cursor_delay: Mutex<std::time::Duration>,
+    /// How long each write of a run takes.
+    #[cfg(test)]
+    pub(crate) write_delay: Mutex<std::time::Duration>,
 }
 
 impl MemoryState {
@@ -193,6 +207,12 @@ impl MemoryState {
     pub fn new(data: MemoryStateData) -> MemoryState {
         MemoryState {
             inner: Mutex::new(data),
+            #[cfg(test)]
+            run_writes: Mutex::default(),
+            #[cfg(test)]
+            cursor_delay: Mutex::default(),
+            #[cfg(test)]
+            write_delay: Mutex::default(),
         }
     }
 
@@ -251,6 +271,13 @@ impl StateSource for MemoryState {
         parent: &PipeRef,
         child: &PipeRef,
     ) -> Result<Option<EdgeCursor>, StateError> {
+        #[cfg(test)]
+        {
+            let delay = *self.cursor_delay.lock().unwrap();
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let data = self.check(state_instance)?;
         Ok(data.cursors.get(state_instance).and_then(|cs| {
             cs.iter()
@@ -370,6 +397,17 @@ impl StateWriter for MemoryState {
     }
 
     async fn record_run(&self, run: &RunRecord) -> Result<(), StateError> {
+        #[cfg(test)]
+        {
+            self.run_writes
+                .lock()
+                .unwrap()
+                .push((true, run.nodes.clone()));
+            let delay = *self.write_delay.lock().unwrap();
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let mut data = self.lock();
         if let Some(existing) = data
             .runs
@@ -391,6 +429,13 @@ impl StateWriter for MemoryState {
         } else {
             data.runs.push(run.clone());
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    async fn record_nodes(&self, run: &RunRecord) -> Result<(), StateError> {
+        self.record_run(run).await?;
+        self.run_writes.lock().unwrap().last_mut().unwrap().0 = false;
         Ok(())
     }
 
@@ -417,10 +462,11 @@ impl StateWriter for MemoryState {
 
 /// A [`StateSource`] that caches watermarks for the duration of a run (§5.3: watermarks are
 /// derived on demand and cached in memory). Call [`CachedState::invalidate`] after a node syncs.
+/// A failed read is not cached: the next reader asks again.
 #[derive(Debug)]
 pub struct CachedState<'a, S> {
     inner: &'a S,
-    watermarks: Mutex<HashMap<PipeRef, Result<Option<Bound>, StateError>>>,
+    watermarks: Mutex<HashMap<PipeRef, Option<Bound>>>,
 }
 
 impl<'a, S: StateSource> CachedState<'a, S> {
@@ -459,14 +505,14 @@ impl<S: StateSource> StateSource for CachedState<'_, S> {
             .get(node)
             .cloned();
         if let Some(v) = cached {
-            return v;
+            return Ok(v);
         }
-        let v = self.inner.watermark(node).await;
+        let v = self.inner.watermark(node).await?;
         self.watermarks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(node.clone(), v.clone());
-        v
+            .insert(node.clone(), v);
+        Ok(v)
     }
 
     async fn definition_hash(&self, node: &PipeRef) -> Result<Option<String>, StateError> {
@@ -571,6 +617,7 @@ mod tests {
             Err(StateError::Unreachable { .. })
         ));
         let cached = CachedState::new(&s);
+        assert!(cached.watermark(&p).await.is_err());
         s.set_unreachable("sql:a", false);
         s.set_watermark(&p, Some(Bound::Int(5)));
         assert_eq!(cached.watermark(&p).await.unwrap(), Some(Bound::Int(5)));

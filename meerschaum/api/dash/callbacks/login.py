@@ -17,9 +17,8 @@ dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 from dash.exceptions import PreventUpdate
 from dash.dependencies import Input, Output, State
 
-from meerschaum.api.dash import dash_app, debug, pipes, _get_pipes
+from meerschaum.api.dash import dash_app
 from meerschaum.api.dash.sessions import set_session, set_session_cookie, public_callback
-from meerschaum.api.dash.connectors import get_web_connector
 from meerschaum.api.dash._support import authenticate_user
 from meerschaum.api.dash.components import alert_from_success_tuple
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
@@ -55,7 +54,10 @@ def safe_next_path(location_href: Optional[str]) -> Optional[str]:
     Output('first-admin-alert', 'children'),
     Output('location-login', 'href', allow_duplicate=True),
     Input('first-admin-button', 'n_clicks'),
+    Input('first-admin-username', 'n_submit'),
+    Input('first-admin-password', 'n_submit'),
     Input('first-admin-confirm', 'n_submit'),
+    Input('first-admin-email', 'n_submit'),
     State('first-admin-username', 'value'),
     State('first-admin-password', 'value'),
     State('first-admin-confirm', 'value'),
@@ -63,13 +65,24 @@ def safe_next_path(location_href: Optional[str]) -> Optional[str]:
     State('mrsm-location', 'href'),
     prevent_initial_call=True,
 )
-def create_first_admin_click(n_clicks, n_submit, username, password, confirm, email, location_href):
+def create_first_admin_click(
+    n_clicks,
+    username_submit,
+    password_submit,
+    confirm_submit,
+    email_submit,
+    username,
+    password,
+    confirm,
+    email,
+    location_href,
+):
     """
     Create admin account (the login page of an instance without users): register the first
     account as an administrator, sign it in and open the console (or the `next` page). The
     callback checks again that the instance has no users: the page may be stale.
     """
-    if not n_clicks and not n_submit:
+    if not any((n_clicks, username_submit, password_submit, confirm_submit, email_submit)):
         raise PreventUpdate
     from meerschaum.api.dash.registration import create_first_admin, sign_in
     success, message = create_first_admin(username, password, confirm, email)
@@ -93,6 +106,7 @@ def create_first_admin_click(n_clicks, n_submit, username, password, confirm, em
 @dash_app.callback(
     Output('session-store', 'data'),
     Output('username-input', 'className'),
+    Output('password-input', 'className'),
     Output('mrsm-location', 'pathname'),
     Output('login-alert-div', 'children'),
     Output('location-login', 'href'),
@@ -151,4 +165,4 @@ def login_button_click(
         form_class += ' is-invalid'
         session_data = dash.no_update
         alerts = alert_from_success_tuple((False, "Invalid login."))
-    return session_data, form_class, dash.no_update, alerts, next_href
+    return session_data, form_class, form_class, dash.no_update, alerts, next_href

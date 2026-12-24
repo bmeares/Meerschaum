@@ -5,10 +5,13 @@
 //! text SQLAlchemy compiles for each dialect (see `tests/fixtures/instance_tables.json`), so a
 //! Rust-created instance is indistinguishable from a v4 one and a v4 instance is read as is.
 
+use std::collections::HashSet;
+
 use chrono::{NaiveDateTime, Utc};
+use meerschaum_kernel::Frame;
 
 use crate::driver::SqlParam;
-use crate::driver::params::placeholder;
+use crate::driver::params::{placeholder, placeholders};
 use crate::flavor::{DriverFamily, Flavor, max_name_len_for};
 use crate::ident::sql_item_name;
 
@@ -220,6 +223,14 @@ fn utc_now_naive() -> NaiveDateTime {
     Utc::now().naive_utc()
 }
 
+/// How old a staged table's record must be for a process which did not stage it to drop it: this
+/// much since it was marked as ready to drop, and at least this much since a running sync renewed
+/// it (`stale_temporary_tables_minutes` is usually far longer).
+const LEFT_BEHIND_MINUTES: i64 = 5;
+
+/// The most tables one statement about their records names.
+const RECORD_BATCH_SIZE: usize = 500;
+
 impl SqlConnector {
     /// `sql_item_name(table, self.flavor, self.instance_schema)` for an instance table, as
     /// SQLAlchemy renders it.
@@ -297,6 +308,75 @@ impl SqlConnector {
         Ok(ok)
     }
 
+    /// The inserts that write `tables` down in `mrsm_temp_tables`.
+    pub(super) fn temp_table_rows(
+        &self,
+        tables: &[String],
+        ready_to_drop: bool,
+    ) -> Vec<(String, Vec<SqlParam>)> {
+        let now = utc_now_naive();
+        let f = self.flavor;
+        let query = format!(
+            "INSERT INTO {} (date_created, {}, ready_to_drop) VALUES ({}, {}, {})",
+            self.instance_table_name("mrsm_temp_tables"),
+            sa_quote("table", f),
+            placeholder(f, 1),
+            placeholder(f, 2),
+            placeholder(f, 3)
+        );
+        tables
+            .iter()
+            .map(|table| {
+                let ready = if ready_to_drop {
+                    self.timestamp_param(now)
+                } else {
+                    SqlParam::Null
+                };
+                let params = vec![
+                    self.timestamp_param(now),
+                    SqlParam::Text(table.clone()),
+                    ready,
+                ];
+                (query.clone(), params)
+            })
+            .collect()
+    }
+
+    /// The statements that delete the records of `tables` from `mrsm_temp_tables`.
+    pub(super) fn delete_temp_table_rows(&self, tables: &[String]) -> Vec<(String, Vec<SqlParam>)> {
+        let table_name = self.instance_table_name("mrsm_temp_tables");
+        let col = sa_quote("table", self.flavor);
+        tables
+            .chunks(RECORD_BATCH_SIZE)
+            .map(|chunk| {
+                let query = format!(
+                    "DELETE FROM {table_name} WHERE {table_name}.{col} IN ({})",
+                    placeholders(self.flavor, 1, chunk.len())
+                );
+                (query, chunk.iter().cloned().map(SqlParam::Text).collect())
+            })
+            .collect()
+    }
+
+    /// The statements that make the records of `tables` in `mrsm_temp_tables` new again.
+    pub(super) fn renew_temp_table_rows(&self, tables: &[String]) -> Vec<(String, Vec<SqlParam>)> {
+        let table_name = self.instance_table_name("mrsm_temp_tables");
+        let col = sa_quote("table", self.flavor);
+        tables
+            .chunks(RECORD_BATCH_SIZE)
+            .map(|chunk| {
+                let query = format!(
+                    "UPDATE {table_name} SET date_created = {} WHERE {table_name}.{col} IN ({})",
+                    placeholder(self.flavor, 1),
+                    placeholders(self.flavor, 2, chunk.len())
+                );
+                let mut params = vec![self.timestamp_param(utc_now_naive())];
+                params.extend(chunk.iter().cloned().map(SqlParam::Text));
+                (query, params)
+            })
+            .collect()
+    }
+
     /// `_log_temporary_tables_creation(tables, ready_to_drop, create)`.
     pub async fn log_temporary_tables_creation(
         &self,
@@ -305,32 +385,13 @@ impl SqlConnector {
         create: bool,
     ) -> (bool, String) {
         let _ = self.ensure_instance_tables(create).await;
-        let now = utc_now_naive();
-        let table_name = self.instance_table_name("mrsm_temp_tables");
-        let f = self.flavor;
-        let query = format!(
-            "INSERT INTO {table_name} (date_created, {}, ready_to_drop) VALUES ({}, {}, {})",
-            sa_quote("table", f),
-            placeholder(f, 1),
-            placeholder(f, 2),
-            placeholder(f, 3)
-        );
-        let mut success = true;
-        for table in tables {
-            let params = vec![
-                self.timestamp_param(now),
-                SqlParam::Text(table.clone()),
-                if ready_to_drop {
-                    self.timestamp_param(now)
-                } else {
-                    SqlParam::Null
-                },
-            ];
-            // NOTE: We may be running in a temporary context without instance tables.
-            if self.driver().exec_with(&query, &params).await.is_err() {
-                success = false;
-            }
-        }
+        let rows = self.temp_table_rows(tables, ready_to_drop);
+        // NOTE: We may be running in a temporary context without instance tables.
+        let success = self
+            .driver()
+            .exec_many_with(&rows)
+            .await
+            .is_ok_and(|results| results.iter().all(Option::is_some));
         self.record_temp_tables(tables, ready_to_drop);
         let msg = if success {
             "Success".to_string()
@@ -369,52 +430,100 @@ impl SqlConnector {
         (drop_success, msg)
     }
 
-    /// `_drop_temporary_tables()`.
+    /// Drop internal tables, `(dropped, failed)`: batches in one transaction each, and one by one
+    /// where a batch fails or the flavor has no `DROP TABLE IF EXISTS`.
+    async fn drop_tables(&self, tables: &[String]) -> (Vec<String>, Vec<String>) {
+        // Few enough locks for one PostgreSQL transaction.
+        const DROP_BATCH_SIZE: usize = 50;
+        let mut dropped = Vec::with_capacity(tables.len());
+        let mut failed = Vec::new();
+        for batch in tables.chunks(DROP_BATCH_SIZE) {
+            if batch.len() > 1 && self.flavor.drop_if_exists() {
+                let queries: Vec<String> = batch
+                    .iter()
+                    .map(|table| {
+                        format!(
+                            "DROP TABLE IF EXISTS {}",
+                            sql_item_name(table, self.flavor, self.internal_schema())
+                        )
+                    })
+                    .collect();
+                let results = self.exec_queries(&queries, true, true).await;
+                if results.len() == batch.len() && results.iter().all(Option::is_some) {
+                    dropped.extend_from_slice(batch);
+                    continue;
+                }
+            }
+            for table in batch {
+                if self.drop_temporary_table(table).await.0 {
+                    dropped.push(table.clone());
+                } else {
+                    failed.push(table.clone());
+                }
+            }
+        }
+        (dropped, failed)
+    }
+
+    /// The `old` tables that may be dropped: those whose name in the database no other record has.
+    /// Two records may differ only past the flavor's name limit (Oracle's leaves one character of
+    /// the transaction ID), and the other one may be of a running sync.
+    async fn without_names_in_use(&self, old: Vec<String>) -> Vec<String> {
+        if old.is_empty() {
+            return old;
+        }
+        let table_name = self.instance_table_name("mrsm_temp_tables");
+        let col = sa_quote("table", self.flavor);
+        let query = format!("SELECT DISTINCT {table_name}.{col} \nFROM {table_name}");
+        match self.read_params(&query, &[]).await {
+            Ok(df) => names_not_in_use(old, &recorded_names(&df), self.flavor),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// `_drop_temporary_tables()`: the tables this connector staged, else those another process
+    /// left behind. A process drops the tables it marks as ready itself, so a mark counts as left
+    /// behind once it is `LEFT_BEHIND_MINUTES` old: dropping a younger one would race its sync.
+    /// Nor is a table dropped that has another record without the mark: a running sync may have
+    /// staged one of the same name (see also `without_names_in_use`).
     pub async fn drop_temporary_tables(&self) -> (bool, String) {
         let table_name = self.instance_table_name("mrsm_temp_tables");
         let col = sa_quote("table", self.flavor);
-        let mut tables_to_drop = self.ready_temp_tables();
+        let (mut tables_to_drop, unlogged) = self.take_ready_temp_tables();
         if tables_to_drop.is_empty() {
             let query = format!(
-                "SELECT DISTINCT {table_name}.{col} \nFROM {table_name} \nWHERE {table_name}.ready_to_drop IS NOT NULL"
+                "SELECT {table_name}.{col} \nFROM {table_name} \nGROUP BY {table_name}.{col} \nHAVING COUNT(*) = COUNT({table_name}.ready_to_drop) AND MAX({table_name}.ready_to_drop) < {}",
+                placeholder(self.flavor, 1)
             );
-            if let Ok(df) = self.read(&query).await {
-                for doc in super::frame_docs(&df) {
-                    if let Some(t) = super::kv_str(doc.get("table"))
-                        && !tables_to_drop.contains(&t)
-                    {
-                        tables_to_drop.push(t);
-                    }
-                }
+            let left_behind = utc_now_naive() - chrono::Duration::minutes(LEFT_BEHIND_MINUTES);
+            let params = [self.timestamp_param(left_behind)];
+            if let Ok(df) = self.read_params(&query, &params).await {
+                let left = recorded_names(&df);
+                tables_to_drop = self.without_names_in_use(left).await;
             }
         }
         if tables_to_drop.is_empty() {
             return (true, "No tables to drop.".into());
         }
-        let mut dropped = Vec::new();
-        let mut failed = Vec::new();
-        for table in &tables_to_drop {
-            let (ok, _) = self.drop_temporary_table(table).await;
-            if !ok {
-                failed.push(table.clone());
-                continue;
-            }
-            dropped.push(table.clone());
-            self.forget_temp_table(table);
+        let (dropped, failed) = self.drop_tables(&tables_to_drop).await;
+        // A later sync (of any process) drops what is left.
+        let (unwritten, written): (Vec<String>, Vec<String>) =
+            failed.iter().cloned().partition(|t| unlogged.contains(t));
+        self.record_temp_tables(&written, true);
+        if !unwritten.is_empty() {
+            self.log_temporary_tables_creation(&unwritten, true, false)
+                .await;
         }
+        let dropped: Vec<String> = dropped
+            .into_iter()
+            .filter(|t| !unlogged.contains(t))
+            .collect();
         if !dropped.is_empty() {
-            const DELETE_BATCH_SIZE: usize = 500;
-            let f = self.flavor;
-            for chunk in dropped.chunks(DELETE_BATCH_SIZE) {
-                let query = format!(
-                    "DELETE FROM {table_name} WHERE {table_name}.{col} IN ({})",
-                    crate::driver::params::placeholders(f, 1, chunk.len())
-                );
-                let params: Vec<SqlParam> = chunk.iter().cloned().map(SqlParam::Text).collect();
+            for (query, params) in self.delete_temp_table_rows(&dropped) {
                 if let Err(e) = self.driver().exec_with(&query, &params).await {
                     tracing::warn!(
                         "Failed to remove {} dropped temporary table record(s) from {table_name}: {e}",
-                        chunk.len()
+                        params.len()
                     );
                 }
             }
@@ -436,7 +545,10 @@ impl SqlConnector {
         }
     }
 
-    /// `_drop_old_temporary_tables(refresh)`.
+    /// `_drop_old_temporary_tables(refresh)`: drop the tables that are ready, and at most once a
+    /// minute mark the stale ones first. A running in-place sync renews its records (see
+    /// `renewing_staged`), so only those of a sync that ended without dropping its tables go
+    /// stale. A table is as old as its newest record.
     pub async fn drop_old_temporary_tables(&self, refresh: bool) -> (bool, String) {
         let now_ts = std::time::Instant::now();
         let last_check = self.stale_check();
@@ -445,21 +557,19 @@ impl SqlConnector {
         }
         self.set_stale_check(now_ts);
         let now = utc_now_naive();
-        let end = now - chrono::Duration::minutes(self.settings.stale_temporary_tables_minutes);
+        let stale_minutes = self.settings.stale_temporary_tables_minutes;
+        let end = now - chrono::Duration::minutes(stale_minutes.max(LEFT_BEHIND_MINUTES));
         let table_name = self.instance_table_name("mrsm_temp_tables");
         let col = sa_quote("table", self.flavor);
         let f = self.flavor;
         let query = format!(
-            "SELECT DISTINCT {table_name}.{col} \nFROM {table_name} \nWHERE {table_name}.date_created < {}",
+            "SELECT {table_name}.{col} \nFROM {table_name} \nGROUP BY {table_name}.{col} \nHAVING MAX({table_name}.date_created) < {}",
             placeholder(f, 1)
         );
         let Ok(df) = self.read_params(&query, &[self.timestamp_param(end)]).await else {
             return (true, "Success".into());
         };
-        let stale: Vec<String> = super::frame_docs(&df)
-            .iter()
-            .filter_map(|d| super::kv_str(d.get("table")))
-            .collect();
+        let stale = self.without_names_in_use(recorded_names(&df)).await;
         if !stale.is_empty() {
             let update = format!(
                 "UPDATE {table_name} SET ready_to_drop={} WHERE {table_name}.date_created < {} AND {table_name}.ready_to_drop IS NULL",
@@ -479,9 +589,46 @@ impl SqlConnector {
     }
 }
 
+/// The names a query of `mrsm_temp_tables` returned.
+fn recorded_names(df: &Frame) -> Vec<String> {
+    super::frame_docs(df)
+        .iter()
+        .filter_map(|doc| super::kv_str(doc.get("table")))
+        .collect()
+}
+
+/// `old` without the tables whose shortened name one of the `recorded` tables not in `old` has.
+fn names_not_in_use(old: Vec<String>, recorded: &[String], flavor: Flavor) -> Vec<String> {
+    let in_use: HashSet<String> = {
+        let old: HashSet<&String> = old.iter().collect();
+        recorded
+            .iter()
+            .filter(|name| !old.contains(name))
+            .map(|name| sql_item_name(name, flavor, None))
+            .collect()
+    };
+    old.into_iter()
+        .filter(|name| !in_use.contains(&sql_item_name(name, flavor, None)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortened_name_in_use_is_not_dropped() {
+        let name =
+            |transaction: &str| format!("-{transaction}_new_plugin:weather_temperature_main");
+        let (old, other, live) = (name("abcde"), name("zbcde"), name("abxxx"));
+        let shortened = |name: &String| sql_item_name(name, Flavor::Oracle, None);
+        assert_eq!(shortened(&old), shortened(&live));
+        assert_ne!(shortened(&old), shortened(&other));
+        let recorded = [old.clone(), other.clone(), live];
+        let kept = |flavor| names_not_in_use(vec![old.clone(), other.clone()], &recorded, flavor);
+        assert_eq!(kept(Flavor::Oracle), std::slice::from_ref(&other));
+        assert_eq!(kept(Flavor::Postgresql), [old.clone(), other.clone()]);
+    }
 
     #[test]
     fn long_schema_index_names_stay_distinct_and_within_flavor_limit() {
@@ -718,6 +865,52 @@ mod tests {
             remaining, 0,
             "all {total} mrsm_temp_tables records should be deleted in bounded batches"
         );
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Tables staged for an immediate drop are never written down, except those that could not be
+    /// dropped: a later sync drops them.
+    #[tokio::test]
+    async fn only_staged_tables_that_cannot_be_dropped_are_recorded() {
+        let path = std::env::temp_dir().join(format!(
+            "_mrsm_rs_staged_{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let conn = SqlConnector::from_uri("rs_staged", &format!("sqlite:///{}", path.display()))
+            .await
+            .expect("sqlite connects");
+        assert!(conn.ensure_instance_tables(true).await);
+        let table = conn.instance_table_name("mrsm_temp_tables");
+        let recorded = || async {
+            let query = format!("SELECT \"table\" FROM {table} WHERE ready_to_drop IS NOT NULL");
+            let rows = conn.read(&query).await.expect("read");
+            super::super::frame_docs(&rows)
+                .iter()
+                .filter_map(|doc| super::super::kv_str(doc.get("table")))
+                .collect::<Vec<_>>()
+        };
+        for query in [
+            "CREATE TABLE _s_new (a INTEGER)",
+            "CREATE TABLE _s_delta (a INTEGER)",
+            // `DROP TABLE` refuses a view.
+            "CREATE VIEW _s_view AS SELECT 1 AS a",
+        ] {
+            assert!(conn.exec(query).await.is_some(), "{query}");
+        }
+        let staged = ["_s_new", "_s_view", "_s_delta"].map(String::from);
+        conn.stage_temp_tables_for_drop(&staged);
+        assert!(!conn.drop_temporary_tables().await.0);
+        assert!(!conn.table_exists("_s_new", None).await);
+        assert!(!conn.table_exists("_s_delta", None).await);
+        assert_eq!(recorded().await, ["_s_view"]);
+
+        for query in ["DROP VIEW _s_view", "CREATE TABLE _s_view (a INTEGER)"] {
+            assert!(conn.exec(query).await.is_some(), "{query}");
+        }
+        assert!(conn.drop_temporary_tables().await.0);
+        assert!(!conn.table_exists("_s_view", None).await);
+        assert!(recorded().await.is_empty());
         drop(conn);
         let _ = std::fs::remove_file(&path);
     }

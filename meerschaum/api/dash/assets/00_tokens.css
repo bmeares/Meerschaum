@@ -1,0 +1,126 @@
+/* The console's design tokens: every color, size and radius of the console comes from here.
+   `<html data-mrsm-theme>` is `dark` or `light` (`assets/00_theme.js`); plugins may use them too. */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces, from the page up. */
+  --mrsm-sunken: #0f1318;
+  --mrsm-bg: #14191f;
+  --mrsm-surface: #1b2128;
+  --mrsm-surface-2: #252d37;
+  --mrsm-selected: #1f3650;
+  --mrsm-nav: #1b2128;
+  --mrsm-field: #11161b;
+  --mrsm-backdrop: rgb(4 8 12 / 62%);
+  --mrsm-border: #2f3944;
+  --mrsm-border-strong: #63727f;
+  --mrsm-shadow: rgb(0 0 0 / 42%);
+
+  /* Text. */
+  --mrsm-text: #e6ebf0;
+  --mrsm-muted: #9dabb8;
+  --mrsm-link: #7cbcf5;
+
+  /* Actions: `accent` marks what is selected or focused, `primary` fills the main button. */
+  --mrsm-accent: #58a9ee;
+  --mrsm-primary: #2b6cab;
+  --mrsm-primary-hover: #3277ba;
+  --mrsm-on-primary: #ffffff;
+  --mrsm-brand: #f2a33a;
+
+  /* States: the same colors for pipes, Pipelines, runs and jobs. */
+  --mrsm-ok: #5ccd90;
+  --mrsm-run: #58a9ee;
+  --mrsm-warn: #e6b04a;
+  --mrsm-bad: #ff8078;
+  --mrsm-paused: #c3a5f7;
+  --mrsm-idle: #8593a0;
+  --mrsm-on-status: #0f1318;
+  --mrsm-bad-tint: rgb(255 128 120 / 12%);
+  --mrsm-danger-fill: #b83a33;
+  --mrsm-danger-fill-hover: #cc463e;
+
+  /* Code: a pipe's keys and source highlighting. */
+  --mrsm-syn-connector: #7ee09a;
+  --mrsm-syn-metric: #7cbcf5;
+  --mrsm-syn-location: #e79ae0;
+  --mrsm-syn-instance: #e6a3c2;
+  --mrsm-syn-keyword: #c9a9f7;
+  --mrsm-syn-string: #a9d38e;
+  --mrsm-syn-number: #eebb85;
+  --mrsm-syn-function: #8cd0ec;
+
+  /* Terminal output (job logs, action output) is dark in both themes. */
+  --mrsm-term-bg: #0d1114;
+  --mrsm-term-text: #dfe6ec;
+
+  /* Charts, in order. */
+  --mrsm-chart-1: #3f93dd;
+  --mrsm-chart-2: #2fae74;
+  --mrsm-chart-3: #9a78e0;
+  --mrsm-chart-4: #db6394;
+  --mrsm-chart-5: #cf8126;
+  --mrsm-chart-6: #12a0b8;
+  --mrsm-chart-grid: rgb(157 171 184 / 16%);
+
+  /* Type: six sizes. `num` is a headline number. */
+  --mrsm-text-xs: 0.75rem;
+  --mrsm-text-sm: 0.8125rem;
+  --mrsm-text-md: 0.9375rem;
+  --mrsm-text-lg: 1.125rem;
+  --mrsm-text-xl: 1.5rem;
+  --mrsm-text-num: 2rem;
+
+  /* Shape and spacing. */
+  --mrsm-radius: 6px;
+  --mrsm-radius-lg: 10px;
+  --mrsm-radius-pill: 999px;
+  --mrsm-gutter: 24px;
+}
+
+:root[data-mrsm-theme="light"] {
+  color-scheme: light;
+  --mrsm-sunken: #e9edf1;
+  --mrsm-bg: #f5f7f9;
+  --mrsm-surface: #ffffff;
+  --mrsm-surface-2: #edf1f5;
+  --mrsm-selected: #e1eefb;
+  --mrsm-nav: #ffffff;
+  --mrsm-field: #ffffff;
+  --mrsm-backdrop: rgb(20 30 40 / 42%);
+  --mrsm-border: #d5dce3;
+  --mrsm-border-strong: #7d8a96;
+  --mrsm-shadow: rgb(30 45 60 / 16%);
+  --mrsm-text: #1a232c;
+  --mrsm-muted: #566471;
+  --mrsm-link: #14609f;
+  --mrsm-accent: #1c72ba;
+  --mrsm-primary: #1f66a6;
+  --mrsm-primary-hover: #18558c;
+  --mrsm-brand: #d9820f;
+  --mrsm-ok: #17784a;
+  --mrsm-run: #1c72ba;
+  --mrsm-warn: #8d5b00;
+  --mrsm-bad: #bb2d25;
+  --mrsm-paused: #6d45b8;
+  --mrsm-idle: #6a7884;
+  --mrsm-on-status: #ffffff;
+  --mrsm-bad-tint: rgb(187 45 37 / 9%);
+  --mrsm-danger-fill: #bb2d25;
+  --mrsm-danger-fill-hover: #9f241d;
+  --mrsm-syn-connector: #17703c;
+  --mrsm-syn-metric: #0f5aa0;
+  --mrsm-syn-location: #97309a;
+  --mrsm-syn-instance: #97305f;
+  --mrsm-syn-keyword: #6d3fb8;
+  --mrsm-syn-string: #3b6f1c;
+  --mrsm-syn-number: #935010;
+  --mrsm-syn-function: #0b6580;
+  --mrsm-chart-1: #1c72ba;
+  --mrsm-chart-2: #0c9a63;
+  --mrsm-chart-3: #6f48c0;
+  --mrsm-chart-4: #c2377f;
+  --mrsm-chart-5: #d2700a;
+  --mrsm-chart-6: #0086a8;
+  --mrsm-chart-grid: rgb(86 100 113 / 18%);
+}

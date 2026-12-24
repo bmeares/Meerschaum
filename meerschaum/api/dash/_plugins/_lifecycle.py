@@ -797,17 +797,20 @@ def start_plugin_run(
     username: Optional[str],
 ) -> Tuple[SuccessTuple, Optional[str]]:
     """
-    Ask the Main API to start the plugin `action` (`install`, `reinstall`, `update` or
-    `uninstall`) on `name` as one of `username`'s console runs (`execute-*`, `console_plugins`).
+    Ask the Main API to start the plugin `action` (`install`, `reinstall`, `update`,
+    `uninstall`, or `packages`: install what the plugin requires) on `name` as one of
+    `username`'s console runs (`execute-*`).
     The server builds the command and decides where it runs: an install for a member of an
     isolated team unpacks from this server as their own run, with no team (ADR 0015).
     Returns `((success, message), job name)`.
     """
     if not is_safe_plugin_name(name):
         return (False, f"Invalid plugin name '{name}'."), None
-    if action not in ('install', 'reinstall', 'update', 'uninstall'):
+    if action not in ACTION_WORDS:
         return (False, f"Unknown plugin action '{action}'."), None
-    from meerschaum.api.dash._server_jobs import start_plugin_action
+    from meerschaum.api.dash._server_jobs import start_package_install, start_plugin_action
+    if action == 'packages':
+        return start_package_install(name, username)
     return start_plugin_action(action, name, username)
 
 
@@ -826,9 +829,11 @@ def plugin_run_record(job: Any, username: Optional[str]) -> Optional[Dict[str, s
         sysargs = [str(arg) for arg in (job.sysargs or [])]
     except Exception:
         return None
-    if not isinstance(record, dict) or record.get('origin') != 'console_plugins':
+    if not isinstance(record, dict) or (record.get('owner') or None) != (username or None):
         return None
-    if (record.get('owner') or None) != (username or None):
+    if sysargs[:2] == ['install', 'required'] and len(sysargs) == 3 and is_safe_plugin_name(sysargs[2]):
+        return {'plugin': sysargs[2], 'action': 'packages'}
+    if record.get('origin') != 'console_plugins':
         return None
     plugin, action = record.get('plugin'), record.get('action')
     if not is_safe_plugin_name(plugin) or action not in ('install', 'reinstall', 'update', 'uninstall'):
@@ -903,7 +908,7 @@ def reconcile_plugin_run(
     if success and record and not rights.manages_everything:
         if action == 'uninstall':
             recorded, note = release_plugin(viewer, plugin, conn=conn)
-        elif not is_unpack:
+        elif not is_unpack and action != 'packages':
             recorded, note = claim_plugin(viewer, plugin, conn=conn)
         if recorded is False:
             message = f"{message} {note}"

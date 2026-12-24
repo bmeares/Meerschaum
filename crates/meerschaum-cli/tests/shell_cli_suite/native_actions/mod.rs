@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 mod loopback_api;
 mod sql;
 mod tokens;
+mod valkey;
 
 use loopback_api::free_port;
 
@@ -527,6 +528,34 @@ fn connectors_register_copy_show_and_delete() {
         "{}",
         blank.text
     );
+
+    // The first connector of a type; a misspelled type or an empty part changes nothing.
+    let first = home.run(&[
+        "register",
+        "connectors",
+        "valkey:cache",
+        "--params",
+        "host:localhost",
+    ]);
+    assert_eq!(first.code, 0, "{}", first.text);
+    assert!(home.config_text().contains("w15n1_scratch.db"));
+    assert!(home.config_text().contains("valkey:"));
+    let before = home.config_text();
+    let unknown = home.run(&["register", "connectors", "sqll:main"]);
+    assert_eq!(unknown.code, 1, "{}", unknown.text);
+    assert!(
+        unknown.text.contains("Unknown connector type 'sqll'."),
+        "{}",
+        unknown.text
+    );
+    for keys in [":main", "sql:"] {
+        assert_eq!(
+            home.run(&["register", "connectors", keys]).code,
+            1,
+            "{keys}"
+        );
+    }
+    assert_eq!(home.config_text(), before);
 
     // A `uri` parameter.
     let uri = home.run(&[

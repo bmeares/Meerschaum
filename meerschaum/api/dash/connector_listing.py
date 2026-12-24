@@ -72,6 +72,13 @@ URI_NAMES: frozenset = frozenset(_norm(name) for name in (
 #: `redis://host:6379/0`). Any other type's path is masked: a webhook URL's path is its secret.
 DATABASE_PATH_TYPES = frozenset({'sql', 'valkey'})
 
+#: The SQL flavors whose database is a file (or `:memory:`), and the settings of a server, which such
+#: a connector can only have inherited (`sql:main` ships as a server's).
+FILE_FLAVORS = frozenset({'sqlite', 'duckdb', 'geopackage'})
+SERVER_ATTRIBUTES = frozenset({'host', 'port', 'username', 'password'})
+#: The password `sql:main` ships with is no secret of a file (and part of its usual name).
+SHIPPED_PASSWORD: str = 'mrsm'
+
 #: Words that make a name look like a secret's (`password`, `api_key`, `ssh_passphrase`): its value
 #: is masked in any text the page shows (`Pwd=...` in an error message), it is scrubbed from the
 #: other fields, and a group of settings under such a name is masked whole.
@@ -527,6 +534,9 @@ def _parse_connection(typ: str, attributes: Dict[str, Any]) -> Dict[str, Any]:
         if (value is None or value == '') and parsed:
             value = parsed.get(field, None)
         connection[field] = value
+    if typ == 'sql' and connection['flavor'] in FILE_FLAVORS:
+        ### The URI names the file; `database` beside it may be inherited too.
+        connection.update(host=None, port=None, database=parsed.get('database') or connection['database'])
     ### A host never holds user information: an unencoded `@` in a URI's password leaves part of
     ### the password before the host for a parser that splits at the first `@`.
     if isinstance(connection['host'], str) and '@' in connection['host']:
@@ -762,8 +772,13 @@ def _row(
     source: str,
     source_detail: Optional[str] = None,
 ) -> Dict[str, Any]:
-    secrets = hidden_values(attributes, typ=typ)
     connection = _parse_connection(typ, attributes)
+    of_file = typ == 'sql' and connection['flavor'] in FILE_FLAVORS
+    if of_file and attributes.get('password') == SHIPPED_PASSWORD:
+        attributes = {key: value for key, value in attributes.items() if key != 'password'}
+    secrets = hidden_values(attributes, typ=typ)
+    if of_file:
+        attributes = {key: value for key, value in attributes.items() if key not in SERVER_ATTRIBUTES}
     return {
         'keys': f"{typ}:{label}",
         'type': typ,

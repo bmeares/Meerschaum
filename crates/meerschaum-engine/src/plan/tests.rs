@@ -600,3 +600,85 @@ async fn upstream_failed_node_is_unplannable_and_state_errors_serde_is_backwards
         "non-empty state_errors should serialize: {err_json}"
     );
 }
+
+/// Counts watermark reads.
+struct CountingState {
+    inner: MemoryState,
+    reads: std::sync::Mutex<Vec<PipeRef>>,
+}
+
+impl crate::state::StateSource for CountingState {
+    async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, crate::state::StateError> {
+        self.reads.lock().unwrap().push(node.clone());
+        self.inner.watermark(node).await
+    }
+
+    async fn definition_hash(
+        &self,
+        node: &PipeRef,
+    ) -> Result<Option<String>, crate::state::StateError> {
+        self.inner.definition_hash(node).await
+    }
+
+    async fn cursor(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+        child: &PipeRef,
+    ) -> Result<Option<crate::ledger::EdgeCursor>, crate::state::StateError> {
+        self.inner.cursor(state_instance, parent, child).await
+    }
+
+    async fn ledger_after(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+        after_seq: i64,
+    ) -> Result<Vec<crate::ledger::LedgerEntry>, crate::state::StateError> {
+        self.inner
+            .ledger_after(state_instance, parent, after_seq)
+            .await
+    }
+
+    async fn latest_seq(
+        &self,
+        state_instance: &str,
+        parent: &PipeRef,
+    ) -> Result<Option<i64>, crate::state::StateError> {
+        self.inner.latest_seq(state_instance, parent).await
+    }
+}
+
+/// A cached plan reads a shared parent once.
+#[tokio::test]
+async fn a_cached_plan_reads_each_watermark_once() {
+    let child = |metric: &str| {
+        rec(
+            metric,
+            r#"{"columns": {"datetime": "ts"}, "sql": "SELECT * FROM {{ Pipe('sql:main', 'p') }}"}"#,
+        )
+    };
+    let graph = Graph::build(
+        vec![
+            rec("p", r#"{"columns": {"datetime": "ts"}, "sql": "SELECT 1"}"#),
+            child("c1"),
+            child("c2"),
+            child("c3"),
+        ],
+        &GraphOptions::default(),
+    );
+    let sub = Pipeline::new(Selection::refs([r("p")]).with_children(Some(Depth::All)))
+        .resolve(&graph)
+        .unwrap();
+    let state = CountingState {
+        inner: MemoryState::default(),
+        reads: Default::default(),
+    };
+    let cached = crate::state::CachedState::new(&state);
+    plan(&graph, &sub, &cached, &PlanOptions::default()).await;
+    let reads = state.reads.lock().unwrap();
+    for metric in ["p", "c1", "c2", "c3"] {
+        let count = reads.iter().filter(|read| **read == r(metric)).count();
+        assert_eq!(count, 1, "{metric}");
+    }
+}

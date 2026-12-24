@@ -375,8 +375,8 @@ print('JSON:' + json.dumps(out))
     )
 
 
-def test_language_column_shows_the_languages_logos(plugins_dir):
-    """The Installed table's Language column (was Kind) shows Font Awesome logos named for screen readers."""
+def test_language_column_shows_the_languages_icons(plugins_dir):
+    """The Installed table's Language column shows each language's icon and name."""
     root, plugins = plugins_dir
     (plugins / 'rc28_lang_py.py').write_text('def fetch(pipe, **kwargs):\n    return []\n')
     (plugins / 'rc28_lang_rs.rs').write_text('fn setup() -> (bool, String) { (true, "ok".into()) }\n')
@@ -390,10 +390,8 @@ print('JSON:' + json.dumps(table, default=lambda o: o.to_plotly_json()))
 '''))
     text = json.dumps(out)
     assert '"Language"' in text and '"Kind"' not in text
-    assert 'fa-brands fa-python' in text and 'fa-brands fa-rust' in text
-    assert '"aria-label": "Python"' in text and '"aria-label": "Rust"' in text
-    assert '"title": "Python"' in text and '"title": "Rust"' in text
-    assert 'visually-hidden' in text
+    assert 'mrsm-icon mrsm-icon-python' in text and 'mrsm-icon mrsm-icon-rust' in text
+    assert '"Python"' in text and '"Rust"' in text
     assert 'Rust (single file)' not in text
 
 

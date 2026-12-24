@@ -291,20 +291,27 @@ def may_run_pipe_action(viewer: Viewer, pipe_or_parameters: Any, action: str) ->
     `clear`, `drop`, `delete`, `copy`, `edit`): its permission, edit rights on the pipe, and its
     lock.
     """
+    return pipe_action_rule(viewer, pipe_or_parameters.instance_keys, action)(pipe_or_parameters)
+
+
+def pipe_action_rule(viewer: Viewer, instance: Any, action: str) -> Callable[[Any], SuccessTuple]:
+    """`may_run_pipe_action()` for a batch: resolve this instance's reservation once."""
     permission = PIPE_ACTION_PERMISSIONS.get(action, 'pipes:write')
-    instance = pipe_or_parameters.instance_keys
-    if not can_see_pipe(viewer, pipe_or_parameters, instance=instance):
-        return False, "This pipe is not available."
-    if not viewer.can(permission):
-        return False, f"Your account may not {action} pipes (`{permission}`)."
-    if action != 'copy' and not can_edit_pipe(
-        viewer, pipe_or_parameters, permission, instance=instance,
-    ):
-        return False, "Only its owner and its team's managers may change this pipe."
-    refusal = lock_refusal(pipe_or_parameters, action)
-    if refusal:
-        return False, refusal
-    return True, ''
+    reservation = _reservation(viewer, instance)
+
+    def may_run(pipe_or_parameters: Any) -> SuccessTuple:
+        if not _can_see(viewer, pipe_or_parameters, reservation):
+            return False, "This pipe is not available."
+        if not viewer.can(permission):
+            return False, f"Your account may not {action} pipes (`{permission}`)."
+        if action != 'copy' and not _rule('can_edit', viewer, pipe_or_parameters, reservation):
+            return False, "Only its owner and its team's managers may change this pipe."
+        refusal = lock_refusal(pipe_or_parameters, action)
+        if refusal:
+            return False, refusal
+        return True, ''
+
+    return may_run
 
 
 def lock_refusal(pipe_or_parameters: Any, action: str, pipe: Any = None) -> Optional[str]:
@@ -702,9 +709,14 @@ def resolve_visible_pipe(
         return pipe, None
     try:
         parameters = read_pipe_parameters(pipe, refresh=True)
+        if not can_see_pipe(viewer, parameters, instance=instance):
+            return None, None
+        ### Two names may share one table: as on the API, the table must be the viewer's to see.
+        from meerschaum.api.dash.sql_guard import check_pipe_targets
+        refusal = check_pipe_targets(viewer, pipe, parameters)
     except Exception as e:
         return None, e
-    return (pipe if can_see_pipe(viewer, parameters, instance=instance) else None), None
+    return (pipe if refusal is None else None), None
 
 
 def visible_pipe_from_meta(meta: Any, viewer: Optional[Viewer] = None) -> Optional[mrsm.Pipe]:

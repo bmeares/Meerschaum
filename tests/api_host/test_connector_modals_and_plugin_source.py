@@ -32,13 +32,11 @@ with patch.object(callbacks.dash, 'ctx', trigger), \\
     assert shown[0] and 'db.invalid' in str(shown[2]) and '5432' in str(shown[2])
     # The settings are shown at once; no Inspect or Close button (the X and the backdrop close).
     assert 'Supported keys' in str(shown[2]) and 'weather' in str(shown[2])
-    assert 'Test connection' in str(shown[3]) and shown[4] == {}
-    assert 'Inspect' not in str(shown[2:4]) and 'Close' not in str(shown[2:4])
+    assert 'Inspect' not in str(shown[2]) and 'Close' not in str(shown[2])
     assert 'modal-private-password' not in str(shown)
     for session in (ops, other, {'session-id':'forged','admin':True}, {}):
         result = callbacks.connector_info_click([1], session)
-        assert 'db.invalid' not in str(result) and 'Test connection' not in str(result)
-        assert 'Supported keys' not in str(result) and result[4] == {'display':'none'}
+        assert 'db.invalid' not in str(result) and 'Supported keys' not in str(result)
     # An open administrator page cannot retain settings after demotion.
     assert get_api_connector().edit_user(User('modal-admin', type='user', instance=get_api_connector()))[0]
     result = callbacks.connector_info_click([2], admin)
@@ -50,7 +48,7 @@ with patch.object(callbacks.dash, 'ctx', trigger), \\
 plugin_row = {'keys':'custom:local','type':'custom','source':'Plugin','plugin':'modal_source',
               'source_detail':None,'attributes':{},'fields':{}}
 assert '/dash/plugins/installed/modal_source' in str(connectors.build_table([plugin_row], False))
-assert '/dash/plugins/installed/modal_source' in str(connectors.connector_info(plugin_row, True, False))
+assert '/dash/plugins/installed/modal_source' in str(connectors.connector_info(plugin_row, True))
 # A plugin's connector links to it once ("View source"), without restating its name.
 data_plugin = {'keys':'plugin:modal_weather','type':'plugin','label':'modal_weather','source':'Plugin',
                'source_detail':'modal_weather','plugin':None,'attributes':{},'fields':{}}
@@ -64,7 +62,7 @@ def text(node):
 listed = text(connectors.build_table([data_plugin, plugin_row], False))
 assert listed.count('View source') == 2 and 'Plugin:' not in listed
 assert listed.count('modal_weather') == 1 and 'modal_source' not in listed, listed
-modal = connectors.connector_info(data_plugin, True, False)
+modal = connectors.connector_info(data_plugin, True)
 assert 'modal_weather' not in text(modal) and 'Settings' not in text(modal), text(modal)
 assert '/dash/plugins/installed/modal_weather' in str(modal)
 # One group per type, `sql` first; a summary value is not repeated in the other settings.
@@ -72,8 +70,8 @@ sql_row = {'keys':'sql:modal_reports','type':'sql','source':'Config','source_det
            'host':'db.invalid','database':'warehouse','attributes':{'host':'db.invalid',
            'database':'warehouse','username':'reader'},'fields':{}}
 table = connectors.build_table([sql_row, data_plugin], False)
-assert [group.to_plotly_json()['props']['data-type'] for group in table.children[1:]] == ['sql','plugin']
-modal = text(connectors.connector_info(sql_row, True, False))
+assert [group.to_plotly_json()['props']['data-type'] for group in table.children.children[1:]] == ['sql','plugin']
+modal = text(connectors.connector_info(sql_row, True))
 assert modal.count('db.invalid') == 1 and modal.count('warehouse') == 1 and 'reader' in modal, modal
 dash_app._setup_server()
 assert any('connector-info-modal.is_open' in key for key in dash_app.callback_map)
@@ -149,4 +147,50 @@ assert sum(length for length, _ in hostile['runs']) == 200000
 tree = str(source.source_tree(['src/plugin.rs','src/nested/helper.rs','plugin.toml'],'src/plugin.rs'))
 assert 'plugin-source-select' in tree and 'src/nested/helper.rs' in tree
 assert 'open=True' in tree and 'open=False' in tree
+'''))
+
+
+def test_a_file_database_shows_its_file_and_no_server(sandbox):
+    """
+    SQLite and DuckDB connectors show their file, not a host and port they only inherited, to those
+    who may see a connector's details; anyone else gets nothing of the path.
+    """
+    root, plugins = sandbox
+    check(run_python(root, plugins, SIGN_IN + '''
+import json, os
+server = {'host': 'localhost', 'port': 5432, 'username': 'inherited-user', 'password': 'inherited-secret'}
+os.environ['MRSM_PATCH'] = json.dumps({'meerschaum': {'connectors': {'sql': {
+    'lite_file': {**server, 'flavor': 'sqlite', 'database': '/srv/lite-files/readings.db'},
+    'lite_uri': {**server, 'uri': 'sqlite:////srv/lite-files/by-uri.db', 'database': 'inherited_db'},
+    'duck_file': {**server, 'flavor': 'duckdb', 'database': '/srv/lite-files/inherited-secret/readings.duckdb'},
+    'pg_server': {**server, 'flavor': 'postgresql', 'database': 'readings'},
+}}}})
+from meerschaum.config.environment import apply_environment_patches
+apply_environment_patches()
+import plotly.utils
+from meerschaum.api.dash import access, build_dash_app
+build_dash_app()
+from meerschaum.api.dash.connector_listing import list_connectors
+from meerschaum.api.dash.pages import connectors
+admin = access.resolve_viewer(sign_in('file-admin', user_type='admin'))
+member = access.resolve_viewer(sign_in('file-member'))
+assert admin.can_see_connector_details and not member.can_see_connector_details
+dump = lambda value: json.dumps(value, cls=plotly.utils.PlotlyJSONEncoder)
+rows = {row['keys']: row for row in list_connectors(admin)}
+page = lambda *keys, details=True: dump(connectors.build_table([rows[key] for key in keys], True, details=details))
+for keys, file in (('sql:lite_file', '/srv/lite-files/readings.db'), ('sql:lite_uri', '/srv/lite-files/by-uri.db')):
+    shown = page(keys)
+    assert f'"children": "{file}"' in shown and '"data-label": "File"' in shown, shown
+    for text in (shown, dump(connectors.connector_info(rows[keys], True))):
+        assert '5432' not in text and 'localhost' not in text and 'inherited-user' not in text, text
+### A password is masked wherever it is, also one the connector does not use.
+duck = page('sql:duck_file')
+assert '/srv/lite-files/' in duck and 'readings.duckdb' in duck and 'inherited-secret' not in duck, duck
+assert 'localhost:5432' in page('sql:pg_server') and '"data-label": "Host"' in page('sql:pg_server')
+### Without the right to see a connector's details: its keys and where it is set.
+hidden = page(*rows, details=False)
+assert 'sql:lite_file' in hidden and 'lite-files' not in hidden and 'readings' not in hidden and '5432' not in hidden
+for row in list_connectors(member):
+    if row['keys'] in rows and row['keys'].startswith('sql:lite'):
+        assert 'lite-files' not in dump(connectors.build_table([row], False, details=member.can_see_connector_details))
 '''))

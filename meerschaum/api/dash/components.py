@@ -17,84 +17,21 @@ from meerschaum._internal.static import STATIC_CONFIG
 from meerschaum.utils.misc import remove_ansi
 from meerschaum.api.dash._support import get_shell_intro
 from meerschaum.api.dash.viewer import nav_context
-from meerschaum.api import endpoints, CHECK_UPDATE, docs_enabled
+from meerschaum.api import endpoints, CHECK_UPDATE
 from meerschaum.connectors import instance_types, _load_builtin_custom_connectors
 from meerschaum.utils.misc import get_connector_labels
 from meerschaum.config import __doc__ as doc
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 dex = attempt_import('dash_extensions', lazy=False, check_update=CHECK_UPDATE)
-dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 _load_builtin_custom_connectors()
 
-go_button = dbc.Button('Exec', id='go-button', color='primary', disabled=True,
-                       style={'width': '100%', 'display': 'none'})
-test_button = dbc.Button('Test', id='test-button', color='danger', style={'display': 'none'})
-show_pipes_button = dbc.Button(
-    'Pipes',
-    id='get-pipes-button',
-    color='info',
-    style={'width': '100%'},
-)
-show_jobs_button = dbc.Button(
-    'Jobs',
-    id='get-jobs-button',
-    color='success',
-    style={'width': '100%'},
-)
-cancel_button = dbc.Button(
-    html.Span('>_', role='img', **{'aria-label': 'Terminal'}),
-    id='cancel-button',
-    color='dark',
-    style={'width': '100%', 'background-color': 'black', 'display': 'none'},
-)
-show_webterm_button = dbc.Button(
-    html.Span('>_', role='img', **{'aria-label': 'Terminal'}),
-    id='show-webterm-button',
-    color='dark',
-    title='Terminal',
-    style={'background-color': 'black'},
-)
-show_pipelines_button = dbc.Button('Pipelines', id='get-pipelines-button',
-                                    color='warning', style={'width': '100%'})
-### A grid sized by its card (`.console-actions` in `dash.css`): four columns, then two, then one,
-### so a label never wraps and the terminal button stays beside Exec. (Plugins, Users and Runs,
-### once under a "More" menu here, are pages of the top navigation.)
-bottom_buttons_content = dbc.Card(
-    dbc.CardBody(
-        html.Div(
-            [
-                dbc.ButtonGroup(
-                    [go_button, show_webterm_button],
-                    className='console-actions-exec',
-                ),
-                show_pipes_button,
-                show_jobs_button,
-                show_pipelines_button,
-            ],
-            className='console-actions',
-        ),
-        className='console-actions-card',
-    )
-)
 console_div = html.Div(
     id='console-div',
     children=[html.Pre(get_shell_intro(), id='console-pre')],
 )
 
 location = dcc.Location(id='mrsm-location', refresh=False)
-
-search_parameters_editor = dash_ace.DashAceEditor(
-    id='search-parameters-editor',
-    theme='monokai',
-    mode='json',
-    tabSize=2,
-    placeholder=(
-        'Additional search parameters. ' +
-        'Simple dictionary format or JSON accepted.'
-    ),
-    style={'height': 100},
-)
 
 download_dataframe = dcc.Download(id='download-dataframe-csv')
 download_logs = dcc.Download(id='download-logs')
@@ -104,7 +41,8 @@ def build_icon(name: str, class_name: str = '') -> Any:
     """
     An icon drawn in the text's color (a CSS mask over an inline SVG, see `assets/nav.css`), so it
     renders with any font: `refresh`, `fullscreen`, `fullscreen-exit`, `user`, `plus`, `terminal`,
-    `check`, `x`, `lock`, `trash`, `arrow-up`, `copy`, `folder`, `folder-open`, `python`, `rust`.
+    `check`, `x`, `lock`, `trash`, `arrow-up`, `copy`, `folder`, `folder-open`, `python`, `rust`,
+    `search`.
     It is hidden from screen readers: label its button with `title` and `aria-label`.
     """
     return html.Span(
@@ -672,7 +610,23 @@ def _build_pages_menu(pathname: Optional[str], viewer: Any = None) -> Any:
         in_navbar=True,
         id='console-nav-pages',
         toggle_class_name='console-nav-link' + (' active' if active else ''),
-        menu_variant='dark',
+    )
+
+
+def build_theme_choice() -> Any:
+    """System, Light or Dark: the console's theme in this browser (`assets/00_theme.js`)."""
+    return html.Div(
+        [
+            html.Button(
+                label,
+                type='button',
+                **{'data-mrsm-theme-choice': value, 'aria-pressed': 'false'},
+            )
+            for value, label in (('system', 'System'), ('light', 'Light'), ('dark', 'Dark'))
+        ],
+        className='mrsm-theme-choice',
+        role='group',
+        **{'aria-label': 'Theme'},
     )
 
 
@@ -720,9 +674,11 @@ def _build_user_menu(state: Dict[str, Any], paths: Optional[Dict[str, Any]], act
                 ))
     except Exception:
         pass
+    if items:
+        items.append(dbc.DropdownMenuItem(divider=True))
+    items.append(build_theme_choice())
     if not no_auth:
-        if items:
-            items.append(dbc.DropdownMenuItem(divider=True))
+        items.append(dbc.DropdownMenuItem(divider=True))
         items.append(dbc.DropdownMenuItem('Sign out', id='sign-out-button', n_clicks=0))
     username = state['username'] or ('Guest' if no_auth else 'Account')
     return dbc.DropdownMenu(
@@ -737,7 +693,6 @@ def _build_user_menu(state: Dict[str, Any], paths: Optional[Dict[str, Any]], act
         id='console-nav-user',
         toggle_class_name='console-nav-link console-nav-user-toggle'
         + (' active' if active in ('users', 'tokens', 'settings') else ''),
-        menu_variant='dark',
     )
 
 
@@ -800,6 +755,12 @@ def build_pages_navbar(
         links.append(pages_menu)
 
     right = []
+    if state['signed_in']:
+        ### Everything else about it is built when it is first opened (`assets/quick_search.js`).
+        right.append(html.Button(
+            [build_icon('search'), html.Span('Search')],
+            id='console-nav-search', type='button', title='Search (Ctrl+K)',
+        ))
     team_select = build_pages_team_select(state)
     if team_select is not None:
         right.append(team_select)
@@ -819,6 +780,8 @@ def build_pages_navbar(
         dbc.Navbar(
             dbc.Container(
                 [
+                    ### `assets/page.js` moves the focus.
+                    html.A('Skip to content', href='#', id='console-skip-link'),
                     build_logo_link(paths),
                     dbc.NavbarToggler(id="navbar-toggler", n_clicks=0),
                     dbc.Collapse(
@@ -834,8 +797,7 @@ def build_pages_navbar(
                 fluid=True,
                 class_name='console-nav-container',
             ),
-            dark=True,
-            color='dark',
+            color=None,
             expand='xl',
             class_name='console-nav',
         ),
@@ -871,8 +833,7 @@ def build_plugin_navbar() -> Any:
                 fluid=True,
                 class_name='console-nav-container',
             ),
-            dark=True,
-            color='dark',
+            color=None,
             expand='xl',
             class_name='console-nav console-nav-plugin',
         ),

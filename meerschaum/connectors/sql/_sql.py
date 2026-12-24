@@ -1612,7 +1612,7 @@ def psql_insert_copy(
     )
 
     table_name = sql_item_name(table.name, 'postgresql', table.schema)
-    columns = ', '.join(f'"{k}"' for k in keys)
+    columns = ', '.join('"' + str(k).replace('"', '""') + '"' for k in keys)
     sql = f"COPY {table_name} ({columns}) FROM STDIN WITH CSV NULL '\\N'"
     if debug:
         dprint(sql)

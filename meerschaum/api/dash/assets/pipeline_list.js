@@ -1,6 +1,9 @@
 /* Search and sort only the entries already authorized and rendered by the host. */
 (() => {
     let mounted = null;
+    // The pipe chosen in `#pipelines-find-pipe`: only the Pipelines which sync it are shown.
+    let wantedRef = null;
+    window.mrsmFilterPipelines = ref => { wantedRef = ref || null; apply(); };
     function apply() {
         const table = document.querySelector('.pipelines-runbook');
         const count = document.getElementById('pipelines-visible-count');
@@ -20,16 +23,16 @@
         if (ordered.some((entry, index) => entry !== entries[index])) ordered.forEach(entry => table.appendChild(entry));
         let visible = 0;
         for (const entry of ordered) {
-            entry.hidden = !!query && !entry.dataset.search.toLocaleLowerCase().includes(query);
+            entry.hidden = (!!query && !entry.dataset.search.toLocaleLowerCase().includes(query))
+                || (!!wantedRef && !JSON.parse(entry.dataset.refs || '[]').includes(wantedRef));
             if (!entry.hidden) visible += 1;
         }
         if (count) {
-            const noun = entries.length === 1 ? 'Pipeline' : 'Pipelines';
-            const label = query ? `${visible} of ${entries.length} ${noun}` : `${visible} ${noun}`;
+            const label = !entries.length ? '' : visible < entries.length ? `${visible} of ${entries.length}` : String(visible);
             if (count.textContent !== label) count.textContent = label;
         }
         const empty = document.getElementById('pipelines-no-matches');
-        if (empty) empty.hidden = visible > 0;
+        if (empty) empty.hidden = visible > 0 || !entries.length;
     }
     function mount() {
         const table = document.querySelector('.pipelines-runbook');

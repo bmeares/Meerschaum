@@ -90,8 +90,8 @@ def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
         tab.page.wait_for_selector('#jobs-new-button', timeout=30000)
         tab.page.click('#jobs-new-button')
         tab.page.wait_for_selector('.modal.show #new-job-action', timeout=15000)
-        ### The form starts on a schedule, and says what is missing instead of a command.
-        _wait_text(tab.page, '#new-job-preview', 'Enter a schedule')
+        ### The form starts on a schedule, whose place in the command is open until it is entered.
+        _wait_text(tab.page, '#new-job-preview', "-s '…'")
         assert tab.page.locator('#new-job-create-button').is_disabled()
         ### The selection lists the instance's pipes (never the internal `mrsm` ones).
         connectors = _dropdown_options(tab.page, 'new-job-connector-keys')
@@ -101,7 +101,7 @@ def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
         assert {'w7parent', 'w7child'} <= set(metrics), metrics
         tab.page.locator('[role=option]', has_text='w7parent').first.click()
         _close_dropdown(tab.page)
-        _wait_text(tab.page, '#new-job-preview', 'Enter a schedule')
+        _wait_text(tab.page, '#new-job-preview', "-s '…'")
         tab.page.click('#new-job-modal label:text-is("Continuously")')
         tab.page.fill('#new-job-min-seconds', '2')
         tab.page.press('#new-job-min-seconds', 'Tab')
@@ -142,7 +142,7 @@ def test_new_job_creates_starts_restarts_and_deletes_a_job(server, tab):
             tab.page.wait_for_function(
                 "(name) => [...document.querySelectorAll('#jobs-table tr.job-row')].some("
                 "tr => tr.innerText.includes(name)"
-                " && /(just now|min ago)$/.test(tr.querySelector('.job-last-run').innerText)"
+                " && /(Just now|min ago)$/.test(tr.querySelector('.job-last-run').innerText)"
                 " && tr.querySelector('.job-last-run').title.startsWith('Last sync ended'))",
                 arg=name, timeout=60000,
             )
@@ -195,6 +195,8 @@ def _row_geometry(page, name: str) -> dict:
                 link: box(link), status: box(status),
                 dot: getComputedStyle(status, '::before').backgroundColor,
                 color: getComputedStyle(status).color,
+                bad: (() => { const probe = document.createElement('i'); probe.style.color = 'var(--mrsm-bad)';
+                    document.body.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return c; })(),
                 text: status.innerText,
             };
         }""",
@@ -234,17 +236,18 @@ def test_jobs_page_is_a_table_with_a_filter(server, context):
             arg=failed_name, timeout=60000,
         )
         failed = _row_geometry(page, failed_name)
-        assert failed['dot'] == 'rgb(255, 123, 114)' and failed['color'] == 'rgb(255, 123, 114)', failed
+        assert failed['dot'] == failed['color'] == failed['bad'], failed
         ### The filter box narrows the table.
         page.fill('#jobs-filter-input', 'w7-bulk-3')
         page.press('#jobs-filter-input', 'Enter')
         page.wait_for_function(
             "document.querySelectorAll('#jobs-table tbody tr.job-row').length === 1", timeout=30000,
         )
-        ### Each row has a menu with the card's actions.
+        ### Each row has the button that fits its state, and a menu with the rest.
+        assert page.locator('#jobs-table .job-row-button').first.inner_text() == 'Start'
         page.locator('#jobs-table .job-row-menu-toggle').first.click()
         items = page.locator('.dropdown-menu.show .dropdown-item').all_inner_texts()
-        assert items == ['Start', 'View logs', 'Download logs', 'Delete'], items
+        assert items == ['View logs', 'Download logs', 'Delete'], items
         box = page.locator('#jobs-table .job-row-menu-toggle').first.bounding_box()
         assert box['height'] >= 44 and box['width'] >= 44, box
         assert page.evaluate('document.documentElement.scrollWidth') <= 390
@@ -334,7 +337,7 @@ def test_users_admin_flows_and_the_last_admin(pages_server, context):
     page.click('#users-edit-submit')
     page.wait_for_selector('.modal.show', state='detached', timeout=15000)
     _wait_text(page, '#users-alert-div', "'w7-dave' is now an admin.")
-    page.wait_for_selector('#users-table tbody tr:has(a:text-is("w7-dave")) .badge:text-is("admin")', timeout=15000)
+    page.wait_for_selector('#users-table tbody tr:has(a:text-is("w7-dave")) td:text-is("Admin")', timeout=15000)
     _menu(page, 'w7-bob', 'Reset password')
     page.fill('#users-password-value', 'brand-new-pass-1')
     page.fill('#users-password-confirm', 'brand-new-pass-1')
@@ -407,6 +410,18 @@ def _plugin_run_result(page, *prefixes: str) -> str:
     return page.inner_text('#plugins-run-alert')
 
 
+def _plugin_row(page, name: str, table: str = 'repository-plugins-table'):
+    """The row of the plugin `name`."""
+    return page.locator(f'#{table} tbody tr').filter(has=page.locator(f'a:text-is("{name}")'))
+
+
+def _row_menu(page, name: str, item: str, table: str = 'repository-plugins-table') -> None:
+    """Choose `item` in the `⋮` menu of the plugin's row."""
+    row = _plugin_row(page, name, table)
+    row.locator('.mrsm-row-menu > button').click(timeout=30000)
+    row.locator('.dropdown-menu.show .dropdown-item', has_text=item).click()
+
+
 def test_plugins_installed_tab_uninstall_and_install(pages_server, context):
     server = pages_server
     _publish(server, 'w7_pyfig')
@@ -421,8 +436,8 @@ def test_plugins_installed_tab_uninstall_and_install(pages_server, context):
     assert 'Python' in row.inner_text() and 'API routes' in row.inner_text()
 
     ### Uninstall asks first, runs as a job, and the table follows.
-    ### Uninstall and Update are icon buttons named for their plugin.
-    page.get_by_role('button', name='Uninstall w7_dashapp', exact=True).click()
+    ### It is in the row's menu.
+    _row_menu(page, 'w7_dashapp', 'Uninstall', table='installed-plugins-table')
     page.wait_for_selector('.modal.show #plugins-uninstall-confirm', timeout=15000)
     page.click('#plugins-uninstall-confirm')
     page.wait_for_function(
@@ -434,9 +449,10 @@ def test_plugins_installed_tab_uninstall_and_install(pages_server, context):
 
     ### The Repository tab installs a published plugin again (from this server).
     page.click('#plugins-tabs .nav-link:text-is("Repository")')
-    page.wait_for_selector('#w7_pyfig_card button.plugin-card-install', timeout=30000)
-    assert page.inner_text('#w7_pyfig_card button.plugin-card-install') == 'Reinstall'
-    page.click('#w7_pyfig_card button.plugin-card-install')
+    row = _plugin_row(page, 'w7_pyfig')
+    row.wait_for(timeout=30000)
+    assert 'Installed' in row.inner_text()
+    _row_menu(page, 'w7_pyfig', 'Reinstall')
     result = _plugin_run_result(page, 'Reinstalled plugin', 'Failed to reinstall plugin')
     assert result.startswith("Reinstalled plugin 'w7_pyfig'."), result
     ### Its output is one click away.
@@ -474,10 +490,10 @@ def _registered_plugins(server, *names: str) -> dict:
     return json.loads(found.stdout.split('JSON:', 1)[1].strip().splitlines()[0])
 
 
-def test_owners_delete_their_plugins_from_the_card(pages_server, context):
+def test_owners_delete_their_plugins(pages_server, context):
     """
-    An owner's card offers Delete, which asks first and removes the plugin from the instance
-    through the server. Another owner's card offers neither Delete nor edits, and a forged
+    An owner's row offers Delete, which asks first and removes the plugin from the instance
+    through the server. Another owner's row offers no Delete and its page no edits, and a forged
     delete is refused by the server with the CLI's answer.
     """
     server = pages_server
@@ -494,24 +510,25 @@ def test_owners_delete_their_plugins_from_the_card(pages_server, context):
     page = context.new_page()
     tab = Tab(page, server.base_url)
     tab.login(path='/dash/plugins?tab=repository')
-    page.wait_for_selector('#w7_bobs_card', timeout=30000)
-    assert page.locator('#w7_bobs_card button:text-is("Delete")').count() == 0
-    assert page.locator('#w7_bobs_card button:text-is("Update description")').count() == 0
+    bobs = _plugin_row(page, 'w7_bobs')
+    bobs.locator('.mrsm-row-menu > button').click(timeout=30000)
+    assert bobs.locator('.dropdown-menu.show .dropdown-item').all_inner_texts() == ['Download']
+    page.keyboard.press('Escape')
 
     ### Delete asks first, names what goes and what stays; Cancel keeps the plugin.
-    page.click('#w7_mine_card button:text-is("Delete")')
+    _row_menu(page, 'w7_mine', 'Delete')
     page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
     dialog = page.inner_text('.modal.show')
     assert 'w7_mine' in dialog and 'team grants' in dialog and 'installed' in dialog, dialog
     _close_modal(page, 'plugins-delete-cancel')
     assert _registered_plugins(server, 'w7_mine')['w7_mine'] == USERNAME
 
-    page.click('#w7_mine_card button:text-is("Delete")')
+    _row_menu(page, 'w7_mine', 'Delete')
     page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
     page.click('#plugins-delete-confirm')
     page.wait_for_selector('.modal.show', state='detached', timeout=15000)
     _wait_text(page, '#plugins-alert-div', "Successfully deleted plugin 'w7_mine'.")
-    page.wait_for_selector('#w7_mine_card', state='detached', timeout=30000)
+    _plugin_row(page, 'w7_mine').wait_for(state='detached', timeout=30000)
 
     ### A forged delete of another owner's plugin reaches the server, which refuses it.
     page.evaluate("dash_clientside.set_props('plugins-delete-target', {data: 'w7_bobs'})")
@@ -519,13 +536,18 @@ def test_owners_delete_their_plugins_from_the_card(pages_server, context):
     _wait_text(page, '#plugins-alert-div', f"User '{USERNAME}' cannot delete plugin 'w7_bobs'.")
 
     ### From its own page, Delete returns to the repository.
-    tab.goto('/dash/plugins/w7_mine_too', '#w7_mine_too_card')
-    page.click('#w7_mine_too_card button:text-is("Delete")')
+    tab.goto('/dash/plugins/w7_bobs', '.plugin-detail')
+    page.locator('h1:text-is("w7_bobs")').wait_for(timeout=30000)
+    assert page.locator('.plugin-description-editor').count() == 0
+    assert page.get_by_text('Delete', exact=True).locator('visible=true').count() == 0
+    tab.goto('/dash/plugins/w7_mine_too', '.plugin-description-editor')
+    page.click('.plugin-detail .mrsm-row-menu > button')
+    page.click('.plugin-detail .dropdown-menu.show .dropdown-item:text-is("Delete")')
     page.wait_for_selector('.modal.show #plugins-delete-confirm', timeout=15000)
     page.click('#plugins-delete-confirm')
     page.wait_for_url('**/dash/plugins?tab=repository', timeout=30000)
-    page.wait_for_selector('#w7_bobs_card', timeout=30000)
-    assert page.locator('#w7_mine_too_card').count() == 0
+    _plugin_row(page, 'w7_bobs').wait_for(timeout=30000)
+    assert _plugin_row(page, 'w7_mine_too').count() == 0
 
     assert _registered_plugins(server, 'w7_mine', 'w7_mine_too', 'w7_bobs') == {
         'w7_mine': None, 'w7_mine_too': None, 'w7_bobs': 'w7-bob',
@@ -558,8 +580,7 @@ def test_plugins_install_and_update_from_a_private_server(private_server, contex
     tab.login(path='/dash/plugins')
     page.wait_for_selector('#installed-plugins-table', timeout=30000)
     page.click('#plugins-tabs .nav-link:text-is("Repository")')
-    page.wait_for_selector('#w7_pyfig_card button.plugin-card-install', timeout=30000)
-    page.click('#w7_pyfig_card button.plugin-card-install')
+    _row_menu(page, 'w7_pyfig', 'Reinstall')
     result = _plugin_run_result(page, 'Reinstalled plugin', 'Failed to reinstall plugin')
     assert result.startswith("Reinstalled plugin 'w7_pyfig'."), result
     _publish_version(server, 'w7_pyfig', '0.0.2')
@@ -662,10 +683,10 @@ def test_token_menu_closes_when_edit_opens_on_a_phone(server, context):
     row = page.locator('#tokens-output-div tr:has-text("w7-phone-token")')
     row.wait_for(timeout=30000)
     row.locator('[id*="tokens-context-button"]').click()
-    page.wait_for_selector('.popover button:text-is("Edit")', timeout=15000)
-    page.locator('.popover button:text-is("Edit")').click()
+    page.wait_for_selector('.dropdown-menu.show .dropdown-item:text-is("Edit")', timeout=15000)
+    page.locator('.dropdown-menu.show .dropdown-item:text-is("Edit")').click()
     page.wait_for_selector('.modal.show [id*="tokens-name-input"]', timeout=15000)
-    page.wait_for_selector('.popover', state='hidden', timeout=15000)
+    page.wait_for_selector('.dropdown-menu.show', state='hidden', timeout=15000)
     dialog = page.locator('.modal.show .modal-dialog').bounding_box()
     name = page.locator('.modal.show [id*="tokens-name-input"]').bounding_box()
     assert dialog['width'] <= 390 and name['width'] >= 300, (dialog, name)

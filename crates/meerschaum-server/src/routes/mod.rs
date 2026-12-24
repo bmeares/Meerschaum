@@ -405,10 +405,15 @@ pub fn router_with_mcp(state: AppState, mcp: std::sync::Arc<crate::mcp::McpServe
         state.clone(),
         crate::executor::callbacks::guard,
     ))
-    // Outermost: the v5-only routes answer every error (the rate limiter's too) in one shape.
+    // Outside the rest: the v5-only routes answer every error (the rate limiter's too) in one shape.
     .layer(axum::middleware::from_fn_with_state(
         state.clone(),
         crate::envelope::v5_errors,
+    ))
+    // Around everything: it sees each response as the client would have got it.
+    .layer(axum::middleware::from_fn_with_state(
+        std::sync::Arc::new(crate::compression::CompressedAssets::default()),
+        crate::compression::respond,
     ))
     .with_state(state)
 }

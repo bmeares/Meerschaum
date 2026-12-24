@@ -17,7 +17,6 @@ import uuid
 from dash.dependencies import Input, Output, State, ALL, MATCH
 from dash.exceptions import PreventUpdate
 
-import meerschaum as mrsm
 from meerschaum.utils.typing import List, Optional, Any, Tuple
 from meerschaum.api import endpoints, no_auth, CHECK_UPDATE, route_group_is_allowed
 from meerschaum.api.dash import dash_app, debug
@@ -46,19 +45,19 @@ from meerschaum.api.dash.components import (
     console_nav_context,
     personalize_navbar,
 )
-from meerschaum.api.dash.keys import build_flags_row, build_flags_options
 from meerschaum.api.dash.execute import omit_actions
-from meerschaum.api.dash import pages
-from meerschaum.utils.typing import Dict
+from meerschaum.api.dash import editors, pages
+from meerschaum.api.dash.callbacks import quick_search as _quick_search
+from meerschaum.utils.typing import Dict, Union
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
-from meerschaum.utils.misc import filter_keywords, flatten_list, string_to_dict
-from meerschaum.utils.yaml import yaml
+from meerschaum.utils.misc import filter_keywords, string_to_dict
 from meerschaum.utils.warnings import warn
 from meerschaum.actions import get_subactions, actions
 from meerschaum.api.dash._support import set_pipe_query, get_pipe_query
 dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dcc, html = import_dcc(check_update=CHECK_UPDATE), import_html(check_update=CHECK_UPDATE)
+_quick_search.register_route(dash_app)
 dex = attempt_import('dash_extensions', lazy=False, check_update=CHECK_UPDATE)
 
 keys_state = (
@@ -121,6 +120,8 @@ _paths = {
 }
 # The confined source adapter may shadow a plugin-owned page, never a Core console page.
 _core_paths = frozenset(_paths)
+### A plugin may replace a core page (its own login page), and then the plugin's theme applies.
+_core_layouts = dict(_paths)
 _required_login = {
     '', '/dash', '/dash/', '/dash/tokens', '/dash/jobs', '/dash/pipes',
     '/dash/pipelines', '/dash/runs', '/dash/terminal', '/dash/webterm', '/dash/connectors',
@@ -140,8 +141,7 @@ _required_permission = {
     '/dash/connectors': 'connectors:read',
     '/dash/plugins': 'plugins:read',
 }
-### Endpoints (plugin pages with `@web_page(dark_theme=False)`) that opt out of the
-### `dbc_dark` component theme; populated by `add_plugin_pages`.
+### Plugin pages with the light theme (`@web_page(dark_theme=False)`); populated by `add_plugin_pages`.
 _paths_without_dbc_dark = set()
 ### The console's pages by name; `add_plugin_pages` adds the plugins' (the navbar's Pages menu).
 _pages = {
@@ -199,7 +199,7 @@ def update_page_layout_div(
     pathname: str,
     session_store_data: Dict[str, Any],
     location_href: str,
-) -> Tuple[List[Any], Dict[str, Any], bool]:
+) -> Tuple[List[Any], Dict[str, Any], Union[bool, str]]:
     """
     Route the user to the correct page.
 
@@ -231,11 +231,11 @@ def update_page_layout_div(
     else:
         session_store_to_return = dash.no_update
 
+    if pathname.rstrip('/') == '/dash/settings' and '/dash/settings' not in _paths:
+        pathname = '/dash/password-reset'  # Settings, unless a plugin's page has the short path.
     dashless_pathname = pathname[len('/dash'):] if pathname.startswith('/dash') else pathname
     base_path = ('/dash/' + dashless_pathname.lstrip('/').split('/', maxsplit=1)[0]).rstrip('/')
-    complete_path = (
-        pathname.rstrip('/') + '/'
-    ).rstrip('/')
+    complete_path = pathname.rstrip('/')
 
     source_page = None
     source_page_handled = False
@@ -247,12 +247,14 @@ def update_page_layout_div(
         path_str = complete_path
     elif base_path in _paths:
         path_str = base_path
-    else:
+    elif complete_path in ('', '/dash'):
         path_str = '/dash'
+    else:
+        path_str = None
 
     path = (
         path_str
-        if no_auth or path_str not in _required_login else (
+        if no_auth or (path_str is not None and path_str not in _required_login) else (
             path_str
             if is_session_active(session_id)
             else '/dash/login'
@@ -263,7 +265,7 @@ def update_page_layout_div(
         from meerschaum.api.dash.components import build_pages_navbar
         layout = [build_pages_navbar(), source_page]
     else:
-        layout = _paths.get(path, pages.error.layout)
+        layout = _paths.get(path, pages.error.not_found)
     permission = _required_permission.get(path, None)
     if permission and not no_auth and path != '/dash/login':
         from meerschaum.api.dash.access import resolve_viewer
@@ -273,12 +275,16 @@ def update_page_layout_div(
             allowed = False
         if not allowed:
             layout = pages.error.not_available
-    apply_dbc_dark = path not in _paths_without_dbc_dark
+    ### The console's pages take the user's theme; a plugin's, the one it was written for.
+    console_page = path == '/dash/password-reset' or _paths.get(path) is _core_layouts.get(path)
+    page_theme = 'console' if (console_page and not source_page_handled) else (
+        path not in _paths_without_dbc_dark
+    )
     ### A link into v4's dashboard opens the Terminal page (`assets/global_instance.js` follows it).
     redirect = terminal_redirect(path, location_href)
     if redirect:
         marker = html.Div(**{'data-mrsm-redirect': redirect})
-        return html.Div([marker], key='page-content::redirect'), session_store_to_return, True
+        return html.Div([marker], key='page-content::redirect'), session_store_to_return, 'console'
 
     ### The navbar names the viewer and marks the current page (`components.build_pages_navbar`).
     nav_session_id = (
@@ -300,24 +306,14 @@ def update_page_layout_div(
     ### leaves a previous page's subtree (and its still-firing callbacks) lingering,
     ### bleeding one page's content into another. A unique key forces a clean unmount.
     keyed_layout = html.Div(layout, key=f'page-content::{path}')
-    return keyed_layout, session_store_to_return, apply_dbc_dark
+    return keyed_layout, session_store_to_return, page_theme
 
 
-### Switch the Bootstrap theme per route: a plugin page registered with
-### `@web_page(dark_theme=False)` renders with the light (Flatly) theme, while the
-### console and all other pages stay dark (Darkly + dbc_dark). Exactly one of the two
-### theme stylesheets is enabled at a time.
+### The route's theme (`assets/00_theme.js`).
 dash_app.clientside_callback(
     """
-    function(apply_dark){
-        const dark = apply_dark !== false;
-        if (document.body){
-            document.body.classList.toggle('dbc_dark', dark);
-        }
-        const darkLink = document.getElementById('mrsm-theme-dark');
-        const lightLink = document.getElementById('mrsm-theme-light');
-        if (darkLink){ darkLink.disabled = !dark; }
-        if (lightLink){ lightLink.disabled = dark; }
+    function(kind){
+        window.mrsmTheme.apply(kind);
         return dash_clientside.no_update;
     }
     """,
@@ -440,7 +436,6 @@ def update_actions(action: str, subaction: str):
     """
     if not action:
         action, subaction = 'show', 'pipes'
-        trigger = None
     _omitted_actions = omit_actions()
     _actions_options = sorted([
         {
@@ -471,36 +466,6 @@ def update_actions(action: str, subaction: str):
         _subactions_options,
         len(_subactions) == 0,
     )
-
-
-@dash_app.callback(
-    Output('input-flags-div', 'children'),
-    Output('flags-dropdown', 'options'),
-    Input({'type': 'input-flags-dropdown', 'index': ALL}, 'value'),
-    Input({'type': 'input-flags-remove-button', 'index': ALL}, 'n_clicks'),
-    State({'type': 'input-flags-dropdown-text', 'index': ALL}, 'value'),
-)
-def update_flags(input_flags_dropdown_values, n_clicks, input_flags_texts):
-    """
-    Update the flags dropdowns on updates.
-    """
-    ctx = dash.callback_context
-    trigger = ctx.triggered[0]['prop_id'].split('.')[0]
-    trigger_dict = json.loads(trigger) if trigger else {}
-    trigger_type = trigger_dict.get('type', None)
-    taken_input_flags = set(flatten_list(input_flags_dropdown_values))
-
-    remove_index = trigger_dict['index'] if trigger_type == 'input-flags-remove-button' else None
-    rows = [
-        build_flags_row(i, val, val_text)
-        for i, (val, val_text) in enumerate(zip(input_flags_dropdown_values, input_flags_texts))
-        if i != remove_index
-    ]
-
-    if not rows or input_flags_dropdown_values[-1]:
-        rows.append(build_flags_row(len(rows), None, None, taken_input_flags=taken_input_flags))
-
-    return rows, build_flags_options()
 
 
 @dash_app.callback(
@@ -810,58 +775,6 @@ dash_app.clientside_callback(
     State('mrsm-location', 'href'),
 )
 
-@dash_app.callback(
-    Output(component_id='connector-keys-input', component_property='value'),
-    Input(component_id='clear-connector-keys-input-button', component_property='n_clicks'),
-)
-def clear_connector_keys_input(val):
-    """
-    Reset the connector key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output(component_id='metric-keys-input', component_property='value'),
-    Input(component_id='clear-metric-keys-input-button', component_property='n_clicks'),
-)
-def clear_metric_keys_input(val):
-    """
-    Reset the metric key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output(component_id='location-keys-input', component_property='value'),
-    Input(component_id='clear-location-keys-input-button', component_property='n_clicks'),
-)
-def clear_location_keys_input(val):
-    """
-    Reset the connector key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output(component_id='subaction-dropdown-text', component_property='value'),
-    Input(component_id='clear-subaction-dropdown-text-button', component_property='n_clicks'),
-)
-def clear_subaction_dropdown_text(val):
-    """
-    Reset the connector key input box.
-    """
-    return ''
-
-@dash_app.callback(
-    Output('arguments-collapse', 'is_open'),
-    Input('show-arguments-collapse-button', 'n_clicks'),
-    State('arguments-collapse', 'is_open'),
-)
-def show_arguments_collapse(n_clicks : int, is_open : bool):
-    """
-    Show or hide the arguments Collapse.
-    """
-    return not is_open if n_clicks else is_open
-
-
 dash_app.clientside_callback(
     """
     function(console_children, url){
@@ -953,20 +866,24 @@ def update_pipe_accordion(item, session_store_data):
 
 @dash_app.callback(
     Output({'type': 'update-parameters-success-div', 'index': MATCH}, 'children'),
+    Output({'type': 'parameters-editor', 'index': MATCH}, 'value', allow_duplicate=True),
+    Output({'type': 'parameters-base', 'index': MATCH}, 'data'),
     Input({'type': 'update-parameters-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
+    State({'type': 'parameters-base', 'index': MATCH}, 'data'),
+    State({'type': 'parameters-draft', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_parameters_click(n_clicks, parameters_editor_text, session_store_data):
-    """Save the parameters editor (edit rights, access, locks and SQL checks: `pipe_writes`)."""
+def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, draft, session_store_data):
+    """Save what was changed in the parameters editor (its checks: `pipe_writes`)."""
     if not n_clicks:
         raise PreventUpdate
-    from meerschaum.api.dash import access, pipe_writes
+    from meerschaum.api.dash import access
     viewer = access.resolve_viewer(session_store_data)
     allowed, reason = viewer.can_write_pipes()
     if not allowed:
-        return alert_from_success_tuple((False, reason))
+        return alert_from_success_tuple((False, reason)), dash.no_update, dash.no_update
     triggered = dash.callback_context.triggered
     if triggered[0]['value'] is None:
         raise PreventUpdate
@@ -974,38 +891,22 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, session_store
     if pipe is None:
         raise PreventUpdate
 
-    if parameters_editor_text is None:
-        success, msg = False, f"Unable to update parameters for {pipe}."
-    else:
-        text_format = 'JSON' if parameters_editor_text.lstrip().startswith('{') else 'YAML'
-        try:
-            params = (
-                json.loads(parameters_editor_text)
-                if text_format == 'JSON'
-                else yaml.load(parameters_editor_text)
-            )
-        except Exception as e:
-            params = None
-            success, msg = False, f"Invalid {text_format}:\n{e}"
-        if params is not None:
-            try:
-                success, msg = pipe_writes.save_parameters(
-                    pipe, params, viewer=viewer,
-                )
-            except Exception as e:
-                success, msg = False, str(e)
-
-    return alert_from_success_tuple((success, msg))
+    if draft:  ### Resolved values are shown, even if the switch is off by now.
+        refused = (False, "Turn off Show resolved values to save the parameters.")
+        return alert_from_success_tuple(refused), dash.no_update, dash.no_update
+    result, text, base = editors.save_parameters_text(pipe, parameters_editor_text, base_text, viewer)
+    return alert_from_success_tuple(result), text, base
 
 
 @dash_app.callback(
     Output({'type': 'update-sql-success-div', 'index': MATCH}, 'children'),
     Input({'type': 'update-sql-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'sql-editor', 'index': MATCH}, 'value'),
+    State({'type': 'sql-draft', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def update_pipe_sql_click(n_clicks, sql_editor_text, session_store_data):
+def update_pipe_sql_click(n_clicks, sql_editor_text, draft, session_store_data):
     """Save a pipe's SQL definition (`pipes:define_sql` and the SQL guard: `pipe_writes`)."""
     if not n_clicks:
         raise PreventUpdate
@@ -1021,7 +922,9 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, session_store_data):
     if pipe is None:
         raise PreventUpdate
 
-    if sql_editor_text is None:
+    if draft:
+        success, msg = False, "Turn off Show resolved query to save the definition."
+    elif sql_editor_text is None:
         success, msg = False, f"Unable to update SQL definition for {pipe}."
     else:
         try:
@@ -1039,26 +942,22 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, session_store_data):
 
 @dash_app.callback(
     Output({'type': 'sql-editor', 'index': MATCH}, 'value'),
+    Output({'type': 'sql-editor', 'index': MATCH}, 'readOnly'),
+    Output({'type': 'sql-draft', 'index': MATCH}, 'data'),
     Input({'type': 'resolve-symlinks-switch', 'index': MATCH}, 'value'),
+    State({'type': 'sql-editor', 'index': MATCH}, 'value'),
+    State({'type': 'sql-editor', 'index': MATCH}, 'readOnly'),
+    State({'type': 'sql-draft', 'index': MATCH}, 'data'),
     State('session-store', 'data'),
     prevent_initial_call=True,
 )
-def toggle_sql_symlinks(value, session_store_data):
-    triggered = dash.callback_context.triggered
-    if not triggered or triggered[0]['value'] is None:
-        raise PreventUpdate
-
-    ### The pipe's SQL definition is not public.
-    from meerschaum.api.dash import access
-    if not access.resolve_viewer(session_store_data).can_read_pipes:
-        raise PreventUpdate
-
-    pipe = pipe_from_ctx(triggered, 'value')
-    if pipe is None:
-        raise PreventUpdate
-
-    query = get_pipe_query(pipe, apply_symlinks=value)
-    return query
+def toggle_sql_symlinks(resolved, text, read_only, draft, session_store_data):
+    """Show the pipe's saved SQL definition with its references resolved, or the editor's text."""
+    return editors.resolved_view(
+        resolved, text, read_only, draft,
+        pipe_from_ctx(dash.callback_context.triggered, 'value'), session_store_data,
+        lambda pipe: get_pipe_query(pipe, apply_symlinks=True),
+    )
 
 
 @dash_app.callback(
@@ -1272,41 +1171,44 @@ def sign_out_button_click(
     Output({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     Input({'type': 'parameters-as-yaml-button', 'index': MATCH}, 'n_clicks'),
     Input({'type': 'parameters-as-json-button', 'index': MATCH}, 'n_clicks'),
-    Input({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value'),
     State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     prevent_initial_call=True,
 )
-def parameters_as_yaml_or_json_click(
-    yaml_n_clicks: Optional[int],
-    json_n_clicks: Optional[int],
-    resolve_symlinks_value: Optional[bool],
-    parameters_editor_text: str,
+def parameters_as_yaml_or_json_click(yaml_n_clicks, json_n_clicks, text):
+    """Write the parameters editor's text, with what was changed in it, as YAML or JSON."""
+    from meerschaum.api.dash.new_pipe import parse_parameters_text
+    parameters, _ = parse_parameters_text(text, required=True)
+    if parameters is None or not (yaml_n_clicks or json_n_clicks):
+        raise PreventUpdate
+    as_json = dash.callback_context.triggered_id['type'] == 'parameters-as-json-button'
+    return editors.parameters_text(parameters, as_json)
+
+
+@dash_app.callback(
+    Output({'type': 'parameters-editor', 'index': MATCH}, 'value', allow_duplicate=True),
+    Output({'type': 'parameters-editor', 'index': MATCH}, 'readOnly'),
+    Output({'type': 'parameters-draft', 'index': MATCH}, 'data'),
+    Input({'type': 'resolve-symlinks-parameters-switch', 'index': MATCH}, 'value'),
+    State({'type': 'parameters-editor', 'index': MATCH}, 'value'),
+    State({'type': 'parameters-editor', 'index': MATCH}, 'readOnly'),
+    State({'type': 'parameters-draft', 'index': MATCH}, 'data'),
+    State('session-store', 'data'),
     prevent_initial_call=True,
-):
-    """
-    When the `YAML` button is clicked under the parameters editor, switch the content to YAML.
-    """
-    triggered = dash.callback_context.triggered
-    if not triggered or triggered[0]['value'] is None:
-        raise PreventUpdate
+)
+def toggle_parameters_symlinks(resolved, text, read_only, draft, session_store_data):
+    """Show the pipe's saved parameters with their references resolved, or the editor's text."""
+    as_json = str(text or '').lstrip().startswith('{')
 
-    as_json = (
-        'json' in triggered[0]['prop_id']
-        or (
-            parameters_editor_text.lstrip().startswith('{')
-            and 'switch' in triggered[0]['prop_id']
-        )
+    def show(pipe):
+        parameters = dict(pipe.get_parameters(apply_symlinks=True, refresh=True))
+        ### Where the references were: not a parameter.
+        parameters.pop('_symlinks', None)
+        return editors.parameters_text(parameters, as_json)
+
+    return editors.resolved_view(
+        resolved, text, read_only, draft,
+        pipe_from_ctx(dash.callback_context.triggered, 'value'), session_store_data, show,
     )
-    pipe = pipe_from_ctx(triggered, 'n_clicks') or pipe_from_ctx(triggered, 'value')
-    if pipe is None:
-        raise PreventUpdate
-
-    parameters = pipe.get_parameters(apply_symlinks=resolve_symlinks_value)
-
-    if as_json:
-        return json.dumps(parameters, indent=4, separators=(',', ': '), sort_keys=True)
-
-    return yaml.dump(parameters)
 
 
 @dash_app.callback(

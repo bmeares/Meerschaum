@@ -465,21 +465,23 @@ def rows(component):
     }
 
 def cards(who, search=None):
-    built, _, pages, total = mp.get_plugins_cards(_policy.resolve_rights(who), search_term=search)
-    text = json.dumps([card.to_plotly_json() for card in built], default=lambda o: o.to_plotly_json())
+    built, pages, total = mp.build_plugins_listing(search, _policy.resolve_rights(who))
+    text = json.dumps(built.to_plotly_json(), default=lambda o: o.to_plotly_json())
     return {
-        'ids': [card.id for card in built], 'pages': pages, 'total': total,
+        'ids': [name for name in ('foreign', 'mine', 'other')
+                if f'"index": "{name}", "type": "repository-plugin-row"' in text
+                or f'"type": "repository-plugin-row", "index": "{name}"' in text],
+        'pages': pages, 'total': total,
         'install': [name for name in ('mine', 'foreign', 'other')
-                    if f'"index": "{name}"' in text and '"plugin-action"' in text
-                    and any(f'"action": "{action}", "index": "{name}"' in text
-                            or f'"index": "{name}", "action": "{action}"' in text
-                            for action in ('install', 'reinstall'))],
+                    if any(f'"action": "{action}", "index": "{name}"' in text
+                           or f'"index": "{name}", "action": "{action}"' in text
+                           for action in ('install', 'reinstall'))],
     }
 
 def detail(who, name):
     text = json.dumps(mp.build_plugin_detail(name, _policy.resolve_rights(who)).to_plotly_json(),
                       default=lambda o: o.to_plotly_json())
-    return '404' in text
+    return 'No plugin named' in text
 
 def rights(key):
     return _policy.resolve_rights(
@@ -560,15 +562,15 @@ print('JSON:' + json.dumps(out))
     }
 
     cards = out['cards']
-    assert cards['admin'] == {'ids': ['foreign_card', 'mine_card', 'other_card'], 'pages': 1, 'total': 3,
+    assert cards['admin'] == {'ids': ['foreign', 'mine', 'other'], 'pages': 1, 'total': 3,
                               'install': ['mine', 'foreign', 'other']}
-    assert cards['member'] == {'ids': ['foreign_card', 'mine_card', 'other_card'], 'pages': 1, 'total': 3,
+    assert cards['member'] == {'ids': ['foreign', 'mine', 'other'], 'pages': 1, 'total': 3,
                                'install': []}
-    assert cards['walled'] == {'ids': ['mine_card'], 'pages': 1, 'total': 1, 'install': []}
+    assert cards['walled'] == {'ids': ['mine'], 'pages': 1, 'total': 1, 'install': []}
     ### Installed plugins of other teams offer the manager no Reinstall.
     assert cards['writer']['total'] == 3 and cards['writer']['install'] == ['mine']
     assert out['search_hidden'] == {'ids': [], 'pages': 1, 'total': 0, 'install': []}
-    assert out['search_own']['ids'] == ['mine_card'] and out['search_own']['total'] == 1
+    assert out['search_own']['ids'] == ['mine'] and out['search_own']['total'] == 1
     assert out['not_found'] == {'mine': False, 'foreign': True, 'missing': True}
     assert out['not_found_member'] == {'mine': False, 'foreign': False, 'missing': True}
 
