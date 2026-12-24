@@ -98,7 +98,7 @@ fn rust_hashes_verify_in_python() {
     }
     cases.push((
         "default-rounds".to_string(),
-        hash_password("default-rounds", None, None).unwrap(),
+        hash_password("default-rounds", None, Some(1_000_000)).unwrap(),
     ));
     cases.push((
         "token-secret".to_string(),

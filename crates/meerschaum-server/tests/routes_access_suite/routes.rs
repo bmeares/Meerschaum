@@ -1602,7 +1602,7 @@ async fn a_login_never_stalls_the_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let (state, instance) = state_with(common::config(dir.path()));
     let started = Instant::now();
-    let hash = meerschaum_core::users::hash_password("slow-pass", None, None).unwrap();
+    let hash = meerschaum_core::users::hash_password("slow-pass", None, Some(1_000_000)).unwrap();
     let one_hash = started.elapsed();
     let mut user = meerschaum_core::users::User::new("slow", Some("slow-pass"));
     user.password_hash = Some(hash);

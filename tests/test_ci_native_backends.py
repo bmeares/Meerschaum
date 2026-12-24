@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 
 import pytest
 
@@ -181,3 +182,43 @@ def test_cleanup_refuses_unowned_projects_and_only_addresses_its_receipt(tmp_pat
     assert json.loads(receipt.read_text())['cleaned_up']
     native_backends.cleanup(tmp_path)
     assert len(calls) == 1
+
+
+def test_only_the_live_valkey_tests_take_turns():
+    lanes = native_backends.lanes_of_tests()
+    assert sorted(name for lane in lanes for name in lane) == sorted(TESTS)
+    shared = [lane for lane in lanes if len(lane) > 1]
+    assert len(shared) == 1
+    assert set(shared[0]) == {name for name, test in TESTS.items()
+                              if test.crate == 'meerschaum-connector-valkey'} | {'valkey_read_only_actions'}
+
+
+def test_cases_that_need_no_server_are_not_repeated():
+    command = native_backends.command_of('instance_users', '/binary')
+    assert [command[i + 1] for i, word in enumerate(command) if word == '--skip'] == [
+        'sqlite', 'duckdb', 'never_stalls_the_runtime']
+    assert '--skip' not in native_backends.command_of('team_execution', '/binary')
+    exact = native_backends.command_of('registered_pg_source', '/binary')
+    assert {'--ignored', '--exact'} < set(exact)
+
+
+def test_every_failure_is_reported_and_an_interrupt_stops_the_rest():
+    ran = []
+
+    def run_one(name):
+        ran.append(name)
+        if name in ('b', 'd'):
+            raise RuntimeError('broken')
+
+    with pytest.raises(RuntimeError, match='(?s)b: broken.*d: broken|d: broken.*b: broken'):
+        native_backends.run_lanes([['a', 'b', 'c'], ['d']], run_one, threading.Event())
+    assert sorted(ran) == ['a', 'b', 'c', 'd']
+
+    stop = threading.Event()
+
+    def interrupted(_name):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        native_backends.run_lanes([['a', 'b']], interrupted, stop)
+    assert stop.is_set()

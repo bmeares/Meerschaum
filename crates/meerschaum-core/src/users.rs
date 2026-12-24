@@ -196,6 +196,21 @@ pub fn urandom(n: usize) -> Result<Vec<u8>, PasswordError> {
     Ok(buf)
 }
 
+/// The PBKDF2 rounds of a new hash. A debug build takes about 3 s for the configured rounds, so its
+/// test suites may lower them with `MRSM_TEST_HASH_ROUNDS`. A release build never reads the variable.
+#[cfg(debug_assertions)]
+fn default_rounds(configured: u32) -> u32 {
+    std::env::var("MRSM_TEST_HASH_ROUNDS")
+        .ok()
+        .and_then(|rounds| rounds.parse().ok())
+        .unwrap_or(configured)
+}
+
+#[cfg(not(debug_assertions))]
+fn default_rounds(configured: u32) -> u32 {
+    configured
+}
+
 /// Port of `hash_password(password, salt, rounds)`. Defaults: 16 random salt bytes and
 /// 1,000,000 rounds (`STATIC_CONFIG['users']['password_hash']`).
 pub fn hash_password(
@@ -208,7 +223,7 @@ pub fn hash_password(
         Some(s) => s.to_vec(),
         None => urandom(cfg.salt_bytes)?,
     };
-    let rounds = rounds.unwrap_or(cfg.pbkdf2_sha256_default_rounds);
+    let rounds = rounds.unwrap_or_else(|| default_rounds(cfg.pbkdf2_sha256_default_rounds));
     let checksum = pbkdf2_hmac(&cfg.algorithm_name, password.as_bytes(), &salt, rounds)?;
     Ok(format!(
         "$pbkdf2-{}${}${}${}",
