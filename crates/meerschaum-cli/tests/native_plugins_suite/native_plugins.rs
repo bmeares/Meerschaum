@@ -4,38 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::OnceLock;
 
-fn demo_library() -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-p",
-                "meerschaum-plugin",
-                "--example",
-                "native_demo",
-                "--example",
-                "native_probe",
-            ])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    // The example lands in the shared target directory next to this test's executable.
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}native_demo.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
+use crate::native_examples::library;
 
 struct Home {
     root: tempfile::TempDir,
@@ -56,7 +26,7 @@ impl Home {
         )
         .unwrap();
         std::fs::copy(
-            demo_library(),
+            library("native_demo"),
             dir.join(meerschaum_plugin::discovery::library_name("native_demo")),
         )
         .unwrap();
@@ -296,7 +266,8 @@ fn bootstrap_native_pipe_without_register_does_not_fall_back_to_python() {
     )
     .unwrap();
     std::fs::copy(
-        demo_library().with_file_name(meerschaum_plugin::discovery::library_name("native_probe")),
+        library("native_demo")
+            .with_file_name(meerschaum_plugin::discovery::library_name("native_probe")),
         dir.join(meerschaum_plugin::discovery::library_name("native_probe")),
     )
     .unwrap();

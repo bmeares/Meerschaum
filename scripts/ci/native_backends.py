@@ -2,6 +2,7 @@
 """Run native account and copy regressions on owned databases after the Rust suite."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import NamedTuple, Optional
 
@@ -78,6 +80,10 @@ TESTS = {
 }
 # These tests are `#[ignore]`d in ordinary runs: their filter is the test's full path.
 EXACT_IGNORED = ('registered_pg_source', 'graph_window_sql_http')
+# The Rust suite has already run these cases (`ci.sh test`): only the server flavors are left.
+ALREADY_RUN = {'meerschaum-connector-sql': ('sqlite', 'duckdb', 'never_stalls_the_runtime'),
+               'meerschaum-connector-valkey': ('in_memory',)}
+WORKERS = 6
 SOURCE_PG_URI = 'MEERSCHAUM_TEST_REGISTERED_SOURCE_PG_URI'
 SOURCE_PG_DATABASE = 'mrsm_registered_source_ci'
 SOURCE_PG_OWNER = 'mrsm_registered_source_owner'
@@ -166,7 +172,8 @@ def native_environment(root, ports, source=None):
         if key.startswith(('PG', 'REDIS', 'VALKEY')):
             env.pop(key)
     env.update(MRSM_ROOT_DIR=str(root / 'runtime'), MRSM_PLUGINS_DIR=str(root / 'plugins'),
-               MRSM_NO_AUTO_INSTALL='1', MRSM_NO_UPDATE_CHECK='1', MRSM_TEST_ISOLATED='1')
+               MRSM_NO_AUTO_INSTALL='1', MRSM_NO_UPDATE_CHECK='1', MRSM_TEST_ISOLATED='1',
+               MRSM_TEST_HASH_ROUNDS='1000')
     python = raw.get('MRSM_PYTHON') or raw.get('PYTHON_BIN')
     if python:
         env['MRSM_PYTHON'] = python
@@ -186,12 +193,65 @@ def native_environment(root, ports, source=None):
     return env
 
 
-def run_child(command, env, log, timeout=900):
+def lanes_of_tests():
+    """The regressions that may run at once. The live Valkey tests share databases (one of them
+    flushes its own), so they take turns in one lane; every other test owns its database or names."""
+    valkey = [name for name, test in TESTS.items() if 'valkey' in f'{test.crate} {test.filter}']
+    return [valkey, *([name] for name in TESTS if name not in valkey)]
+
+
+def command_of(name, binary):
+    test = TESTS[name]
+    command = [str(binary), '--test-threads=1', '--nocapture']
+    if test.filter:
+        command.append(test.filter)
+    if name in EXACT_IGNORED:
+        command.extend(('--ignored', '--exact'))
+    for case in ALREADY_RUN.get(test.crate, ()):
+        command.extend(('--skip', case))
+    return command
+
+
+def run_lanes(lanes, run_one, stop):
+    """Run every lane and report all failures together; an interrupt stops the running tests."""
+    def run_lane(lane):
+        failures = []
+        for name in lane:
+            if stop.is_set():
+                break
+            try:
+                run_one(name)
+            except Exception as error:
+                failures.append(f'{name}: {error}')
+        return failures
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        try:
+            lanes = [pool.submit(run_lane, lane) for lane in lanes]
+            failures = [failure for lane in as_completed(lanes) for failure in lane.result()]
+        except BaseException:
+            stop.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    if failures:
+        raise RuntimeError('Native backend regressions failed:\n' + '\n'.join(failures))
+
+
+def run_child(command, env, log, timeout=900, stop=None):
     with log.open('w') as stream:
         child = subprocess.Popen(command, cwd=REPO, env=env, stdout=stream,
                                  stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            code = child.wait(timeout=timeout)
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    code = child.wait(timeout=1 if stop else timeout)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline or stop is None:
+                        raise
+                    if stop.is_set():
+                        raise RuntimeError(f'Interrupted; see {log}') from None
         finally:
             if child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
@@ -338,14 +398,11 @@ def run(root, profile='test', focused_build=False):
                 f"GRANT ALL PRIVILEGES ON `{escaped}`.* TO '{APPEND_USER}'@'%';"),
                 env, root / (service + '-registered-append.log'))
         env = native_environment(root, ports, env)
-        for name in TESTS:
+        reporting = threading.Lock()
+        stop = threading.Event()
+
+        def run_one(name):
             binary = binaries[name]
-            print(f'Native backend regression: {name}', flush=True)
-            command = [str(binary), '--test-threads=1', '--nocapture']
-            if TESTS[name].filter:
-                command.append(TESTS[name].filter)
-            if name in EXACT_IGNORED:
-                command.extend(('--ignored', '--exact'))
             test_env = env
             if name == 'registered_pg_source':
                 # Only this test sees the distinct owned database selector.
@@ -360,13 +417,20 @@ def run(root, profile='test', focused_build=False):
                         f"{mapped_port('127.0.0.1:' + str(ports[service]))}/{database}")
                     for service, database in APPEND_DATABASES.items()
                 }}
-            run_child(command, test_env, root / (name + '.log'))
-            check_test_output(name, (root / (name + '.log')).read_text())
-            report['tests'].append({'name': name, 'target': TESTS[name].target,
-                                    'filter': TESTS[name].filter,
-                                    'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-                                    'passed': True})
-            save_report(receipt, report)
+            started = time.monotonic()
+            log = root / (name + '.log')
+            run_child(command_of(name, binary), test_env, log, stop=stop)
+            check_test_output(name, log.read_text())
+            seconds = round(time.monotonic() - started, 1)
+            with reporting:
+                print(f'Native backend regression passed: {name} ({seconds} s)', flush=True)
+                report['tests'].append({'name': name, 'target': TESTS[name].target,
+                                        'filter': TESTS[name].filter, 'seconds': seconds,
+                                        'sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+                                        'passed': True})
+                save_report(receipt, report)
+
+        run_lanes(lanes_of_tests(), run_one, stop)
         report['passed'] = True
     finally:
         try:

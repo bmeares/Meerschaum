@@ -297,15 +297,23 @@ step_test()   {
   if [ -z "${MRSM_TEST_PYTHON:-}" ]; then
     "$REPO/scripts/parity/setup_reference.sh"
   fi
+  # The debug build takes seconds per password hash at the configured rounds (never read by a release build).
+  export MRSM_TEST_HASH_ROUNDS="${MRSM_TEST_HASH_ROUNDS:-1000}"
+  # The tests start many Python workers at once: one numeric thread each, and compiled bytecode.
+  export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+  [ -z "${MRSM_PYTHON:-}" ] || "$MRSM_PYTHON" -m compileall -q meerschaum
   if ci_have_nextest; then
+    # One feature set for every test binary: `-p meerschaum-cli` would compile the crates again.
+    log "cargo nextest run --workspace --no-run"
+    cargo nextest run --locked --workspace --no-run
     # These executables are also native launchers for their confined child processes.
     # Run them directly so their coverage does not depend on libtest discovery.
-    cargo test --locked -p meerschaum-cli --test team_sessions \
+    cargo test --locked --workspace --test team_sessions \
       --test host_api_terminals --test host_plugin_discovery --no-fail-fast
     # nextest runs every test in its own process (and does not run doc tests: those follow).
     # Exclude the three launcher binaries already run above so they do not execute twice.
     log "cargo nextest run --workspace --no-fail-fast (DuckDB library: $MRSM_DUCKDB_LIB)"
-    cargo nextest run --workspace --no-fail-fast \
+    cargo nextest run --locked --workspace --no-fail-fast \
       -E 'not (package(meerschaum-cli) and (binary(=team_sessions) | binary(=host_api_terminals) | binary(=host_plugin_discovery)))'
     log "cargo test --workspace --doc"
     cargo test --workspace --doc
