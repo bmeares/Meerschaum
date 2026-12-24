@@ -126,6 +126,21 @@ class Refreshes:
         raise AssertionError('The table did not refresh.')
 
 
+def _poll(page, milliseconds: int) -> None:
+    """Set how often this page asks for a refresh (15 s as shipped)."""
+    page.evaluate(
+        "ms => dash_clientside.set_props('jobs-list-interval', {interval: ms})", milliseconds,
+    )
+
+
+def _assert_refresh_is_held(page, refreshes) -> None:
+    """Several polls pass without a request to the host. The next refresh proves that they ran."""
+    before = time.time()
+    _poll(page, 300)
+    page.wait_for_timeout(2000)
+    assert not [t for t in refreshes.done if t > before], refreshes.done
+
+
 def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_jobs):
     page = context.new_page()
     page.set_viewport_size({'width': 1280, 'height': 600})
@@ -175,11 +190,11 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     assert page.url == url
 
     ### A selection in the table holds the refresh back (it would lose it).
-    before = time.time()
-    page.wait_for_timeout(16500)
-    assert not [t for t in refreshes.done if t > before], refreshes.done
+    _assert_refresh_is_held(page, refreshes)
     assert page.evaluate("getSelection().toString()") == selected
+    released = time.time()
     page.evaluate("getSelection().removeAllRanges()")
+    refreshes.wait_for_one(page, released, timeout=10)
 
     ### A refresh updates the rows in place: the same table and rows, the scroll position kept.
     page.evaluate("""() => { document.getElementById('jobs-table')._w28 = 1;
@@ -194,7 +209,9 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
         && [...document.querySelectorAll('#jobs-table tr.job-row')].every(tr => tr._w28 === 1)""")
     page.evaluate("document.scrollingElement.scrollTop = 0")
 
-    ### An open menu stays open (the refresh waits for it).
+    ### An open menu stays open (the refresh waits for it). No refresh may be in flight as it opens.
+    _poll(page, 600000)
+    page.wait_for_timeout(500)
     ### The one button in a running job's row is Stop; the rest is in its menu.
     assert page.locator(ROW.format('w28-run-b')).locator('.job-row-button').inner_text() == 'Stop'
     page.locator(ROW.format('w28-run-b')).locator('.job-row-menu-toggle').click()
@@ -202,12 +219,10 @@ def test_jobs_are_grouped_wrapped_and_refreshed_in_place(server, context, mixed_
     items = page.locator('#jobs-table .dropdown-menu.show .dropdown-item').all_inner_texts()
     assert items == ['Pause', 'Restart', 'View logs', 'Download logs', 'Delete'], items
     _shot(page, 'menu')
-    before = time.time()
-    page.wait_for_timeout(16500)
+    _assert_refresh_is_held(page, refreshes)
     assert page.locator('#jobs-table .dropdown-menu.show').count() == 1
-    assert not [t for t in refreshes.done if t > before], refreshes.done
 
-    ### Pause from the menu: the row moves to Paused in place, and back with its Resume button.
+    ### Pause from the menu (which lets the refresh go on): the row moves to Paused in place, and back with its Resume button.
     page.click('#jobs-table .dropdown-menu.show .dropdown-item:text-is("Pause")')
     _wait_for_states(page, {'w28-run-b': 'Paused'}, timeout=20000)
     states, groups = _states(page), _groups(page)

@@ -118,6 +118,8 @@ PG_PARTITION_FLAVORS = {'postgresql', 'postgis'}
 MYSQL_PARTITION_FLAVORS = {'mysql', 'mariadb'}
 MSSQL_PARTITION_FLAVORS = {'mssql'}
 PARTITIONABLE_FLAVORS = PG_PARTITION_FLAVORS | MYSQL_PARTITION_FLAVORS | MSSQL_PARTITION_FLAVORS
+### Flavors with no maintenance operation at all: vacuum, analyze and compress are all refused.
+UNMAINTAINED_FLAVORS = {'oracle'}
 
 
 def get_dtypes(debug: bool = False) -> Dict[str, Dict[str, 'sqlalchemy.types.Type']]:
@@ -190,3 +192,17 @@ def get_flavors() -> List[str]:
         'MRSM_TEST_FLAVORS', ','.join(list(conns.keys()))
     )
     return sorted(flavors_str.split(','))
+
+
+def get_sql_flavors(dialects=None, excluding=()) -> List[str]:
+    """
+    The SQL flavors of `get_flavors()`, optionally only those of the given dialects (the names in the
+    capability sets above) and without the excluded ones. Parametrizing with it keeps a test off the
+    servers whose dialect it has nothing to assert about.
+    """
+    return [
+        flavor for flavor in get_flavors()
+        if conns[flavor].type == 'sql'
+        and (dialects is None or conns[flavor].flavor in dialects)
+        and conns[flavor].flavor not in excluding
+    ]

@@ -17,6 +17,8 @@ from tests import debug
 from tests.connectors import (
     conns,
     get_flavors,
+    get_sql_flavors,
+    UNMAINTAINED_FLAVORS,
     VACUUMABLE_FLAVORS,
     ANALYZABLE_FLAVORS,
     FULL_VACUUM_FLAVORS,
@@ -29,12 +31,14 @@ SIZE_FLAVORS = {
     'mysql', 'mariadb', 'mssql', 'sqlite', 'geopackage',
 }
 
+MAINTAINED = pytest.mark.parametrize('flavor', get_sql_flavors(excluding=UNMAINTAINED_FLAVORS))
+
 ### Compressible flavors whose compression statement is edition-independent and thus reliable in
 ### CI. MSSQL `DATA_COMPRESSION` depends on the server edition, so we only smoke-test it.
 RELIABLE_COMPRESS_FLAVORS = {'timescaledb', 'timescaledb-ha', 'mysql', 'mariadb'}
 
 
-def _build_synced_pipe(conn, location: str):
+def _build_synced_pipe(conn, location: str, rows: int = 100):
     """Register and sync a small stress pipe used as a maintenance target."""
     pipe = mrsm.Pipe('plugin:stress', 'test', location, instance=conn)
     pipe.delete()
@@ -42,7 +46,7 @@ def _build_synced_pipe(conn, location: str):
         'plugin:stress', 'test', location,
         instance=conn,
         columns=['datetime', 'id'],
-        parameters={'fetch': {'rows': 100, 'id': 3}},
+        parameters={'fetch': {'rows': rows, 'id': 3}},
     )
     success, msg = pipe.sync(
         begin=datetime(2023, 1, 1), end=datetime(2023, 1, 2), debug=debug,
@@ -58,12 +62,10 @@ def _assert_success_tuple(result):
     assert isinstance(result[1], str), result
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@MAINTAINED
 def test_get_size(flavor: str):
     """`Pipe.get_size()` returns a positive byte count on size-supporting flavors."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_size')
     size = pipe.get_size(debug=debug)
     if conn.flavor in SIZE_FLAVORS:
@@ -73,12 +75,10 @@ def test_get_size(flavor: str):
         assert size is None or isinstance(size, int)
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@MAINTAINED
 def test_vacuum(flavor: str):
     """`Pipe.vacuum()` reclaims space without dropping rows on vacuumable flavors."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_vacuum')
     rowcount_before = pipe.get_rowcount(debug=debug)
 
@@ -89,17 +89,13 @@ def test_vacuum(flavor: str):
         ### Vacuuming must never lose data.
         assert pipe.get_rowcount(debug=debug) == rowcount_before
     else:
-        assert not success, "Vacuuming should be unsupported on this flavor."
+        assert not success and 'not supported' in msg, msg
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.parametrize("flavor", get_sql_flavors(FULL_VACUUM_FLAVORS))
 def test_vacuum_full(flavor: str):
     """`Pipe.vacuum(full=True)` succeeds on PostgreSQL-family flavors."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
-    if conn.flavor not in FULL_VACUUM_FLAVORS:
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_vacuum_full')
     rowcount_before = pipe.get_rowcount(debug=debug)
     success, msg = pipe.vacuum(full=True, debug=debug)
@@ -107,12 +103,10 @@ def test_vacuum_full(flavor: str):
     assert pipe.get_rowcount(debug=debug) == rowcount_before
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@MAINTAINED
 def test_analyze(flavor: str):
     """`Pipe.analyze()` refreshes planner statistics without touching data."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_analyze')
     rowcount_before = pipe.get_rowcount(debug=debug)
 
@@ -122,15 +116,13 @@ def test_analyze(flavor: str):
         assert success, msg
         assert pipe.get_rowcount(debug=debug) == rowcount_before
     else:
-        assert not success, "Analyzing should be unsupported on this flavor."
+        assert not success and 'not supported' in msg, msg
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@MAINTAINED
 def test_compress(flavor: str):
     """`Pipe.compress()` succeeds on reliably-compressible flavors without losing data."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_compress')
     rowcount_before = pipe.get_rowcount(debug=debug)
 
@@ -140,15 +132,13 @@ def test_compress(flavor: str):
         assert success, msg
         assert pipe.get_rowcount(debug=debug) == rowcount_before
     elif conn.flavor not in COMPRESSIBLE_FLAVORS:
-        assert not success, "Compression should be unsupported on this flavor."
+        assert not success and 'not supported' in msg, msg
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@MAINTAINED
 def test_decompress(flavor: str):
     """`Pipe.decompress()` reverses `compress()` without losing data."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_decompress')
     rowcount_before = pipe.get_rowcount(debug=debug)
 
@@ -165,7 +155,35 @@ def test_decompress(flavor: str):
         recompress_success, recompress_msg = pipe.compress(debug=debug)
         assert recompress_success, recompress_msg
     elif conn.flavor not in COMPRESSIBLE_FLAVORS:
-        assert not success, "Decompression should be unsupported on this flavor."
+        assert not success and 'not supported' in msg, msg
+
+
+@pytest.mark.parametrize("flavor", get_sql_flavors(UNMAINTAINED_FLAVORS))
+def test_an_unmaintained_flavor_refuses_every_operation(flavor: str):
+    """
+    A flavor with no maintenance operation refuses each method and action, naming the flavor. One small
+    synced pipe serves all of them: a missing table would be refused for another reason.
+    """
+    conn = conns[flavor]
+    pipe = _build_synced_pipe(conn, 'maintenance_refused', rows=3)
+    rowcount_before = pipe.get_rowcount(debug=debug)
+    assert rowcount_before
+    keys = dict(
+        connector_keys=[pipe.connector_keys],
+        metric_keys=[pipe.metric_key],
+        location_keys=[pipe.location_key],
+        mrsm_instance=str(pipe.instance_connector),
+        yes=True,
+        force=True,
+    )
+    for name in ('vacuum', 'analyze', 'compress', 'decompress'):
+        success, msg = getattr(pipe, name)(debug=debug)
+        _assert_success_tuple((success, msg))
+        assert not success and 'not supported' in msg, (name, success, msg)
+        _assert_success_tuple(actions[name](['pipes'], debug=debug, **keys))
+    size = pipe.get_size(debug=debug)
+    assert size is None or isinstance(size, int)
+    assert pipe.get_rowcount(debug=debug) == rowcount_before
 
 
 @pytest.mark.parametrize("flavor", get_flavors())
@@ -181,12 +199,10 @@ def test_unsupported_instance_maintenance(flavor: str):
         assert not result[0], f"{method} should be unsupported for '{conn.type}'."
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@MAINTAINED
 def test_maintenance_actions(flavor: str):
     """The `vacuum`, `analyze`, `compress`, and `decompress` actions dispatch to the connector."""
     conn = conns[flavor]
-    if conn.type != 'sql':
-        return
     pipe = _build_synced_pipe(conn, 'maintenance_actions')
     mrsm_instance = str(pipe.instance_connector)
     keys = dict(
@@ -208,5 +224,3 @@ def test_maintenance_actions(flavor: str):
         _assert_success_tuple((success, msg))
         if supported:
             assert success, f"`{action_name} pipes` failed: {msg}"
-
-

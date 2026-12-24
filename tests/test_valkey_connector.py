@@ -179,27 +179,34 @@ def test_the_connector_can_be_copied_and_pickled():
 # The container
 
 
+def _read_reply(stream) -> bytes:
+    """One complete RESP2 reply, as sent (a read that stops short raises)."""
+    line = stream.readline()
+    if not line.endswith(b'\r\n'):
+        raise ConnectionError(f'Valkey closed the connection mid-reply: {line!r}')
+    kind = line[:1]
+    if kind == b'$' and int(line[1:]) >= 0:
+        size = int(line[1:]) + 2
+        body = stream.read(size)
+        if len(body) != size:
+            raise ConnectionError('Valkey closed the connection mid-reply.')
+        return line + body
+    if kind == b'*':
+        return line + b''.join(_read_reply(stream) for _ in range(int(line[1:])))
+    return line
+
+
 def _resp(*args) -> list:
-    """A command over a raw RESP socket (no `valkey` package)."""
+    """The lines of a command's raw reply over a RESP socket (no `valkey` package)."""
     payload = f'*{len(args)}\r\n'.encode()
     for arg in args:
         data = str(arg).encode()
         payload += b'$' + str(len(data)).encode() + b'\r\n' + data + b'\r\n'
     with socket.create_connection(('localhost', PORT), timeout=10) as sock:
         sock.sendall(payload)
-        sock.settimeout(2)
-        buf = b''
-        try:
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                buf += chunk
-                if buf.endswith(b'\r\n') and (buf[:1] != b'*' or buf.count(b'\r\n') > 1):
-                    break
-        except socket.timeout:
-            pass
-    return buf.decode(errors='replace').split('\r\n')
+        with sock.makefile('rb') as stream:
+            reply = _read_reply(stream)
+    return reply.decode(errors='replace').split('\r\n')
 
 
 def _keys(pattern: str) -> list:

@@ -15,7 +15,7 @@ import meerschaum as mrsm
 from tests import debug
 from tests.connectors import (
     conns,
-    get_flavors,
+    get_sql_flavors,
     PARTITIONABLE_FLAVORS,
     PG_PARTITION_FLAVORS,
     MYSQL_PARTITION_FLAVORS,
@@ -64,12 +64,10 @@ def _count_partitions(conn, pipe) -> int:
     return -1
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.parametrize("flavor", get_sql_flavors(PARTITIONABLE_FLAVORS))
 def test_partitioned_sync_roundtrip(flavor: str):
     """A partitioned pipe round-trips data identically to a plain pipe."""
     conn = conns[flavor]
-    if conn.type != 'sql' or conn.flavor not in PARTITIONABLE_FLAVORS:
-        return
 
     data = _deterministic_data()
 
@@ -115,12 +113,10 @@ def test_partitioned_sync_roundtrip(flavor: str):
         )
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.parametrize("flavor", get_sql_flavors(PARTITIONABLE_FLAVORS))
 def test_partitioned_resync_idempotent(flavor: str):
     """Re-syncing the same range into a partitioned pipe does not duplicate rows."""
     conn = conns[flavor]
-    if conn.type != 'sql' or conn.flavor not in PARTITIONABLE_FLAVORS:
-        return
 
     data = _deterministic_data()
     pipe = mrsm.Pipe('test', 'partition', 'partition_resync', instance=conn)
@@ -143,16 +139,13 @@ def test_partitioned_resync_idempotent(flavor: str):
     assert pipe.get_rowcount(debug=debug) == rowcount
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
-def test_chunk_interval_aliases_and_range(flavor: str):
+def test_chunk_interval_aliases_and_range():
     """
     `verify.chunk_minutes` is the authoritative partition width, with `chunk_hours`/`chunk_days`/
-    etc. aliases and a `chunk_range` for integer axes. (`get_chunk_interval` is pure, so this runs
-    on any flavor.)
+    etc. aliases and a `chunk_range` for integer axes. (`get_chunk_interval` reads no
+    database, so one flavor is enough.)
     """
-    conn = conns[flavor]
-    if conn.type != 'sql':
-        return
+    conn = conns['sqlite']
 
     ### Aliases resolve to the equivalent timedelta.
     days_pipe = mrsm.Pipe(
@@ -186,12 +179,10 @@ def test_chunk_interval_aliases_and_range(flavor: str):
     assert legacy_int.get_chunk_interval() == 500
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.parametrize("flavor", get_sql_flavors(PARTITIONABLE_FLAVORS))
 def test_repartition_roundtrip(flavor: str):
     """`Pipe.repartition()` changes the partition width while preserving the data."""
     conn = conns[flavor]
-    if conn.type != 'sql' or conn.flavor not in PARTITIONABLE_FLAVORS:
-        return
 
     data = _deterministic_data()
     pipe = mrsm.Pipe('test', 'partition', 'repartition', instance=conn)
@@ -228,12 +219,10 @@ def test_repartition_roundtrip(flavor: str):
         )
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
+@pytest.mark.parametrize("flavor", get_sql_flavors(PARTITIONABLE_FLAVORS))
 def test_get_partition_info(flavor: str):
     """`get_partition_info` reports the partition count and physical width for a partitioned pipe."""
     conn = conns[flavor]
-    if conn.type != 'sql' or conn.flavor not in PARTITIONABLE_FLAVORS:
-        return
 
     data = _deterministic_data()
     pipe = mrsm.Pipe('test', 'partition', 'info', instance=conn)
@@ -270,31 +259,23 @@ def test_get_partition_info(flavor: str):
     assert conn.get_partition_info(plain, debug=debug)['partitioned'] is False
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
-def test_repartition_unpartitioned_errors(flavor: str):
-    """`Pipe.repartition()` fails clearly on a pipe that is not partitioned."""
-    conn = conns[flavor]
-    if conn.type != 'sql' or conn.flavor in PARTITIONABLE_FLAVORS:
-        return
-    ### Skip TimescaleDB, which supports `set_chunk_time_interval` instead.
-    if conn.flavor in ('timescaledb', 'timescaledb-ha'):
-        return
-
-    pipe = mrsm.Pipe('test', 'partition', 'noop', instance=conn)
-    pipe.delete()
-    pipe = mrsm.Pipe('test', 'partition', 'noop', instance=conn, columns=['datetime', 'id'])
-    success, _ = pipe.sync(_deterministic_data(), debug=debug)
-    assert success
-    repart_success, _ = pipe.repartition(debug=debug)
-    assert not repart_success
+@pytest.mark.parametrize(
+    "flavor",
+    ### TimescaleDB supports `set_chunk_time_interval` instead.
+    get_sql_flavors(excluding=PARTITIONABLE_FLAVORS | {'timescaledb', 'timescaledb-ha'}),
+)
+def test_repartition_unsupported_flavor_errors(flavor: str):
+    """`Pipe.repartition()` fails clearly, before it reads the table, where nothing is partitioned."""
+    pipe = mrsm.Pipe(
+        'test', 'partition', 'noop', instance=conns[flavor], columns=['datetime', 'id'],
+    )
+    success, msg = pipe.repartition(debug=debug)
+    assert not success and 'not supported' in msg, msg
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
-def test_aligned_chunk_bounds_coincide_with_partitions(flavor: str):
+def test_aligned_chunk_bounds_coincide_with_partitions():
     """`get_chunk_bounds(align=True)` interior edges land on partition boundaries."""
-    conn = conns[flavor]
-    if conn.type != 'sql':
-        return
+    conn = conns['sqlite']
 
     pipe = mrsm.Pipe(
         'plugin:stress', 'test', 'partition_align',
@@ -331,16 +312,13 @@ def test_aligned_chunk_bounds_coincide_with_partitions(flavor: str):
     assert bounds[-1][1] == END
 
 
-@pytest.mark.parametrize("flavor", get_flavors())
-def test_explicit_chunk_interval_scales_to_int_axis(flavor: str):
+def test_explicit_chunk_interval_scales_to_int_axis():
     """
     An explicit duration must be scaled into an integer axis's epoch units, exactly like the
     no-argument path. Passing 30 days used to yield `43200` — 43 seconds on a millisecond axis.
-    (`get_chunk_interval` is pure, so this runs on any flavor.)
+    (`get_chunk_interval` reads no database, so one flavor is enough.)
     """
-    conn = conns[flavor]
-    if conn.type != 'sql':
-        return
+    conn = conns['sqlite']
 
     ms_pipe = mrsm.Pipe(
         'test', 'partition', 'explicit_int_axis',
