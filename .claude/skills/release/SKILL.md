@@ -49,12 +49,12 @@ manual dispatches; do not manually re-enable other prerelease architectures.
 Final-release wheel platforms (`.github/workflows/wheels.yaml`, GitHub-hosted runners only): Linux x86_64 and
 Linux arm64 (`manylinux_2_28`, native `ubuntu-24.04-arm`), the same two for musl libc (`musllinux_1_2`, built
 in the `rust-musl-cross` containers on `ubuntu-latest`, the aarch64 one smoke-tested natively on
-`ubuntu-24.04-arm` in an Alpine container), macOS arm64, macOS x86_64 (`macos-15-intel`), Windows x86_64, all one
+`ubuntu-24.04-arm` in an Alpine container), macOS arm64, Windows x86_64, all one
 `cp311-abi3` wheel per platform, plus one experimental free-threaded `cp314t` Linux x86_64 wheel and the
-sdist. Standalone `mrsm` binaries (the `cargo install meerschaum` program) are built for five targets
+sdist. Standalone `mrsm` binaries (the `cargo install meerschaum` program) are built for four targets
 (`x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` in `manylinux_2_28` containers, so the glibc floor is 2.28;
-`aarch64-apple-darwin` and `x86_64-apple-darwin`; `x86_64-pc-windows-msvc`) as GitHub release assets, not on PyPI.
-**Not built:** Windows arm64, Linux arm64 free-threaded, musl standalone binaries. Docker images build
+`aarch64-apple-darwin`; `x86_64-pc-windows-msvc`) as GitHub release assets, not on PyPI.
+**Not built:** macOS x86_64 (dropped after 5.3.0), Windows arm64, Linux arm64 free-threaded, musl standalone binaries. Docker images build
 natively per architecture on GitHub-hosted runners (`ubuntu-24.04`, `ubuntu-24.04-arm`) with a GHCR
 build cache; `buildx.sh --merge` joins the selected platforms (5.7).
 
@@ -180,8 +180,8 @@ and the sdist: three files, or four with a passing experimental cp314t wheel. Ex
 `x86_64-unknown-linux-gnu` standalone binary and its checksum.
 
 For a final release, expect: `meerschaum-<ver>-cp311-abi3-manylinux_2_28_x86_64.whl`, `...manylinux_2_28_aarch64.whl`,
-`...musllinux_1_2_x86_64.whl`, `...musllinux_1_2_aarch64.whl`, `...macosx_*_arm64.whl`, `...macosx_*_x86_64.whl`,
-`...win_amd64.whl` and `meerschaum-<ver>.tar.gz` (eight files).
+`...musllinux_1_2_x86_64.whl`, `...musllinux_1_2_aarch64.whl`, `...macosx_*_arm64.whl`,
+`...win_amd64.whl` and `meerschaum-<ver>.tar.gz` (seven files).
 
 The standalone binaries are in the same download (`mrsm-<ver>-<target>[.exe]` in `$REL/dl/mrsm-<ver>-<target>/`,
 with a `.sha256` each). They are release assets of the GitHub pre-release (5.6), never uploaded to PyPI.
@@ -190,7 +190,7 @@ The artifact zip drops the executable bit:
 ```bash
 mkdir "$REL/bin"; cp "$REL"/dl/mrsm-*/mrsm-* "$REL/bin/"
 (cd "$REL/bin" && find . -maxdepth 1 -type f ! -name '*.sha256' -exec chmod +x {} + && cat *.sha256 > SHA256SUMS && sha256sum -c SHA256SUMS)
-ls -l "$REL/bin"       # rc: 1 binary + checksum; final: 5 binaries + checksums; SHA256SUMS
+ls -l "$REL/bin"       # rc: 1 binary + checksum; final: 4 binaries + checksums; SHA256SUMS
 ```
 
 **The free-threaded `cp314t` wheel** (`wheels-ubuntu-latest-cp314t`) is uploaded only if both its `build`
@@ -279,7 +279,7 @@ gh release create v5.0.0rc1 --prerelease --verify-tag --title "v5.0.0rc1" --note
   "${release_assets[@]}"
 ```
 
-The selected binaries (one for a prerelease, five for a final; built once on the release commit by the `release.yaml` candidate's wheel workflow) and `SHA256SUMS` are attached as the release
+The selected binaries (one for a prerelease, four for a final; built once on the release commit by the `release.yaml` candidate's wheel workflow) and `SHA256SUMS` are attached as the release
 assets. Say in the notes that the macOS binary is not signed or notarized (Gatekeeper asks once:
 `xattr -d com.apple.quarantine mrsm-...`, documented under Setup in the docs), that `cargo install meerschaum --locked` (Rust 1.95 or newer) and
 `pip install meerschaum` are the supported installs, and that the Linux binaries need glibc 2.28 or newer.
@@ -359,7 +359,7 @@ in the release commit (5.1), not after the tag.
 - [ ] Versions bumped (Cargo, lockstep pins, Cargo.lock, `_version.py`, literals), classifier right for rc/final
 - [ ] `check_packaging.py`, `ci.sh package`, `publish-dry-run`, fixture hygiene pass
 - [ ] Complete `release.yaml` gate (wheels, Rust, Python, docs) green, exact SHA and candidate manifest verified
-- [ ] `dist/`: rc: 2 Linux x86_64 abi3 wheels; final: 7 platform wheels (+ `cp314t` only if build and smoke passed) + sdist from that run, `twine check` ok
+- [ ] `dist/`: rc: 2 Linux x86_64 abi3 wheels; final: 6 platform wheels (+ `cp314t` only if build and smoke passed) + sdist from that run, `twine check` ok
 - [ ] **PyPI** uploaded (authorized), verified in a clean venv with `--pre`
 - [ ] **crates.io** `cargo publish --workspace --exclude meerschaum-py` done (authorized), `cargo install meerschaum --locked --version ...` verified
 - [ ] **Tag** `v5.0.0rc1` pushed and **GitHub pre-release** created with the selected binaries + `SHA256SUMS` attached (authorized)

@@ -22,7 +22,8 @@ Without the flag, the script also regenerates API/MCP/llms/changelog output usin
 configuration and empty plugins directory for framework imports.
 
 Prereleases retain Linux x86_64 glibc/musl wheels, one standalone CLI and the sdist. Finals add
-Linux arm64, both macOS architectures and Windows x86_64: seven ABI3 wheels and five binaries.
+Linux arm64, macOS arm64 and Windows x86_64: six ABI3 wheels and four binaries (5.3.0 was the last
+release with Intel Mac ones).
 The optional Linux cp314t wheel is disabled by default; enable `experimental` to build it. It
 receives a publishable artifact name only after its own free-threaded smoke succeeds.
 

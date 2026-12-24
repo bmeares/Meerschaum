@@ -4,6 +4,14 @@
 
 ## Meerschaum 5
 
+### 5.4.0
+
+Not released yet.
+
+#### Before upgrading
+
+- **No more prebuilt packages for Intel Macs.** 5.3.0 is the last version with an Intel Mac wheel and standalone binary. Later versions compile on your Mac with `pip install meerschaum` or `cargo install meerschaum --locked`, which needs [Rust](https://rustup.rs/) 1.95 or newer. Apple silicon is unchanged.
+
 ### 5.3.0
 
 Redesigns the web console, with a light theme, an Overview that opens with what is failing, and charts and lineage on every pipe's page. Also fixes a security issue in how SQL names are quoted: upgrade any API that other people have accounts on, or that runs with `--no-auth`.

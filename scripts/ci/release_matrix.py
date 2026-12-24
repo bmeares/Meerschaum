@@ -26,7 +26,6 @@ FULL_MATRICES = {
             'smoke_os': 'ubuntu-latest' if arch == 'x86_64' else 'ubuntu-24.04-arm',
         } for arch in ('x86_64', 'aarch64')],
         {'os': 'macos-latest', 'manylinux': 'off', 'target': 'aarch64-apple-darwin'},
-        {'os': 'macos-15-intel', 'manylinux': 'off', 'target': 'x86_64-apple-darwin'},
         {'os': 'windows-latest', 'manylinux': 'off', 'target': 'x86_64-pc-windows-msvc'},
     ],
     'experimental_wheels': [
@@ -37,13 +36,12 @@ FULL_MATRICES = {
         {'os': 'ubuntu-latest', 'target': 'x86_64-unknown-linux-gnu', 'container_arch': 'x86_64'},
         {'os': 'ubuntu-24.04-arm', 'target': 'aarch64-unknown-linux-gnu', 'container_arch': 'aarch64'},
         {'os': 'macos-latest', 'target': 'aarch64-apple-darwin'},
-        {'os': 'macos-15-intel', 'target': 'x86_64-apple-darwin'},
         {'os': 'windows-latest', 'target': 'x86_64-pc-windows-msvc', 'ext': '.exe'},
     ],
     'smoke': [
         {'os': os_name, 'python': python}
         for os_name in (
-            'ubuntu-latest', 'ubuntu-24.04-arm', 'macos-latest', 'macos-15-intel', 'windows-latest',
+            'ubuntu-latest', 'ubuntu-24.04-arm', 'macos-latest', 'windows-latest',
         )
         for python in ('3.11', '3.14')
     ],

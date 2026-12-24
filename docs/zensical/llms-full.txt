@@ -215,6 +215,8 @@ You should see **No pipes to show**. Keep this terminal open for the next steps.
 
     **Docker:** see the [image variants](../reference/stack/index.md#docker-images).
 
+    **Intel Macs:** 5.3.0 is the last version with prebuilt packages. For later versions, `pip` and `cargo` compile Meerschaum on your Mac, which needs [Rust](https://rustup.rs/) 1.95 or newer.
+
     **macOS binaries:** downloaded binaries are unsigned. If Gatekeeper blocks one, remove its quarantine flag with `xattr -d com.apple.quarantine ./mrsm-<version>-<target>`, then run `chmod +x` on the file. The pip installation does not need this step.
 
     **Windows:** run commands in the foreground. Background jobs need Linux, macOS, Docker, or WSL.
@@ -14270,6 +14272,14 @@ Read the [migration guide](../reference/migrating-to-v5.md) before upgrading an 
 Source: https://meerschaum.io/changelog/v5/
 
 # Meerschaum 5
+
+## 5.4.0
+
+Not released yet.
+
+### Before upgrading
+
+- **No more prebuilt packages for Intel Macs.** 5.3.0 is the last version with an Intel Mac wheel and standalone binary. Later versions compile on your Mac with `pip install meerschaum` or `cargo install meerschaum --locked`, which needs [Rust](https://rustup.rs/) 1.95 or newer. Apple silicon is unchanged.
 
 ## 5.3.0
 

@@ -26,17 +26,16 @@ WHEEL_PLATFORMS = {
     'x86_64-unknown-linux-musl': 'musllinux_1_2_x86_64',
     'aarch64-unknown-linux-musl': 'musllinux_1_2_aarch64',
     'aarch64-apple-darwin': 'macosx_11_0_arm64',
-    'x86_64-apple-darwin': 'macosx_10_12_x86_64',
     'x86_64-pc-windows-msvc': 'win_amd64',
 }
 WHEEL_NAMES = (
     'wheels-ubuntu-latest', 'wheels-ubuntu-24.04-arm',
     'wheels-musllinux-x86_64', 'wheels-musllinux-aarch64',
-    'wheels-macos-latest', 'wheels-macos-15-intel', 'wheels-windows-latest',
+    'wheels-macos-latest', 'wheels-windows-latest',
 )
 BINARY_TARGETS = (
     'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
-    'aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc',
+    'aarch64-apple-darwin', 'x86_64-pc-windows-msvc',
 )
 REQUIRED_NAMES = (*WHEEL_NAMES, *(f'mrsm-5.0.0-{target}' for target in BINARY_TARGETS), 'sdist')
 CHECKS = {'wheels': 'success', 'rust': 'success', 'python': 'success', 'docs': 'success',
