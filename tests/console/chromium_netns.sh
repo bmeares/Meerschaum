@@ -50,9 +50,14 @@ for _ in $(seq 1 250); do
   fi
   sleep 0.02
 done
-if ! pasta --quiet --config-net --no-map-gw --dns none -t none -u none -U none -P "$pasta_pidfile" -T "$ports" "$holder"; then
+if ! pasta --quiet --ipv4-only --config-net --no-map-gw --dns none -t none -u none -U none -P "$pasta_pidfile" -T "$ports" "$holder"; then
   echo 'chromium_netns.sh: pasta could not set up the namespace.' >&2
   exit 70
+fi
+# The kernel finishes assigning pasta's interface a link-local IPv6 address one or two seconds from
+# now. Chromium would see that as a network change too, in the middle of the first page.
+if ! nsenter --preserve-credentials --keep-caps --user --net --target "$holder" -- ip -6 address flush scope link; then
+  echo "chromium_netns.sh: the namespace's network may change once more while the browser starts." >&2
 fi
 nsenter --preserve-credentials --user --net --target "$holder" -- "$real" "$@"
 exit $?
