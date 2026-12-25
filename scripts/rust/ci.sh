@@ -483,9 +483,13 @@ step_publish_dry_run() {
   # version (a registry source is fingerprinted by version only): drop every unit whose dep-info
   # points into the extracted overlay sources.
   python3 - "$REPO/target" <<'PY'
-import pathlib, sys
+import pathlib, shutil, sys
 target = pathlib.Path(sys.argv[1])
 for profile in ("debug", "release"):
+    # Cargo 1.100 and later: one directory per unit, `build/<package>/<hash>/{out,fingerprint}`.
+    for info in (target / profile / "build").glob("*/*/out/*.d"):
+        if info.exists() and "/registry/src/-" in info.read_text(errors="ignore"):
+            shutil.rmtree(info.parent.parent)
     deps = target / profile / "deps"
     if not deps.is_dir():
         continue

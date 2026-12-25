@@ -1,5 +1,6 @@
 //! The example plugins of `meerschaum-plugin` (`native_demo`, `native_probe`, `native_api`, `bad_abi`).
 
+use crate::build_dir;
 use std::{path::PathBuf, process::Command, sync::OnceLock};
 
 /// The library of an example plugin, built in the profile and target directory of this test.
@@ -20,10 +21,7 @@ pub fn library(name: &str) -> PathBuf {
             .unwrap();
         assert!(status.success());
     });
-    // The examples land in the shared target directory next to this test's executable.
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
+    build_dir::profile_dir().join("examples").join(format!(
         "{}{name}.{}",
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_EXTENSION

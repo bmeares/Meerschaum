@@ -3,41 +3,12 @@
 //! script that installs the prebuilt `native_demo` example where Cargo would put it, so they
 //! stay fast; `crates/meerschaum-cli/tests/native_plugins_suite/native_source_plugin.rs` runs the real `cargo`.
 
+use crate::examples::{self, library};
 use meerschaum_plugin::discovery::{self, Discovery};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
-    sync::OnceLock,
 };
-
-fn demo_library() -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-p",
-                "meerschaum-plugin",
-                "--example",
-                "native_demo",
-            ])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}native_demo.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -97,7 +68,7 @@ impl Fixture {
         } else {
             format!(
                 "td=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --target-dir ]; then td=\"$2\"; fi; if [ \"$1\" = --manifest-path ]; then mp=\"$2\"; fi; shift; done\n# Like cargo, resolve and write Cargo.lock next to the manifest.\necho '# resolved' > \"$(dirname \"$mp\")/Cargo.lock\"\nmkdir -p \"$td/release\"\ncp '{}' \"$td/release/libnative_demo.so\"\n",
-                demo_library().display()
+                library("native_demo").display()
             )
         };
         let text = format!(
@@ -284,7 +255,7 @@ fn shipped_library_wins_unless_the_sources_are_newer() {
     let fx = Fixture::new();
     let dir = fx.crate_dir("native_demo", "native_demo", true);
     let library = dir.join(discovery::library_name("native_demo"));
-    std::fs::copy(demo_library(), &library).unwrap();
+    std::fs::copy(examples::library("native_demo"), &library).unwrap();
     // Library newer than every source file: prebuilt, no build.
     let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
     std::fs::File::options()

@@ -263,7 +263,7 @@ async fn a_tmux_sessions_own_job_context_is_unset() {
 /// End to end through the terminal's route: the real `mrsm` shell in a server
 /// whose environment is a `systemd` job's stays interactive, and the job's log, result and FIFO
 /// are untouched. Unscrubbed, the shell wraps itself as the job and the page shows `[CLOSED]`.
-/// Workspace tests build `mrsm-cli` beside this test's `deps` directory. `MRSM_TEST_BIN` may
+/// Workspace tests build `mrsm-cli` in this test's profile directory. `MRSM_TEST_BIN` may
 /// override it; only local single-crate runs without either binary may skip this regression.
 #[tokio::test]
 async fn the_mrsm_shell_stays_interactive_on_a_jobs_server() {
@@ -272,10 +272,11 @@ async fn the_mrsm_shell_stays_interactive_on_a_jobs_server() {
         .as_ref()
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
+            // The profile directory holds Cargo's lock file, in every layout of `target/`.
             std::env::current_exe()
                 .expect("integration test executable")
-                .parent()
-                .and_then(Path::parent)
+                .ancestors()
+                .find(|directory| directory.join(".cargo-lock").is_file())
                 .expect("integration test profile directory")
                 .join("mrsm-cli")
         });

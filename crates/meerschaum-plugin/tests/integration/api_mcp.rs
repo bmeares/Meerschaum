@@ -1,38 +1,16 @@
 //! The `api_route` and `mcp_*` call kinds through a real cdylib (`examples/native_api.rs`).
+use crate::examples::library;
 use meerschaum_plugin::{
     LoadedPlugin,
     api::{self, RouteRequest},
     mcp::{self, PromptGet, ResourceContents, ResourceRead, ToolCall},
     serde_json::json,
 };
-use std::{path::PathBuf, process::Command, sync::OnceLock};
-
-fn artifact(name: &str) -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "-p", "meerschaum-plugin", "--examples"])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}{name}.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
 
 #[test]
 fn routes_and_mcp_entries_round_trip_through_the_abi() {
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_api")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_api")) }.unwrap();
     let entry = &plugin.manifest["plugins"]["native_api"];
 
     let routes = api::routes_of(entry).unwrap();
@@ -120,7 +98,7 @@ fn routes_and_mcp_entries_round_trip_through_the_abi() {
 #[test]
 fn server_calls_are_not_serialized() {
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_api")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_api")) }.unwrap();
     let slow = RouteRequest {
         name: "slow".into(),
         method: "GET".into(),

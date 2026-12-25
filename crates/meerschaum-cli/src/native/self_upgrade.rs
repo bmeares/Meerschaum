@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{dispatch::Runtime, value::ArgsMap};
 use meerschaum_core::{SuccessTuple, python_guard, self_exe, version::parse_version};
+use meerschaum_jobs::job::in_cargo_target;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -101,22 +102,6 @@ pub fn detect(command: &[String], executable: &Path, docker: bool) -> Installati
         );
     }
     Installation::Binary(executable)
-}
-
-/// Whether `path` is under a Cargo target directory, whatever its name or profile (`target/` may be
-/// a symlink, and `current_exe()` resolves it): an ancestor holding the `CACHEDIR.TAG` Cargo writes,
-/// or a Cargo profile directory (`.fingerprint/` next to `deps/`). Cargo writes the tag only when
-/// it creates the target directory itself, so a target directory that already existed (a symlink
-/// to another disk, a CI runner's cache) has none.
-fn in_cargo_target(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    // A binary rebuilt while it runs reads back as `<path> (deleted)` on Linux.
-    let path = Path::new(text.strip_suffix(" (deleted)").unwrap_or(&text));
-    path.ancestors().any(|a| {
-        std::fs::read_to_string(a.join("CACHEDIR.TAG"))
-            .is_ok_and(|tag| tag.contains("created by cargo"))
-            || (a.join(".fingerprint").is_dir() && a.join("deps").is_dir())
-    })
 }
 
 fn cargo_owns(prefix: &Path) -> bool {
@@ -990,7 +975,7 @@ mod tests {
             detect(&command, &binary, false),
             Installation::Binary(_)
         ));
-        std::fs::create_dir_all(profile.join(".fingerprint")).unwrap();
+        std::fs::write(profile.join(".cargo-lock"), "").unwrap();
         assert!(in_cargo_target(&binary));
         assert!(matches!(
             detect(&command, &binary, false),

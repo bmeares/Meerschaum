@@ -5,6 +5,10 @@ Cargo never deletes a superseded artifact, so a runner collects a copy of every 
 version and feature set. An artifact is ours when Cargo's dep-info (`<name>-<hash>.d`) lists sources
 under `crates/`; third-party artifacts, the slow ones to rebuild, are never touched. A deleted artifact
 that was still current only costs its rebuild.
+
+Cargo 1.100 changed the layout of a profile from `deps/` + `.fingerprint/` + `build/<package>-<hash>/` to
+one `build/<package>/<hash>/` per unit. Once a profile has the new layout and no build has written
+the old one for as long, all of the old one goes, third-party artifacts included: Cargo cannot use it.
 """
 
 import argparse
@@ -14,6 +18,7 @@ import re
 import shutil
 import time
 
+UNIT = re.compile(r'[0-9a-f]{16}')
 HASH = re.compile(r'-([0-9a-f]{16})(\.|$)')
 LOCKS = ('.cargo-lock', '.cargo-build-lock', '.cargo-artifact-lock')
 LEAKED = ('parity-logs.*', 'build_py_wheel.*')
@@ -24,14 +29,16 @@ def unit_hash(path):
     return match and match[1]
 
 
+def from_workspace(info):
+    """Whether Cargo's dep-info names a source of this workspace."""
+    with info.open(errors='replace') as stream:
+        return ': crates/' in stream.readline()
+
+
 def ours(directory):
     """The hashes in `directory` that Cargo compiled from this workspace's sources."""
-    hashes = set()
-    for info in directory.glob('*.d'):
-        with info.open(errors='replace') as stream:
-            if ': crates/' in stream.readline() and unit_hash(info):
-                hashes.add(unit_hash(info))
-    return hashes
+    return {unit_hash(info) for info in directory.glob('*.d')
+            if unit_hash(info) and from_workspace(info)}
 
 
 def old(paths, cutoff):
@@ -47,7 +54,17 @@ def remove(path):
 
 def stale(profile, cutoff):
     """The files and directories of one profile that no build has written since `cutoff`."""
-    for name in ('deps', 'examples'):
+    units = [path for path in (profile / 'build').glob('*/*') if UNIT.fullmatch(path.name)]
+    for path in units:
+        if (path.parent.name.startswith('meerschaum') or any(map(from_workspace, path.glob('out/*.d')))
+                ) and old([path, *path.rglob('*')], cutoff):
+            yield path
+    former = [path for path in (profile / 'deps', profile / '.fingerprint') if path.is_dir()]
+    former += [path for path in (profile / 'build').glob('*-*') if unit_hash(path)]
+    unused = units and old([entry for path in former for entry in (path, *path.iterdir())], cutoff)
+    if unused:
+        yield from former
+    for name in ('examples',) if unused else ('deps', 'examples'):
         directory = profile / name
         if not directory.is_dir():
             continue
@@ -56,7 +73,7 @@ def stale(profile, cutoff):
             if unit_hash(path) in hashes:
                 units.setdefault(unit_hash(path), []).append(path)
         yield from (path for paths in units.values() if old(paths, cutoff) for path in paths)
-    for name in ('.fingerprint', 'build'):
+    for name in () if unused else ('.fingerprint', 'build'):
         for path in (profile / name).glob('meerschaum*-*'):
             if unit_hash(path) and old([path, *path.iterdir()], cutoff):
                 yield path
@@ -87,13 +104,13 @@ def prune(target, days=7, now=None, dry_run=False):
     if not dry_run:
         for path in removed:
             remove(path)
-    for deps in sorted([*target.glob('*/deps'), *target.glob('*/*/deps')]):
-        held = lock(deps.parent)
+    for profile in sorted(path.parent for depth in ('*', '*/*') for path in target.glob(f'{depth}/.cargo-lock')):
+        held = lock(profile)
         if held is None:
-            print(f'{deps.parent.name}: in use, skipped')
+            print(f'{profile.name}: in use, skipped')
             continue
         try:
-            for path in list(stale(deps.parent, now - days * 86400)):
+            for path in list(stale(profile, now - days * 86400)):
                 removed.append(path)
                 if not dry_run:
                     remove(path)

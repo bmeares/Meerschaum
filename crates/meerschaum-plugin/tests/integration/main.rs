@@ -4,6 +4,11 @@
 #[path = "../support/compile_single_file.rs"]
 pub mod compile_single_file;
 
+#[path = "../support/build_dir.rs"]
+mod build_dir;
+#[path = "../support/examples.rs"]
+mod examples;
+
 mod support {
     pub use crate::compile_single_file;
 }
