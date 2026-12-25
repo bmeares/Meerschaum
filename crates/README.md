@@ -114,7 +114,7 @@ PyPI wheel, not on crates.io) is published, in lockstep at the workspace version
   and never without the maintainer's explicit authorization.
 - **The publish command** is `cargo publish --workspace --exclude meerschaum-py --locked`: it publishes the 15
   crates in dependency order and waits for the index between them (`meerschaum-py` is `publish = false`).
-  Run `scripts/rust/ci.sh package` and then `scripts/rust/ci.sh publish-dry-run` first. A published version can
+  `scripts/release.py publish` runs it, and the release candidate has run `ci.sh package` and `ci.sh publish-dry-run` before. A published version can
   only be yanked (`cargo yank --version <v> <crate>`), never replaced, so a fix is a new lockstep version.
 - **Order, for recovery after a partial failure** (publish the missing crates one by one with `cargo publish -p
   <crate> --locked`; crates of one level are independent except for the dev-dependencies noted below): 1 `meerschaum-core`; 2 `meerschaum-kernel`,

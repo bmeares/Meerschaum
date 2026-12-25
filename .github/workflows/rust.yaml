@@ -261,8 +261,8 @@ jobs:
   # more or one that ships tests, fixtures or benches.
   # Nothing is compiled or uploaded, so it takes seconds. `--no-verify` skips compiling the tarballs:
   # the full build-from-tarball check is `scripts/rust/ci.sh publish-dry-run` (slow; it builds them
-  # without the root `[patch.crates-io]`, which crates.io ignores, so with plain sqlx). Run it before
-  # a release.
+  # without the root `[patch.crates-io]`, which crates.io ignores, so with plain sqlx). The release
+  # candidate runs it (release.yaml, `crates`).
   package:
     needs: [ changes, fmt ]
     if: ${{ !cancelled() && needs.changes.outputs.package == 'true' && needs.fmt.result != 'failure' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}

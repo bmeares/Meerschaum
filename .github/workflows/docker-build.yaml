@@ -1,4 +1,6 @@
 name: buildx
+# scripts/release.py finds its runs by this title.
+run-name: ${{ inputs.publish && 'Publish' || inputs.rehearse && 'Rehearse' || 'Test' }} Docker images of candidate ${{ inputs.candidate_run_id || 'none' }}
 
 # Builds slim/minimal (base Python wheel), full (native CLI, Python extras, both toolchains),
 # rust (Python-free runtime), and rust-full (Python-free with the Rust toolchain), then runs

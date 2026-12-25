@@ -39,7 +39,7 @@ BINARY_TARGETS = (
 )
 REQUIRED_NAMES = (*WHEEL_NAMES, *(f'mrsm-5.0.0-{target}' for target in BINARY_TARGETS), 'sdist')
 CHECKS = {'wheels': 'success', 'rust': 'success', 'python': 'success', 'docs': 'success',
-          'isolated-gate': 'success'}
+          'isolated-gate': 'success', 'crates': 'success'}
 
 
 def add_artifact(candidate, name, expected):
