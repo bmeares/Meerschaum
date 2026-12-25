@@ -1,35 +1,12 @@
+use crate::examples::library;
 use meerschaum_connector::{Connector, DataQuery, InstanceConnector, PipesKeysQuery, SyncOptions};
 use meerschaum_core::Pipe;
 use meerschaum_plugin::{LoadedPlugin, discovery, host, serde_json::json};
-use std::{path::PathBuf, process::Command, sync::OnceLock};
-
-fn artifact(name: &str) -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "-p", "meerschaum-plugin", "--examples"])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    // Derive the shared target/profile from this test executable, including custom profiles.
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}{name}.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
 
 #[tokio::test]
 async fn cdylib_fetch_sync_instance_actions_hooks_and_panic() {
     // SAFETY: the integration test builds this SDK-owned plugin from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_demo")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_demo")) }.unwrap();
     let connector = plugin
         .connector(
             "native_demo",
@@ -133,7 +110,7 @@ async fn cdylib_fetch_sync_instance_actions_hooks_and_panic() {
 #[test]
 fn incompatible_and_truncated_abi_rejected() {
     // SAFETY: test fixture exports the documented permanent header only.
-    let err = unsafe { LoadedPlugin::load(artifact("bad_abi")) }
+    let err = unsafe { LoadedPlugin::load(library("bad_abi")) }
         .err()
         .unwrap();
     assert!(err.to_string().contains("ABI 99"));
@@ -143,7 +120,7 @@ fn incompatible_and_truncated_abi_rejected() {
 #[test]
 fn manifest_roundtrip_matches_worker_schema() {
     // SAFETY: trusted SDK integration fixture.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_demo")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_demo")) }.unwrap();
     let schema: serde_json::Value = serde_json::from_str(include_str!(
         "../../../meerschaum-worker/schema/manifest.schema.json"
     ))
@@ -187,7 +164,7 @@ fn discovery_precedence_cache_and_invalidation() {
         )
         .unwrap();
         std::fs::copy(
-            artifact("native_demo"),
+            library("native_demo"),
             plugin.join(discovery::library_name("native_demo")),
         )
         .unwrap();
@@ -259,7 +236,7 @@ fn registry_loads_lazily_and_exposes_routes_pages_hooks() {
     )
     .unwrap();
     std::fs::copy(
-        artifact("native_demo"),
+        library("native_demo"),
         tree.join(discovery::library_name("native_demo")),
     )
     .unwrap();
@@ -325,7 +302,7 @@ fn broken_plugins_are_skipped_and_the_rest_load() {
     )
     .unwrap();
     std::fs::copy(
-        artifact("native_demo"),
+        library("native_demo"),
         good.join(discovery::library_name("native_demo")),
     )
     .unwrap();
@@ -349,7 +326,7 @@ fn broken_plugins_are_skipped_and_the_rest_load() {
 #[tokio::test]
 async fn fetch_kwargs_reach_the_plugin_without_begin_end_params() {
     // SAFETY: the integration test builds this SDK-owned plugin from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_demo")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_demo")) }.unwrap();
     let pipe = Pipe::builder("plugin:native_demo", "kwargs")
         .instance("native_demo:kwargs_memory")
         .build()

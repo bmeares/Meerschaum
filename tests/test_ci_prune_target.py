@@ -25,8 +25,27 @@ def unit(profile, name, digit, mtime, source, folder='deps'):
             write(profile / folder / f'{stem}.d', mtime, f'/x/target/{stem}.d: {source}\n')]
 
 
+def new_unit(profile, package, digit, mtime, source):
+    """A compiled unit in the layout of Cargo 1.100 and later: one directory each."""
+    directory = profile / 'build' / package / (digit * 16)
+    name = package.replace('-', '_')
+    write(directory / 'out' / f'lib{name}-{digit * 16}.rlib', mtime)
+    write(directory / 'out' / f'{name}-{digit * 16}.d', mtime, f'/x/target/{name}.d: {source}\n')
+    write(directory / 'fingerprint' / 'invoked.timestamp', mtime)
+    for path in (directory / 'out', directory / 'fingerprint', directory):
+        os.utime(path, (mtime, mtime))
+    return directory
+
+
+def profile_dirs(target):
+    debug, triple = target / 'debug', target / 'aarch64-apple-darwin' / 'release'
+    for profile in (debug, triple):
+        write(profile / '.cargo-lock', OLD)
+    return debug, triple
+
+
 def test_only_old_artifacts_of_the_workspace_go(tmp_path):
-    debug, triple = tmp_path / 'debug', tmp_path / 'aarch64-apple-darwin' / 'release'
+    debug, triple = profile_dirs(tmp_path)
     ours = 'crates/meerschaum-core/src/lib.rs'
     gone = [*unit(debug, 'meerschaum_core', 'a', OLD, ours),
             *unit(debug, 'renamed_test', 'b', OLD, ours.replace('src/lib', 'tests/since_renamed')),
@@ -51,6 +70,40 @@ def test_only_old_artifacts_of_the_workspace_go(tmp_path):
     assert all(path.exists() for path in kept + half)
     assert sorted(path.name for path in fingerprints.iterdir()) == [
         'meerschaum-core-' + 'e' * 16, 'polars-core-' + 'f' * 16]
+
+
+def test_only_old_units_of_the_workspace_go_in_the_new_layout(tmp_path):
+    debug, triple = profile_dirs(tmp_path)
+    ours = 'crates/meerschaum-core/src/lib.rs'
+    gone = [new_unit(debug, 'meerschaum-core', 'a', OLD, ours),
+            new_unit(debug, 'renamed', 'b', OLD, ours),
+            new_unit(triple, 'meerschaum-core', 'c', OLD, ours)]
+    half = new_unit(debug, 'meerschaum-jobs', 'd', OLD, ours)
+    os.utime(half / 'fingerprint' / 'invoked.timestamp', (RECENT, RECENT))
+    kept = [half, new_unit(debug, 'meerschaum-core', 'e', RECENT, ours),
+            new_unit(debug, 'polars-core', 'f', OLD, REGISTRY)]
+    prune_target.prune(tmp_path, now=NOW)
+    assert not any(path.exists() for path in gone)
+    assert all((path / 'out').is_dir() for path in kept)
+
+
+def test_an_abandoned_old_layout_goes_whole_once_the_new_one_is_in_use(tmp_path):
+    debug, triple = profile_dirs(tmp_path)
+    for profile, mtime in ((debug, OLD), (triple, RECENT)):
+        unit(profile, 'polars_core', 'a', mtime, REGISTRY)
+        write(profile / '.fingerprint' / f'polars-core-{"a" * 16}' / 'lib', OLD)
+        write(profile / 'build' / f'ring-{"b" * 16}' / 'output', OLD)
+        for path in (profile / 'deps', profile / '.fingerprint', *profile.glob('.fingerprint/*'),
+                     *profile.glob('build/ring-*')):
+            os.utime(path, (OLD, OLD))
+    prune_target.prune(tmp_path, now=NOW)
+    assert (debug / 'deps').is_dir()  # No unit of the new layout: an older Cargo still uses this one.
+    current = [new_unit(profile, 'polars-core', 'c', RECENT, REGISTRY) for profile in (debug, triple)]
+    prune_target.prune(tmp_path, now=NOW)
+    assert not (debug / 'deps').exists() and not (debug / '.fingerprint').exists()
+    assert not list(debug.glob('build/ring-*'))
+    assert (triple / 'deps').is_dir()  # Written recently: a branch on an older Cargo still builds here.
+    assert all(path.is_dir() for path in current)
 
 
 def test_a_profile_in_use_is_left_alone(tmp_path):

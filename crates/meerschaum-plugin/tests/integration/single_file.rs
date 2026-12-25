@@ -1,5 +1,5 @@
 //! Minimal Rust fetch plugins: generated adapter, discovery, and the real native ABI.
-use crate::support::compile_single_file::compile;
+use crate::{build_dir, support::compile_single_file::compile};
 use meerschaum_plugin::{discovery, sdk::FetchOutput, serde_json::json};
 
 #[test]
@@ -558,18 +558,11 @@ fn cargo_builds_are_lightweight_shared_and_keep_failure_diagnostics() {
         .shared_target
         .as_ref()
         .unwrap();
-    let dependency = std::fs::read_dir(shared.join("release/deps"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("libserde_json-")
-                && p.extension().is_some_and(|e| e == "rlib")
-        })
-        .unwrap();
+    let dependency = build_dir::rlibs(
+        &build_dir::dependency_dirs(&shared.join("release")),
+        "serde_json",
+    )
+    .remove(0);
     let modified = dependency.metadata().unwrap().modified().unwrap();
     std::fs::write(
         plugins.join("second.rs"),

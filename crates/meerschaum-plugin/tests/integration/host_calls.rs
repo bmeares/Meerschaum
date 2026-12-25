@@ -2,38 +2,14 @@
 //! `native_host` example: frames both ways through the call's stream) and the rows ABI (a
 //! single-file plugin), hosts older than the new calls, and plugins whose name, version and
 //! manifest come from their Cargo package. All data is synthetic.
-use crate::support;
+use crate::{build_dir, examples::library, support};
 use meerschaum_kernel::enforce::PipeInput;
 use meerschaum_plugin::{
     Bound, Frame, FrameExt, HostCall, HostReply, HostServices, LoadedPlugin, Request, Result,
     api::RouteRequest, discovery,
 };
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Mutex, OnceLock},
-};
-
-/// The examples' libraries, built once.
-fn example(name: &str) -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "-p", "meerschaum-plugin", "--examples"])
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    let profile = std::env::current_exe().unwrap();
-    let profile = profile.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}{name}.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
+use std::{collections::BTreeMap, process::Command, sync::Mutex};
 
 /// Pipes kept as JSON rows by metric, and a plugin config: what a host's instance would hold.
 #[derive(Default)]
@@ -224,7 +200,7 @@ fn action_request(name: &str) -> Request {
 #[test]
 fn arrow_plugins_make_every_host_call_with_frames_both_ways() {
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(example("native_host")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_host")) }.unwrap();
     // The manifest is built, not written: the SDK filled in the envelope and the version.
     assert_eq!(plugin.name, "native_host");
     assert_eq!(plugin.version, env!("CARGO_PKG_VERSION"));
@@ -343,7 +319,7 @@ fn an_older_host_reports_the_new_calls_as_needing_an_upgrade() {
         }
     }
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(example("native_host")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_host")) }.unwrap();
     let error = plugin
         .invoke_with_host(
             &sync_request("native_host", "parent", json!(""), Value::Null),
@@ -607,21 +583,6 @@ fn stream_batches_and_executors_make_host_calls() {
     assert!(error.contains("host calls are unavailable"), "{error}");
 }
 
-/// The rlibs of `prefix` in the test's dependency directory, newest first.
-fn rlibs(deps: &Path, prefix: &str) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(deps)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().unwrap().to_string_lossy();
-            name.starts_with(&format!("lib{prefix}-")) && name.ends_with(".rlib")
-        })
-        .collect();
-    found.sort_by_key(|p| std::cmp::Reverse(p.metadata().unwrap().modified().unwrap()));
-    found
-}
-
 #[test]
 fn a_cargo_plugin_is_named_and_versioned_by_its_package() {
     let root = tempfile::tempdir().unwrap();
@@ -647,15 +608,11 @@ export_plugin!(Weather);
 "#,
     )
     .unwrap();
-    let deps = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    // Several builds may leave rlibs of the SDK in the shared deps directory, also of other
+    let dependencies = build_dir::dependency_dirs(&build_dir::profile_dir());
+    // Several builds may leave rlibs of the SDK in the shared target directory, also of other
     // versions: the newest that links and carries this version is this test's.
     let mut errors = Vec::new();
-    let plugin = rlibs(&deps, "meerschaum_plugin")
+    let plugin = build_dir::rlibs(&dependencies, "meerschaum_plugin")
         .iter()
         .take(16)
         .enumerate()
@@ -674,8 +631,11 @@ export_plugin!(Weather);
                 .arg(&source)
                 .arg("--extern")
                 .arg(format!("meerschaum_plugin={}", sdk.display()))
-                .arg("-L")
-                .arg(format!("dependency={}", deps.display()))
+                .args(
+                    dependencies
+                        .iter()
+                        .map(|directory| format!("-Ldependency={}", directory.display())),
+                )
                 .arg("-o")
                 .arg(&library)
                 // What Cargo sets for a package `my-weather` at 2.3.4.

@@ -15,7 +15,7 @@ ARG sdk_source=source
 ### deduplicate, changes only when one of these lines changes. Refreshing them (security updates,
 ### a new Rust release) is a deliberate commit; see docs/design/v5-build.md "Base image and toolchain pins".
 ARG fedora_image=fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
-ARG rust_toolchain=1.100.0
+ARG rust_toolchain=1.101.0
 ARG rustup_version=1.29.3
 ARG rustup_sha256_amd64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
 ARG rustup_sha256_arm64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282

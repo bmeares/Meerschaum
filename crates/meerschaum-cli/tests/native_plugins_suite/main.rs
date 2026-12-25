@@ -1,8 +1,10 @@
+#[path = "../../../meerschaum-plugin/tests/support/build_dir.rs"]
+mod build_dir;
 #[allow(dead_code)]
 #[path = "../../../meerschaum-plugin/tests/support/compile_single_file.rs"]
 mod compile_single_file;
 #[allow(dead_code)]
-#[path = "../common/native_examples.rs"]
+#[path = "../../../meerschaum-plugin/tests/support/examples.rs"]
 mod native_examples;
 #[path = "../plugin_lifecycle_support/mod.rs"]
 mod plugin_lifecycle_support;

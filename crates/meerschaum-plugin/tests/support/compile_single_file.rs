@@ -1,4 +1,5 @@
-use std::{path::PathBuf, process::Command};
+use crate::build_dir;
+use std::process::Command;
 
 pub fn compile(candidate: &meerschaum_plugin::discovery::Candidate) {
     let generated = candidate
@@ -11,11 +12,7 @@ pub fn compile(candidate: &meerschaum_plugin::discovery::Candidate) {
     // Compile the generated runtime against the serialization crates already built by Cargo.
     // Legacy fixtures still link the full SDK to exercise the original Arrow ABI.
     // The real Cargo build and shared dependency cache are covered in single_file.rs.
-    let deps = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let dependencies = build_dir::dependency_dirs(&build_dir::profile_dir());
     let lightweight = std::fs::read_to_string(generated.join("lib.rs"))
         .unwrap()
         .contains("extern crate self");
@@ -25,23 +22,8 @@ pub fn compile(candidate: &meerschaum_plugin::discovery::Candidate) {
         "meerschaum_plugin"
     };
     // Several builds may leave rlibs of the same crate (other features, other serde_core
-    // versions) in the shared deps directory: try the newest pairs until one links.
-    let rlibs = |prefix: &str| -> Vec<PathBuf> {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(&deps)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with(&format!("lib{prefix}-"))
-                    && p.extension().is_some_and(|e| e == "rlib")
-            })
-            .collect();
-        found.sort_by_key(|p| std::cmp::Reverse(p.metadata().unwrap().modified().unwrap()));
-        found
-    };
+    // versions) in the shared target directory: try the newest pairs until one links.
+    let rlibs = |name| build_dir::rlibs(&dependencies, name);
     std::fs::create_dir_all(candidate.library.parent().unwrap()).unwrap();
     let mut first_error = None;
     for sdk in rlibs(dependency).iter().take(4) {
@@ -57,8 +39,11 @@ pub fn compile(candidate: &meerschaum_plugin::discovery::Candidate) {
                 .arg(format!("{dependency}={}", sdk.display()))
                 .arg("--extern")
                 .arg(format!("serde={}", serde.display()))
-                .arg("-L")
-                .arg(format!("dependency={}", deps.display()))
+                .args(
+                    dependencies
+                        .iter()
+                        .map(|directory| format!("-Ldependency={}", directory.display())),
+                )
                 .arg("-o")
                 .arg(&candidate.library)
                 .output()

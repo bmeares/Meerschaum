@@ -1,6 +1,7 @@
 //! ABI-level tests of native executors and pull-model subscriptions, over the SDK examples
 //! `native_executor` (`procs:<label>`) and `native_stream` (`ticker:<label>`,
 //! `plugin:native_stream`). All data is synthetic; every test uses temporary directories.
+use crate::examples::library;
 use meerschaum_core::{Pipe, Value};
 use meerschaum_plugin::{
     LoadedPlugin,
@@ -8,34 +9,7 @@ use meerschaum_plugin::{
     serde_json::json,
     subscribe::NativeBatch,
 };
-use std::{
-    path::PathBuf,
-    process::Command,
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
-
-fn artifact(name: &str) -> PathBuf {
-    static BUILT: OnceLock<()> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let root = tempfile::tempdir().unwrap();
-        let plugins = tempfile::tempdir().unwrap();
-        let status = Command::new(env!("CARGO"))
-            .args(["build", "-p", "meerschaum-plugin", "--examples"])
-            .env("MRSM_ROOT_DIR", root.path())
-            .env("MRSM_PLUGINS_DIR", plugins.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    });
-    let executable = std::env::current_exe().unwrap();
-    let profile = executable.parent().unwrap().parent().unwrap();
-    profile.join("examples").join(format!(
-        "{}{name}.{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_EXTENSION
-    ))
-}
+use std::time::{Duration, Instant};
 
 fn pipe(connector: &str, fetch: serde_json::Value) -> Pipe {
     let mut pipe = Pipe::builder(connector, "stream_abi").build().unwrap();
@@ -62,7 +36,7 @@ fn ids(batch: &NativeBatch) -> Vec<i64> {
 #[test]
 fn executor_methods_unsupported_and_log_monitor() {
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_executor")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_executor")) }.unwrap();
     assert_eq!(
         plugin.manifest["executor_types"]["procs"]["plugin"],
         "native_executor"
@@ -176,7 +150,7 @@ fn executor_methods_unsupported_and_log_monitor() {
 #[test]
 fn ticker_subscription_pulls_acks_and_closes() {
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_stream")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_stream")) }.unwrap();
     let connector = plugin.connector("ticker", "abi", json!({})).unwrap();
     assert!(connector.is_streaming());
     assert!(plugin.source(json!({})).is_streaming());
@@ -251,7 +225,7 @@ fn ticker_subscription_pulls_acks_and_closes() {
 #[test]
 fn plugin_level_channel_subscription_delivers_in_order() {
     // SAFETY: the test builds this SDK-owned example from the repository.
-    let plugin = unsafe { LoadedPlugin::load(artifact("native_stream")) }.unwrap();
+    let plugin = unsafe { LoadedPlugin::load(library("native_stream")) }.unwrap();
     let source = plugin.source(json!({}));
     let subscription = source
         .subscribe(

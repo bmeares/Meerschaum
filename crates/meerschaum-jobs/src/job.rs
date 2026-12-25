@@ -1174,9 +1174,9 @@ pub fn set_development_install(development: bool) {
 }
 
 /// Whether `path` is under a Cargo target directory (an ancestor holding the `CACHEDIR.TAG` Cargo
-/// writes, or a Cargo profile directory: `.fingerprint/` next to `deps/`), whatever its name or
-/// profile. Cargo writes the tag only when it creates the target directory itself, so a target
-/// directory that already existed (a symlink to another disk, a CI runner's cache) has none.
+/// writes, or a Cargo profile directory: one with a `.cargo-lock`), whatever its name or profile.
+/// Cargo writes the tag only when it creates the target directory itself, so a target directory that
+/// already existed (a symlink to another disk, a CI runner's cache) has none.
 pub fn in_cargo_target(path: &std::path::Path) -> bool {
     let text = path.to_string_lossy();
     // A binary rebuilt while it runs reads back as `<path> (deleted)` on Linux.
@@ -1185,7 +1185,7 @@ pub fn in_cargo_target(path: &std::path::Path) -> bool {
     resolved.ancestors().any(|a| {
         std::fs::read_to_string(a.join("CACHEDIR.TAG"))
             .is_ok_and(|tag| tag.contains("created by cargo"))
-            || (a.join(".fingerprint").is_dir() && a.join("deps").is_dir())
+            || a.join(".cargo-lock").is_file()
     })
 }
 
@@ -1397,7 +1397,7 @@ mod tests {
         std::fs::create_dir_all(untagged.join("deps")).unwrap();
         std::fs::write(untagged.join("mrsm"), "binary").unwrap();
         assert!(!in_cargo_target(&untagged.join("mrsm")));
-        std::fs::create_dir_all(untagged.join(".fingerprint")).unwrap();
+        std::fs::write(untagged.join(".cargo-lock"), "").unwrap();
         assert!(in_cargo_target(&untagged.join("mrsm")));
     }
 }
