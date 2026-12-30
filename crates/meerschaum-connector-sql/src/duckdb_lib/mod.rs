@@ -57,23 +57,20 @@ pub struct Settings {
     pub lib: Option<PathBuf>,
     /// `MRSM_NO_AUTO_INSTALL`.
     pub no_auto_install: bool,
-    /// [`EXTERNAL_ACCESS_VAR`]: SQL may read and write the host's files and URLs, attach other
-    /// databases and load extensions.
-    pub external_access: bool,
 }
 
-/// The variable that turns on DuckDB's `enable_external_access`. DuckDB has no users or file
-/// privileges, so by default SQL reaches only its own database.
-pub const EXTERNAL_ACCESS_VAR: &str = "MRSM_DUCKDB_EXTERNAL_ACCESS";
+/// The connector setting that turns on DuckDB's option of the same name. DuckDB has no users or
+/// file privileges, so by default a connector's SQL reaches only its own database.
+pub const EXTERNAL_ACCESS: &str = "enable_external_access";
 
-/// `message`, naming [`EXTERNAL_ACCESS_VAR`] when DuckDB refused a file, URL or extension.
+/// `message`, naming [`EXTERNAL_ACCESS`] when DuckDB refused a file, URL or extension.
 pub fn explain_external_access(message: String) -> String {
     if message.contains("disabled by configuration")
         || message.contains("disabled through configuration")
     {
         format!(
-            "{message}\nSet {EXTERNAL_ACCESS_VAR}=1 to let DuckDB SQL use files, URLs and \
-             extensions. Leave it unset where people you do not trust can send SQL."
+            "{message}\nSet `{EXTERNAL_ACCESS}: true` on the connector to let its SQL use files, \
+             URLs and extensions. Leave it off where people you do not trust can send SQL."
         )
     } else {
         message
@@ -86,9 +83,6 @@ impl Settings {
     /// Without `MRSM_ROOT_DIR`, use the normal default root in every build.
     pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Settings {
         let set = |name: &str| env(name).filter(|v| !v.is_empty());
-        let on = |name: &str| {
-            set(name).is_some_and(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
-        };
         let root = match env("MRSM_ROOT_DIR") {
             Some(r) => Some(meerschaum_core::config::paths::resolve_path(Path::new(&r))),
             None => {
@@ -103,8 +97,8 @@ impl Settings {
         Settings {
             root,
             lib: set("MRSM_DUCKDB_LIB").map(|p| absolutize(Path::new(&p))),
-            no_auto_install: on("MRSM_NO_AUTO_INSTALL"),
-            external_access: on(EXTERNAL_ACCESS_VAR),
+            no_auto_install: set("MRSM_NO_AUTO_INSTALL")
+                .is_some_and(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes")),
         }
     }
 
@@ -563,7 +557,6 @@ mod tests {
             root: Some(root.path().to_path_buf()),
             lib: None,
             no_auto_install: false,
-            external_access: false,
         };
         assert!(candidate(&s).is_none());
         let dir = cache_dir(root.path());
@@ -609,7 +602,6 @@ mod tests {
             root: Some(root.path().to_path_buf()),
             lib: None,
             no_auto_install: false,
-            external_access: false,
         };
         let _serial = FAILURE_TESTS.lock().await;
         if ffi::loaded().is_some() || probe_system() {
@@ -633,7 +625,6 @@ mod tests {
             root: None,
             lib: Some(tmp.path().join("not-here").join("libduckdb.so")),
             no_auto_install: false,
-            external_access: false,
         };
         let err = load_existing(&s).unwrap_err().to_string();
         assert!(err.contains("MRSM_DUCKDB_LIB"), "{err}");
@@ -673,7 +664,6 @@ mod tests {
             root: Some(root.path().to_path_buf()),
             lib: None,
             no_auto_install: true,
-            external_access: false,
         };
         let _serial = FAILURE_TESTS.lock().await;
         if ffi::loaded().is_some() || probe_system() {

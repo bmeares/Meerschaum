@@ -519,7 +519,7 @@ async fn external_access_is_off_and_cannot_be_turned_on() {
         format!("SELECT content FROM read_text('{secret}')"),
         format!("SELECT a FROM '{secret}'"),
         format!("SELECT a FROM \"{secret}\""),
-        format!("SELECT a FROM t, '{secret}'"),
+        format!("SELECT t.a FROM t, '{secret}'"),
         format!("SELECT a FROM \"{own}\""),
         format!("COPY t TO '{}'", path("out.csv")),
         format!("ATTACH '{}' AS other", path("other.duckdb")),
@@ -534,12 +534,30 @@ async fn external_access_is_off_and_cannot_be_turned_on() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("MRSM_DUCKDB_EXTERNAL_ACCESS=1"), "{error}");
+    assert!(error.contains("`enable_external_access: true`"), "{error}");
     assert_eq!(
         d.value("SELECT a FROM t").await.unwrap(),
         Some(SqlValue::Int(1))
     );
     assert!(!dir.join("out.csv").exists() && !dir.join("other.duckdb").exists());
+
+    // The connector's setting turns it on, but not for a file already open without it.
+    let on = |uri: &str| {
+        ConnectionSpec::from_uri(&format!("{uri}?enable_external_access=true"), None, None).unwrap()
+    };
+    let error = SqlDriver::connect(&on(&uri)).await.err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("different `enable_external_access`"),
+        "{error}"
+    );
+    drop(d);
+    let d = SqlDriver::connect(&on(&uri)).await.unwrap();
+    assert_eq!(
+        d.value(&format!("SELECT a FROM '{secret}'")).await.unwrap(),
+        Some(SqlValue::Text("secret".into()))
+    );
     drop(d);
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use async_trait::async_trait;
 use chrono::NaiveDate;
+use meerschaum_core::protected::truthy_text;
 use tokio::sync::mpsc;
 
 use super::SqlValue;
@@ -72,6 +73,8 @@ fn database_path(spec: &ConnectionSpec) -> Result<Option<String>> {
 struct DuckdbConnector {
     pid: u32,
     path: Option<String>,
+    /// The connector's [`duckdb_lib::EXTERNAL_ACCESS`].
+    external_access: bool,
     /// The database instance, opened on first use; connections are made on it.
     primary: Arc<Mutex<Option<Arc<ffi::Database>>>>,
 }
@@ -84,14 +87,16 @@ fn check_pid(pid: u32) -> Result<()> {
 }
 
 impl DuckdbConnector {
-    fn open(&self, settings: &duckdb_lib::Settings) -> Result<ffi::Connection> {
+    fn open(&self, no_auto_install: bool) -> Result<ffi::Connection> {
         check_pid(self.pid)?;
         let mut primary = self
             .primary
             .lock()
             .map_err(|_| SqlError::Database("The DuckDB connection lock is poisoned.".into()))?;
         if primary.is_none() {
-            let db = ffi::Database::open(self.path.as_deref(), settings).map_err(db_err)?;
+            let db =
+                ffi::Database::open(self.path.as_deref(), no_auto_install, self.external_access)
+                    .map_err(db_err)?;
             *primary = Some(Arc::new(db));
         }
         let conn = primary
@@ -119,7 +124,7 @@ impl NativeConnector for DuckdbConnector {
         // Find the library, or download it on first use (not under `MRSM_NO_AUTO_INSTALL`).
         let settings = duckdb_lib::Settings::from_process_env();
         duckdb_lib::ensure_loaded(&settings).await?;
-        let conn = self.open(&settings)?;
+        let conn = self.open(settings.no_auto_install)?;
         Ok(Box::new(DuckdbConn {
             pid: self.pid,
             conn: Arc::new(Mutex::new(conn)),
@@ -185,25 +190,33 @@ pub(crate) fn connect_lazy(spec: &ConnectionSpec) -> Result<NativePool> {
     {
         return Ok(NativePool::new(connector, spec.max_connections()));
     }
-    // The C API backend currently supports only its explicit environment settings. Never
+    // The C API backend supports only its environment settings and `enable_external_access`. Never
     // silently ignore options such as access_mode=READ_ONLY. Host-only identity attributes
     // are not DuckDB options and remain valid after an installed host selects this backend.
     let host = HOST_FACTORY.get().is_some();
-    if spec
+    let is_access = |key: &str| key.eq_ignore_ascii_case(duckdb_lib::EXTERNAL_ACCESS);
+    let access: Vec<bool> = spec
         .params
-        .keys()
-        .any(|key| !(host && matches!(key.as_str(), "_duckdb_memory_id" | "_duckdb_database")))
-        || spec
-            .options
-            .as_ref()
-            .is_some_and(|options| !options.pairs().is_empty())
+        .iter()
+        .filter(|(key, _)| is_access(key))
+        .map(|(_, value)| truthy_text(value))
+        .collect();
+    let external_access = !access.is_empty() && access.iter().all(|on| *on);
+    if spec.params.keys().any(|key| {
+        !(is_access(key)
+            || host && matches!(key.as_str(), "_duckdb_memory_id" | "_duckdb_database"))
+    }) || spec
+        .options
+        .as_ref()
+        .is_some_and(|options| !options.pairs().is_empty())
     {
         return Err(SqlError::InvalidArgument("The native DuckDB C API does not support connection options; refusing to ignore them. Remove the options or use the public Python driver transport.".into()));
     }
     static PROCESS_PID: OnceLock<u32> = OnceLock::new();
     check_pid(*PROCESS_PID.get_or_init(std::process::id))?;
     type Primary = Mutex<Option<Arc<ffi::Database>>>;
-    static DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<Primary>>>> = OnceLock::new();
+    type Databases = HashMap<PathBuf, (bool, Weak<Primary>)>;
+    static DATABASES: OnceLock<Mutex<Databases>> = OnceLock::new();
     let path = database_path(spec)?;
     let primary = match &path {
         Some(path) => {
@@ -212,12 +225,22 @@ pub(crate) fn connect_lazy(spec: &ConnectionSpec) -> Result<NativePool> {
                 .get_or_init(Default::default)
                 .lock()
                 .map_err(|_| SqlError::Database("The DuckDB registry lock is poisoned.".into()))?;
-            databases.retain(|_, primary| primary.strong_count() > 0);
-            match databases.get(&key).and_then(Weak::upgrade) {
-                Some(primary) => primary,
+            databases.retain(|_, (_, primary)| primary.strong_count() > 0);
+            let open = databases
+                .get(&key)
+                .and_then(|(access, primary)| Some((*access, primary.upgrade()?)));
+            match open {
+                Some((access, _)) if access != external_access => {
+                    return Err(SqlError::InvalidArgument(format!(
+                        "Another connector opened this DuckDB database with a different `{}`. Use \
+                         the same value for both, or restart to change it.",
+                        duckdb_lib::EXTERNAL_ACCESS
+                    )));
+                }
+                Some((_, primary)) => primary,
                 None => {
                     let primary = Arc::new(Mutex::new(None));
-                    databases.insert(key, Arc::downgrade(&primary));
+                    databases.insert(key, (external_access, Arc::downgrade(&primary)));
                     primary
                 }
             }
@@ -228,6 +251,7 @@ pub(crate) fn connect_lazy(spec: &ConnectionSpec) -> Result<NativePool> {
         Box::new(DuckdbConnector {
             pid: std::process::id(),
             path,
+            external_access,
             primary,
         }),
         spec.max_connections(),

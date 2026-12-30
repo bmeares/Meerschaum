@@ -5,7 +5,7 @@
 //! visibility alone cannot keep a definition or query from reading another team's table or
 //! Meerschaum's internal tables. [`check_sql`] enforces one [`SqlPolicy`]:
 //!
-//! - **Pipe SQL definitions** ([`SqlPolicy::PipeDefinition`]): no `MRSM{...}` config symlinks,
+//! - **Pipe SQL definitions** ([`SqlPolicy::PipeDefinition`]): one statement, no `MRSM{...}` config symlinks,
 //!   no Meerschaum internal tables (`mrsm_*`, `_mrsm_*`, `sqlite_dbpage`, protected instance
 //!   tables) or functions that run query text, no tables of pipes the caller cannot see (bare,
 //!   quoted, schema-qualified, or in string literals), and no catalog reads while hidden pipes
@@ -46,7 +46,7 @@ use meerschaum_core::{Map, Value};
 
 use lexer::{Readings, identifier_chains};
 use policy::{
-    Step, check_config_reference, check_hidden_tables, check_internal_tables,
+    Step, check_config_reference, check_hidden_tables, check_internal_tables, check_one_statement,
     check_protected_tables, check_read_only, check_source_broker,
 };
 
@@ -361,6 +361,7 @@ pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
                     )));
                 }
             }
+            Step::OneStatement => check_one_statement(&readings, phrasing)?,
             Step::ReadOnly => check_read_only(sql, &readings)?,
             Step::ProtectedTables => check_protected_tables(&readings)?,
             Step::InternalTables => {

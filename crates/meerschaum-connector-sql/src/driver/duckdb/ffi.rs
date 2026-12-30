@@ -10,8 +10,6 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::duckdb_lib::Settings;
-
 pub type Ptr = *mut c_void;
 pub type Idx = u64;
 
@@ -246,7 +244,11 @@ impl Database {
     /// DuckDB's own extension auto-installer is off (`MRSM_NO_AUTO_INSTALL` forbids every
     /// implicit install, including `INSTALL` of a known extension from DuckDB's repository);
     /// extensions already installed still auto-load.
-    pub fn open(path: Option<&str>, settings: &Settings) -> Result<Database, String> {
+    pub fn open(
+        path: Option<&str>,
+        no_auto_install: bool,
+        external_access: bool,
+    ) -> Result<Database, String> {
         let a = api();
         let c_path = path
             .map(|p| CString::new(p).map_err(|e| e.to_string()))
@@ -257,7 +259,7 @@ impl Database {
         // SAFETY: out-pointers are valid locals; the config is destroyed on every path.
         unsafe {
             let have_cfg = (a.duckdb_create_config)(&mut cfg) == 0;
-            if have_cfg && settings.no_auto_install {
+            if have_cfg && no_auto_install {
                 // Best effort: an option an older library does not know is not an error.
                 (a.duckdb_set_config)(
                     cfg,
@@ -266,7 +268,7 @@ impl Database {
                 );
             }
             // Never open with DuckDB's default (on) when the setting could not be applied.
-            if !settings.external_access
+            if !external_access
                 && !(have_cfg
                     && (a.duckdb_set_config)(
                         cfg,

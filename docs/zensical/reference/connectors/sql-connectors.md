@@ -40,7 +40,26 @@ Setting `MRSM_DUCKDB_LIB` explicitly selects the native C API in Python too. SQL
 
 The native C API path refuses unsupported per-connection options, including read-only settings. Use the Python extra when configuring these options.
 
-DuckDB SQL cannot use files, URLs, `ATTACH` or extensions unless [`MRSM_DUCKDB_EXTERNAL_ACCESS=1`](/reference/environment/#mrsm_duckdb_external_access) is set.
+#### Files, URLs and extensions
+
+A DuckDB connector's SQL reaches only its own database. To let its pipes and queries read files or URLs (`read_csv()`, `FROM 'data.parquet'`), `COPY` to a file, `ATTACH` another database file or load an extension such as `spatial`, set `enable_external_access` on the connector:
+
+```yaml
+meerschaum:
+  connectors:
+    sql:
+      lake:
+        flavor: duckdb
+        database: /data/lake.duckdb
+        enable_external_access: true
+```
+
+In a URI, add it as a parameter: `duckdb:////data/lake.duckdb?enable_external_access=true`.
+
+!!! warning "Leave it off where people you do not trust can send SQL"
+    DuckDB has no users or file permissions, so a query could read any file the server can. The API's own checks still refuse `read_csv()` and similar functions in `read_sql` and in the pipes of non-administrators.
+
+Connectors that open the same file in one process need the same value. Code that opens the file with `duckdb.connect()` beside a connector must pass `config={'enable_external_access': False}` too.
 
 ### Oracle SQL
 

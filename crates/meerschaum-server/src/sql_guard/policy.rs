@@ -30,6 +30,8 @@ const CATALOG_NAMES: &[&str] = &[
     "dba_objects",
     "dba_tables",
     "duckdb_columns",
+    "duckdb_constraints",
+    "duckdb_indexes",
     "duckdb_tables",
     "duckdb_views",
     "pg_attribute",
@@ -40,6 +42,7 @@ const CATALOG_NAMES: &[&str] = &[
     "pg_statistic",
     "pg_tables",
     "pg_views",
+    "pragma_show",
     "pragma_table_info",
     "pragma_table_list",
     "sqlite_master",
@@ -110,6 +113,7 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "enable_logging",
     "enable_profiling",
     "force_checkpoint",
+    "histogram_values",
     "json_execute_serialized_sql",
     "parquet_bloom_probe",
     "parquet_file_metadata",
@@ -118,6 +122,7 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "parquet_metadata",
     "parquet_page_index",
     "parquet_scan",
+    "pandas_scan",
     "parquet_schema",
     "pragma_storage_info",
     "read_blob",
@@ -140,6 +145,7 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "register_external_resource_type",
     "remove_grammar_extension",
     "sniff_csv",
+    "storage_info",
     "truncate_duckdb_logs",
 ];
 
@@ -223,6 +229,9 @@ const SOURCE_BROKER_PURE_FUNCTIONS: &[&str] = &[
 pub(super) enum Step {
     /// Refuse executable comments (`/*! ... */`) under any reading.
     Lexing,
+    /// One statement under every reading: a definition is put inside a larger query, and a `;`
+    /// would end that query and start another.
+    OneStatement,
     /// One read-only statement under every reading (or a bare table name); includes `Lexing`.
     ReadOnly,
     /// v4's protected-table refusal on unquoted words.
@@ -276,9 +285,13 @@ impl SqlPolicy<'_> {
             SqlPolicy::ReadOnlyHostQuery { .. } => {
                 &[ReadOnly, InternalTables, ConfigReference, HiddenTables]
             }
-            SqlPolicy::PipeDefinition { .. } => {
-                &[ConfigReference, Lexing, InternalTables, HiddenTables]
-            }
+            SqlPolicy::PipeDefinition { .. } => &[
+                ConfigReference,
+                Lexing,
+                OneStatement,
+                InternalTables,
+                HiddenTables,
+            ],
             SqlPolicy::SourceBrokerQuery { .. } => &[
                 ReadOnly,
                 ConfigReference,
@@ -355,6 +368,27 @@ fn is_bare_identifier(sql: &str) -> bool {
     false
 }
 
+/// The non-empty statements of one reading.
+fn statements(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
+    tokens
+        .split(|t| *t == Token::Punct(';'))
+        .filter(|stmt| !stmt.is_empty())
+}
+
+/// At most one statement (a trailing `;` is fine) under every reading.
+pub(super) fn check_one_statement(readings: &Readings, phrasing: Phrasing) -> Result<(), SqlError> {
+    if readings
+        .tokens()
+        .any(|tokens| statements(tokens).count() > 1)
+    {
+        return Err(SqlError::forbidden(format!(
+            "Refusing {} with more than one statement.",
+            phrasing.subject
+        )));
+    }
+    Ok(())
+}
+
 /// v4's read-only statement check, applied to every reading.
 pub(super) fn check_read_only(sql: &str, readings: &Readings) -> Result<(), SqlError> {
     if sql.trim().is_empty() {
@@ -375,10 +409,7 @@ pub(super) fn check_read_only(sql: &str, readings: &Readings) -> Result<(), SqlE
 
 /// One reading of a query must be one read-only statement.
 fn check_statement(tokens: &[Token]) -> Result<(), SqlError> {
-    let statements: Vec<&[Token]> = tokens
-        .split(|t| *t == Token::Punct(';'))
-        .filter(|stmt| !stmt.is_empty())
-        .collect();
+    let statements: Vec<&[Token]> = statements(tokens).collect();
     if statements.len() > 1 {
         return Err(SqlError::invalid_query(
             "Refusing to execute multiple statements. \
@@ -466,6 +497,50 @@ fn check_internal_word(raw: &str, called: bool, context: &str) -> Result<(), Sql
     Ok(())
 }
 
+/// Whether the call at `tokens[call]` may be a table source (after `FROM` or `JOIN`) instead of an
+/// item of a `SELECT` list. Reads back over the enclosing expressions to the nearest keyword;
+/// `SELECT` is reserved, so only a column (`t.select`) can share its spelling.
+fn may_be_table_source(tokens: &[Token], call: usize) -> bool {
+    let mut depth = 0usize;
+    for idx in (0..call).rev() {
+        match &tokens[idx] {
+            Token::Punct(')') => depth += 1,
+            Token::Punct('(') => depth = depth.saturating_sub(1),
+            Token::Ident {
+                name,
+                quoted: false,
+            } if depth == 0 => {
+                let column = idx > 0 && tokens[idx - 1] == Token::Punct('.');
+                if name.eq_ignore_ascii_case("select") && !column {
+                    return false;
+                }
+                if name.eq_ignore_ascii_case("from") || name.eq_ignore_ascii_case("join") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// DuckDB's `histogram('name', column)` in `FROM` reads the table that computed text names. The
+/// aggregates of the same name (DuckDB, TimescaleDB) stay allowed.
+fn check_histogram(tokens: &[Token], context: &str) -> Result<(), SqlError> {
+    let table = tokens.iter().enumerate().any(|(idx, token)| {
+        matches!(token, Token::Ident { name, .. } if name.eq_ignore_ascii_case("histogram"))
+            && tokens.get(idx + 1) == Some(&Token::Punct('('))
+            && may_be_table_source(tokens, idx)
+    });
+    if table {
+        return Err(SqlError::forbidden(format!(
+            "Refusing SQL that reads `histogram()` as a table {context}: it reads tables it does \
+             not name."
+        )));
+    }
+    Ok(())
+}
+
 /// Meerschaum's internal tables and the functions that run query text: anywhere in the raw text
 /// (comments, strings and quoted names included), then calls under every reading.
 pub(super) fn check_internal_tables(
@@ -483,6 +558,7 @@ pub(super) fn check_internal_tables(
         check_internal_word(&sql[start..end], opens_call(&lower[end..]), context)?;
     }
     for tokens in readings.tokens() {
+        check_histogram(tokens, context)?;
         for (idx, token) in tokens.iter().enumerate() {
             if let Token::Ident { name, .. } = token
                 && let Some(&(start, end)) = ascii_word_spans(name).last()

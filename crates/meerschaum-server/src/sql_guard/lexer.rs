@@ -42,6 +42,9 @@ pub(super) struct Dialect {
     /// `$` is part of an identifier, so a dollar quote cannot start right after a letter or
     /// digit (v4's statement scanner opened one after any character).
     dollar_in_identifiers: bool,
+    /// `[...]` is a list or a subscript, whose contents are SQL (PostgreSQL, DuckDB), not a quoted
+    /// name. One that holds only words is read as a name all the same.
+    bracket_lists: bool,
 }
 
 /// The readings every SQL text must pass.
@@ -58,6 +61,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: false,
         dollar_quotes: true,
         dollar_in_identifiers: false,
+        bracket_lists: false,
     },
     // v4's table-name scanner.
     Dialect {
@@ -70,6 +74,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: true,
         dollar_in_identifiers: true,
+        bracket_lists: false,
     },
     // PostgreSQL, TimescaleDB, DuckDB.
     Dialect {
@@ -82,6 +87,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: true,
         dollar_in_identifiers: true,
+        bracket_lists: true,
     },
     // PostgreSQL with `standard_conforming_strings` off.
     Dialect {
@@ -94,6 +100,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: true,
         dollar_in_identifiers: true,
+        bracket_lists: true,
     },
     // MySQL, MariaDB.
     Dialect {
@@ -106,6 +113,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
     },
     // MySQL, MariaDB with `NO_BACKSLASH_ESCAPES`.
     Dialect {
@@ -118,6 +126,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
     },
     // SQLite, Oracle.
     Dialect {
@@ -130,6 +139,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
     },
     // SQL Server.
     Dialect {
@@ -142,6 +152,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
     },
 ];
 
@@ -186,6 +197,12 @@ impl Readings {
     }
 }
 
+/// Whether some database reads `c` as a space. DuckDB also skips three invisible characters that
+/// Unicode does not call whitespace.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}')
+}
+
 fn is_ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_'
 }
@@ -217,6 +234,14 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
         j += 1;
     }
     None
+}
+
+/// Whether the `[` at `chars[i]` holds more than the words of a name.
+fn opens_list(chars: &[char], i: usize) -> bool {
+    !chars[i + 1..]
+        .iter()
+        .find(|&&c| !(is_ident_char(c) || c == ' '))
+        .is_some_and(|&c| c == ']')
 }
 
 /// The index after the block comment that opens at `chars[i..]`, or `None` when it is
@@ -254,7 +279,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
     let mut i = 0;
     while i < n {
         let c = chars[i];
-        if c.is_whitespace() {
+        if is_space(c) {
             i += 1;
             continue;
         }
@@ -328,7 +353,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             continue;
         }
         // Quoted identifiers: "..." (`""` doubles a quote), `...` (`` `` `` doubles one), [...].
-        if c == '"' || c == '`' || c == '[' {
+        if c == '"' || c == '`' || (c == '[' && !(dialect.bracket_lists && opens_list(chars, i))) {
             let (name, end) = if c == '[' {
                 match chars[i + 1..].iter().position(|&ch| ch == ']') {
                     Some(p) => (chars[i + 1..i + 1 + p].iter().collect(), Some(i + 2 + p)),
@@ -482,9 +507,9 @@ pub(super) fn contains_word(text: &str, word: &str) -> bool {
 pub(super) fn opens_call(rest: &str) -> bool {
     let mut rest = rest.strip_prefix(['"', '`', ']']).unwrap_or(rest);
     loop {
-        rest = rest.trim_start();
+        rest = rest.trim_start_matches(is_space);
         if let Some(after) = rest.strip_prefix("--") {
-            rest = after.split_once('\n').map_or("", |(_, next)| next);
+            rest = after.split_once(['\n', '\r']).map_or("", |(_, next)| next);
         } else if rest.starts_with("/*") {
             let bytes = rest.as_bytes();
             let (mut depth, mut j, mut end) = (0usize, 0usize, rest.len());

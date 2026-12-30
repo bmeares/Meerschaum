@@ -21,7 +21,6 @@ Manage Meerschaum's paths, configuration, and runtime behavior with environment 
 | `MRSM_ALLOW_PROTECTED` | `1` allows writes to `protected: true` connectors. | _(unset)_ |
 | `MRSM_DATAFRAME` | `polars` or `pandas` for Python APIs. | _(config value)_ |
 | `MRSM_DUCKDB_LIB` | Path to `libduckdb`; forces the native C API. | _(auto)_ |
-| `MRSM_DUCKDB_EXTERNAL_ACCESS` | `1` lets DuckDB SQL use files, URLs and extensions. | _(unset)_ |
 | `MRSM_BIN` | Standalone `mrsm` binary path for the Python launcher. | _(unset)_ |
 | `MRSM_PYTHON` | Python interpreter for standalone binary workers/upgrades. | _(auto-detected)_ |
 | `MRSM_WORKER_STARTUP_TIMEOUT` | Python worker startup timeout (seconds). | `60` |
@@ -148,16 +147,6 @@ MRSM_DUCKDB_LIB=/opt/duckdb/libduckdb.so mrsm show drivers
 ```
 
 Manage the cached library with `mrsm install driver duckdb` and `mrsm uninstall driver duckdb`. For per-connection options the C API cannot honor (like `access_mode=READ_ONLY`), use `meerschaum[sql-duckdb]`.
-
-## `MRSM_DUCKDB_EXTERNAL_ACCESS`
-
-DuckDB SQL reaches only its own database by default. Set `MRSM_DUCKDB_EXTERNAL_ACCESS=1` for pipes and queries that read files or URLs (`read_csv()`, `FROM 'data.parquet'`), `COPY` to a file, `ATTACH` another database or load an extension such as `spatial`.
-
-```bash
-MRSM_DUCKDB_EXTERNAL_ACCESS=1 mrsm sync pipes -c sql:duck
-```
-
-It applies to every DuckDB connector of the process. Do not set it for an API whose users you do not trust: DuckDB has no users or file permissions, so their SQL could read any file the server can. Processes of [isolated teams](api-instance/teams.md) never receive it.
 
 ## `MRSM_DATAFRAME`
 

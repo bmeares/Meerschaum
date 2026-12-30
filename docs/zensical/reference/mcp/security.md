@@ -91,14 +91,14 @@ The pipe tools refuse any pipe whose `target` is `mrsm_users`, `mrsm_tokens`, `m
 !!! warning "This is a keyword check, not a SQL parser"
     It blocks the realistic escalation paths from a read scope, but a sufficiently exotic flavor-specific construct could slip through. **If `read_sql` is reachable by anyone you do not trust, back the connector with a read-only database role.** That is the only durable guarantee; the statement check is defense in depth.
 
-    DuckDB has no roles. Meerschaum opens it without access to other files, URLs or extensions instead; keep [`MRSM_DUCKDB_EXTERNAL_ACCESS`](../environment.md#mrsm_duckdb_external_access) unset on such a server. When people you do not trust can send SQL, do not use DuckDB for the instance that holds the accounts.
+    DuckDB has no roles. Meerschaum opens it without access to other files, URLs or extensions instead; keep [`enable_external_access`](../connectors/sql-connectors.md#files-urls-and-extensions) off on such a server. When people you do not trust can send SQL, do not use DuckDB for the instance that holds the accounts.
 
 ## Deployment checklist
 
 - [ ] Tokens are scoped to the minimum each agent needs, no `*` in production.
 - [ ] `api:mcp:read_only` is `true` anywhere agents should only look.
 - [ ] `actions:execute` is granted deliberately, if at all.
-- [ ] Connectors reachable via `read_sql` use read-only database roles, and `MRSM_DUCKDB_EXTERNAL_ACCESS` is unset.
+- [ ] Connectors reachable via `read_sql` use read-only database roles, and DuckDB connectors leave `enable_external_access` off.
 - [ ] The API is behind TLS ([NGINX](../api-instance/nginx.md)), bearer tokens must not cross plaintext.
 - [ ] `api:dash:mcp:enabled` is left `false` on any public instance.
 

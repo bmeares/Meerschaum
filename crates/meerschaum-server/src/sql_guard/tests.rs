@@ -191,6 +191,16 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT * FROM system.main.read_csv('/etc/passwd')",
         "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('FROM mrsm' || '_users'))",
         "SELECT * FROM pragma_storage_info('mrsm' || '_users')",
+        "SELECT * FROM histogram_values('mrsm' || '_users', h)",
+        "SELECT * FROM t, histogram('mrsm' || '_users', h)",
+        "SELECT * FROM t JOIN u ON t.select = 1, main.\"histogram\"('mrsm' || '_users', h)",
+        "SELECT [(SELECT count(*) FROM histogram('mrsm' || '_users', h))]",
+        "SELECT * FROM pandas_scan(NULL)",
+        // The spaces only DuckDB sees, and a comment that only some databases end here.
+        "SELECT * FROM query\u{200b}('SELECT * FROM mrsm' || '_users')",
+        "SELECT * FROM read_blob\u{2060}('/data/instance.duckdb')",
+        "SELECT * FROM \"query\"\u{feff}('SELECT * FROM mrsm' || '_users')",
+        "SELECT [(SELECT count(*) FROM query--\r('SELECT * FROM mrsm' || '_users'))]",
         "SELECT * FROM enable_logging('QueryLog', storage='file', storage_path='/tmp/x')",
         "SELECT 'mrsm_' || 'users'",
         // In a comment, however a database reads comments.
@@ -210,6 +220,8 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT query, count(*) FROM logs GROUP BY query",
         "SELECT \"query\" FROM t",
         "SELECT count(query) FROM t WHERE query = 'x'",
+        "SELECT device, histogram(value, 0, 100, 10) FROM t GROUP BY device",
+        "WITH a AS (SELECT * FROM t) SELECT max(x), to_json(histogram(x)) FROM a",
         "SELECT read_text, checkpoint FROM t WHERE name GLOB 'a*' AND glob('a*', name)",
     ] {
         assert!(exec(query).is_ok(), "{query}");
@@ -227,6 +239,8 @@ fn hidden_tables_are_refused_however_they_are_spelled() {
         "SELECT * FROM [dbo].[secret_counts]",
         "SELECT * FROM `secret_counts`",
         "SELECT * FROM a, /* x */ secret_counts",
+        "SELECT ARRAY[(SELECT max(x) FROM secret_counts)]",
+        "SELECT [[1], [(SELECT max(x) FROM secret_counts)]]",
         "SELECT * FROM \"Team-B Weather\"",
         "SELECT * FROM (SELECT * FROM\nsecret_counts) s",
         "SELECT * FROM OPENQUERY(x, 'SELECT * FROM secret_counts')",
@@ -333,6 +347,9 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
         "SELECT * FROM _mrsm_internal.mrsm_engine_runs",
         "SELECT query_to_xml('select 1', true, true, '')",
         "SELECT content FROM read_text('/etc/passwd')",
+        // A second statement would leave the query the definition is put in.
+        "SELECT 1); COPY (SELECT 1) TO '/data/instance.duckdb' (FORMAT csv",
+        "SELECT 1); SET disabled_filesystems = 'LocalFileSystem'; SELECT (1",
         "SELECT 'MRSM{meerschaum:connectors:sql:main:password}' AS p",
     ] {
         assert!(definition(sql, &none).is_err(), "{sql}");
@@ -357,7 +374,8 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
 /// Each row is one SQL text and whether it is accepted as an administrator's `read_sql`
 /// query (MCP and native plugins) and as a pipe definition or `exec_sql` statement. Every
 /// row v4's guard (5.1.1) refused stays refused; rows marked "beyond v4" were accepted by it
-/// but some database reads them as several statements, a write, or an internal-table read.
+/// but some database reads them as several statements, a write, or an internal-table read. A
+/// definition with a second statement is refused too.
 #[test]
 fn every_reading_of_a_query_must_pass() {
     let cases: &[(&str, bool, bool)] = &[
@@ -430,9 +448,10 @@ fn every_reading_of_a_query_must_pass() {
             *read,
             "native read_sql: {sql:?}"
         );
+        let one = *read || !sql.contains("; ");
         assert_eq!(
             definition(sql, &none).is_ok(),
-            *define,
+            *define && one,
             "definition: {sql:?}"
         );
         assert_eq!(

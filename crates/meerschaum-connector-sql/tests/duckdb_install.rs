@@ -19,7 +19,6 @@ async fn the_pinned_library_downloads_verifies_loads_and_runs() {
         root: Some(root.path().to_path_buf()),
         lib: None,
         no_auto_install: false,
-        external_access: false,
     };
     let path = duckdb_lib::install(&settings, false, &NullReporter)
         .await
