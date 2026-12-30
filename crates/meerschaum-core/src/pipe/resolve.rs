@@ -5,7 +5,7 @@
 use super::{Pipe, PipeError};
 use crate::config::Config;
 use crate::template::{TemplateResolver, replace_in_parameters_at_depth};
-use crate::value::{Map, apply_patch_maps};
+use crate::value::{Map, Value, apply_patch_maps};
 
 /// The resolved parameters and the warnings Python would have emitted.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,14 +64,33 @@ pub(crate) fn resolve_at_depth(
 fn substitute(config: Option<&Config>, params: Map, warnings: &mut Vec<String>) -> Map {
     match config {
         None => params,
-        Some(cfg) => match cfg.search_and_substitute(&params) {
-            Ok(m) => m,
+        // PARITY 531-CONFIG-REFERENCES: v4 replaces them in keys too, where a sync records the
+        // names of columns.
+        Some(cfg) => match cfg.search_and_substitute(&rename_keys(&params, "MRSM{", HELD)) {
+            Ok(m) => rename_keys(&m, HELD, "MRSM{"),
             Err(e) => {
                 warnings.push(e);
                 params
             }
         },
     }
+}
+
+/// Stands for `MRSM{` in the keys of parameters while their config references are replaced.
+const HELD: &str = "MRSM\u{1}{";
+
+/// `map` with `from` replaced by `to` in its keys, at every depth.
+fn rename_keys(map: &Map, from: &str, to: &str) -> Map {
+    fn rename(value: &Value, from: &str, to: &str) -> Value {
+        match value {
+            Value::Map(map) => Value::Map(rename_keys(map, from, to)),
+            Value::List(list) => Value::List(list.iter().map(|v| rename(v, from, to)).collect()),
+            value => value.clone(),
+        }
+    }
+    map.iter()
+        .map(|(key, value)| (key.replace(from, to), rename(value, from, to)))
+        .collect()
 }
 
 fn resolve_inner(
@@ -117,7 +136,6 @@ mod tests {
     use super::*;
     use crate::pipe::PipeDefaults;
     use crate::template::InMemoryResolver;
-    use crate::value::Value;
 
     #[test]
     fn references_merge() {

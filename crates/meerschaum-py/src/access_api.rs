@@ -991,14 +991,6 @@ pub fn access_target_refusal(parameters: &Bound<'_, PyAny>) -> PyResult<Option<&
     Ok(access::target_sources(&parameters).refusal)
 }
 
-/// `_core.access_target_changed(old, new)`: whether an edit can change the pipe's table.
-#[pyfunction]
-pub fn access_target_changed(old: &Bound<'_, PyAny>, new: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let old = map_of(Some(old))?.unwrap_or_default();
-    let new = map_of(Some(new))?.unwrap_or_default();
-    Ok(access::target_sources(&old).values != access::target_sources(&new).values)
-}
-
 // ---------------------------------------------------------------------------------------------
 // Stores over an instance
 // ---------------------------------------------------------------------------------------------
@@ -1052,20 +1044,22 @@ pub fn access_pipe_targets<'py>(
 
 type SavedTables = (Vec<String>, Option<usize>, Option<String>);
 
-/// `_core.access_check_saved(pipe, context, hidden, definition_hidden=None)`: why someone other
-/// than an administrator may not save the target and, with the hidden tables of its source, the
-/// SQL definition in the pipe's parameters (`None` when they may). Each `hidden` is
-/// `(names, identifier_byte_limit, flavor)`.
+/// `_core.access_check_saved(pipe, context, hidden, definition_hidden=None, old=None)`: why
+/// someone other than an administrator may not save the target and, with the hidden tables of its
+/// source, the SQL definition in the pipe's parameters in place of `old` (`None` when they may).
+/// Each `hidden` is `(names, identifier_byte_limit, flavor)`.
 #[pyfunction]
-#[pyo3(signature = (pipe, context, hidden, definition_hidden=None))]
+#[pyo3(signature = (pipe, context, hidden, definition_hidden=None, old=None))]
 pub fn access_check_saved(
     py: Python<'_>,
     pipe: &Bound<'_, PyAny>,
     context: &Bound<'_, PyDict>,
     hidden: SavedTables,
     definition_hidden: Option<SavedTables>,
+    old: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Option<String>> {
     let core = core_pipe(pipe, ParamsView::Raw)?;
+    let old = map_of(old.map(|old| old.as_any()))?;
     let conn = instance_of(py, &core, context)?;
     let tables = |(names, limit, flavor): SavedTables| {
         meerschaum_server::sql_guard::HiddenTables::new(names)
@@ -1080,7 +1074,7 @@ pub fn access_check_saved(
         meerschaum_server::access::guard::check_saved(
             conn.as_ref(),
             &core,
-            None,
+            old.as_ref(),
             new,
             &hidden,
             definition_hidden,
@@ -1489,7 +1483,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_valid_team_name, m)?)?;
     m.add_function(wrap_pyfunction!(access_same_team, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_definition_changed, m)?)?;
-    m.add_function(wrap_pyfunction!(access_target_changed, m)?)?;
     m.add_function(wrap_pyfunction!(access_check_saved, m)?)?;
     m.add_function(wrap_pyfunction!(access_target_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(access_pipe_targets, m)?)?;

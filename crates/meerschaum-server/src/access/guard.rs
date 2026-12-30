@@ -247,8 +247,43 @@ pub fn check_pipe_target(
     for target in std::iter::once(target).chain(conn.pipe_target_aliases(pipe)) {
         sql_guard::check_target(&target, hidden).map_err(forbidden)?;
     }
+    check_schema(pipe, hidden)
+}
+
+fn check_schema(pipe: &Pipe, hidden: &sql_guard::HiddenTables) -> Result<(), ApiError> {
+    let schema = pipe.param("schema").filter(|v| v.truthy());
+    schema.map_or(Ok(()), |schema| {
+        sql_guard::check_schema(&schema.py_str(), hidden).map_err(forbidden)
+    })
+}
+
+/// Refuse what the parameters `new` of a saved Pipeline change in where its data is or what it
+/// runs. A Pipeline needs none of it, and other pipes can take its table.
+pub fn check_pipeline_parameters(
+    access: &Access,
+    old: Option<&Map>,
+    new: &Map,
+) -> Result<(), ApiError> {
+    if access.is_admin() {
+        return Ok(());
+    }
+    let others = ["schema", "reference", "references"];
+    let definitions = ["fetch", "definition", "query", "sql"];
+    for key in rules::TARGET_KEYS.iter().chain(&others).chain(&definitions) {
+        if new.contains_key(*key) && old.and_then(|old| old.get(*key)) != new.get(*key) {
+            return Err(forbidden(format!(
+                "Only administrators may set `{key}` on a Pipeline."
+            )));
+        }
+    }
+    if rules::adds_config_reference(old, new, new) {
+        return Err(forbidden(CONFIG_REFERENCE));
+    }
     Ok(())
 }
+
+const CONFIG_REFERENCE: &str = "Refusing parameters with an `MRSM{...}` config reference: only \
+     administrators may read the server's configuration into pipe parameters.";
 
 /// Where a definition runs: a SQL pipe's source connector, otherwise its destination (the
 /// framework cannot infer the database used inside a custom connector).
@@ -365,6 +400,9 @@ pub async fn check_saved(
     let mark = format!("\"{}\"", sql_guard::TABLE_MARK);
     let (resolved, marked) =
         meerschaum_connector::template::resolve_templates(&candidate, conn, defaults, &mark).await;
+    if rules::adds_config_reference(old, new, resolved.parameters()) {
+        return Err(forbidden(CONFIG_REFERENCE));
+    }
     // Keys derive a target even when no target parameter was supplied: different keys can resolve
     // to the same table (and `mrsm/users` names `mrsm_users`).
     let target = resolved
@@ -409,6 +447,7 @@ pub async fn check_saved(
         for name in [Some(target), name("schema")].into_iter().flatten() {
             sql_guard::check_new_name(&name).map_err(forbidden)?;
         }
+        check_schema(&resolved, hidden)?;
     }
     let Some(definition_hidden) = definition_hidden else {
         return Ok(());

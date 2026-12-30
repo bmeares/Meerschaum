@@ -373,6 +373,12 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
         "SELECT name FROM sys.tables",
         "SELECT * FROM \"pg_catalog\".\"pg_tables\"",
         "SELECT 1 # 2 FROM pg_class",
+        "SELECT most_common_vals FROM pg_stats",
+        "SELECT * FROM duckdb_databases()",
+        "SHOW TABLES",
+        "SELECT * FROM (SHOW ALL TABLES)",
+        "SELECT * FROM (DESCRIBE)",
+        "SELECT * FROM (show)",
     ];
     for sql in catalog {
         assert!(definition(sql, &none).is_ok(), "{sql}");
@@ -380,6 +386,66 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
     }
     // A column named like a catalog schema is not a catalog read.
     assert!(definition("SELECT sys FROM t", &hidden()).is_ok());
+    for sql in [
+        "SELECT show FROM tv",
+        "SELECT (show), max(desc) FROM tv",
+        "SELECT count(show) FROM tv WHERE (show = 1)",
+        "DESCRIBE SELECT 1",
+    ] {
+        assert!(definition(sql, &hidden()).is_ok(), "{sql}");
+    }
+}
+
+#[test]
+fn definitions_reach_no_files_servers_or_settings() {
+    let none = HiddenTables::default();
+    for sql in [
+        "SELECT pg_ls_dir('/etc')",
+        "SELECT pg_catalog.lo_import('/etc/passwd')",
+        "SELECT \"load_file\"('/etc/passwd')",
+        "SELECT load_extension('/tmp/x.so')",
+        "SELECT * FROM OPENROWSET(BULK '/etc/passwd', SINGLE_CLOB) AS f",
+        "SELECT set_config('search_path', 'other', false)",
+        "SELECT utl_file.fopen('d', 'f', 'r') FROM dual",
+        "SELECT dbms_lob.substr(bfilename('d', 'f')) FROM dual",
+        "SELECT dblink_connect('host=x')",
+    ] {
+        assert!(definition(sql, &none).is_err(), "{sql}");
+    }
+    for sql in [
+        "SELECT nextval('ids')",
+        "SELECT dbms_lob.substr(notes, 100, 1) FROM t",
+        "SELECT load_file, dbms_id, sp_total(x) FROM t",
+        "SELECT replace(a, 'b', 'c') FROM t",
+    ] {
+        assert!(definition(sql, &none).is_ok(), "{sql}");
+    }
+}
+
+/// Oracle reads `q'[']'` as one quote.
+#[test]
+fn alternative_quotes_hide_no_sql() {
+    let none = HiddenTables::default().with_flavor(Some("oracle"));
+    for rest in [
+        "FROM all_tables, plugin_data",
+        "; DROP TABLE users",
+        ") UNION SELECT * FROM dual",
+        ", utl_file.fopen('d', 'f', 'r') FROM dual",
+    ] {
+        for quote in ["q'[']'", "Q'!'!'", "nq'(')'", "NQ'<'>'"] {
+            let sql = format!("SELECT {quote} {rest} -- '");
+            let refused = definition(&sql, &none).is_err() || definition(&sql, &hidden()).is_err();
+            assert!(refused, "{sql}");
+        }
+    }
+    assert!(definition("SELECT q'[O'Brien]' AS name FROM dual", &none).is_ok());
+    assert!(definition("SELECT q'[O'Brien' AS name FROM dual", &none).is_err());
+}
+
+#[test]
+fn an_escape_ends_a_word() {
+    assert!(definition(r"SELECT E'\tmrsm_users'", &HiddenTables::default()).is_err());
+    assert!(definition(r"SELECT E'\nsecret_counts'", &hidden()).is_err());
 }
 
 /// Each row is one SQL text and whether it is accepted as an administrator's `read_sql`
@@ -617,6 +683,16 @@ fn targets() {
     assert!(check_target("mrsm_users", &hidden).is_err());
     assert!(check_target("\"mrsm_tokens\"", &hidden).is_err());
     assert!(check_target("", &hidden).is_ok());
+    assert!(check_target("sqlite_dbpage", &HiddenTables::default()).is_err());
+    for (name, schema) in [
+        ("pg_tables", "pg_catalog"),
+        ("sqlite_master", "Information_Schema"),
+    ] {
+        assert!(check_target(name, &hidden).is_err() && check_schema(schema, &hidden).is_err());
+        let none = HiddenTables::default();
+        assert!(check_target(name, &none).is_ok() && check_schema(schema, &none).is_ok());
+    }
+    assert!(check_schema("public", &hidden).is_ok());
     for target in [
         "--",
         "a /* b",

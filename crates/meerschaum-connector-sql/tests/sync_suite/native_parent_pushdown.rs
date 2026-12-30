@@ -158,6 +158,52 @@ async fn native_inplace_postgresql() {
     bounded_window("postgresql", true, None).await;
 }
 
+/// Rows of a parent that could not be bounded itself stay inside the window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parent_that_keeps_its_table_is_bounded_sqlite() {
+    let c = common::ctx("sqlite", "two_parents").await.unwrap();
+    let mut parents = Vec::new();
+    let mut tables = Vec::new();
+    for metric in ["events", "readings"] {
+        let parameters =
+            r#"{"columns":{"datetime":"ts"},"dtypes":{"ts":"int"},"precision":"second"}"#;
+        let parent = c.pipe("source", metric, None, parameters);
+        ok(
+            c.sync(&parent, (0..4).map(|ts| doc(vec![("ts", i(ts))])).collect())
+                .await,
+        );
+        tables.push(c.conn.pipe_table_name(&c.conn.sql_pipe(&parent).unwrap()));
+        parents.push(ParentSpec {
+            target: parent.target(None).unwrap(),
+            schema: None,
+            dt_col: Some("ts".into()),
+            dt_typ: Some("int".into()),
+            precision_unit: "second".into(),
+        });
+    }
+    let [events, readings] = &tables[..] else {
+        unreachable!()
+    };
+    for (alias, name) in [("a", "ambiguous"), (readings.as_str(), "aliased")] {
+        let sql = format!("SELECT ts FROM {events} UNION ALL SELECT ts FROM {readings} AS {alias}");
+        let parameters = serde_json::json!({
+            "columns": {"datetime": "ts"}, "dtypes": {"ts": "int"}, "precision": "second",
+            "sql": sql,
+        });
+        let child = c.pipe("source", name, None, &parameters.to_string());
+        let args = FetchArgs {
+            begin: Bound::Int(1),
+            end: Bound::Int(3),
+            parents: parents.clone(),
+            ..Default::default()
+        };
+        let rows = frame_to_docs(&c.conn.fetch(&child, &args).await.unwrap().unwrap());
+        let mut found: Vec<_> = rows.iter().filter_map(|row| as_int(&row["ts"])).collect();
+        found.sort();
+        assert_eq!(found, [1, 1, 2, 2], "{sql}");
+    }
+}
+
 struct ForeignParent(Arc<SqlConnector>);
 impl InstanceProvider for ForeignParent {
     fn instance(&self, keys: &str) -> Option<Arc<dyn InstanceConnector>> {

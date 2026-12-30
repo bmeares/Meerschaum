@@ -110,8 +110,12 @@ def check_pipe_targets(viewer: Any, pipe: Any, parameters: Dict[str, Any]) -> Op
 
 def check_parameters(
     viewer: Any, pipe: Any, parameters: Dict[str, Any], *, check_definitions: bool = True,
+    old: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    """Check the target plus raw and resolved definitions with the shared Rust guard."""
+    """
+    Check the target plus raw and resolved definitions with the shared Rust guard. `old` is what
+    an edit replaces: an unchanged target keeps its name.
+    """
     texts = definitions(parameters) if check_definitions else []
     if texts and not viewer.can('pipes:define_sql'):
         return 'Your account may not set SQL definitions.'
@@ -146,6 +150,7 @@ def check_parameters(
     return _core.access_check_saved(
         candidate, _context(candidate), tables(hidden),
         None if source_hidden is None else tables(source_hidden),
+        old or None,
     )
 
 

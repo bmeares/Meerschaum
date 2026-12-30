@@ -50,7 +50,8 @@ use meerschaum_core::{Map, Pipe, Value};
 use lexer::{Readings, identifier_chains, plain_spaces};
 use policy::{
     Step, check_config_reference, check_enclosed, check_hidden_tables, check_internal_tables,
-    check_protected_tables, check_read_only, check_source_broker, keeps_table_whole,
+    check_protected_tables, check_read_only, check_server_functions, check_source_broker,
+    keeps_table_whole,
 };
 
 /// The parameter keys of a pipe's SQL definition, in the order `get_pipe_query` reads them
@@ -364,6 +365,14 @@ impl HiddenTables {
     pub(crate) fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
+
+    /// Whether one of these tables is called one of `targets`.
+    pub(crate) fn names_any(&self, targets: &[String]) -> bool {
+        !self.is_empty()
+            && targets
+                .iter()
+                .any(|target| self.names.contains(&self.normalize_identifier(target)))
+    }
 }
 
 /// Check `sql` against a [`SqlPolicy`]. A definition must also pass as a sync rewrites it.
@@ -415,6 +424,7 @@ fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
             Step::InternalTables => {
                 check_internal_tables(sql, &readings, phrasing.internal_context)?;
             }
+            Step::ServerFunctions => check_server_functions(&readings, phrasing)?,
             Step::ConfigReference => check_config_reference(sql, phrasing)?,
             Step::HiddenTables => {
                 if let Some(hidden) = policy.hidden() {
@@ -474,6 +484,18 @@ pub fn check_new_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse the `schema` of a pipe that is a schema of the database's catalog, while there are
+/// hidden tables.
+pub fn check_schema(schema: &str, hidden: &HiddenTables) -> Result<(), String> {
+    if hidden.is_empty() || !policy::is_catalog_schema(schema) {
+        return Ok(());
+    }
+    Err(format!(
+        "Refusing the schema '{schema}': it is the database's catalog, and this instance has pipes \
+         you cannot see."
+    ))
+}
+
 /// Check a target table name (`target`, `target_name`, `target_table`, `target_table_name`) a
 /// caller who is not an administrator gives a pipe: never an internal table, never the table of
 /// a pipe the caller cannot see.
@@ -497,6 +519,12 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
     if is_internal_table(&lower) {
         return Err(format!(
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
+        ));
+    }
+    if !hidden.is_empty() && policy::is_catalog_name(last) {
+        return Err(format!(
+            "Refusing to target '{target}': it is part of the database's catalog, and this \
+             instance has pipes you cannot see."
         ));
     }
     let readings = Readings::new(target);

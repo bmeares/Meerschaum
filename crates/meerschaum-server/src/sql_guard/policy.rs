@@ -32,15 +32,32 @@ const CATALOG_NAMES: &[&str] = &[
     "dba_tables",
     "duckdb_columns",
     "duckdb_constraints",
+    "duckdb_databases",
+    "duckdb_dependencies",
     "duckdb_indexes",
+    "duckdb_logs",
+    "duckdb_logs_parsed",
+    "duckdb_schemas",
+    "duckdb_secrets",
+    "duckdb_sequences",
     "duckdb_tables",
+    "duckdb_triggers",
     "duckdb_views",
     "pg_attribute",
     "pg_class",
+    "pg_constraint",
+    "pg_index",
+    "pg_indexes",
+    "pg_matviews",
     "pg_namespace",
+    "pg_stat_activity",
     "pg_stat_all_tables",
     "pg_stat_user_tables",
+    "pg_stat_statements",
+    "pg_statio_all_tables",
+    "pg_statio_user_tables",
     "pg_statistic",
+    "pg_stats",
     "pg_tables",
     "pg_views",
     "pragma_show",
@@ -151,6 +168,59 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "truncate_duckdb_logs",
 ];
 
+/// What a pipe's definition may not call, besides [`MUTATING_FUNCTIONS`]: functions that read the
+/// server's files, reach other servers, change the session of a pooled connection or write.
+const SERVER_FUNCTIONS: &[&str] = &[
+    "bfilename",
+    "httpuritype",
+    "lo_create",
+    "lo_creat",
+    "lo_from_bytea",
+    "lo_put",
+    "lo_truncate",
+    "lowrite",
+    "opendatasource",
+    "openquery",
+    "openrowset",
+    "pg_current_logfile",
+    "pg_logical_emit_message",
+    "set_config",
+    "sys_eval",
+    "sys_exec",
+];
+
+/// The words after `SHOW` (and `DESCRIBE`) that list tables or their columns.
+const SHOW_CATALOG: &[&str] = &[
+    "all",
+    "columns",
+    "create",
+    "databases",
+    "extended",
+    "fields",
+    "full",
+    "index",
+    "indexes",
+    "keys",
+    "open",
+    "schemas",
+    "table",
+    "tables",
+    "triggers",
+];
+
+/// Whether a name in lower case is one of the database's catalog tables.
+pub(super) fn is_catalog_name(name: &str) -> bool {
+    CATALOG_NAMES.contains(&name)
+}
+
+/// Whether a schema is the database's catalog.
+pub(super) fn is_catalog_schema(schema: &str) -> bool {
+    let schema = schema.trim().trim_matches(['"', '`', '[', ']']);
+    CATALOG_SCHEMAS
+        .iter()
+        .any(|name| schema.eq_ignore_ascii_case(name))
+}
+
 /// Ordinary pure SQL functions, syntax keywords and parameterized type names the source broker
 /// permits. Database file/network readers and user-defined functions can escape table-name
 /// guards, so the source broker deliberately allows only this small unqualified set.
@@ -246,6 +316,8 @@ pub(super) enum Step {
     HiddenTables,
     /// The source broker's pure-function allowlist and file-table refusal.
     SourceBroker,
+    /// Functions that reach outside the query (definitions only).
+    ServerFunctions,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -291,6 +363,7 @@ impl SqlPolicy<'_> {
                 ConfigReference,
                 Lexing,
                 Enclosed,
+                ServerFunctions,
                 InternalTables,
                 HiddenTables,
             ],
@@ -695,6 +768,71 @@ pub(super) fn check_internal_tables(
     Ok(())
 }
 
+/// The functions that a definition may not call, under every reading.
+pub(super) fn check_server_functions(
+    readings: &Readings,
+    phrasing: Phrasing,
+) -> Result<(), SqlError> {
+    for tokens in readings.tokens() {
+        for (index, token) in tokens.iter().enumerate() {
+            let Token::Ident { name, .. } = token else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            // Oracle's packages: `utl_file.fopen(...)`. `dbms_lob` only reads values.
+            let package = ["dbms_", "utl_"].iter().any(|p| lower.starts_with(p));
+            let refused = match tokens.get(index + 1) {
+                Some(Token::Punct('(')) => {
+                    // Sequences are ordinary in definitions.
+                    lower != "nextval" && MUTATING_FUNCTIONS.contains(&lower.as_str())
+                        || SERVER_FUNCTIONS.contains(&lower.as_str())
+                        || ["dblink", "pg_ls_"].iter().any(|p| lower.starts_with(p))
+                }
+                Some(Token::Punct('.')) => package && lower != "dbms_lob",
+                _ => false,
+            };
+            if refused {
+                return Err(SqlError::forbidden(format!(
+                    "Refusing {} that calls `{lower}`: it reaches outside the query, to files, \
+                     other servers or the database's own settings.",
+                    phrasing.subject
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a statement or subquery lists tables or columns without naming a catalog table:
+/// `SHOW TABLES`, `FROM (SHOW ALL TABLES)` or DuckDB's bare `DESCRIBE`.
+fn shows_the_catalog(tokens: &[Token]) -> bool {
+    let word = |index: usize| match tokens.get(index) {
+        Some(Token::Ident {
+            name,
+            quoted: false,
+        }) => Some(name.to_ascii_lowercase()),
+        _ => None,
+    };
+    (0..tokens.len()).any(|index| {
+        let before = index.checked_sub(1).and_then(|i| tokens.get(i));
+        let in_brackets = matches!(before, Some(Token::Punct('(')));
+        if !in_brackets && !matches!(before, None | Some(Token::Punct(';'))) {
+            return false;
+        }
+        if !word(index).is_some_and(|w| ["show", "describe", "desc"].contains(&w.as_str())) {
+            return false;
+        }
+        match tokens.get(index + 1) {
+            None | Some(Token::Punct(';')) => true,
+            // `(show)` may be a column.
+            Some(Token::Punct(')')) => {
+                index >= 2 && word(index - 2).is_some_and(|w| w == "from" || w == "join")
+            }
+            _ => word(index + 1).is_some_and(|w| SHOW_CATALOG.contains(&w.as_str())),
+        }
+    })
+}
+
 /// `MRSM{...}` config references.
 pub(super) fn check_config_reference(sql: &str, phrasing: Phrasing) -> Result<(), SqlError> {
     if sql.contains("MRSM{") {
@@ -740,6 +878,13 @@ pub(super) fn check_hidden_tables(
         }
         if hidden.is_empty() {
             continue;
+        }
+        if shows_the_catalog(tokens) {
+            return Err(SqlError::forbidden(format!(
+                "Refusing {} that lists the database's tables or columns while this instance has \
+                 pipes you cannot see.",
+                phrasing.subject
+            )));
         }
         for chain in &chains {
             let schema = chain.len() > 1 && CATALOG_SCHEMAS.contains(&chain[0].as_str());

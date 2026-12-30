@@ -59,6 +59,21 @@ fn token_regex(quoted_name: &str, other: &str) -> Regex {
     Regex::new(&format!(r"(?s){other}|(?P<id>{name}(?:\.(?:{name}|\*))*)")).unwrap()
 }
 
+/// The functions whose arguments may contain `FROM`.
+const FROM_ARGUMENT: [&str; 5] = ["extract", "trim", "substring", "overlay", "position"];
+
+/// Whether `query` may name the table `target`, however it is quoted, qualified or capitalized.
+pub(crate) fn mentions_table(query: &str, flavor: Flavor, target: &str) -> bool {
+    let plain = |name: &str| name.trim_matches(['"', '`', '[', ']']).to_lowercase();
+    let target = plain(target);
+    tokens(flavor)
+        .captures_iter(query)
+        .filter_map(|captures| captures.name("id"))
+        .any(|id| {
+            plain(id.as_str()) == target || id.as_str().split('.').any(|p| plain(p) == target)
+        })
+}
+
 /// `query` with each table called one of `names` (after `FROM` or `JOIN`) replaced by `table`,
 /// and with `columns` the `name.` before a column too. `None` when there is no such table, when
 /// `columns` is set and the name is also used in some other way (an alias, `FROM a, name`), or when
@@ -79,11 +94,31 @@ pub(crate) fn replace_tables(
     if unclear.iter().any(|text| query.contains(text)) {
         return None;
     }
+    // `tokens` reads neither `$$...$$` nor `E'\''` as PostgreSQL and DuckDB do.
+    if columns && !flavor.no_cte() && (query.matches('$').count() > 1 || query.contains("\\'")) {
+        return None;
+    }
     let mut out = String::new();
     let mut found = false;
     let mut last = 0;
     let mut relation = false;
+    // The open parentheses: whether each is that of `EXTRACT(HOUR FROM ts)` or the like.
+    let mut open: Vec<bool> = Vec::new();
+    let mut before = "";
+    let mut end = 0;
     for captures in tokens(flavor).captures_iter(query) {
+        let all = captures.get(0).expect("the whole match");
+        for c in query[end..all.start()].chars() {
+            match c {
+                '(' => open.push(FROM_ARGUMENT.iter().any(|f| before.eq_ignore_ascii_case(f))),
+                ')' => drop(open.pop()),
+                _ => {}
+            }
+            if !c.is_whitespace() {
+                before = "";
+            }
+        }
+        end = all.end();
         let Some(token) = captures.name("id") else {
             let text = &captures[0];
             let nested = text.starts_with("/*") && text[2..].contains("/*");
@@ -115,7 +150,12 @@ pub(crate) fn replace_tables(
             out.push_str(table);
             last = token.start() + prefix.len();
         }
-        relation = text.eq_ignore_ascii_case("from") || text.eq_ignore_ascii_case("join");
+        // Not a table: `EXTRACT(HOUR FROM ts)`, `a IS DISTINCT FROM b`.
+        let from = text.eq_ignore_ascii_case("from")
+            && open.last() != Some(&true)
+            && !before.eq_ignore_ascii_case("distinct");
+        relation = from || text.eq_ignore_ascii_case("join");
+        before = text;
     }
     out.push_str(&query[last..]);
     found.then_some(out)

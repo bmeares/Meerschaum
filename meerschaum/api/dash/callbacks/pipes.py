@@ -1163,7 +1163,7 @@ def edit_pipe_relations(
                 )
                 other = access.visible_pipe_from_meta(json.loads(value), viewer=viewer)
                 feedback = (
-                    add_pipe_relation(pipe, relation, other)
+                    add_pipe_relation(pipe, relation, other, viewer=viewer)
                     if other is not None else (False, "That pipe is not available.")
                 )
             else:
@@ -1173,6 +1173,7 @@ def edit_pipe_relations(
                         pipe, relation, other,
                         edit_other=(access.can_edit_pipe(viewer, other, instance=other.instance_keys)
                                     and not access.lock_refusal(other, 'edit', pipe=other)),
+                        viewer=viewer,
                     )
                     if other is not None else (False, "That pipe is not available.")
                 )

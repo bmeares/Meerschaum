@@ -918,13 +918,17 @@ def relation_reference_string(other: mrsm.Pipe, owner: mrsm.Pipe) -> str:
     return f"Pipe({', '.join(args)})"
 
 
-def _remove_declared(owner: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Tuple[bool, SuccessTuple]:
+def _remove_declared(
+    owner: mrsm.Pipe, relation: str, other: mrsm.Pipe, viewer: Any = None,
+) -> Tuple[bool, SuccessTuple]:
     """
     Remove every entry matching `other` from `owner`'s declared `relation`.
     Return whether anything was removed and the result of persisting.
     """
     from copy import deepcopy
-    parameters = deepcopy(owner.get_parameters(apply_symlinks=False, refresh=True) or {})
+    from meerschaum.api.dash import pipe_writes
+    base = owner.get_parameters(apply_symlinks=False, refresh=True) or {}
+    parameters = deepcopy(base)
     key, values = _declared_relation_values(parameters, relation)
     other_identity = _pipe_identity(other)
     kept = []
@@ -941,23 +945,26 @@ def _remove_declared(owner: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Tuple
         parameters[key] = kept
     else:
         parameters.pop(key, None)
-    owner.parameters = parameters
-    return True, owner.edit(debug=debug)
+    return True, pipe_writes.save_parameters(owner, parameters, viewer=viewer, base=base)
 
 
-def add_pipe_relation(pipe: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> SuccessTuple:
+def add_pipe_relation(
+    pipe: mrsm.Pipe, relation: str, other: mrsm.Pipe, viewer: Any = None,
+) -> SuccessTuple:
     """
     Declare `other` as a parent or child of `pipe` (`relation` is `'parents'` or `'children'`)
     by appending it to `pipe`'s parameters. Existing entries and their edge options are kept.
     """
     from copy import deepcopy
+    from meerschaum.api.dash import pipe_writes
     if relation not in RELATION_KEYS:
         return False, f"Invalid relation '{relation}'."
     noun = 'parent' if relation == 'parents' else 'child'
     if _pipe_identity(other) == _pipe_identity(pipe):
         return False, f"A pipe cannot be its own {noun}."
 
-    parameters = deepcopy(pipe.get_parameters(apply_symlinks=False, refresh=True) or {})
+    base = pipe.get_parameters(apply_symlinks=False, refresh=True) or {}
+    parameters = deepcopy(base)
     key, values = _declared_relation_values(parameters, relation)
     other_identity = _pipe_identity(other)
     for value in values:
@@ -977,8 +984,7 @@ def add_pipe_relation(pipe: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Succe
     if key == singular:
         parameters.pop(singular, None)
     parameters[plural] = values + [relation_reference_string(other, pipe)]
-    pipe.parameters = parameters
-    success, msg = pipe.edit(debug=debug)
+    success, msg = pipe_writes.save_parameters(pipe, parameters, viewer=viewer, base=base)
     if not success:
         return False, msg
     return True, f"Added {other} as a {noun} of {pipe}."
@@ -989,6 +995,7 @@ def remove_pipe_relation(
     relation: str,
     other: mrsm.Pipe,
     edit_other: bool = True,
+    viewer: Any = None,
 ) -> SuccessTuple:
     """
     Remove the edge between `pipe` and its parent or child `other`, wherever it is declared:
@@ -999,13 +1006,15 @@ def remove_pipe_relation(
         return False, f"Invalid relation '{relation}'."
     noun = 'parent' if relation == 'parents' else 'child'
 
-    removed_here, (success, msg) = _remove_declared(pipe, relation, other)
+    removed_here, (success, msg) = _remove_declared(pipe, relation, other, viewer)
     if not success:
         return False, msg
 
     removed_there = False
     if edit_other and other.get_id() is not None:
-        removed_there, (success, msg) = _remove_declared(other, INVERSE_RELATIONS[relation], pipe)
+        removed_there, (success, msg) = _remove_declared(
+            other, INVERSE_RELATIONS[relation], pipe, viewer,
+        )
         if not success:
             return False, msg
     elif not removed_here and other.get_id() is not None:

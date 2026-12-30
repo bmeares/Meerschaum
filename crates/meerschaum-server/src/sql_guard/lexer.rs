@@ -52,6 +52,8 @@ pub(super) struct Dialect {
     ascii_spaces: bool,
     /// `]]` stands for `]` in `[...]` (SQL Server).
     bracket_escapes: bool,
+    /// `q'[...]'` is a string that ends at `]'`, with any character for the brackets (Oracle).
+    alternative_quotes: bool,
     /// The flavors that read SQL this way unless the server's settings say otherwise.
     flavors: &'static [&'static str],
 }
@@ -74,6 +76,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &[],
     },
     // v4's table-name scanner.
@@ -91,6 +94,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &[],
     },
     // PostgreSQL, TimescaleDB.
@@ -108,6 +112,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: true,
         ascii_spaces: true,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &[
             "postgresql",
             "postgis",
@@ -132,6 +137,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: true,
         ascii_spaces: false,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &["duckdb"],
     },
     // DuckDB 2.
@@ -149,6 +155,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &["duckdb"],
     },
     // PostgreSQL with `standard_conforming_strings` off.
@@ -166,6 +173,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: true,
         ascii_spaces: true,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &[],
     },
     // MySQL, MariaDB.
@@ -183,6 +191,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &["mysql", "mariadb"],
     },
     // MySQL, MariaDB with `NO_BACKSLASH_ESCAPES`.
@@ -200,9 +209,10 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        alternative_quotes: false,
         flavors: &[],
     },
-    // SQLite, Oracle.
+    // SQLite.
     Dialect {
         hash_comments: false,
         dash_comments_need_space: false,
@@ -217,7 +227,26 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
-        flavors: &["sqlite", "geopackage", "oracle"],
+        alternative_quotes: false,
+        flavors: &["sqlite", "geopackage"],
+    },
+    // Oracle.
+    Dialect {
+        hash_comments: false,
+        dash_comments_need_space: false,
+        nested_comments: false,
+        carriage_return_ends_comments: false,
+        backslash_escapes: false,
+        escape_strings: false,
+        string_prefixes: true,
+        dollar_quotes: false,
+        dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: true,
+        flavors: &["oracle"],
     },
     // SQL Server.
     Dialect {
@@ -234,6 +263,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: true,
+        alternative_quotes: false,
         flavors: &["mssql"],
     },
 ];
@@ -359,6 +389,15 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
     None
 }
 
+/// Where the contents start when `chars` opens an Oracle `q'[...]'` or `nq'[...]'`.
+fn alternative_quote(chars: &[char]) -> Option<usize> {
+    let national = matches!(chars, ['n' | 'N', ..]) as usize;
+    match chars[national..] {
+        ['q' | 'Q', '\'', open, ..] if !open.is_whitespace() => Some(national + 3),
+        _ => None,
+    }
+}
+
 /// Whether the text from `chars[i]`, just after a `[` or a backtick, to `close` could only be a name:
 /// no quotes, parentheses, comments or the like. `[Last-Update]` is one on SQL Server.
 fn only_a_name(chars: &[char], i: usize, close: char) -> bool {
@@ -451,6 +490,25 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
                     i = n;
                 }
             }
+            continue;
+        }
+        if dialect.alternative_quotes
+            && let Some(start) = alternative_quote(&chars[i..])
+        {
+            let start = i + start;
+            let close = match chars[start - 1] {
+                '[' => ']',
+                '(' => ')',
+                '{' => '}',
+                '<' => '>',
+                other => other,
+            };
+            let end = (start..n).find(|&j| chars[j] == close && chars.get(j + 1) == Some(&'\''));
+            if end.is_none() {
+                error.get_or_insert("Unterminated string literal.");
+            }
+            out.push(Token::Str(chars[start..end.unwrap_or(n)].iter().collect()));
+            i = end.map_or(n, |end| end + 2);
             continue;
         }
         // String literals, with an `E` / `N` / `B` / `X` prefix read as part of them. A name before
@@ -560,7 +618,11 @@ fn quoted(chars: &[char], start: usize, close: char, escapes: bool) -> (String, 
         let ch = chars[i];
         if escapes && ch == '\\' {
             if i + 1 < n {
-                text.push(chars[i + 1]);
+                // `\t` and the like end a word; the letter would join the next one.
+                text.push(match chars[i + 1] {
+                    't' | 'n' | 'r' | 'f' | 'b' => ' ',
+                    other => other,
+                });
                 i += 2;
                 continue;
             }

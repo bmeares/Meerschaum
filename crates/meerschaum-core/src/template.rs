@@ -19,6 +19,7 @@
 //! [`referenced_pipes`] and [`referenced_pipes_in_parameters`] statically extract every referenced
 //! pipe for the engine's implicit edges (§5.1).
 
+use std::cell::Cell;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -281,6 +282,15 @@ fn index_value(value: &Value, key: &Value) -> Result<Value, String> {
 /// practice, self-referential templates) fail and are left as written, as in Python.
 pub const MAX_TEMPLATE_DEPTH: usize = 32;
 
+/// The most times one template may resolve the parameters of a pipe: templates that insert each
+/// other twice would double the work at every level of [`MAX_TEMPLATE_DEPTH`].
+const MAX_NESTED_RESOLUTIONS: usize = 200;
+
+thread_local! {
+    /// How often the template being evaluated has resolved the parameters of a pipe.
+    static NESTED_RESOLUTIONS: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Attributes that do not depend on parameters, so they need no parameter resolution.
 pub(crate) const KEY_ATTRIBUTES: &[&str] = &[
     "connector_keys",
@@ -314,7 +324,12 @@ fn with_resolved_parameters(
     depth: usize,
     warnings: &mut Vec<String>,
 ) -> Result<Pipe, String> {
-    if depth >= MAX_TEMPLATE_DEPTH {
+    let resolutions = match depth {
+        0 => 1,
+        _ => NESTED_RESOLUTIONS.get() + 1,
+    };
+    NESTED_RESOLUTIONS.set(resolutions);
+    if depth >= MAX_TEMPLATE_DEPTH || resolutions > MAX_NESTED_RESOLUTIONS {
         return Err("maximum recursion depth exceeded".to_string());
     }
     let resolved = crate::pipe::resolve::resolve_at_depth(pipe, resolver, depth + 1)
@@ -484,6 +499,8 @@ pub(crate) fn replace_at_depth(
     }
 
     let mut out = substituted;
+    let written =
+        out.matches("MRSM{").count() + resolved.iter().map(config_references).sum::<usize>();
     for (ph, value) in placeholders.iter().zip(&resolved) {
         let rendered = match value {
             Value::Map(_)
@@ -496,9 +513,27 @@ pub(crate) fn replace_at_depth(
         };
         out = out.replace(ph, &rendered);
     }
+    // PARITY 531-CONFIG-REFERENCES: v4 reads the configuration for one put together from pieces.
+    if out.matches("MRSM{").count() > written {
+        warnings.push(format!(
+            "Refusing to put an `MRSM{{...}}` reference together from templates: '{text}'."
+        ));
+        out = text.to_string();
+    }
     Replaced {
         value: Value::Str(out),
         warnings,
+    }
+}
+
+/// How many `MRSM{...}` references the strings of `value` hold. Keys hold none: a sync records
+/// the names of columns there.
+pub(crate) fn config_references(value: &Value) -> usize {
+    match value {
+        Value::Str(text) => text.matches("MRSM{").count(),
+        Value::Map(map) => map.values().map(config_references).sum(),
+        Value::List(list) => list.iter().map(config_references).sum(),
+        _ => 0,
     }
 }
 
@@ -678,6 +713,55 @@ mod tests {
         assert_eq!(
             out.value,
             Value::from(r#"x = ts and {"datetime": "ts", "id": "id"}"#)
+        );
+    }
+
+    #[test]
+    fn templates_put_no_config_reference_together() {
+        let me = Pipe::builder("plugin:x", "me")
+            .parameters(
+                Value::from_json_str(
+                    r#"{"a": "MRSM", "b": "{x}", "c": "MRSM{x}", "d": {"MRSM{x}": "json"}}"#,
+                )
+                .unwrap()
+                .to_map(),
+            )
+            .build()
+            .unwrap();
+        let resolved = |text: &str| replace_pipes_syntax(text, Some(&me), &resolver()).value;
+        for text in [
+            "{{ self.parameters['a'] }}{{ self.parameters['b'] }}",
+            "{{ self.parameters['a'] }}{x}",
+            // The names of columns that a sync records.
+            "x {{ self.parameters['d'] }}",
+        ] {
+            assert_eq!(resolved(text), Value::from(text));
+        }
+        assert_eq!(
+            resolved("x {{ self.parameters['c'] }}"),
+            Value::from("x MRSM{x}")
+        );
+    }
+
+    #[test]
+    fn templates_that_insert_each_other_end() {
+        let twice = "{{ self.columns['a'] }}{{ self.columns['b'] }}";
+        let columns = [("a", twice), ("b", twice)].map(|(k, v)| (k.to_string(), Value::from(v)));
+        let me = Pipe::builder("plugin:x", "me")
+            .parameters(
+                [(
+                    "columns".to_string(),
+                    Value::Map(columns.into_iter().collect()),
+                )]
+                .into_iter()
+                .collect(),
+            )
+            .build()
+            .unwrap();
+        assert!(
+            !replace_pipes_syntax(twice, Some(&me), &resolver())
+                .warnings
+                .is_empty()
         );
     }
 

@@ -304,6 +304,21 @@ impl DataAdmission {
         {
             pipe.set_columns(columns.clone())
                 .map_err(|e| ApiError::exception("pipe.columns", e))?;
+            // A sync that infers a type saves them along with it.
+            if let Some(stored) = &stored_parameters
+                && registered
+            {
+                let new = pipe.raw_parameters();
+                access::guard::check_parameters(
+                    &self.state,
+                    &caller,
+                    conn,
+                    &pipe,
+                    Some(stored),
+                    new,
+                )
+                .await?;
+            }
         }
         if !registered {
             caller.require(&["pipes:register"], &[])?;

@@ -2,7 +2,9 @@
 //! insert.
 
 use crate::pipe::{Pipe, PipeDefaults, pipe_from_value};
-use crate::template::{Accessor, KEY_ATTRIBUTES, Template, TemplateTarget, parse};
+use crate::template::{
+    Accessor, KEY_ATTRIBUTES, Template, TemplateTarget, config_references, parse,
+};
 use crate::value::{Map, Value};
 
 /// The parameters a definition is read from, in the order the connector tries them.
@@ -15,8 +17,12 @@ const FROM_ANOTHER_PIPE: &str = "Refusing a SQL definition that inserts more tha
      another pipe: the rest can change with that pipe, unchecked. Write `{{ Pipe('a', 'b') }}`, \
      with nothing after it and nothing but keys in it.";
 
-const INFERRED: &str = "Refusing a SQL definition that reads the pipe's `dtypes`: a sync adds the \
-     names of new columns to them, unchecked.";
+const RECORDED: &str = "Refusing a SQL definition that inserts the pipe's `dtypes`, `access`, \
+     `locks` or `valkey` settings: Meerschaum writes them itself, unchecked.";
+
+/// Parameters that change without an edit of the pipe: a sync adds the names of new columns, and
+/// the access and lock routes write the names they are given.
+const RECORDED_KEYS: [&str; 4] = ["dtypes", "access", "locks", "valkey"];
 
 const INHERITED: &str = "Refusing a SQL pipe with a `reference` but no `fetch:definition` of its \
      own: its SQL would change with the other pipe, unchecked.";
@@ -27,6 +33,16 @@ const TARGET_FROM_ANOTHER_PIPE: &str = "Refusing a target or schema that takes t
 
 const REFERENCE_WITH_PARAMETERS: &str = "Refusing a `reference` with parameters of its own: it may \
      only name a pipe by its keys.";
+
+/// What a `{{ Pipe(...) }}` template takes from the other pipe.
+enum Takes {
+    /// Its table.
+    Table,
+    /// One of its keys, which no edit changes.
+    Key,
+    /// Text that can change with that pipe.
+    Text,
+}
 
 /// See [`definition_sources`] and [`target_sources`].
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -100,8 +116,12 @@ pub fn definition_sources(connector_keys: &str, parameters: &Map) -> TemplateSou
             out.refusal = Some(INHERITED);
         }
     }
-    out.follow(parameters, FROM_ANOTHER_PIPE, INFERRED, |template, _| {
-        template.chain_src.is_empty()
+    out.follow(parameters, FROM_ANOTHER_PIPE, RECORDED, |template, _| {
+        if template.chain_src.is_empty() {
+            Takes::Table
+        } else {
+            Takes::Text
+        }
     });
     if sql_source {
         out.values.extend(references);
@@ -139,15 +159,19 @@ pub fn target_sources(parameters: &Map) -> TemplateSources {
         }
     }
     let other = TARGET_FROM_ANOTHER_PIPE;
-    out.follow(parameters, other, other, |template, text| {
-        let whole = text.trim() == template.raw;
+    // In a parameter that the name inserts, a template can end up with text around it.
+    out.follow(parameters, other, other, |template, name| {
+        let whole = name.is_some_and(|text| text.trim() == template.raw);
         match template.chain.as_deref() {
-            Ok([]) => whole,
-            Ok([name]) => is_key(name) || whole && name_of(name) == "target",
-            Ok([parameters, key]) => {
-                whole && name_of(parameters) == "parameters" && name_of(key) == "target"
+            Ok([name]) if is_key(name) => Takes::Key,
+            Ok([]) if whole => Takes::Table,
+            Ok([name]) if whole && name_of(name) == "target" => Takes::Table,
+            Ok([parameters, key])
+                if whole && name_of(parameters) == "parameters" && name_of(key) == "target" =>
+            {
+                Takes::Table
             }
-            _ => false,
+            _ => Takes::Text,
         }
     });
     out.values.extend(references);
@@ -230,16 +254,18 @@ fn select<'a>(mut value: &'a Value, chain: &[Accessor]) -> Option<&'a Value> {
 }
 
 impl TemplateSources {
-    /// Add the parameters that the templates of the values insert. `other` and `inferred` are
-    /// the refusals of text from another pipe and from `dtypes`; `allowed` is which templates in
-    /// a text may take something from another pipe.
+    /// Add the parameters that the templates of the values insert. `other` and `recorded` are
+    /// the refusals of text from another pipe and from [`RECORDED_KEYS`]; `takes` is what a
+    /// template takes from another pipe, given the whole text it is in unless a parameter
+    /// inserts that.
     fn follow(
         &mut self,
         parameters: &Map,
         other: &'static str,
-        inferred: &'static str,
-        allowed: impl Fn(&Template, &str) -> bool,
+        recorded: &'static str,
+        takes: impl Fn(&Template, Option<&str>) -> Takes,
     ) {
+        let own_values = self.values.len();
         let inherits = !references(parameters).is_empty();
         let mut seen: Vec<&Value> = Vec::new();
         let mut next = 0;
@@ -250,9 +276,11 @@ impl TemplateSources {
             for text in &texts {
                 for template in parse(text, true).templates {
                     if !matches!(template.target, TemplateTarget::SelfPipe) {
-                        match named_pipe(&template).filter(|_| allowed(&template, text)) {
-                            Some(pipe) => self.pipes.push(pipe),
-                            None => self.refusal = Some(other),
+                        let whole = (next <= own_values).then_some(text.as_str());
+                        match (named_pipe(&template), takes(&template, whole)) {
+                            (Some(pipe), Takes::Table) => self.pipes.push(pipe),
+                            (Some(_), Takes::Key) => {}
+                            _ => self.refusal = Some(other),
                         }
                         continue;
                     }
@@ -270,8 +298,8 @@ impl TemplateSources {
                         None if own => "dtypes",
                         _ => name_of(attribute),
                     };
-                    if name == "dtypes" {
-                        self.refusal = Some(inferred);
+                    if RECORDED_KEYS.contains(&name) {
+                        self.refusal = Some(recorded);
                     }
                     // Attributes, unlike `self.parameters`, include what a reference sets.
                     if !own && inherits {
@@ -295,6 +323,41 @@ impl TemplateSources {
             }
         }
     }
+}
+
+/// Whether the parameters `new`, saved in place of `old`, add a reference to the server's
+/// configuration (`MRSM{...}`), written out or, in `resolved`, put together by templates.
+pub fn adds_config_reference(old: Option<&Map>, new: &Map, resolved: &Map) -> bool {
+    fn adds(old: Option<&Value>, new: &Value, resolved: Option<&Value>) -> bool {
+        if old == Some(new) {
+            return false;
+        }
+        match new {
+            Value::Map(map) => map.iter().any(|(key, value)| {
+                adds(
+                    old.and_then(|old| old.get(key)),
+                    value,
+                    resolved.and_then(|resolved| resolved.get(key)),
+                )
+            }),
+            Value::List(list) => {
+                let at = |value: Option<&Value>, index| match value {
+                    Some(Value::List(list)) => list.get(index).cloned(),
+                    _ => None,
+                };
+                list.iter().enumerate().any(|(index, value)| {
+                    adds(at(old, index).as_ref(), value, at(resolved, index).as_ref())
+                })
+            }
+            Value::Str(text) => {
+                let inserted = resolved.filter(|_| text.contains("{{"));
+                text.contains("MRSM{") || inserted.is_some_and(|value| config_references(value) > 0)
+            }
+            _ => false,
+        }
+    }
+    new.iter()
+        .any(|(key, value)| adds(old.and_then(|old| old.get(key)), value, resolved.get(key)))
 }
 
 /// The strings of `value` that contain a template.

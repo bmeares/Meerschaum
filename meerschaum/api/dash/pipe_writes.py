@@ -35,11 +35,6 @@ def _viewer(viewer: Any = None) -> Any:
     return viewer if viewer is not None else access.current_viewer()
 
 
-def _targets_changed(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
-    from meerschaum import _core
-    return _core.access_target_changed(old or {}, new or {})
-
-
 def connector_allows(viewer: Any, connector_keys: str, team: Optional[str]) -> SuccessTuple:
     """
     Whether a pipe of `team` (`None`: Everyone) may use the connector `connector_keys` through
@@ -85,11 +80,10 @@ def _check_sql(viewer: Any, pipe: mrsm.Pipe, old: Dict[str, Any], new: Dict[str,
     changed = access.sql_definition_changed(str(pipe.connector_keys), old or {}, new or {})
     if changed and not viewer.can('pipes:define_sql'):
         return False, "Your account may not set SQL definitions."
-    if changed or _targets_changed(old, new) or not old:
-        refusal = sql_guard.check_parameters(viewer, pipe, new or {}, check_definitions=changed)
-        if refusal:
-            return False, refusal
-    return True, ''
+    refusal = sql_guard.check_parameters(
+        viewer, pipe, new or {}, check_definitions=changed, old=old,
+    )
+    return not refusal, refusal or ''
 
 
 def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
@@ -391,6 +385,8 @@ def set_access(
     team = None if (not team or team == access.EVERYONE) else str(team)
     owner = (str(owner).strip() or None) if owner else None
     if owner is not None:
+        if '{' in owner:
+            return False, "An owner may not contain `{`."
         from meerschaum.api import get_api_connector
         if owner not in set(str(name) for name in (get_api_connector().get_users() or [])):
             return False, f"User '{owner}' does not exist."

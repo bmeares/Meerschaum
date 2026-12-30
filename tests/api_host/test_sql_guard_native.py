@@ -46,13 +46,20 @@ out = {
     'internal': sql_guard.check_parameters(viewer,
         mrsm.Pipe('mrsm', 'users', instance=conn, temporary=True), {}),
     'visible_internal': access.can_see_pipe(viewer, {'target': 'mrsm_users'}, instance=conn),
+    'config_column': pipe_writes._check_sql(viewer, candidate,
+        {'tags': ['a']}, {'columns': {'id': 'MRSM{meerschaum:instance}'}})[1],
+    'old_name': pipe_writes._check_sql(viewer, candidate,
+        {'target': "O'Brien", 'sql': 'SELECT 1 AS x'}, {'target': "O'Brien", 'sql': 'SELECT 2 AS x'}),
 }
 print('JSON:' + json.dumps(out))
 assert hidden.delete()[0]
 '''))
     assert out['physical'] is True and out['visible_internal'] is False
+    ### An edit of something else keeps a name that a new pipe could not have.
+    assert out['old_name'] == [True, '']
     assert all(out[key] for key in (
         'definition', 'preview', 'target', 'config_target', 'inserted_target', 'quoted_table',
+        'config_column',
         'internal',
     ))
 

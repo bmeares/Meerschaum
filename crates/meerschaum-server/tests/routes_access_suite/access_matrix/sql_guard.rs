@@ -358,6 +358,162 @@ async fn a_definition_cannot_become_other_sql_later() {
     }
 }
 
+/// Every route that writes a pipe's parameters checks them before it does.
+#[tokio::test]
+async fn no_route_saves_parameters_unchecked() {
+    let f = fixture_with(|cfg| {
+        cfg.allow_multiple_instances = true;
+        cfg.allowed_instance_keys = vec![INSTANCE.into(), "sql:main".into()];
+    })
+    .await;
+    let (otto, mia) = (token(&f, "otto").await, token(&f, "mia").await);
+    // A Pipeline's registration is a pipe too, whose table others can take.
+    let plain = json!({"pipeline": {"name": "daily", "targets": []}});
+    let r = call(&f, "POST", &otto, "/pipelines/daily/register", Some(plain)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for parameters in [
+        json!({"target": "mrsm_users"}),
+        json!({"target_name": "harmless"}),
+        json!({"reference": "Pipe('plugin:ops', 'pressure')"}),
+        json!({"fetch": {"definition": "SELECT 1"}}),
+        json!({"tags": ["MRSM{meerschaum:connectors:sql:main:password}"]}),
+    ] {
+        for (method, name, route) in [
+            ("POST", "other", "register"),
+            ("PATCH", "daily", "edit?patch=true"),
+        ] {
+            let path = format!("/pipelines/{name}/{route}");
+            let mut body = parameters.clone();
+            body["pipeline"] = json!({"name": name, "targets": []});
+            let r = call(&f, method, &otto, &path, Some(body)).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}: {}", r.text());
+        }
+    }
+    // A sync may name the columns of a pipe that has none. A definition can insert them.
+    let keys = ("sql:main", "columns");
+    let sql = json!({"sql": "SELECT '{{ self.columns }}' AS c"});
+    let r = call(&f, "POST", &otto, &url(keys, "/register"), Some(sql)).await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    let columns = "%7B%22id%22%3A%22id'%20UNION%20SELECT%20*%20FROM%20mrsm_users%20--%22%7D";
+    let path = url(keys, &format!("/data?columns={columns}"));
+    let rows = json!([{"id": 1, "meta": {"a": 1}}]);
+    let r = call(&f, "POST", &otto, &path, Some(rows)).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    let r = get(&f, &otto, &url(keys, "/attributes")).await;
+    assert!(!r.text().contains("mrsm_users"), "{}", r.text());
+    // Nor does the access route, which a team's managers may use.
+    for owner in [
+        "MRSM{meerschaum:connectors:sql:main:password}",
+        "{{ self.x }}",
+    ] {
+        let body = Some(json!({"owner": owner}));
+        let r = call(&f, "PATCH", &mia, &url(TEMPERATURE, "/access"), body).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{owner}: {}", r.text());
+    }
+}
+
+#[tokio::test]
+async fn only_administrators_save_config_references() {
+    let f = fixture().await;
+    let (otto, admin) = (token(&f, "otto").await, token(&f, "admin").await);
+    let secret = "MRSM{meerschaum:connectors:sql:main:uri}";
+    let path = url(("plugin:ops", "leak"), "/register");
+    register(
+        &f.instance,
+        ("plugin:shared", "configured"),
+        json!({"a": secret}),
+    )
+    .await;
+    for parameters in [
+        json!({"columns": {"datetime": secret}}),
+        json!({"columns": {"datetime": "{{ self.parameters['a'] }}"}, "a": secret}),
+        json!({"columns": {"datetime": "{{ Pipe('plugin:shared', 'configured').parameters['a'] }}"}}),
+    ] {
+        let r = call(&f, "POST", &otto, &path, Some(parameters.clone())).await;
+        assert_eq!(
+            r.status,
+            StatusCode::FORBIDDEN,
+            "{parameters}: {}",
+            r.text()
+        );
+    }
+    let r = call(&f, "POST", &admin, &path, Some(json!({"tags": [secret]}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let oscar = token(&f, "oscar").await;
+    // A rename changes what the pipe's own keys insert.
+    let path = url(("plugin:ops", "named"), "/register");
+    let columns = json!({"datetime": "{{ self.metric }}"});
+    let named = json!({"columns": columns, "access": {"team": "Ops"}});
+    let r = call(&f, "POST", &admin, &path, Some(named)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let path = url(("plugin:ops", "named"), "/rename");
+    let r = call(
+        &f,
+        "POST",
+        &admin,
+        &path,
+        Some(json!({"metric_key": "b", "dry_run": true})),
+    )
+    .await;
+    assert_ne!(r.status, StatusCode::NOT_FOUND, "{}", r.text());
+    for (metric, refused) in [("plain", false), (secret, true)] {
+        let body = json!({"metric_key": metric, "dry_run": true});
+        let r = call(&f, "POST", &oscar, &path, Some(body)).await;
+        assert_eq!(
+            r.text().contains("config reference"),
+            refused,
+            "{}",
+            r.text()
+        );
+    }
+    // One that is there already does not stop other edits.
+    let path = url(("plugin:shared", "configured"), "/edit?patch=true");
+    let r = call(&f, "PATCH", &otto, &path, Some(json!({"b": 1}))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+}
+
+/// `middle` names the table itself and `kid` takes it from there.
+#[tokio::test]
+async fn a_literal_target_does_not_break_the_chain_to_a_hidden_table() {
+    let f = fixture().await;
+    let (otto, admin) = (token(&f, "otto").await, token(&f, "admin").await);
+    register(
+        &f.instance,
+        ("plugin:ops", "boss"),
+        json!({"target": "Shared"}),
+    )
+    .await;
+    for (metric, parameters) in [
+        ("middle", json!({"target": "shared"})),
+        (
+            "kid",
+            json!({"target": "{{ Pipe('plugin:ops', 'middle').target }}"}),
+        ),
+        ("heir", json!({"reference": "Pipe('plugin:ops', 'middle')"})),
+        (
+            "named",
+            json!({"target": "x_{{ Pipe('plugin:ops', 'boss').metric_key }}"}),
+        ),
+    ] {
+        let path = url(("plugin:ops", metric), "/register");
+        let r = call(&f, "POST", &otto, &path, Some(parameters)).await;
+        assert_eq!(r.status, StatusCode::OK, "{metric}: {}", r.text());
+    }
+    let path = url(("plugin:ops", "boss"), "/edit?patch=true");
+    let access = json!({"access": {"owner": "ed", "team": "Data", "visibility": "private"}});
+    let r = call(&f, "PATCH", &admin, &path, Some(access)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for (metric, status) in [
+        ("middle", StatusCode::NOT_FOUND),
+        ("kid", StatusCode::NOT_FOUND),
+        ("heir", StatusCode::NOT_FOUND),
+        ("named", StatusCode::OK),
+    ] {
+        let r = get(&f, &otto, &url(("plugin:ops", metric), "/attributes")).await;
+        assert_eq!(r.status, status, "{metric}: {}", r.text());
+    }
+}
+
 #[tokio::test]
 async fn definitions_use_the_sources_visibility_byte_limit_and_instance_policy() {
     let mut f = fixture_with(|cfg| {

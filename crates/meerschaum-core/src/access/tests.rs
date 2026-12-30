@@ -928,6 +928,9 @@ fn sql_definitions_include_what_their_templates_insert() {
         "{{ Pipe('sql:main', 'a').parameters['q'] }}",
         "SELECT * FROM {{ Pipe('sql:main', 'a').target }}",
         "SELECT '{{ self.dtypes }}'",
+        "SELECT '{{ self.parameters['access']['owner'] }}'",
+        "SELECT '{{ self.parameters['locks'] }}'",
+        "SELECT '{{ self.parameters['valkey']['dtypes'] }}'",
         "SELECT '{{ self.parameters }}'",
         "SELECT * FROM {{ Pipe('sql:main', 'a', target='b') }}",
         "SELECT * FROM {{ Pipe('sql:main', 'a', parameters={'target': 'b'}) }}",
@@ -977,6 +980,9 @@ fn targets_take_no_text_that_another_pipe_can_change() {
         r#"{"target_name": "{{ Pipe('sql:main', 'a').columns['t'] }}"}"#,
         r#"{"target": "{{ self.parameters['t'] }}", "t": "{{ Pipe('sql:main', 'a').tags[0] }}"}"#,
         r#"{"target": "{{ self.columns['t'] }}", "reference": "{{ Pipe('sql:main', 'a') }}"}"#,
+        r#"{"target": "{{ self.columns['t'] }}_b", "columns": {"t": "{{ Pipe('sql:main', 'a').target }}"}}"#,
+        r#"{"schema": "{{ self.tags[0] }}_b", "tags": ["{{ Pipe('sql:main', 'a') }}"]}"#,
+        r#"{"target": "{{ self.parameters['access']['owner'] }}"}"#,
         r#"{"target": "{{ Pipe('sql:main', 'a').target }}_users"}"#,
         r#"{"target": "{{ Pipe('sql:main', 'a') }}_users"}"#,
         r#"{"target": "{{ Pipe('sql:main', 'a').parameters['target_name'] }}"}"#,
@@ -999,12 +1005,35 @@ fn targets_take_no_text_that_another_pipe_can_change() {
         let reference = format!(r#"{{"reference": "{reference}"}}"#);
         assert_eq!(instances(&reference), ["sql:main"]);
     }
+    // A key is not a table: the pipe is not hidden along with the other one.
+    let key = r#"{"target": "x_{{ Pipe('a', 'b', instance='sql:c').metric_key }}"}"#;
+    assert!(instances(key).is_empty());
     let own = r#"{"target": "t", "reference": "{{ Pipe('a', 'b', instance='sql:c') }}"}"#;
     assert!(instances(own).is_empty());
     assert_ne!(
         target_sources(&map(reference)).values,
         target_sources(&map("{}")).values
     );
+}
+
+#[test]
+fn config_references_are_refused_wherever_they_are_added() {
+    let adds = |old: &str, new: &str, resolved: &str| {
+        adds_config_reference(Some(&map(old)), &map(new), &map(resolved))
+    };
+    let stored = r#"{"tags": ["MRSM{a}"], "columns": {"id": "id"}}"#;
+    let edited = r#"{"tags": ["MRSM{a}"], "columns": {"id": "b"}}"#;
+    assert!(!adds(stored, edited, edited));
+    for new in [
+        r#"{"columns": {"datetime": "MRSM{a}"}}"#,
+        r#"{"tags": ["MRSM{a}", "MRSM{b}"]}"#,
+        r#"{"access": {"owner": "MRSM{a}"}}"#,
+    ] {
+        assert!(adds(stored, new, new), "{new}");
+    }
+    let templated = r#"{"columns": {"id": "{{ self.metric }}"}}"#;
+    assert!(adds("{}", templated, r#"{"columns": {"id": "MRSM{a}"}}"#));
+    assert!(!adds("{}", templated, r#"{"columns": {"id": "a"}}"#));
 }
 
 /// The last check, whoever saved the pipe.

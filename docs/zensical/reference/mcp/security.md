@@ -81,6 +81,7 @@ Do not grant `actions:execute` to a token you would not grant a shell to. If an 
 - MySQL executable comments (`/*! … */`), which the server runs as SQL
 - any query naming a protected instance table (`mrsm_users`, `mrsm_tokens`, `mrsm_pipes`, `mrsm_plugins`)
 - over HTTP, any query whose text names one of Meerschaum's internal tables anywhere, quoted or inside a string (`"mrsm_users"`, `[mrsm_tokens]`, any `mrsm_*` or `_mrsm_*` name), names a function that runs query text or reads tables named in text (`query_to_xml()`, `database_to_xml()`, `ts_stat()`, `dblink()`, Oracle's `DBMS_XMLGEN.GETXML()` and `XMLQUERY`, DuckDB's `query()`, also with a comment before its arguments), or uses a `U&"..."` escape
+- over HTTP, `SHOW TABLES`, `DESCRIBE` without a table and the database's catalog, while there are pipes the caller cannot see
 - strings whose value the query does not show: one continued on another line, or `E'...'` with a character written as a number (`E'\x41'`)
 
 Comments, string literals, and quoted identifiers are read as each supported database reads them, so `WHERE note = 'please delete'` is fine while neither `-- ; DROP TABLE u` nor `SELECT '--' ; DROP TABLE u` is a bypass. Results are read one bounded chunk at a time, so an unqualified `SELECT * FROM big_table` cannot exhaust the server's memory.

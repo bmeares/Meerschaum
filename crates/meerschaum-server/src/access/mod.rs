@@ -1000,10 +1000,15 @@ impl PipeIndex {
             return crate::sql_guard::HiddenTables::default();
         }
         let hidden = || self.pipes.iter().filter(|p| !access.can_see(&p.parameters));
-        crate::sql_guard::HiddenTables::new(hidden().flat_map(|p| p.targets.iter().cloned()))
-            .with_pipes(self.sharing(hidden()))
-            .with_identifier_byte_limit(self.identifier_byte_limit)
-            .with_flavor(self.flavor.as_deref())
+        let tables =
+            crate::sql_guard::HiddenTables::new(hidden().flat_map(|p| p.targets.iter().cloned()))
+                .with_identifier_byte_limit(self.identifier_byte_limit)
+                .with_flavor(self.flavor.as_deref());
+        // A pipe that names a hidden table itself is refused by that name, but not the pipes that
+        // take the table from it.
+        let named = self.pipes.iter().filter(|p| tables.names_any(&p.targets));
+        let sharing = self.sharing(hidden().chain(named));
+        tables.with_pipes(sharing)
     }
 
     /// The pipes that have the table of one of `hidden`, directly or through others.

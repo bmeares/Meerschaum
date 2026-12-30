@@ -40,7 +40,8 @@ pub fn is_internal_table(name: &str) -> bool {
     let name = name.to_lowercase();
     let last = name.rsplit('.').next().unwrap_or_default();
     let last = last.trim().trim_matches(['"', '`', '[', ']']);
-    last.starts_with("mrsm_") || last.starts_with("_mrsm_")
+    // SQLite's `sqlite_dbpage` holds every table.
+    last.starts_with("mrsm_") || last.starts_with("_mrsm_") || last == "sqlite_dbpage"
 }
 
 /// Errors from constructing a pipe or computing an attribute.

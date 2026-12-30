@@ -10,7 +10,9 @@ use crate::error::Result;
 use crate::flavor::Flavor;
 use crate::ident::sql_item_name;
 use crate::pipe::{ChunkInterval, SqlPipe, total_seconds};
-use crate::queries::cte::{ColsToSelect, format_cte_subquery, replace_tables, wrap_query_with_cte};
+use crate::queries::cte::{
+    ColsToSelect, format_cte_subquery, mentions_table, replace_tables, wrap_query_with_cte,
+};
 use crate::where_clause::build_where;
 use meerschaum_core::Value;
 use meerschaum_core::pyfmt::{PyDateTime, dedent, py_strip};
@@ -361,6 +363,7 @@ fn metadef_impl(
     };
 
     let mut pushdowns = Vec::new();
+    let mut unbounded_parent = false;
     for parent in args.parents {
         if begin.is_unset() && end == Bound::None {
             break;
@@ -375,6 +378,7 @@ fn metadef_impl(
             format!("_mrsm_{}_pushdown", pushdowns.len() + 1)
         };
         let Some(body) = replace_parent(&definition, parent, flavor, &name) else {
+            unbounded_parent |= mentions_table(&definition, flavor, &parent.target);
             continue;
         };
         definition = body;
@@ -465,7 +469,8 @@ fn metadef_impl(
             format!("SELECT *\nFROM {parent_item_name_full}\nWHERE {pushdown_where}");
         pushdowns.push((name, pushdown_query));
     }
-    let handled_bounding = !pushdowns.is_empty();
+    // The rows of a parent that keeps its table still need the bounds.
+    let handled_bounding = !pushdowns.is_empty() && !unbounded_parent;
     for (name, query) in pushdowns.into_iter().rev() {
         definition = wrap_query_with_cte(&query, &definition, flavor, &name)?;
     }
@@ -606,7 +611,22 @@ mod tests {
                 .as_deref(),
             Some("SELECT \"cte\".x, 'FROM readings' FROM \"cte\" JOIN readings_2 USING (x)")
         );
+        // `FROM` in an argument or a comparison is not followed by a table.
+        assert_eq!(
+            duck(
+                "SELECT EXTRACT(HOUR FROM readings.ts), trim (BOTH ' ' FROM readings.x), \
+                 readings.x IS DISTINCT FROM readings.y, \
+                 EXTRACT(DAY FROM (SELECT max(ts) FROM readings)) FROM readings"
+            )
+            .as_deref(),
+            Some(
+                "SELECT EXTRACT(HOUR FROM \"cte\".ts), trim (BOTH ' ' FROM \"cte\".x), \
+                 \"cte\".x IS DISTINCT FROM \"cte\".y, \
+                 EXTRACT(DAY FROM (SELECT max(ts) FROM \"cte\")) FROM \"cte\""
+            )
+        );
         for definition in [
+            "SELECT $$\"$$, 1 AS \"a FROM readings \"",
             "SELECT 1 FROM readings_2",
             "SELECT 1 -- FROM readings",
             // Each of these could be read in two ways.
