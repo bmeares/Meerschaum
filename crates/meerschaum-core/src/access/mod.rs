@@ -85,26 +85,15 @@ pub use teams::*;
 // SQL definitions
 // ---------------------------------------------------------------------------------------------
 
-/// The fetch parameters of a `sql:` pipe that make up its SQL definition: `fetch` (every key:
-/// `definition`, `backtrack_minutes`, ...), and the top-level `sql` and `query`.
-pub const SQL_DEFINITION_KEYS: [&str; 3] = ["fetch", "sql", "query"];
+mod definition;
+pub use definition::{DefinitionSources, definition_sources};
 
 /// Whether going from `old` to `new` parameters sets or changes a pipe's SQL definition: its
-/// `fetch:definition`, `sql` or `query`, or, for a pipe of a `sql:` connector, any `fetch`
-/// parameter. Through the API this needs `pipes:define_sql`.
+/// `fetch:definition`, `definition`, `sql` or `query`, a parameter it inserts with
+/// `{{ self... }}`, or, for a pipe of a `sql:` connector, any `fetch` parameter or `reference`.
+/// Through the API this needs `pipes:define_sql`.
 pub fn sql_definition_changed(connector_keys: &str, old: &Map, new: &Map) -> bool {
-    let sql_source = connector_keys.starts_with("sql:") || connector_keys == "sql";
-    for key in ["sql", "query"] {
-        if old.get(key) != new.get(key) {
-            return true;
-        }
-    }
-    let fetch = |m: &Map| m.get("fetch").cloned().unwrap_or(Value::Null);
-    let (old_fetch, new_fetch) = (fetch(old), fetch(new));
-    if sql_source {
-        return old_fetch != new_fetch;
-    }
-    old_fetch.get("definition") != new_fetch.get("definition")
+    definition_sources(connector_keys, old).values != definition_sources(connector_keys, new).values
 }
 
 #[cfg(test)]

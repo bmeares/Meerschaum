@@ -1237,6 +1237,18 @@ fn golden_queries_match_python() {
             continue;
         }
 
+        // PARITY 531-PARENT-PUSHDOWN: v4 also replaces a name inside another database's quotes,
+        // which names a table that does not exist.
+        if matches!(func, "get_pipe_metadef" | "wrap_query_with_cte")
+            && case.result.as_ref().is_some_and(|r| {
+                let sql = r.py_str();
+                sql.contains("\"[_mrsm") || sql.contains("\"\"_mrsm") || sql.contains("FROM \"(\n")
+            })
+        {
+            *skipped.entry(func.to_string()).or_default() += 1;
+            continue;
+        }
+
         let mut args = case.args.clone();
         if func == "partition_ranges"
             && let (Value::Map(d), Some(text)) = (

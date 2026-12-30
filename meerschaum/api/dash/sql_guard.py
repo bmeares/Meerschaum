@@ -142,6 +142,11 @@ def check_parameters(
             return str(e)
     if admin:
         return None
+    if check_definitions:
+        from meerschaum import _core
+        refusal = _core.access_sql_definition_refusal(str(pipe.connector_keys), parameters or {})
+        if refusal:
+            return refusal
     for sql in texts:
         refusal = check_definition(sql, source_hidden)
         if refusal:

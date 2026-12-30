@@ -900,6 +900,49 @@ fn sql_definitions() {
     assert!(!sql_definition_changed("sql:main", &old, &columns));
 }
 
+/// A definition changes with the parameters it inserts, and only an edit of the pipe may change it.
+#[test]
+fn sql_definitions_include_what_their_templates_insert() {
+    let templated = |definition: &str| {
+        let mut out = map(r#"{"q": "{{ self.parameters['r'] }}", "r": "a", "tags": ["x"]}"#);
+        let fetch = [("definition".to_string(), Value::Str(definition.into()))];
+        out.insert("fetch".into(), Value::Map(fetch.into_iter().collect()));
+        out
+    };
+    let set = |old: &Map, key: &str| {
+        let mut new = old.clone();
+        new.insert(key.into(), Value::Str("b".into()));
+        sql_definition_changed("sql:main", old, &new)
+    };
+    let refused = |parameters: &Map| definition_sources("sql:main", parameters).refusal.is_some();
+    let old = templated("{{ self.parameters['q'] }}");
+    assert!(set(&old, "q") && set(&old, "r") && !set(&old, "tags"));
+    assert!(set(&templated("SELECT {{ self.target }}"), "target_name"));
+    for definition in [
+        "{{ self.parameters['q'] }}",
+        "SELECT {{ self.columns['id'] }} FROM {{ self }} JOIN {{ Pipe('sql:main', 'a') }}",
+    ] {
+        assert!(!refused(&templated(definition)), "{definition}");
+    }
+    for definition in [
+        "{{ Pipe('sql:main', 'a').parameters['q'] }}",
+        "SELECT * FROM {{ Pipe('sql:main', 'a').target }}",
+        "SELECT '{{ self.dtypes }}'",
+        "SELECT '{{ self.parameters }}'",
+    ] {
+        assert!(refused(&templated(definition)), "{definition}");
+    }
+    let mut indirect = templated("{{ self.parameters['q'] }}");
+    indirect.insert(
+        "r".into(),
+        Value::Str("{{ Pipe('sql:main', 'a').parameters['q'] }}".into()),
+    );
+    assert!(refused(&indirect));
+    let inherited = map(r#"{"reference": "Pipe('sql:main', 'a')"}"#);
+    assert!(refused(&inherited));
+    assert!(definition_sources("plugin:x", &inherited).refusal.is_none());
+}
+
 #[test]
 fn serde_names() {
     assert_eq!(

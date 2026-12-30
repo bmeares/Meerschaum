@@ -50,6 +50,8 @@ pub(super) struct Dialect {
     backtick_operators: bool,
     /// Every character beyond ASCII is part of a name, spaces included (PostgreSQL).
     ascii_spaces: bool,
+    /// `]]` stands for `]` in `[...]` (SQL Server).
+    bracket_escapes: bool,
 }
 
 /// The readings every SQL text must pass.
@@ -69,6 +71,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: false,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // v4's table-name scanner.
     Dialect {
@@ -84,6 +87,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: false,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // PostgreSQL, TimescaleDB.
     Dialect {
@@ -99,6 +103,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: true,
         backtick_operators: true,
         ascii_spaces: true,
+        bracket_escapes: false,
     },
     // DuckDB 1.
     Dialect {
@@ -114,6 +119,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: true,
         backtick_operators: true,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // DuckDB 2.
     Dialect {
@@ -129,6 +135,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: true,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // PostgreSQL with `standard_conforming_strings` off.
     Dialect {
@@ -144,6 +151,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: true,
         backtick_operators: true,
         ascii_spaces: true,
+        bracket_escapes: false,
     },
     // MySQL, MariaDB.
     Dialect {
@@ -159,6 +167,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: false,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // MySQL, MariaDB with `NO_BACKSLASH_ESCAPES`.
     Dialect {
@@ -174,6 +183,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: false,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // SQLite, Oracle.
     Dialect {
@@ -189,6 +199,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: false,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: false,
     },
     // SQL Server.
     Dialect {
@@ -204,6 +215,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         bracket_lists: false,
         backtick_operators: false,
         ascii_spaces: false,
+        bracket_escapes: true,
     },
 ];
 
@@ -321,7 +333,11 @@ fn only_a_name(chars: &[char], i: usize, close: char) -> bool {
     let text = &chars[i..];
     let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-' | '.' | '/' | '%');
     let end = text.iter().position(|&c| !name(c));
-    end.is_some_and(|end| text[end] == close && !text[..end].windows(2).any(|w| w == ['-', '-']))
+    end.is_some_and(|end| {
+        text[end] == close
+            && text.get(end + 1) != Some(&close)
+            && !text[..end].windows(2).any(|w| w == ['-', '-'])
+    })
 }
 
 /// The index after the block comment that opens at `chars[i..]`, or `None` when it is
@@ -405,11 +421,11 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             }
             continue;
         }
-        // String literals, with an `E` / `N` / `B` / `X` prefix read as part of them.
+        // String literals, with an `E` / `N` / `B` / `X` prefix read as part of them. A name before
+        // the prefix would have taken it, as it does the `$` of a dollar quote.
         let prefixed = dialect.string_prefixes
             && matches!(c, 'e' | 'E' | 'n' | 'N' | 'b' | 'B' | 'x' | 'X')
-            && chars.get(i + 1) == Some(&'\'')
-            && (i == 0 || !ident_char(chars[i - 1]));
+            && chars.get(i + 1) == Some(&'\'');
         if c == '\'' || prefixed {
             let escape_string = dialect.escape_strings && prefixed && matches!(c, 'e' | 'E');
             let escapes = dialect.backslash_escapes || escape_string;
@@ -438,7 +454,6 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
         // Dollar-quoted strings: `$$...$$` or `$tag$...$tag$`.
         if dialect.dollar_quotes
             && let Some(len) = dollar_tag_len(chars, i)
-            && (!dialect.dollar_in_identifiers || i == 0 || !ident_char(chars[i - 1]))
         {
             let tag = &chars[i..i + len];
             let start = i + len;
@@ -463,7 +478,9 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             || c == '`' && (!dialect.backtick_operators || only_a_name(chars, i + 1, '`'))
             || c == '[' && (!dialect.bracket_lists || only_a_name(chars, i + 1, ']'))
         {
-            let (name, end) = if c == '[' {
+            let (name, end) = if c == '[' && dialect.bracket_escapes {
+                quoted(chars, i + 1, ']', false)
+            } else if c == '[' {
                 match chars[i + 1..].iter().position(|&ch| ch == ']') {
                     Some(p) => (chars[i + 1..i + 1 + p].iter().collect(), Some(i + 2 + p)),
                     None => (chars[i + 1..].iter().collect(), None),

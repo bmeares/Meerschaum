@@ -378,43 +378,61 @@ fn statements(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
 }
 
 /// Whether a statement of one reading inserts, updates, deletes, merges, truncates or copies,
-/// which PostgreSQL and DuckDB 2 also do inside a `WITH` query.
+/// which PostgreSQL and DuckDB 2 also do inside a `WITH` query. Columns and tables may have the
+/// names of those statements, so only the places where a statement can start count.
 fn writes(tokens: &[Token]) -> bool {
-    let word = |i: usize| match tokens.get(i) {
+    let word = |i: Option<usize>| match i.and_then(|i| tokens.get(i)) {
         Some(Token::Ident {
             name,
             quoted: false,
         }) => name.to_ascii_lowercase(),
         _ => String::new(),
     };
-    let last_set = (0..tokens.len()).rev().find(|&i| word(i) == "set");
-    (0..tokens.len()).any(|i| {
-        let next = word(i + 1);
-        let statement = match word(i).as_str() {
+    let last = |keyword| (0..tokens.len()).rev().find(|&i| word(Some(i)) == keyword);
+    let (last_set, last_to) = (last("set"), last("to"));
+    let mut open = Vec::new();
+    // At the start, after `(`, and after the queries of a `WITH`: `x AS (...) DELETE`, or on
+    // PostgreSQL `x AS (...) SEARCH ... SET y DELETE` and `CYCLE ... USING y DELETE`.
+    let mut starts = true;
+    for (i, token) in tokens.iter().enumerate() {
+        let next = word(Some(i + 1));
+        let names_a_table = matches!(tokens.get(i + 1), Some(Token::Ident { .. } | Token::Str(_)))
+            && !matches!(
+                next.as_str(),
+                "and" | "as" | "from" | "in" | "is" | "not" | "or"
+            );
+        let statement = match word(Some(i)).as_str() {
             "insert" => {
                 next == "into"
-                    || next == "or" && matches!(word(i + 2).as_str(), "replace" | "ignore")
+                    || next == "or" && matches!(word(Some(i + 2)).as_str(), "replace" | "ignore")
             }
             "merge" => next == "into",
             "delete" => next == "from",
-            "truncate" => matches!(tokens.get(i + 1), Some(Token::Ident { .. } | Token::Str(_))),
-            "copy" => tokens
-                .get(i + 1)
-                .is_some_and(|t| !matches!(t, Token::Punct(c) if *c != '(')),
-            "update" => last_set > Some(i + 1),
+            "truncate" => names_a_table,
+            "update" => names_a_table && last_set > Some(i + 1),
+            "copy" => {
+                (names_a_table || tokens.get(i + 1) == Some(&Token::Punct('(')))
+                    && last_to > Some(i + 1)
+            }
             _ => false,
         };
-        // `SELECT id, delete FROM t` reads a column.
-        let column = i > 0
-            && match &tokens[i - 1] {
-                Token::Punct(c) => !matches!(c, '(' | ')' | ';'),
-                _ => matches!(
-                    word(i - 1).as_str(),
-                    "select" | "distinct" | "all" | "as" | "from" | "join"
-                ),
-            };
-        statement && !column
-    })
+        if starts && statement {
+            return true;
+        }
+        starts = match token {
+            Token::Punct('(') => {
+                open.push(word(i.checked_sub(1)));
+                true
+            }
+            Token::Punct(')') => {
+                matches!(open.pop().as_deref(), Some("as" | "materialized"))
+            }
+            Token::Punct(c) => *c == ';',
+            Token::Ident { .. } => matches!(word(i.checked_sub(1)).as_str(), "set" | "using"),
+            Token::Str(_) => false,
+        };
+    }
+    false
 }
 
 /// At most one statement (a trailing `;` is fine), which does not write and has no unmatched `)`,
@@ -567,35 +585,56 @@ fn check_internal_word(raw: &str, called: bool, context: &str) -> Result<(), Sql
 /// names. The aggregates of that name (DuckDB, TimescaleDB) take one value and then only numbers,
 /// with which the table form shows nothing but a number of rows.
 fn check_histogram(tokens: &[Token], context: &str) -> Result<(), SqlError> {
-    let table = tokens.iter().enumerate().any(|(idx, token)| {
-        matches!(token, Token::Ident { name, .. } if name.eq_ignore_ascii_case("histogram"))
-            && tokens.get(idx + 1) == Some(&Token::Punct('('))
-            && !takes_only_numbers(&tokens[idx + 2..])
-    });
-    if table {
+    if reads_a_histogram_table(tokens) {
         return Err(SqlError::forbidden(format!(
-            "Refusing SQL that calls `histogram()` with a second argument that is not a plain number \
-             {context}: it can read tables it does not name."
+            "Refusing SQL that calls `histogram()` {context} with an argument after the first that \
+             is not a plain number: it can read tables it does not name."
         )));
     }
     Ok(())
 }
 
-/// Whether the arguments at the start of `tokens` are one expression and then only numbers.
-fn takes_only_numbers(tokens: &[Token]) -> bool {
-    let (mut depth, mut first) = (0usize, true);
-    for token in tokens {
+fn reads_a_histogram_table(tokens: &[Token]) -> bool {
+    // The open brackets: whether each opens a `histogram(...)`, and is past its first argument.
+    let mut open: Vec<(bool, bool)> = Vec::new();
+    for (idx, token) in tokens.iter().enumerate() {
+        if open.last() == Some(&(true, true)) {
+            match token {
+                Token::Punct(')') => {
+                    open.pop();
+                }
+                Token::Punct(c) if c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | ',') => {}
+                _ => return true,
+            }
+            continue;
+        }
         match token {
-            Token::Punct(')') if depth == 0 => return true,
-            Token::Punct(',') if depth == 0 => first = false,
-            Token::Punct(c) if !first && (c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) => {}
-            _ if !first => return false,
-            Token::Punct('(' | '[' | '{') => depth += 1,
-            Token::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            Token::Punct('(') => {
+                let histogram = idx > 0
+                    && matches!(&tokens[idx - 1], Token::Ident { name, .. }
+                        if name.eq_ignore_ascii_case("histogram"));
+                open.push((histogram, false));
+            }
+            Token::Punct('[' | '{') => open.push((false, false)),
+            Token::Punct(')') => {
+                open.pop();
+            }
+            Token::Punct(']' | '}') => {
+                // Not the end of a `histogram(`, whatever this reading makes of the text.
+                if open.last().is_some_and(|(histogram, _)| *histogram) {
+                    return true;
+                }
+                open.pop();
+            }
+            Token::Punct(',') => {
+                if let Some(last) = open.last_mut() {
+                    last.1 = true;
+                }
+            }
             _ => {}
         }
     }
-    false
+    open.iter().any(|(histogram, _)| *histogram)
 }
 
 /// Meerschaum's internal tables and the functions that run query text: anywhere in the raw text

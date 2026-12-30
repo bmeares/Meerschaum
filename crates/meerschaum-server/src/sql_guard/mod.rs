@@ -42,6 +42,8 @@ mod tests;
 
 use std::fmt;
 
+use meerschaum_core::cte::wrap_with_cte;
+use meerschaum_core::pyfmt::py_strip;
 use meerschaum_core::{Map, Value};
 
 use lexer::{Readings, identifier_chains, plain_spaces};
@@ -347,8 +349,34 @@ impl HiddenTables {
     }
 }
 
-/// Check `sql` against a [`SqlPolicy`].
+/// Check `sql` against a [`SqlPolicy`]. A definition must also pass as a sync rewrites it.
 pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
+    check_text(sql, policy)?;
+    if matches!(policy, SqlPolicy::PipeDefinition { .. }) {
+        for rewritten in rewritten_definitions(sql) {
+            check_text(&rewritten, policy)?;
+        }
+    }
+    Ok(())
+}
+
+/// `sql` as syncs wrap it, on its own and behind the `WITH` query of a parent pipe. The wrapper
+/// looks for the main `SELECT` of a `WITH` definition with rules of its own: where it reads quotes
+/// and comments unlike the database, the line it adds can end a comment. Two rounds are enough:
+/// more only repeat the wrapper's own text.
+fn rewritten_definitions(sql: &str) -> Vec<String> {
+    let wrap = |query: &str, parent: &str| wrap_with_cte(query, parent, "\"rewritten_definition\"");
+    let sql = py_strip(sql).trim_end_matches(';');
+    let mut out = Vec::new();
+    for text in [Some(sql.to_string()), wrap("SELECT 1", sql)] {
+        let once = text.and_then(|text| wrap(&text, "SELECT 1"));
+        let twice = once.as_deref().and_then(|text| wrap(text, "SELECT 1"));
+        out.extend([once, twice].into_iter().flatten());
+    }
+    out
+}
+
+fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     let readings = Readings::new(sql);
     let phrasing = policy.phrasing();
     for step in policy.steps() {
@@ -402,6 +430,18 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
     if last.starts_with("mrsm_") || last.starts_with("_mrsm_") {
         return Err(format!(
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
+        ));
+    }
+    // `{{ Pipe() }}` puts the name into definitions, where these could end a string or comment.
+    if target.contains(|c: char| {
+        c.is_control() || matches!(c, '\'' | '\\' | ';' | '\u{2028}' | '\u{2029}')
+    }) || ["--", "/*", "*/", "$$"]
+        .iter()
+        .any(|mark| target.contains(mark))
+    {
+        return Err(format!(
+            "Refusing to target '{}': a table name may not contain quotes, comments or line breaks.",
+            target.escape_debug()
         ));
     }
     let readings = Readings::new(target);

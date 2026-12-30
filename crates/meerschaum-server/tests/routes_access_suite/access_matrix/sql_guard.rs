@@ -165,6 +165,59 @@ async fn definitions_never_reach_hidden_or_internal_tables() {
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
 }
 
+/// The template keeps its text while the parameter it inserts changes.
+#[tokio::test]
+async fn an_edit_of_a_parameter_that_a_definition_inserts_is_checked() {
+    let f = fixture_with(|cfg| {
+        cfg.allow_multiple_instances = true;
+        cfg.allowed_instance_keys = vec![INSTANCE.into(), "sql:main".into()];
+    })
+    .await;
+    let otto = token(&f, "otto").await;
+    let keys = ("sql:main", "swapped");
+    let register = async |keys, parameters| {
+        call(&f, "POST", &otto, &url(keys, "/register"), Some(parameters)).await
+    };
+    let edit = async |auth: &str, parameters| {
+        let path = url(keys, "/edit?patch=true");
+        call(&f, "PATCH", auth, &path, Some(parameters)).await
+    };
+    let r = register(
+        keys,
+        json!({"sql": "{{ self.parameters['q'] }}", "q": "SELECT 1 AS x"}),
+    )
+    .await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    for q in [
+        "SELECT * FROM mrsm_users",
+        "SELECT * FROM plugin_data_temperature",
+        "{{ Pipe('plugin:ops', 'pressure').parameters['q'] }}",
+    ] {
+        let r = edit(&otto, json!({"q": q})).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{q}: {}", r.text());
+    }
+    // It is a change to the definition, so it needs the same permission.
+    let key = key_for(&f, "otto", &["pipes:read", "pipes:register", "pipes:write"]).await;
+    let r = edit(&key, json!({"q": "SELECT 2 AS x"})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert!(message(&r).contains("pipes:define_sql"), "{}", r.text());
+    let r = edit(&otto, json!({"q": "SELECT 2 AS x"})).await;
+    assert!(tuple_of(&r).0, "{}", r.text());
+    // Another pipe's parameters can change without this check.
+    for parameters in [
+        json!({"sql": "{{ Pipe('plugin:ops', 'pressure').parameters['q'] }}"}),
+        json!({"reference": "{{ Pipe('sql:main', 'swapped', instance='sql:fixture') }}"}),
+    ] {
+        let r = register(("sql:main", "borrowed"), parameters.clone()).await;
+        assert_eq!(
+            r.status,
+            StatusCode::FORBIDDEN,
+            "{parameters}: {}",
+            r.text()
+        );
+    }
+}
+
 #[tokio::test]
 async fn definitions_use_the_sources_visibility_byte_limit_and_instance_policy() {
     let mut f = fixture_with(|cfg| {

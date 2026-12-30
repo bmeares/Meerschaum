@@ -366,6 +366,9 @@ pub async fn check_parameters(
     let Some(definition_hidden) = definition_hidden else {
         return Ok(());
     };
+    if let Some(reason) = rules::definition_sources(pipe.connector_keys(), new).refusal {
+        return Err(forbidden(reason));
+    }
     let policy = sql_guard::SqlPolicy::PipeDefinition {
         hidden: &definition_hidden,
     };

@@ -146,8 +146,8 @@ def _host_settings(settings, external_access=None):
     """Apply the host's switches and the connector's `enable_external_access` to its settings.
 
     DuckDB has no users or file privileges, so SQL cannot use files, URLs or extensions unless
-    the connector turns `enable_external_access` on. As with any setting, a URI parameter replaces
-    the connector's attribute of the same name.
+    the connector turns `enable_external_access` on. If both its URI and its attribute of that
+    name are set, both must be true.
     """
     settings = dict(settings)
     if os.environ.get('MRSM_NO_AUTO_INSTALL', '').lower() in ('1', 'true', 'yes'):

@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::flavor::Flavor;
 use crate::ident::sql_item_name;
 use crate::pipe::{ChunkInterval, SqlPipe, total_seconds};
-use crate::queries::cte::{ColsToSelect, format_cte_subquery, wrap_query_with_cte};
+use crate::queries::cte::{ColsToSelect, format_cte_subquery, replace_tables, wrap_query_with_cte};
 use crate::where_clause::build_where;
 use meerschaum_core::Value;
 use meerschaum_core::pyfmt::{PyDateTime, dedent, py_strip};
@@ -374,8 +374,7 @@ fn metadef_impl(
         } else {
             format!("_mrsm_{}_pushdown", pushdowns.len() + 1)
         };
-        let Some(body) = replace_parent(&definition, parent, flavor, &name, args.parents.len() > 1)
-        else {
+        let Some(body) = replace_parent(&definition, parent, flavor, &name) else {
             continue;
         };
         definition = body;
@@ -553,70 +552,89 @@ fn metadef_impl(
 }
 
 /// Rewrite references before inserting any CTEs, so a second parent cannot rewrite
-/// the source table of an earlier one. Keep the original single-parent SQL verbatim.
+/// the source table of an earlier one. `None`: no pushdown.
 fn replace_parent(
     definition: &str,
     parent: &ParentSpec,
     flavor: Flavor,
     name: &str,
-    multiple: bool,
 ) -> Option<String> {
+    let plain = |name: &str| {
+        name.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-' | '.' | ':'))
+            && !name.contains("--")
+    };
+    if !plain(&parent.target) || !parent.schema.as_deref().is_none_or(plain) {
+        return None;
+    }
+    // Whether `\'` ends a string on MySQL depends on the server's `sql_mode`.
+    if flavor.no_cte() && definition.contains('\\') {
+        return None;
+    }
     let target = parent.target.as_str();
     let quoted = sql_item_name(target, flavor, None);
     let full = sql_item_name(target, flavor, parent.schema.as_deref());
     let cte = sql_item_name(name, flavor, None);
-    if !multiple {
-        let mut body = definition.to_string();
-        for pattern in [full.as_str(), quoted.as_str(), target] {
-            body = body.replace(pattern, &cte);
-        }
-        return (body != definition).then_some(body);
-    }
-
-    // Match whole identifiers, including a schema, without touching literals,
-    // comments, or longer targets which share the same prefix.
-    static TOKENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        let ident = r#""(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[\w$]+"#;
-        regex::Regex::new(&format!(
-            r"(?s)--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|(?P<id>(?:{ident})(?:\.(?:{ident}|\*))*)"
-        ))
-        .unwrap()
-    });
     let bare = match parent.schema.as_deref() {
         Some(schema) => format!("{schema}.{target}"),
         None => target.to_string(),
     };
     let names = [full.as_str(), bare.as_str(), quoted.as_str(), target];
-    let mut body = String::new();
-    let mut found = false;
-    let mut last = 0;
-    let mut relation = false;
-    for captures in TOKENS.captures_iter(definition) {
-        let Some(token) = captures.name("id") else {
-            continue;
+    replace_tables(definition, flavor, &names, &cte, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replaced(definition: &str, target: &str, flavor: Flavor) -> Option<String> {
+        let parent = ParentSpec {
+            target: target.into(),
+            schema: None,
+            dt_col: None,
+            dt_typ: None,
+            precision_unit: "second".into(),
         };
-        let text = token.as_str();
-        let matched = if relation {
-            let table = names.contains(&text);
-            found |= table;
-            table.then_some(text)
-        } else {
-            // Qualified columns may precede the table reference in the SELECT list.
-            names.iter().copied().find(|name| {
-                text.strip_prefix(name)
-                    .is_some_and(|suffix| suffix.starts_with('.'))
-            })
-        };
-        if let Some(prefix) = matched {
-            body.push_str(&definition[last..token.start()]);
-            body.push_str(&cte);
-            last = token.start() + prefix.len();
+        replace_parent(definition, &parent, flavor, "cte")
+    }
+
+    #[test]
+    fn a_parent_is_replaced_only_as_a_whole_name() {
+        let duck = |definition| replaced(definition, "readings", Flavor::Duckdb);
+        assert_eq!(
+            duck("SELECT readings.x, 'FROM readings' FROM readings JOIN readings_2 USING (x)")
+                .as_deref(),
+            Some("SELECT \"cte\".x, 'FROM readings' FROM \"cte\" JOIN readings_2 USING (x)")
+        );
+        for definition in [
+            "SELECT 1 FROM readings_2",
+            "SELECT 1 -- FROM readings",
+            // Each of these could be read in two ways.
+            "SELECT 1 /* a /* b */ c */ FROM readings",
+            "SELECT 1 -- a\r FROM readings\n FROM readings",
+            "SELECT 1 FROM readings'a'",
+            "SELECT E'\\'', ' \" ', \"a FROM readings\"\" b \"",
+        ] {
+            assert_eq!(duck(definition), None, "{definition}");
         }
-        relation = text.eq_ignore_ascii_case("from") || text.eq_ignore_ascii_case("join");
+        for (definition, flavor) in [
+            ("SELECT [a]]b] FROM readings", Flavor::Mssql),
+            ("SELECT '\\' FROM readings", Flavor::Mysql),
+            ("SELECT 1 # FROM readings", Flavor::Mariadb),
+        ] {
+            assert_eq!(replaced(definition, "readings", flavor), None);
+        }
     }
-    if !found {
-        return None;
+
+    #[test]
+    fn a_parent_whose_name_is_sql_is_not_replaced() {
+        for target in ["--", "/*", "'", "\"", "a--b", "a\nb", "a;b", "$$"] {
+            let definition = format!("SELECT 1 FROM {target} FROM \"{target}\"");
+            assert_eq!(
+                replaced(&definition, target, Flavor::Sqlite),
+                None,
+                "{target:?}"
+            );
+        }
     }
-    body.push_str(&definition[last..]);
-    Some(body)
 }

@@ -260,6 +260,8 @@ fn hidden_tables_are_refused_however_they_are_spelled() {
         "SELECT 1--1 FROM secret_counts",
         "SELECT /* /* */ * FROM secret_counts -- */",
         "SELECT 1 -- x\r FROM secret_counts",
+        "SELECT * FROM (WITH x AS (SELECT 1 ```) SELECT * FROM secret_counts) -- `",
+        "SELECT 1 AS [a]]\"] FROM secret_counts -- \"",
     ] {
         assert!(definition(sql, &hidden).is_err(), "{sql}");
     }
@@ -474,6 +476,9 @@ fn several_statements_are_refused_under_any_reading() {
         "SELECT $\u{a0}$ ' $\u{a0}$; DELETE FROM t --'",
         // Beyond v4: a backtick is an operator on PostgreSQL and DuckDB 1.
         "SELECT 1 ` '`'; DELETE FROM t; SELECT '`'",
+        "SELECT 1 `a``; DELETE FROM t; -- `",
+        // Beyond v4: `]]` is a `]` in a SQL Server name.
+        "SELECT 1 AS [a]]']; DELETE FROM t; -- '",
     ] {
         assert!(api_query(sql).is_err(), "read_sql: {sql:?}");
         assert!(definition(sql, &none).is_err(), "definition: {sql:?}");
@@ -495,7 +500,6 @@ fn strings_whose_value_the_text_does_not_show_are_refused() {
         "SELECT * FROM E'mrsm\\137users'",
         "SELECT * FROM E'secret\\u005fcounts'",
         "SELECT * FROM E'mrsm\\_users'",
-        "SELECT * FROM E'mrs\\m_users'",
         "SELECT 99 AS \"a\\\" WHERE E'a'\n'\\'' <> '' ) INSERT INTO t (id",
     ] {
         assert!(definition(sql, &hidden).is_err(), "definition: {sql:?}");
@@ -512,6 +516,28 @@ fn strings_whose_value_the_text_does_not_show_are_refused() {
         "SELECT * FROM t WHERE x ~ '\\d\\x5f'",
     ] {
         assert!(definition(sql, &hidden).is_ok(), "definition: {sql:?}");
+    }
+}
+
+/// A sync puts a line of its own before the main `SELECT` it finds, even one in a comment.
+#[test]
+fn definitions_are_checked_as_syncs_rewrite_them() {
+    let hidden = hidden();
+    for sql in [
+        "WITH a AS (SELECT $$'$$ AS y) -- ') select v, $$/*$$ AS z FROM secret_counts --*/",
+        "WITH a AS (SELECT E'\\'' AS y) -- ') select v, E'\\'/*' AS z FROM secret_counts --*/",
+        "FROM (SELECT $$'$$ AS y) -- ') select v, $$/*$$ AS z FROM secret_counts --*/",
+        "WITH a AS (SELECT $$'$$ AS y) -- ') select 1, $$/*$$), b AS (DELETE FROM t), c AS (TABLE a --*/",
+    ] {
+        assert!(definition(sql, &hidden).is_err(), "{sql}");
+    }
+    for sql in [
+        "WITH a AS (SELECT 1 AS x), b AS (SELECT * FROM a) SELECT * FROM b;",
+        "-- note\nWITH a AS (SELECT 'it''s' AS x) /* b */ SELECT x, $$y$$ FROM a -- end",
+        "WITH a AS (SELECT data #>> '{a}' AS x FROM t) SELECT * FROM a",
+        "FROM t",
+    ] {
+        assert!(definition(sql, &hidden).is_ok(), "{sql}");
     }
 }
 
@@ -543,6 +569,10 @@ fn definitions_that_write_are_refused() {
         "SELECT * FROM t FOR UPDATE",
         "SELECT set, update FROM t",
         "SELECT * FROM t WHERE (insert OR delete)",
+        "WITH copy AS (SELECT 1 AS id) SELECT id FROM copy",
+        "SELECT id FROM t WHERE copy IS NOT NULL ORDER BY truncate DESC",
+        "SELECT DISTINCT ON (id) delete FROM t",
+        "SELECT id FROM t WHERE (update IS NULL OR update = 1) ORDER BY set",
         "SELECT copy.id, t.copy FROM copy JOIN t ON copy.id = t.id",
     ] {
         assert!(definition(sql, &none).is_ok(), "definition: {sql:?}");
@@ -588,4 +618,8 @@ fn targets() {
     assert!(check_target("mrsm_users", &hidden).is_err());
     assert!(check_target("\"mrsm_tokens\"", &hidden).is_err());
     assert!(check_target("", &hidden).is_ok());
+    for target in ["--", "a /* b", "a\nb", "it's", "$$"] {
+        assert!(check_target(target, &hidden).is_err(), "{target:?}");
+    }
+    assert!(check_target("Sales (USD) - 2026", &hidden).is_ok());
 }

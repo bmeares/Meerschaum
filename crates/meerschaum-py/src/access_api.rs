@@ -983,6 +983,17 @@ pub fn access_sql_definition_changed(
     Ok(access::sql_definition_changed(connector_keys, &old, &new))
 }
 
+/// `_core.access_sql_definition_refusal(connector_keys, parameters)`: why only an administrator
+/// may save the pipe's SQL definition (`None` when anyone who may define SQL can).
+#[pyfunction]
+pub fn access_sql_definition_refusal(
+    connector_keys: &str,
+    parameters: &Bound<'_, PyAny>,
+) -> PyResult<Option<&'static str>> {
+    let parameters = map_of(Some(parameters))?.unwrap_or_default();
+    Ok(access::definition_sources(connector_keys, &parameters).refusal)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Stores over an instance
 // ---------------------------------------------------------------------------------------------
@@ -1421,6 +1432,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_valid_team_name, m)?)?;
     m.add_function(wrap_pyfunction!(access_same_team, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_definition_changed, m)?)?;
+    m.add_function(wrap_pyfunction!(access_sql_definition_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(access_pipe_targets, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_guard, m)?)?;
     m.add_function(wrap_pyfunction!(get_teams, m)?)?;
