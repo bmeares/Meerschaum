@@ -25,10 +25,16 @@ Fixes security issues with DuckDB connectors and with the SQL definitions and ta
     ```
 
     Leave it off for an API whose users you do not trust.
-- **A pipe's SQL definition must be a single query** when someone other than an administrator saves or syncs it through the API: one statement that does not write, with no `)` that closes nothing. A `;` at the end is fine.
+- **A pipe's SQL definition must be a single query** when someone other than an administrator saves or syncs it through the API: one statement that does not write, with no `)` that closes nothing and no string, quoted name or comment left open.
 - **The API refuses a few unusual but valid forms of SQL** in `read_sql` and in those definitions, because databases disagree on how to read them: a string continued on another line, `E'\x41'`, a `;` inside `$$...$$`, and `histogram(x, [1, 2, 3])` or `histogram(x, 0, 1e3, 5)`.
-- **A definition cannot take text from another pipe's parameters** (`{{ Pipe('a', 'b').parameters['c'] }}`) or inherit its SQL through `reference` unless an administrator saves it. `{{ Pipe('a', 'b') }}`, the pipe's table, and `{{ self.parameters['c'] }}` still work.
-- **A target cannot take text from another pipe's parameters either**: `{{ Pipe('a', 'b').parameters['c'] }}` as a `target` is refused unless an administrator saves it, and hides the pipe from everyone else. `{{ Pipe('a', 'b').target }}` and `{{ self.parameters['c'] }}` still work.
+- **A definition can only take the table of another pipe**, unless an administrator saves it. `{{ Pipe('a', 'b') }}` and `{{ self.parameters['c'] }}` still work. These are refused:
+    - anything after the pipe: `{{ Pipe('a', 'b').columns['datetime'] }}`, `.target` or `.parameters['c']`
+    - parameters inside it: `{{ Pipe('a', 'b', target='c') }}`
+    - a pair of quotes around it: `"{{ Pipe('a', 'b') }}"`
+    - SQL inherited through `reference`
+    - the table of a pipe on another instance, when the database it runs on has pipes that the author cannot see
+- **A target can only be another pipe's whole target**, `{{ Pipe('a', 'b').target }}`, on the same instance. Text around it, `.parameters['c']` and a `reference` with parameters of its own are refused, also in `schema`. A pipe that already has such a target is hidden from everyone but administrators.
+- **New table and schema names cannot contain** `'`, `\`, `;`, line breaks, `--`, `/*`, `*/` or two `$`, unless an administrator saves them. Existing names keep working.
 - **DuckDB reads run one statement at a time**, in `read_sql` and `SQLConnector.read()`. Run several with `exec()`.
 - **No more prebuilt packages for Intel Macs.** 5.3.0 is the last version with an Intel Mac wheel and standalone binary. Later versions compile on your Mac with `pip install meerschaum` or `cargo install meerschaum --locked`, which needs [Rust](https://rustup.rs/) 1.95 or newer. Apple silicon is unchanged.
 
@@ -38,7 +44,9 @@ Fixes security issues with DuckDB connectors and with the SQL definitions and ta
 - **The API refuses more DuckDB functions** in `read_sql` and in pipe definitions: those that read files, run SQL held in text or change the database. Some of them could read the accounts table or stop the server.
 - **The API reads SQL more like PostgreSQL and DuckDB do.** Before, SQL inside a list (`ARRAY[(SELECT ...)]`) or after some unusual quotes was not checked, and a string could name a table without spelling it: a query could read the accounts table or the tables of pipes its author cannot see, and a pipe's definition could write to the database.
 - **The SQL that a sync runs is the SQL that was checked.** Before, a user could save a harmless definition that inserts a parameter and then edit the parameter, or name a parent's table so that a sync changed the rest of the query, and read the accounts table through their own pipe. This is not limited to DuckDB.
-- **A pipe's target cannot be switched to one of Meerschaum's own tables.** Before, a normal user could point a pipe's `target` at another pipe's parameter and then edit that parameter: they could read the accounts table and add an administrator, on any database.
+- **A pipe's target cannot be switched to one of Meerschaum's own tables.** Before, a normal user could point a pipe's `target` at another pipe's parameter and then edit that parameter: they could read the accounts table and add an administrator, on any database. Now no sync or read uses one of those tables unless the pipe's own `target` spells it out, whoever saved the pipe.
+- **A pipe that shares the table of another pipe is hidden along with it.** Before, making a pipe private did not stop a pipe with its table as `target`, through a template or a `reference`, from reading it.
+- **A definition or target can no longer reveal the server's configuration** by putting an `MRSM{...}` reference together from two parameters.
 - **If an untrusted account may have used this**, delete `api/.api_secret_key` in the Meerschaum root directory and restart the API, change the passwords and the credentials in your configuration, and review the accounts and your pipes' definitions and targets.
 
 ### 5.3.0

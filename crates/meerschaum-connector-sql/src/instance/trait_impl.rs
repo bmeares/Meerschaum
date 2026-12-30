@@ -426,6 +426,10 @@ impl InstanceConnector for SqlConnector {
         aliases
     }
 
+    fn sql_flavor(&self) -> Option<&str> {
+        Some(self.flavor.as_str())
+    }
+
     fn sql_identifier_byte_limit(&self) -> Option<usize> {
         matches!(
             self.flavor,

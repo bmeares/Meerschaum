@@ -613,6 +613,9 @@ mod tests {
             "SELECT 1 /* a /* b */ c */ FROM readings",
             "SELECT 1 -- a\r FROM readings\n FROM readings",
             "SELECT 1 FROM readings'a'",
+            // The name also stands for something the replacement would leave behind.
+            "SELECT 1 FROM readings a, readings b",
+            "SELECT readings.x FROM readings AS readings",
             "SELECT E'\\'', ' \" ', \"a FROM readings\"\" b \"",
         ] {
             assert_eq!(duck(definition), None, "{definition}");

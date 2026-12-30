@@ -533,7 +533,7 @@ impl SqlConnector {
     /// leaving headroom for index and partition suffixes.
     pub fn shadow_target_name(&self, pipe: &Pipe, token: &str) -> ConnectorResult<String> {
         let target = pipe
-            .target(Some(self.flavor.as_str()))
+            .checked_target(Some(self.flavor.as_str()))
             .map_err(|e| ConnectorError::Invalid(e.to_string()))?;
         Ok(build_prefixed_target(
             "_mf_",

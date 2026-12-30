@@ -39,6 +39,10 @@ out = {
     'target': sql_guard.check_parameters(viewer, candidate, {'target': physical}),
     'config_target': sql_guard.check_parameters(viewer, candidate,
         {'target': 'MRSM{meerschaum:instance}'}),
+    'inserted_target': pipe_writes._check_sql(viewer, candidate,
+        {'target': '{{ self.parameters["t"] }}', 't': 'a'},
+        {'target': '{{ self.parameters["t"] }}', 't': 'mrsm_users'})[1],
+    'quoted_table': sql_guard.check_query(viewer, 'SELECT 1 AS "{{ self }}"', candidate),
     'internal': sql_guard.check_parameters(viewer,
         mrsm.Pipe('mrsm', 'users', instance=conn, temporary=True), {}),
     'visible_internal': access.can_see_pipe(viewer, {'target': 'mrsm_users'}, instance=conn),
@@ -47,7 +51,10 @@ print('JSON:' + json.dumps(out))
 assert hidden.delete()[0]
 '''))
     assert out['physical'] is True and out['visible_internal'] is False
-    assert all(out[key] for key in ('definition', 'preview', 'target', 'config_target', 'internal'))
+    assert all(out[key] for key in (
+        'definition', 'preview', 'target', 'config_target', 'inserted_target', 'quoted_table',
+        'internal',
+    ))
 
 
 def test_postgresql_identifier_clipping_is_shared_and_offline(sandbox):

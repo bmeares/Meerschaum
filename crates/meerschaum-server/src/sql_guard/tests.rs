@@ -407,7 +407,6 @@ fn every_reading_of_a_query_must_pass() {
         // Executable comments (definitions: beyond v4); `/*M!` is MariaDB's.
         ("SELECT /*! 1 */ 2", false, false),
         ("SELECT /*M! 1 */ 2", false, false),
-        ("SELECT 1 /* open", false, true),
         // PostgreSQL, TimescaleDB, DuckDB.
         ("SELECT 5 # 3", true, true),
         ("SELECT E'it\\'s' AS x", false, true),
@@ -618,8 +617,65 @@ fn targets() {
     assert!(check_target("mrsm_users", &hidden).is_err());
     assert!(check_target("\"mrsm_tokens\"", &hidden).is_err());
     assert!(check_target("", &hidden).is_ok());
-    for target in ["--", "a /* b", "a\nb", "it's", "$$", "{{ self.x }}"] {
-        assert!(check_new_target(&Map::new(), target).is_err(), "{target:?}");
+    for target in [
+        "--",
+        "a /* b",
+        "a\nb",
+        "it's",
+        "$$",
+        "$a$",
+        "{{ self.x }}",
+        "MRSM{a}",
+    ] {
+        assert!(check_new_name(target).is_err(), "{target:?}");
     }
-    assert!(check_new_target(&Map::new(), "Sales (USD) - 2026").is_ok());
+    for target in ["Sales (USD) - 2026", "sys$a"] {
+        assert!(check_new_name(target).is_ok(), "{target:?}");
+    }
+}
+
+/// A sync appends conditions, whose quotes could close what a definition leaves open.
+#[test]
+fn definitions_end_outside_quotes_and_comments() {
+    let hidden = HiddenTables::default();
+    for sql in ["SELECT 1 AS \"a", "SELECT 'a", "SELECT 1 /* a"] {
+        let refusal = definition(sql, &hidden).unwrap_err();
+        assert!(refusal.contains("ends inside"), "{sql}: {refusal}");
+    }
+    // Otherwise it depends on the database.
+    for (sql, flavor, ends) in [
+        ("SELECT 'C:\\' AS path", "postgresql", true),
+        ("SELECT 'C:\\' AS path", "mysql", false),
+        ("SELECT $$ a", "postgresql", false),
+        ("SELECT 'it\\'s' AS x", "mysql", true),
+        ("SELECT 'it\\'s' AS x", "sqlite", false),
+        ("SELECT E'it\\'s' AS x", "duckdb", true),
+        ("SELECT /* a /* b */ 1", "mysql", true),
+        ("SELECT /* a /* b */ 1", "mssql", false),
+    ] {
+        let hidden = HiddenTables::default().with_flavor(Some(flavor));
+        assert_eq!(definition(sql, &hidden).is_ok(), ends, "{flavor}: {sql}");
+    }
+    assert_eq!(definition("SELECT 'it''s' -- don't", &hidden), Ok(()));
+}
+
+#[test]
+fn a_table_template_is_a_whole_quoted_name() {
+    let places = |sql: &str| check_table_places(&sql.replace("{}", &format!("\"{TABLE_MARK}\"")));
+    for sql in [
+        "SELECT * FROM {} AS a JOIN {} AS b USING (id)",
+        "SELECT {}.id, '{}' AS source FROM {} -- {}",
+        "SELECT 1 /* {} */",
+    ] {
+        assert_eq!(places(sql), Ok(()), "{sql}");
+    }
+    for sql in [
+        "SELECT 1 AS \"{}\"",
+        "SELECT 1 AS \"a {} b\"",
+        "SELECT 1 AS `{}`",
+        "SELECT 1 AS [{}]",
+        "SELECT 1 AS {}\"a\"",
+    ] {
+        assert!(places(sql).is_err(), "{sql}");
+    }
 }

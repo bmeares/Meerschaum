@@ -437,13 +437,24 @@ fn writes(tokens: &[Token]) -> bool {
 
 /// At most one statement (a trailing `;` is fine), which does not write and has no unmatched `)`,
 /// under every reading.
-pub(super) fn check_enclosed(readings: &Readings, phrasing: Phrasing) -> Result<(), SqlError> {
+pub(super) fn check_enclosed(
+    readings: &Readings,
+    flavor: Option<&str>,
+    phrasing: Phrasing,
+) -> Result<(), SqlError> {
     if readings
         .tokens()
         .any(|tokens| statements(tokens).count() > 1)
     {
         return Err(SqlError::forbidden(format!(
             "Refusing {} with more than one statement.",
+            phrasing.subject
+        )));
+    }
+    // A sync puts more SQL after a definition.
+    if readings.unterminated(flavor) {
+        return Err(SqlError::forbidden(format!(
+            "Refusing {} that ends inside a string, a quoted name or a comment.",
             phrasing.subject
         )));
     }
@@ -471,6 +482,17 @@ pub(super) fn check_enclosed(readings: &Readings, phrasing: Phrasing) -> Result<
         )));
     }
     Ok(())
+}
+
+/// Whether every reading that takes [`super::TABLE_MARK`] for a name takes it for a whole, quoted
+/// one. It may also be in a string or a comment.
+pub(super) fn keeps_table_whole(readings: &Readings) -> bool {
+    readings.tokens().flatten().all(|token| match token {
+        Token::Ident { name, quoted } => {
+            !name.contains(super::TABLE_MARK) || *quoted && name == super::TABLE_MARK
+        }
+        _ => true,
+    })
 }
 
 /// v4's read-only statement check, applied to every reading.

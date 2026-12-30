@@ -52,6 +52,8 @@ pub(super) struct Dialect {
     ascii_spaces: bool,
     /// `]]` stands for `]` in `[...]` (SQL Server).
     bracket_escapes: bool,
+    /// The flavors that read SQL this way unless the server's settings say otherwise.
+    flavors: &'static [&'static str],
 }
 
 /// The readings every SQL text must pass.
@@ -72,6 +74,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &[],
     },
     // v4's table-name scanner.
     Dialect {
@@ -88,6 +91,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &[],
     },
     // PostgreSQL, TimescaleDB.
     Dialect {
@@ -104,6 +108,14 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: true,
         ascii_spaces: true,
         bracket_escapes: false,
+        flavors: &[
+            "postgresql",
+            "postgis",
+            "timescaledb",
+            "timescaledb-ha",
+            "citus",
+            "cockroachdb",
+        ],
     },
     // DuckDB 1.
     Dialect {
@@ -120,6 +132,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: true,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &["duckdb"],
     },
     // DuckDB 2.
     Dialect {
@@ -136,6 +149,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &["duckdb"],
     },
     // PostgreSQL with `standard_conforming_strings` off.
     Dialect {
@@ -152,6 +166,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: true,
         ascii_spaces: true,
         bracket_escapes: false,
+        flavors: &[],
     },
     // MySQL, MariaDB.
     Dialect {
@@ -168,6 +183,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &["mysql", "mariadb"],
     },
     // MySQL, MariaDB with `NO_BACKSLASH_ESCAPES`.
     Dialect {
@@ -184,6 +200,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &[],
     },
     // SQLite, Oracle.
     Dialect {
@@ -200,6 +217,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: false,
+        flavors: &["sqlite", "geopackage", "oracle"],
     },
     // SQL Server.
     Dialect {
@@ -216,6 +234,7 @@ pub(super) const DIALECTS: &[Dialect] = &[
         backtick_operators: false,
         ascii_spaces: false,
         bracket_escapes: true,
+        flavors: &["mssql"],
     },
 ];
 
@@ -267,6 +286,19 @@ impl Readings {
             return self.0[STATEMENT_DIALECT].error;
         }
         None
+    }
+
+    /// Whether the text ends inside a string, a quoted name or a comment as `flavor` reads it, or
+    /// in every reading when the flavor is unknown.
+    pub(super) fn unterminated(&self, flavor: Option<&str>) -> bool {
+        let open = |(_, reading): (_, &Reading)| reading.error.is_some();
+        let mut readings = DIALECTS.iter().zip(&self.0);
+        match flavor.filter(|f| DIALECTS.iter().any(|d| d.flavors.contains(f))) {
+            Some(flavor) => readings
+                .filter(|(dialect, _)| dialect.flavors.contains(&flavor))
+                .any(open),
+            None => readings.all(open),
+        }
     }
 }
 

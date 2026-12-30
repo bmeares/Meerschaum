@@ -42,15 +42,15 @@ mod tests;
 
 use std::fmt;
 
-use meerschaum_core::access::target_sources;
 use meerschaum_core::cte::wrap_with_cte;
+use meerschaum_core::pipe::is_internal_table;
 use meerschaum_core::pyfmt::py_strip;
-use meerschaum_core::{Map, Value};
+use meerschaum_core::{Map, Pipe, Value};
 
 use lexer::{Readings, identifier_chains, plain_spaces};
 use policy::{
     Step, check_config_reference, check_enclosed, check_hidden_tables, check_internal_tables,
-    check_protected_tables, check_read_only, check_source_broker,
+    check_protected_tables, check_read_only, check_source_broker, keeps_table_whole,
 };
 
 /// The parameter keys of a pipe's SQL definition, in the order `get_pipe_query` reads them
@@ -301,6 +301,8 @@ pub fn changes_definition(connector_keys: &str, old: Option<&Map>, new: &Map) ->
 pub struct HiddenTables {
     names: Vec<String>,
     identifier_byte_limit: Option<usize>,
+    flavor: Option<String>,
+    pipes: Vec<String>,
 }
 
 impl HiddenTables {
@@ -319,8 +321,26 @@ impl HiddenTables {
         }
         HiddenTables {
             names: out,
-            identifier_byte_limit: None,
+            ..Default::default()
         }
+    }
+
+    /// The keys of the visible pipes that have one of these tables, through a template or a
+    /// `reference`.
+    pub(crate) fn with_pipes(mut self, pipes: Vec<String>) -> Self {
+        self.pipes = pipes;
+        self
+    }
+
+    /// Whether `pipe` has the table of a hidden pipe, through a template or a `reference`.
+    pub(crate) fn has_table_of(&self, pipe: &Pipe) -> bool {
+        !self.pipes.is_empty() && self.pipes.contains(&crate::access::keys_ref(pipe))
+    }
+
+    /// The SQL flavor of the database, which decides where its strings and comments end.
+    pub fn with_flavor(mut self, flavor: Option<&str>) -> Self {
+        self.flavor = flavor.map(Into::into);
+        self
     }
 
     /// Normalize query identifiers as the database does, so a long spelling cannot alias a
@@ -341,7 +361,7 @@ impl HiddenTables {
         plain_spaces(&identifier[..end].to_lowercase())
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
 }
@@ -386,7 +406,10 @@ fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
                     )));
                 }
             }
-            Step::Enclosed => check_enclosed(&readings, phrasing)?,
+            Step::Enclosed => {
+                let flavor = policy.hidden().and_then(|hidden| hidden.flavor.as_deref());
+                check_enclosed(&readings, flavor, phrasing)?;
+            }
             Step::ReadOnly => check_read_only(sql, &readings)?,
             Step::ProtectedTables => check_protected_tables(&readings)?,
             Step::InternalTables => {
@@ -404,28 +427,48 @@ fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
-/// Check the target a caller who is not an administrator saves in `parameters`, which resolves to
-/// `target`, besides [`check_target`].
-pub fn check_new_target(parameters: &Map, target: &str) -> Result<(), String> {
-    if let Some(reason) = target_sources(parameters).save_refusal() {
-        return Err(reason.into());
+/// What stands for the table of a pipe in [`check_table_places`].
+pub(crate) const TABLE_MARK: &str = "the_table_of_a_pipe";
+
+/// Check where a definition puts the tables of its `{{ Pipe() }}` templates, given with every such
+/// template replaced by a quoted [`TABLE_MARK`]. Another name can take the place of a whole quoted
+/// name. Inside a pair of quotes, the name would be read as SQL.
+pub(crate) fn check_table_places(sql: &str) -> Result<(), String> {
+    if !sql.contains(TABLE_MARK) {
+        return Ok(());
     }
+    let whole = |sql: &str| keeps_table_whole(&Readings::new(sql));
+    if whole(sql) && rewritten_definitions(sql).iter().all(|sql| whole(sql)) {
+        return Ok(());
+    }
+    Err(
+        "Refusing a SQL definition with `{{ Pipe(...) }}` or `{{ self }}` inside a quoted name: \
+         it is already a whole quoted name."
+            .into(),
+    )
+}
+
+/// Check a table or schema name that a caller who is not an administrator gives a pipe, besides
+/// [`check_target`]. `{{ Pipe() }}` puts it into other definitions, where it must not end a string
+/// or a comment.
+pub fn check_new_name(name: &str) -> Result<(), String> {
     // A pipe with a `reference` to this one could resolve what this one cannot.
-    if target.contains("{{") {
+    if name.contains("{{") {
         return Err(format!(
-            "Refusing a target whose template does not resolve: '{target}'."
+            "Refusing a target or schema whose template does not resolve: '{name}'."
         ));
     }
-    // `{{ Pipe() }}` puts the name into definitions, where these could end a string or comment.
-    if target.contains(|c: char| {
+    if name.contains(|c: char| {
         c.is_control() || matches!(c, '\'' | '\\' | ';' | '\u{2028}' | '\u{2029}')
-    }) || ["--", "/*", "*/", "$$"]
+    }) || ["--", "/*", "*/", "MRSM{"]
         .iter()
-        .any(|mark| target.contains(mark))
+        .any(|mark| name.contains(mark))
+        || name.matches('$').count() > 1
     {
         return Err(format!(
-            "Refusing to target '{}': a table name may not contain quotes, comments or line breaks.",
-            target.escape_debug()
+            "Refusing the target or schema '{}': its name may not contain a single quote, a \
+             backslash, a semicolon, a line break, two `$`, `--`, `/*`, `*/` or `MRSM{{`.",
+            name.escape_debug()
         ));
     }
     Ok(())
@@ -451,7 +494,7 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
         .next()
         .unwrap_or(&lower)
         .trim_matches(['"', '`', '[', ']']);
-    if last.starts_with("mrsm_") || last.starts_with("_mrsm_") {
+    if is_internal_table(&lower) {
         return Err(format!(
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
         ));

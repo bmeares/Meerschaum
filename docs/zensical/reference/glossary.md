@@ -133,4 +133,4 @@ A more thorough [sync](#sync) (`verify pipes` / `pipe.verify()`) that divides a 
 
 ### `{{ Pipe() }}` syntax
 
-A templating syntax for referencing another pipe from within pipe parameters (notably the `sql` definition), e.g. `{{ Pipe('plugin:noaa', 'weather') }}`, which resolves to the referenced pipe's [target table](#target-table) at query time. Supports attribute chains (`{{ Pipe('a', 'b').columns['datetime'] }}`) and self-reference (`{{ self.parameters['key'] }}`).
+A templating syntax for referencing another pipe from within pipe parameters (notably the `sql` definition), e.g. `{{ Pipe('plugin:noaa', 'weather') }}`, which resolves to the referenced pipe's [target table](#target-table) at query time. Supports attribute chains (`{{ Pipe('a', 'b').columns['datetime'] }}`) and self-reference (`{{ self.parameters['key'] }}`). On an API, only administrators may use another pipe's attribute chain in a SQL definition.

@@ -97,7 +97,7 @@ impl Deref for SqlPipe {
 impl SqlPipe {
     /// Bind a pipe to a SQL flavor: `pipe.target` with the flavor's truncation.
     pub fn new(pipe: Pipe, flavor: Flavor) -> Result<Self> {
-        let target = pipe.target(Some(flavor.as_str()))?;
+        let target = pipe.checked_target(Some(flavor.as_str()))?;
         Ok(Self::with_target(pipe, target))
     }
 

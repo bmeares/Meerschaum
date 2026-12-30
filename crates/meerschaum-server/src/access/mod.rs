@@ -932,6 +932,9 @@ pub struct IndexedPipe {
     pub parameters: Map,
     /// The target table names (as configured and as the default).
     pub targets: Vec<String>,
+    /// The other pipes of the instance whose table it has, as [`Self::keys_ref`], and whether only
+    /// if they set a target.
+    pub shares: Vec<(String, bool)>,
 }
 
 impl IndexedPipe {
@@ -946,6 +949,12 @@ impl IndexedPipe {
     }
 }
 
+/// [`IndexedPipe::keys_ref`] of any pipe.
+pub(crate) fn keys_ref(pipe: &Pipe) -> String {
+    let location = pipe.location_key().unwrap_or("None");
+    format!("{}|{}|{location}", pipe.connector_keys(), pipe.metric_key())
+}
+
 /// The registered pipes of an instance (one bulk read).
 #[derive(Debug, Clone, Default)]
 pub struct PipeIndex {
@@ -955,6 +964,8 @@ pub struct PipeIndex {
     pub pipes: Vec<IndexedPipe>,
     /// The instance's database identifier clipping rule, also used for SQL definitions.
     pub identifier_byte_limit: Option<usize>,
+    /// The instance's SQL flavor.
+    pub flavor: Option<String>,
 }
 
 impl PipeIndex {
@@ -988,13 +999,44 @@ impl PipeIndex {
         if access.access.is_admin() {
             return crate::sql_guard::HiddenTables::default();
         }
-        crate::sql_guard::HiddenTables::new(
-            self.pipes
+        let hidden = || self.pipes.iter().filter(|p| !access.can_see(&p.parameters));
+        crate::sql_guard::HiddenTables::new(hidden().flat_map(|p| p.targets.iter().cloned()))
+            .with_pipes(self.sharing(hidden()))
+            .with_identifier_byte_limit(self.identifier_byte_limit)
+            .with_flavor(self.flavor.as_deref())
+    }
+
+    /// The pipes that have the table of one of `hidden`, directly or through others.
+    fn sharing<'a>(&'a self, hidden: impl Iterator<Item = &'a IndexedPipe>) -> Vec<String> {
+        let sharing: Vec<&IndexedPipe> =
+            self.pipes.iter().filter(|p| !p.shares.is_empty()).collect();
+        if sharing.is_empty() {
+            return Vec::new();
+        }
+        let sets_target = |p: &IndexedPipe| {
+            let set = |key: &&str| p.parameters.get(*key).is_some_and(Value::truthy);
+            !p.shares.is_empty() || rules::TARGET_KEYS.iter().any(set)
+        };
+        // Every table that is out of reach, and whether a `reference` to its pipe inherits it.
+        let mut tables: HashMap<String, bool> =
+            hidden.map(|p| (p.keys_ref(), sets_target(p))).collect();
+        let mut out = Vec::new();
+        loop {
+            let reached = |(other, inherited): &(String, bool)| {
+                tables.get(other).is_some_and(|sets| *sets || !inherited)
+            };
+            let more: Vec<String> = sharing
                 .iter()
-                .filter(|p| !access.can_see(&p.parameters))
-                .flat_map(|p| p.targets.iter().cloned()),
-        )
-        .with_identifier_byte_limit(self.identifier_byte_limit)
+                .filter(|p| p.shares.iter().any(reached))
+                .map(|p| p.keys_ref())
+                .filter(|keys| !tables.contains_key(keys))
+                .collect();
+            if more.is_empty() {
+                return out;
+            }
+            tables.extend(more.iter().map(|keys| (keys.clone(), true)));
+            out.extend(more);
+        }
     }
 
     /// How many pipes `access` cannot see.
@@ -1062,6 +1104,10 @@ pub(crate) fn index_from_dict(
                     location_key: lk.clone(),
                     parameters: handle.pipe.raw_parameters().clone(),
                     targets: pipe_targets_on(conn, &handle.pipe),
+                    shares: rules::target_sources(handle.pipe.raw_parameters())
+                        .neighbors(instance_keys)
+                        .map(|(pipe, inherited)| (keys_ref(pipe), inherited))
+                        .collect(),
                 });
             }
         }
@@ -1070,6 +1116,7 @@ pub(crate) fn index_from_dict(
         instance_keys: instance_keys.to_string(),
         pipes,
         identifier_byte_limit: conn.sql_identifier_byte_limit(),
+        flavor: conn.sql_flavor().map(Into::into),
     }
 }
 
@@ -1391,6 +1438,7 @@ impl RefFilter {
                     location_key: pipe.location_key().map(str::to_string),
                     parameters: pipe.raw_parameters().clone(),
                     targets: pipe_targets(pipe),
+                    shares: Vec::new(),
                 },
             )));
         }

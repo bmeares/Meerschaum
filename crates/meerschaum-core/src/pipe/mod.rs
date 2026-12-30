@@ -35,6 +35,14 @@ pub use refs::{pipe_from_string, pipe_from_value};
 pub use target::{TruncateError, truncate_item_name, truncate_string_sections_best_effort};
 pub use upsert::{UpsertConfig, parse_upsert_config};
 
+/// Whether a table name, perhaps qualified or quoted, is one of Meerschaum's own.
+pub fn is_internal_table(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let last = last.trim().trim_matches(['"', '`', '[', ']']);
+    last.starts_with("mrsm_") || last.starts_with("_mrsm_")
+}
+
 /// Errors from constructing a pipe or computing an attribute.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PipeError {
@@ -968,6 +976,37 @@ impl Pipe {
     /// truncated.
     pub fn target(&self, sql_flavor: Option<&str>) -> Result<String, PipeError> {
         Ok(self.target_and_default(sql_flavor)?.0)
+    }
+
+    /// [`Pipe::target`], unless it is one of Meerschaum's own tables that the registered
+    /// parameters do not spell out: only a template or a `reference` could have put it there.
+    pub fn checked_target(&self, sql_flavor: Option<&str>) -> Result<String, PipeError> {
+        let target = self.target(sql_flavor)?;
+        self.check_written(&target, self.raw_parameters(), sql_flavor)?;
+        Ok(target)
+    }
+
+    /// Refuse `target`, the resolved target of this pipe, when it is one of Meerschaum's own
+    /// tables and `raw`, the parameters as registered, do not spell it out.
+    pub fn check_written(
+        &self,
+        target: &str,
+        raw: &Map,
+        sql_flavor: Option<&str>,
+    ) -> Result<(), PipeError> {
+        if !is_internal_table(target) {
+            return Ok(());
+        }
+        let mut written = self.clone();
+        written.set_parameters(raw.clone());
+        written.resolution_snapshot = true;
+        if written.target(sql_flavor)? == target {
+            return Ok(());
+        }
+        Err(PipeError::ValueError(format!(
+            "Refusing the target '{target}' of {self}: a template or a `reference` may not name \
+             one of Meerschaum's own tables."
+        )))
     }
 
     fn target_and_default(&self, sql_flavor: Option<&str>) -> Result<(String, bool), PipeError> {

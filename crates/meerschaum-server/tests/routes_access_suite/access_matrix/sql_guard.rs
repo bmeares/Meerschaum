@@ -224,7 +224,14 @@ async fn a_target_cannot_change_through_another_pipe() {
     let (otto, admin) = (token(&f, "otto").await, token(&f, "admin").await);
     let named = "{{ Pipe('plugin:ops', 'pressure', instance='sql:fixture').target }}";
     let taken = "{{ Pipe('plugin:ops', 'pressure', instance='sql:fixture').parameters['t'] }}";
-    for (metric, target, saved) in [("named", named, true), ("taken", taken, false)] {
+    let joined = "{{ Pipe('plugin:ops', 'pressure').target }}_users";
+    let elsewhere = "{{ Pipe('plugin:ops', 'pressure', instance='sql:other').target }}";
+    for (metric, target, saved) in [
+        ("named", named, true),
+        ("taken", taken, false),
+        ("joined", joined, false),
+        ("elsewhere", elsewhere, false),
+    ] {
         let path = url(("plugin:ops", metric), "/register");
         let r = call(&f, "POST", &otto, &path, Some(json!({"target": target}))).await;
         assert_eq!(r.status == StatusCode::OK, saved, "{metric}: {}", r.text());
@@ -242,8 +249,113 @@ async fn a_target_cannot_change_through_another_pipe() {
     let path = url(("plugin:shared", "taken"), "/data");
     let r = call(&f, "POST", &otto, &path, Some(json!([{"id": 1}]))).await;
     assert!(!r.status.is_success(), "{}", r.text());
-    let path = url(("plugin:ops", "named"), "/attributes");
-    assert_eq!(get(&f, &otto, &path).await.status, StatusCode::OK);
+    // Pipes that share the table of another are visible only as long as that one is.
+    let path = url(("plugin:ops", "kid"), "/register");
+    let kid = json!({"reference": "Pipe('plugin:ops', 'named')"});
+    let r = call(&f, "POST", &otto, &path, Some(kid)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // A pipe that only takes settings from it has a table of its own.
+    let path = url(("plugin:ops", "settings"), "/register");
+    let settings = json!({"reference": "Pipe('plugin:ops', 'pressure')"});
+    let r = call(&f, "POST", &otto, &path, Some(settings)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for status in [StatusCode::OK, StatusCode::NOT_FOUND] {
+        let r = get(&f, &otto, &url(("plugin:ops", "settings"), "/attributes")).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        for metric in ["named", "kid"] {
+            let r = get(&f, &otto, &url(("plugin:ops", metric), "/attributes")).await;
+            assert_eq!(r.status, status, "{metric}: {}", r.text());
+        }
+        let path = url(("plugin:ops", "pressure"), "/edit?patch=true");
+        let access = json!({"access": {"owner": "ed", "team": "Data", "visibility": "private"}});
+        let r = call(&f, "PATCH", &admin, &path, Some(access)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    }
+}
+
+/// A name that this pipe does not use (its `target` wins), or a `schema`, reaches other pipes
+/// through a `reference` or a template.
+#[tokio::test]
+async fn every_name_of_a_pipe_is_checked() {
+    let f = fixture().await;
+    let otto = token(&f, "otto").await;
+    let plain = "Pipe('plugin:ops', 'pressure')";
+    let inline = "Pipe('plugin:ops', 'pressure', parameters={'target': 'mrsm_users'})";
+    for (metric, parameters, saved) in [
+        ("plain", json!({"reference": plain}), true),
+        ("inline", json!({"reference": inline}), false),
+        (
+            "shadowed",
+            json!({"target": "a", "target_name": "{{ self.parameters['b'] }}", "b": "mrsm_users"}),
+            false,
+        ),
+        (
+            "schema",
+            json!({"schema": "{{ self.parameters['b'] }}", "b": "*/ UNION SELECT 1 /*"}),
+            false,
+        ),
+        (
+            "config",
+            json!({"target": "{{ self.parameters['b'] }}{{ self.parameters['c'] }}",
+            "b": "MRSM", "c": "{meerschaum:instance}", "d": "MRSM{meerschaum:instance}"}),
+            false,
+        ),
+    ] {
+        let path = url(("plugin:ops", metric), "/register");
+        let r = call(&f, "POST", &otto, &path, Some(parameters)).await;
+        assert_eq!(r.status == StatusCode::OK, saved, "{metric}: {}", r.text());
+    }
+}
+
+#[tokio::test]
+async fn a_definition_cannot_become_other_sql_later() {
+    let f = fixture_with(|cfg| {
+        cfg.allow_multiple_instances = true;
+        cfg.allowed_instance_keys = vec![INSTANCE.into(), "sql:main".into()];
+    })
+    .await;
+    let otto = token(&f, "otto").await;
+    let table = "{{ Pipe('plugin:ops', 'pressure', instance='sql:main') }}";
+    for (metric, parameters, refusal) in [
+        (
+            "table",
+            json!({"sql": format!("SELECT * FROM {table}")}),
+            "",
+        ),
+        (
+            "quoted",
+            json!({"sql": format!("SELECT 1 AS \"{table}\"")}),
+            "inside a quoted name",
+        ),
+        ("open", json!({"sql": "SELECT 1 AS \"a"}), "ends inside"),
+        (
+            "config",
+            json!({"sql": "SELECT '{{ self.parameters['b'] }}{{ self.parameters['c'] }}'",
+            "b": "MRSM", "c": "{meerschaum:instance}", "d": "MRSM{meerschaum:instance}"}),
+            "config reference",
+        ),
+        (
+            "nested",
+            json!({"sql": "SELECT {{ self.parameters['b'] }}", "b": "{{ self.parameters['c'] }}", "c": 1}),
+            "does not resolve",
+        ),
+        (
+            "empty",
+            json!({"fetch": {"definition": "{{ self.parameters['b'] }}"}, "b": "",
+            "reference": "Pipe('plugin:ops', 'pressure')"}),
+            "of its own",
+        ),
+    ] {
+        let path = url(("sql:main", metric), "/register");
+        let r = call(&f, "POST", &otto, &path, Some(parameters)).await;
+        assert_eq!(
+            r.status == StatusCode::OK,
+            refusal.is_empty(),
+            "{metric}: {}",
+            r.text()
+        );
+        assert!(r.text().contains(refusal), "{metric}: {}", r.text());
+    }
 }
 
 #[tokio::test]

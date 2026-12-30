@@ -108,9 +108,22 @@ pub fn core_pipe(obj: &Bound<'_, PyAny>, view: ParamsView) -> PyResult<Pipe> {
     if let Some(ik) = ik {
         builder = builder.instance(&ik);
     }
-    builder
+    let pipe = builder
         .build()
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    // The connector sees only the resolved parameters.
+    if matches!(view, ParamsView::Resolved)
+        && let Ok(target) = pipe.target(None)
+        && meerschaum_core::pipe::is_internal_table(&target)
+        && let Ok(raw) = obj
+            .getattr("_attributes")
+            .and_then(|a| a.get_item("parameters"))
+        && !raw.is_none()
+    {
+        pipe.check_written(&target, &map_of(&raw)?, None)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    }
+    Ok(pipe)
 }
 
 /// The pipe's columns types from `pipe.get_columns_types()`, which v4's SQL methods consult

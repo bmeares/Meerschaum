@@ -60,9 +60,9 @@ fn token_regex(quoted_name: &str, other: &str) -> Regex {
 }
 
 /// `query` with each table called one of `names` (after `FROM` or `JOIN`) replaced by `table`,
-/// and with `columns` the `name.` before a column too. `None` when there is no such table, or
-/// when the query could be read in two ways: a replacement must not change what is a string or a
-/// comment.
+/// and with `columns` the `name.` before a column too. `None` when there is no such table, when
+/// `columns` is set and the name is also used in some other way (an alias, `FROM a, name`), or when
+/// the query could be read in two ways: a replacement must not change what is a string or a comment.
 pub(crate) fn replace_tables(
     query: &str,
     flavor: Flavor,
@@ -99,6 +99,8 @@ pub(crate) fn replace_tables(
                 names.contains(&text) && !query[token.end()..].starts_with(['\'', '"', '`', ']']);
             found |= is_table;
             is_table.then_some(text)
+        } else if columns && names.contains(&text) {
+            return None;
         } else {
             // Qualified columns may precede the table reference in the SELECT list.
             names.iter().copied().find(|name| {

@@ -983,31 +983,20 @@ pub fn access_sql_definition_changed(
     Ok(access::sql_definition_changed(connector_keys, &old, &new))
 }
 
-/// `_core.access_sql_definition_refusal(connector_keys, parameters)`: why only an administrator
-/// may save the pipe's SQL definition (`None` when anyone who may define SQL can).
+/// `_core.access_target_refusal(parameters)`: why the pipe's target may not be used by anyone but
+/// an administrator (`None` when it may).
 #[pyfunction]
-pub fn access_sql_definition_refusal(
-    connector_keys: &str,
-    parameters: &Bound<'_, PyAny>,
-) -> PyResult<Option<&'static str>> {
+pub fn access_target_refusal(parameters: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
     let parameters = map_of(Some(parameters))?.unwrap_or_default();
-    Ok(access::definition_sources(connector_keys, &parameters).save_refusal())
+    Ok(access::target_sources(&parameters).refusal)
 }
 
-/// `_core.access_target_refusal(parameters, target=None)`: why the pipe's target may not be
-/// used (`None` when it may), or with the resolved `target`, why it may not be saved.
-/// Administrators skip both.
+/// `_core.access_target_changed(old, new)`: whether an edit can change the pipe's table.
 #[pyfunction]
-#[pyo3(signature = (parameters, target=None))]
-pub fn access_target_refusal(
-    parameters: &Bound<'_, PyAny>,
-    target: Option<&str>,
-) -> PyResult<Option<String>> {
-    let parameters = map_of(Some(parameters))?.unwrap_or_default();
-    Ok(match target {
-        Some(target) => meerschaum_server::sql_guard::check_new_target(&parameters, target).err(),
-        None => access::target_sources(&parameters).refusal.map(Into::into),
-    })
+pub fn access_target_changed(old: &Bound<'_, PyAny>, new: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let old = map_of(Some(old))?.unwrap_or_default();
+    let new = map_of(Some(new))?.unwrap_or_default();
+    Ok(access::target_sources(&old).values != access::target_sources(&new).values)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1029,26 +1018,78 @@ fn runtime_err(e: impl std::fmt::Display) -> PyErr {
 }
 
 /// `_core.access_pipe_targets(pipe, context)`: configured, legacy and physical table aliases,
-/// with the backend's identifier clipping rule. This only inspects connector metadata.
+/// with the backend's identifier clipping rule. Only templates read the instance.
 #[pyfunction]
 pub fn access_pipe_targets<'py>(
     py: Python<'py>,
     pipe: &Bound<'py, PyAny>,
     context: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let core = core_pipe(pipe, ParamsView::Unresolved)?;
+    let mut core = core_pipe(pipe, ParamsView::Unresolved)?;
     let conn = instance_of(py, &core, context)?;
+    // The table may be that of another pipe.
+    if meerschaum_connector::template::needs_instance_resolution(&core) {
+        let (conn, pipe) = (conn.clone(), core.clone());
+        let defaults = crate::core_api::py_defaults(py)?;
+        (core, _) = facade::spawn_block_on(py, async move {
+            meerschaum_connector::template::resolve_templates(&pipe, conn.as_ref(), &defaults, "")
+                .await
+        });
+    }
     let out = PyDict::new(py);
     out.set_item(
         "targets",
         meerschaum_server::access::pipe_targets_on(conn.as_ref(), &core),
     )?;
     out.set_item("identifier_byte_limit", conn.sql_identifier_byte_limit())?;
+    out.set_item("flavor", conn.sql_flavor())?;
     out.set_item(
         "definition_instance_keys",
         meerschaum_server::access::guard::definition_instance_keys(&core),
     )?;
     Ok(out)
+}
+
+type SavedTables = (Vec<String>, Option<usize>, Option<String>);
+
+/// `_core.access_check_saved(pipe, context, hidden, definition_hidden=None)`: why someone other
+/// than an administrator may not save the target and, with the hidden tables of its source, the
+/// SQL definition in the pipe's parameters (`None` when they may). Each `hidden` is
+/// `(names, identifier_byte_limit, flavor)`.
+#[pyfunction]
+#[pyo3(signature = (pipe, context, hidden, definition_hidden=None))]
+pub fn access_check_saved(
+    py: Python<'_>,
+    pipe: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyDict>,
+    hidden: SavedTables,
+    definition_hidden: Option<SavedTables>,
+) -> PyResult<Option<String>> {
+    let core = core_pipe(pipe, ParamsView::Raw)?;
+    let conn = instance_of(py, &core, context)?;
+    let tables = |(names, limit, flavor): SavedTables| {
+        meerschaum_server::sql_guard::HiddenTables::new(names)
+            .with_identifier_byte_limit(limit)
+            .with_flavor(flavor.as_deref())
+    };
+    let (hidden, definition_hidden) = (tables(hidden), definition_hidden.map(tables));
+    let defaults = crate::core_api::py_defaults(py)?;
+    let checked = facade::spawn_block_on(py, async move {
+        let new = core.raw_parameters();
+        let definition_hidden = definition_hidden.as_ref();
+        meerschaum_server::access::guard::check_saved(
+            conn.as_ref(),
+            &core,
+            None,
+            new,
+            &hidden,
+            definition_hidden,
+            &defaults,
+        )
+        .await
+        .map_err(|e| e.detail_text())
+    });
+    Ok(checked.err())
 }
 
 /// `_core.access_sql_guard(text, hidden, identifier_byte_limit=None, target=False)`: the
@@ -1448,7 +1489,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_valid_team_name, m)?)?;
     m.add_function(wrap_pyfunction!(access_same_team, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_definition_changed, m)?)?;
-    m.add_function(wrap_pyfunction!(access_sql_definition_refusal, m)?)?;
+    m.add_function(wrap_pyfunction!(access_target_changed, m)?)?;
+    m.add_function(wrap_pyfunction!(access_check_saved, m)?)?;
     m.add_function(wrap_pyfunction!(access_target_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(access_pipe_targets, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_guard, m)?)?;

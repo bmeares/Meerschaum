@@ -250,8 +250,9 @@ async fn rename_pipe_inner(ctx: Ctx, ck: String, mk: String, lk: String, body: B
     let pipe_team = meerschaum_core::access::PipeAccess::from_parameters(&dest_params).team;
     access::guard::check_pipe_connector(&ctx.state, &access, &new_ck, pipe_team.as_deref())?;
 
-    // A definition can insert the pipe's own keys (`{{ self.metric }}`).
-    let sources = meerschaum_core::access::definition_sources(&new_ck, &dest_params).values;
+    // A definition or a target can insert the pipe's own keys (`{{ self.metric }}`).
+    let mut sources = meerschaum_core::access::definition_sources(&new_ck, &dest_params).values;
+    sources.extend(meerschaum_core::access::target_sources(&dest_params).values);
     let names_itself = Value::List(sources).to_json_string().contains("self");
     let old_params_for_guard = if new_ck != h.pipe.connector_keys() || names_itself {
         None

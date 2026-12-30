@@ -36,7 +36,8 @@ def _viewer(viewer: Any = None) -> Any:
 
 
 def _targets_changed(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
-    return any((old or {}).get(key) != (new or {}).get(key) for key in sql_guard.TARGET_KEYS)
+    from meerschaum import _core
+    return _core.access_target_changed(old or {}, new or {})
 
 
 def connector_allows(viewer: Any, connector_keys: str, team: Optional[str]) -> SuccessTuple:
