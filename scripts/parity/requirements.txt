@@ -4,7 +4,7 @@
 # with. Bump them deliberately and regenerate every fixture in the same change.
 numpy==2.4.2
 pandas==3.0.0
-pyarrow==23.0.0
+pyarrow==26.0.1
 pyodbc==5.3.0
 # Oracle driver of the v4 reference (thick mode, Instant Client): the Oracle parity probes of the
 # crate tests compare against v4.1.4 on the Oracle test container.
