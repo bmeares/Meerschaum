@@ -122,8 +122,12 @@ def check_parameters(
         pipe.connector_keys, pipe.metric_key, pipe.location_key,
         instance=pipe.instance_connector, parameters=parameters, temporary=True,
     )
+    from meerschaum import _core
     for target in (() if admin else pipe_metadata(candidate)['targets']):
-        refusal = check_target(target, hidden)
+        refusal = (
+            check_target(target, hidden)
+            or _core.access_target_refusal(parameters or {}, target)
+        )
         if refusal:
             return refusal
     source_hidden = hidden
@@ -143,7 +147,6 @@ def check_parameters(
     if admin:
         return None
     if check_definitions:
-        from meerschaum import _core
         refusal = _core.access_sql_definition_refusal(str(pipe.connector_keys), parameters or {})
         if refusal:
             return refusal

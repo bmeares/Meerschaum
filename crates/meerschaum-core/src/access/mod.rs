@@ -86,7 +86,7 @@ pub use teams::*;
 // ---------------------------------------------------------------------------------------------
 
 mod definition;
-pub use definition::{DefinitionSources, definition_sources};
+pub use definition::{TARGET_KEYS, TemplateSources, definition_sources, target_sources};
 
 /// Whether going from `old` to `new` parameters sets or changes a pipe's SQL definition: its
 /// `fetch:definition`, `definition`, `sql` or `query`, a parameter it inserts with

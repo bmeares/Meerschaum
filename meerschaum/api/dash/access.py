@@ -242,7 +242,10 @@ def _can_see(
         return False
     if not _rule('can_see', viewer, parameters, reservation):
         return False
+    from meerschaum import _core
     from meerschaum.api.dash.sql_guard import TARGET_KEYS, check_target
+    if _core.access_target_refusal(parameters):
+        return False
     return not any(
         check_target(str(parameters[key]), ())
         for key in TARGET_KEYS if parameters.get(key)

@@ -618,8 +618,8 @@ fn targets() {
     assert!(check_target("mrsm_users", &hidden).is_err());
     assert!(check_target("\"mrsm_tokens\"", &hidden).is_err());
     assert!(check_target("", &hidden).is_ok());
-    for target in ["--", "a /* b", "a\nb", "it's", "$$"] {
-        assert!(check_target(target, &hidden).is_err(), "{target:?}");
+    for target in ["--", "a /* b", "a\nb", "it's", "$$", "{{ self.x }}"] {
+        assert!(check_new_target(&Map::new(), target).is_err(), "{target:?}");
     }
-    assert!(check_target("Sales (USD) - 2026", &hidden).is_ok());
+    assert!(check_new_target(&Map::new(), "Sales (USD) - 2026").is_ok());
 }

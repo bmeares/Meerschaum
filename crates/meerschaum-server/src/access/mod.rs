@@ -360,17 +360,22 @@ impl InstanceAccess<'_> {
         })
     }
 
-    /// [`Access::can_see_pipe`] with this instance's reservation.
+    /// [`Access::can_see_pipe`] with this instance's reservation. A pipe whose target takes text
+    /// from another pipe's parameters is hidden: these checks read its target before
+    /// `{{ Pipe() }}` templates are resolved, and that text may name any table.
     pub fn can_see_pipe(&self, pipe: &Pipe) -> bool {
         self.can_see(pipe.raw_parameters())
             && (self.access.is_admin()
-                || pipe.target(None).is_ok_and(|target| {
-                    crate::sql_guard::check_target(
-                        &target,
-                        &crate::sql_guard::HiddenTables::default(),
-                    )
-                    .is_ok()
-                }))
+                || rules::target_sources(pipe.raw_parameters())
+                    .refusal
+                    .is_none()
+                    && pipe.target(None).is_ok_and(|target| {
+                        crate::sql_guard::check_target(
+                            &target,
+                            &crate::sql_guard::HiddenTables::default(),
+                        )
+                        .is_ok()
+                    }))
     }
 
     /// [`Access::can_see_pipe`] for an entry of this instance's bulk pipe index.
@@ -378,13 +383,14 @@ impl InstanceAccess<'_> {
         self.can_see(&pipe.parameters)
             && (self.access.is_admin()
                 || (pipe.connector_keys == "mrsm" && pipe.metric_key == "pipeline")
-                || pipe.targets.iter().all(|target| {
-                    crate::sql_guard::check_target(
-                        target,
-                        &crate::sql_guard::HiddenTables::default(),
-                    )
-                    .is_ok()
-                }))
+                || rules::target_sources(&pipe.parameters).refusal.is_none()
+                    && pipe.targets.iter().all(|target| {
+                        crate::sql_guard::check_target(
+                            target,
+                            &crate::sql_guard::HiddenTables::default(),
+                        )
+                        .is_ok()
+                    }))
     }
 
     /// Whether the caller may change a pipe with these parameters (within its permissions).

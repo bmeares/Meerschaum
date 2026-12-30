@@ -944,6 +944,36 @@ fn sql_definitions_include_what_their_templates_insert() {
 }
 
 #[test]
+fn targets_take_no_text_that_another_pipe_can_change() {
+    let refused = |parameters: &str| target_sources(&map(parameters)).refusal.is_some();
+    for target in [
+        "table",
+        "{{ self.parameters['t'] }}",
+        "{{ self.metric }}_{{ Pipe('sql:main', 'a').metric_key }}",
+        "{{ Pipe('sql:main', 'a') }}",
+        "{{ Pipe('sql:main', 'a').target }}",
+        "{{ Pipe('sql:main', 'a').parameters['target'] }}",
+    ] {
+        let parameters = format!(r#"{{"target": "{target}", "t": "a"}}"#);
+        assert!(!refused(&parameters), "{target}");
+        assert!(!refused(&format!(
+            r#"{{"reference": "a", "tags": "{target}"}}"#
+        )));
+    }
+    for parameters in [
+        r#"{"target": "{{ Pipe('sql:main', 'a').parameters['t'] }}"}"#,
+        r#"{"target_name": "{{ Pipe('sql:main', 'a').columns['t'] }}"}"#,
+        r#"{"target": "{{ self.parameters['t'] }}", "t": "{{ Pipe('sql:main', 'a').tags[0] }}"}"#,
+        r#"{"target": "{{ self.columns['t'] }}", "reference": "{{ Pipe('sql:main', 'a') }}"}"#,
+    ] {
+        assert!(refused(parameters), "{parameters}");
+    }
+    let config = map(r#"{"target": "{{ self.parameters['t'] }}", "t": "MRSM{meerschaum:a}"}"#);
+    let sources = target_sources(&config);
+    assert!(sources.refusal.is_none() && sources.save_refusal().is_some());
+}
+
+#[test]
 fn serde_names() {
     assert_eq!(
         serde_json::to_string(&Role::Operator).unwrap(),

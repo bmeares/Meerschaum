@@ -991,7 +991,23 @@ pub fn access_sql_definition_refusal(
     parameters: &Bound<'_, PyAny>,
 ) -> PyResult<Option<&'static str>> {
     let parameters = map_of(Some(parameters))?.unwrap_or_default();
-    Ok(access::definition_sources(connector_keys, &parameters).refusal)
+    Ok(access::definition_sources(connector_keys, &parameters).save_refusal())
+}
+
+/// `_core.access_target_refusal(parameters, target=None)`: why the pipe's target may not be
+/// used (`None` when it may), or with the resolved `target`, why it may not be saved.
+/// Administrators skip both.
+#[pyfunction]
+#[pyo3(signature = (parameters, target=None))]
+pub fn access_target_refusal(
+    parameters: &Bound<'_, PyAny>,
+    target: Option<&str>,
+) -> PyResult<Option<String>> {
+    let parameters = map_of(Some(parameters))?.unwrap_or_default();
+    Ok(match target {
+        Some(target) => meerschaum_server::sql_guard::check_new_target(&parameters, target).err(),
+        None => access::target_sources(&parameters).refusal.map(Into::into),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1433,6 +1449,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_same_team, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_definition_changed, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_definition_refusal, m)?)?;
+    m.add_function(wrap_pyfunction!(access_target_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(access_pipe_targets, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_guard, m)?)?;
     m.add_function(wrap_pyfunction!(get_teams, m)?)?;

@@ -320,9 +320,9 @@ pub async fn check_parameters(
         check_pipe_target(conn.as_ref(), &candidate, &hidden)?;
     }
     // A target of its own: never an internal table or a hidden pipe's.
-    for key in sql_guard::TARGET_KEYS {
-        if let Some(target) = new.get(*key).filter(|v| v.truthy()).map(Value::py_str)
-            && old.and_then(|o| o.get(*key)).map(Value::py_str) != Some(target.clone())
+    for key in rules::TARGET_KEYS {
+        if let Some(target) = new.get(key).filter(|v| v.truthy()).map(Value::py_str)
+            && old.and_then(|o| o.get(key)).map(Value::py_str) != Some(target.clone())
         {
             sql_guard::check_target(&target, &hidden).map_err(forbidden)?;
         }
@@ -358,15 +358,19 @@ pub async fn check_parameters(
     let (resolved, _) =
         meerschaum_connector::template::resolve_pipe(&candidate, conn.as_ref(), None, &defaults)
             .await;
-    if let Ok(target) = resolved.target(None)
-        && previous_target.as_deref() != Some(target.as_str())
-    {
-        check_pipe_target(conn.as_ref(), &resolved, &hidden)?;
+    if let Ok(target) = resolved.target(None) {
+        if previous_target.as_deref() != Some(target.as_str()) {
+            check_pipe_target(conn.as_ref(), &resolved, &hidden)?;
+        }
+        let sources = |parameters| rules::target_sources(parameters).values;
+        if old.is_none_or(|old| sources(old) != sources(new)) {
+            sql_guard::check_new_target(new, &target).map_err(forbidden)?;
+        }
     }
     let Some(definition_hidden) = definition_hidden else {
         return Ok(());
     };
-    if let Some(reason) = rules::definition_sources(pipe.connector_keys(), new).refusal {
+    if let Some(reason) = rules::definition_sources(pipe.connector_keys(), new).save_refusal() {
         return Err(forbidden(reason));
     }
     let policy = sql_guard::SqlPolicy::PipeDefinition {

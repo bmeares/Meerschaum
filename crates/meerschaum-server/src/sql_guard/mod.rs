@@ -42,6 +42,7 @@ mod tests;
 
 use std::fmt;
 
+use meerschaum_core::access::target_sources;
 use meerschaum_core::cte::wrap_with_cte;
 use meerschaum_core::pyfmt::py_strip;
 use meerschaum_core::{Map, Value};
@@ -60,10 +61,6 @@ pub(crate) const DEFINITION_KEYS: &[&[&str]] = &[
     &["query"],
     &["sql"],
 ];
-
-/// The target-name parameters of a pipe.
-pub(crate) const TARGET_KEYS: &[&str] =
-    &["target", "target_name", "target_table", "target_table_name"];
 
 /// v4's `PROTECTED_TABLES`: the instance tables `read_sql` and the pipe tools refuse.
 pub(crate) const PROTECTED_TABLES: &[&str] =
@@ -407,6 +404,33 @@ fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
+/// Check the target a caller who is not an administrator saves in `parameters`, which resolves to
+/// `target`, besides [`check_target`].
+pub fn check_new_target(parameters: &Map, target: &str) -> Result<(), String> {
+    if let Some(reason) = target_sources(parameters).save_refusal() {
+        return Err(reason.into());
+    }
+    // A pipe with a `reference` to this one could resolve what this one cannot.
+    if target.contains("{{") {
+        return Err(format!(
+            "Refusing a target whose template does not resolve: '{target}'."
+        ));
+    }
+    // `{{ Pipe() }}` puts the name into definitions, where these could end a string or comment.
+    if target.contains(|c: char| {
+        c.is_control() || matches!(c, '\'' | '\\' | ';' | '\u{2028}' | '\u{2029}')
+    }) || ["--", "/*", "*/", "$$"]
+        .iter()
+        .any(|mark| target.contains(mark))
+    {
+        return Err(format!(
+            "Refusing to target '{}': a table name may not contain quotes, comments or line breaks.",
+            target.escape_debug()
+        ));
+    }
+    Ok(())
+}
+
 /// Check a target table name (`target`, `target_name`, `target_table`, `target_table_name`) a
 /// caller who is not an administrator gives a pipe: never an internal table, never the table of
 /// a pipe the caller cannot see.
@@ -430,18 +454,6 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
     if last.starts_with("mrsm_") || last.starts_with("_mrsm_") {
         return Err(format!(
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
-        ));
-    }
-    // `{{ Pipe() }}` puts the name into definitions, where these could end a string or comment.
-    if target.contains(|c: char| {
-        c.is_control() || matches!(c, '\'' | '\\' | ';' | '\u{2028}' | '\u{2029}')
-    }) || ["--", "/*", "*/", "$$"]
-        .iter()
-        .any(|mark| target.contains(mark))
-    {
-        return Err(format!(
-            "Refusing to target '{}': a table name may not contain quotes, comments or line breaks.",
-            target.escape_debug()
         ));
     }
     let readings = Readings::new(target);

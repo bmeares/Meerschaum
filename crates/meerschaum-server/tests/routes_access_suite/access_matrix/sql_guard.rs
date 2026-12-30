@@ -219,6 +219,34 @@ async fn an_edit_of_a_parameter_that_a_definition_inserts_is_checked() {
 }
 
 #[tokio::test]
+async fn a_target_cannot_change_through_another_pipe() {
+    let f = fixture().await;
+    let (otto, admin) = (token(&f, "otto").await, token(&f, "admin").await);
+    let named = "{{ Pipe('plugin:ops', 'pressure', instance='sql:fixture').target }}";
+    let taken = "{{ Pipe('plugin:ops', 'pressure', instance='sql:fixture').parameters['t'] }}";
+    for (metric, target, saved) in [("named", named, true), ("taken", taken, false)] {
+        let path = url(("plugin:ops", metric), "/register");
+        let r = call(&f, "POST", &otto, &path, Some(json!({"target": target}))).await;
+        assert_eq!(r.status == StatusCode::OK, saved, "{metric}: {}", r.text());
+    }
+    // An administrator may save one. For others it is hidden: it may name any table.
+    register(
+        &f.instance,
+        ("plugin:shared", "taken"),
+        json!({"target": taken}),
+    )
+    .await;
+    let path = url(("plugin:shared", "taken"), "/attributes");
+    assert_eq!(get(&f, &admin, &path).await.status, StatusCode::OK);
+    assert_eq!(get(&f, &otto, &path).await.status, StatusCode::NOT_FOUND);
+    let path = url(("plugin:shared", "taken"), "/data");
+    let r = call(&f, "POST", &otto, &path, Some(json!([{"id": 1}]))).await;
+    assert!(!r.status.is_success(), "{}", r.text());
+    let path = url(("plugin:ops", "named"), "/attributes");
+    assert_eq!(get(&f, &otto, &path).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn definitions_use_the_sources_visibility_byte_limit_and_instance_policy() {
     let mut f = fixture_with(|cfg| {
         cfg.allow_multiple_instances = true;

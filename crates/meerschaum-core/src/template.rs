@@ -282,7 +282,7 @@ fn index_value(value: &Value, key: &Value) -> Result<Value, String> {
 pub const MAX_TEMPLATE_DEPTH: usize = 32;
 
 /// Attributes that do not depend on parameters, so they need no parameter resolution.
-const KEY_ATTRIBUTES: &[&str] = &[
+pub(crate) const KEY_ATTRIBUTES: &[&str] = &[
     "connector_keys",
     "connector_key",
     "connector",
