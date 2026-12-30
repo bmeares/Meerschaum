@@ -44,7 +44,7 @@ use std::fmt;
 
 use meerschaum_core::{Map, Value};
 
-use lexer::{Readings, identifier_chains};
+use lexer::{Readings, identifier_chains, plain_spaces};
 use policy::{
     Step, check_config_reference, check_enclosed, check_hidden_tables, check_internal_tables,
     check_protected_tables, check_read_only, check_source_broker,
@@ -313,7 +313,7 @@ impl HiddenTables {
     {
         let mut out: Vec<String> = Vec::new();
         for name in names {
-            let name = name.as_ref().trim().to_lowercase();
+            let name = plain_spaces(&name.as_ref().to_lowercase());
             if !name.is_empty() && !out.contains(&name) {
                 out.push(name);
             }
@@ -339,7 +339,7 @@ impl HiddenTables {
         while !identifier.is_char_boundary(end) {
             end -= 1;
         }
-        identifier[..end].to_lowercase()
+        plain_spaces(&identifier[..end].to_lowercase())
     }
 
     fn is_empty(&self) -> bool {
@@ -390,7 +390,7 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
                 .into(),
         );
     }
-    let lower = target.trim().to_lowercase();
+    let lower = plain_spaces(&target.to_lowercase());
     if lower.is_empty() {
         return Ok(());
     }

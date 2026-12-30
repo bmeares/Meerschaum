@@ -4,7 +4,8 @@
 //! function allowlist; with the keyword and catalog lists they read.
 
 use super::lexer::{
-    Readings, Token, ascii_word_spans, contains_word, identifier_chains, opens_call, unquoted_words,
+    Readings, Token, ascii_word_spans, contains_word, identifier_chains, opens_call, plain_spaces,
+    unquoted_words,
 };
 use super::{
     HiddenTables, MUTATING_FUNCTIONS, MUTATING_KEYWORDS, MUTATING_WORD_PREFIXES, PROTECTED_TABLES,
@@ -115,6 +116,7 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "force_checkpoint",
     "histogram_values",
     "json_execute_serialized_sql",
+    "json_serialize_plan",
     "pandas_scan",
     "parquet_bloom_probe",
     "parquet_file_metadata",
@@ -230,7 +232,7 @@ pub(super) enum Step {
     /// Refuse executable comments (`/*! ... */`) under any reading.
     Lexing,
     /// One statement under every reading, which stays inside the parentheses a definition is put
-    /// in: a `;` or an unmatched `)` would leave them and could write.
+    /// in (a `;` or an unmatched `)` would leave them and could write) and does not write itself.
     Enclosed,
     /// One read-only statement under every reading (or a bare table name); includes `Lexing`.
     ReadOnly,
@@ -375,7 +377,48 @@ fn statements(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
         .filter(|stmt| !stmt.is_empty())
 }
 
-/// At most one statement (a trailing `;` is fine) with no unmatched `)`, under every reading.
+/// Whether a statement of one reading inserts, updates, deletes, merges, truncates or copies,
+/// which PostgreSQL and DuckDB 2 also do inside a `WITH` query.
+fn writes(tokens: &[Token]) -> bool {
+    let word = |i: usize| match tokens.get(i) {
+        Some(Token::Ident {
+            name,
+            quoted: false,
+        }) => name.to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let last_set = (0..tokens.len()).rev().find(|&i| word(i) == "set");
+    (0..tokens.len()).any(|i| {
+        let next = word(i + 1);
+        let statement = match word(i).as_str() {
+            "insert" => {
+                next == "into"
+                    || next == "or" && matches!(word(i + 2).as_str(), "replace" | "ignore")
+            }
+            "merge" => next == "into",
+            "delete" => next == "from",
+            "truncate" => matches!(tokens.get(i + 1), Some(Token::Ident { .. } | Token::Str(_))),
+            "copy" => tokens
+                .get(i + 1)
+                .is_some_and(|t| !matches!(t, Token::Punct(c) if *c != '(')),
+            "update" => last_set > Some(i + 1),
+            _ => false,
+        };
+        // `SELECT id, delete FROM t` reads a column.
+        let column = i > 0
+            && match &tokens[i - 1] {
+                Token::Punct(c) => !matches!(c, '(' | ')' | ';'),
+                _ => matches!(
+                    word(i - 1).as_str(),
+                    "select" | "distinct" | "all" | "as" | "from" | "join"
+                ),
+            };
+        statement && !column
+    })
+}
+
+/// At most one statement (a trailing `;` is fine), which does not write and has no unmatched `)`,
+/// under every reading.
 pub(super) fn check_enclosed(readings: &Readings, phrasing: Phrasing) -> Result<(), SqlError> {
     if readings
         .tokens()
@@ -400,6 +443,12 @@ pub(super) fn check_enclosed(readings: &Readings, phrasing: Phrasing) -> Result<
     if readings.tokens().any(leaves) {
         return Err(SqlError::forbidden(format!(
             "Refusing {} with a `)` that closes nothing.",
+            phrasing.subject
+        )));
+    }
+    if readings.tokens().any(writes) {
+        return Err(SqlError::forbidden(format!(
+            "Refusing {} that writes to the database.",
             phrasing.subject
         )));
     }
@@ -525,7 +574,7 @@ fn check_histogram(tokens: &[Token], context: &str) -> Result<(), SqlError> {
     });
     if table {
         return Err(SqlError::forbidden(format!(
-            "Refusing SQL that calls `histogram()` with a second argument that is not a number \
+            "Refusing SQL that calls `histogram()` with a second argument that is not a plain number \
              {context}: it can read tables it does not name."
         )));
     }
@@ -568,6 +617,12 @@ pub(super) fn check_internal_tables(
     for tokens in readings.tokens() {
         check_histogram(tokens, context)?;
         for (idx, token) in tokens.iter().enumerate() {
+            // DuckDB 1 reads the table a string names, which an escape can hide from the text.
+            if let Token::Str(text) = token {
+                for (start, end) in ascii_word_spans(text) {
+                    check_internal_word(&text[start..end], false, context)?;
+                }
+            }
             if let Token::Ident { name, .. } = token
                 && let Some(&(start, end)) = ascii_word_spans(name).last()
             {
@@ -612,7 +667,7 @@ pub(super) fn check_hidden_tables(
         }
         for token in tokens {
             if let Token::Str(raw) = token {
-                let literal = raw.to_lowercase();
+                let literal = plain_spaces(&raw.to_lowercase());
                 if let Some(name) = hidden.names.iter().find(|h| contains_word(&literal, h)) {
                     return Err(SqlError::forbidden(format!(
                         "Refusing {} that names '{name}' in a string: it is the table of \

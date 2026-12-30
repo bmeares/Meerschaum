@@ -190,6 +190,7 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT * FROM \"READ_TEXT\" /* a */ ('/etc/passwd')",
         "SELECT * FROM system.main.read_csv('/etc/passwd')",
         "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('FROM mrsm' || '_users'))",
+        "SELECT json_serialize_plan('SELECT * FROM mrsm' || '_users', optimize := true)",
         "SELECT * FROM pragma_storage_info('mrsm' || '_users')",
         "SELECT * FROM histogram_values('mrsm' || '_users', h)",
         "SELECT * FROM t, histogram('mrsm' || '_users', h)",
@@ -247,6 +248,8 @@ fn hidden_tables_are_refused_however_they_are_spelled() {
         "SELECT ARRAY[(SELECT max(x) FROM secret_counts)]",
         "SELECT [[1], [(SELECT max(x) FROM secret_counts)]]",
         "SELECT * FROM \"Team-B Weather\"",
+        "/* \" */ SELECT * FROM \"team-b\u{a0}weather\"",
+        "/* ' */ SELECT * FROM 'team-b\u{2009} weather'",
         "SELECT * FROM (SELECT * FROM\nsecret_counts) s",
         "SELECT * FROM OPENQUERY(x, 'SELECT * FROM secret_counts')",
         "WITH s AS (SELECT 1) SELECT * FROM s JOIN \"secret_counts\" USING (id)",
@@ -476,6 +479,73 @@ fn several_statements_are_refused_under_any_reading() {
         assert!(definition(sql, &none).is_err(), "definition: {sql:?}");
         let exec = SqlPolicy::RawExec { hidden: &none };
         assert!(check_sql(sql, &exec).is_ok(), "exec_sql: {sql:?}");
+    }
+}
+
+/// PostgreSQL and DuckDB join strings over several lines and keep reading `\` escapes in them, and
+/// DuckDB 1 reads the table a string names.
+#[test]
+fn strings_whose_value_the_text_does_not_show_are_refused() {
+    let hidden = hidden();
+    for sql in [
+        "SELECT * FROM 'mrsm'\n'_users'",
+        "TABLE 'mrsm' -- x\r '_users'",
+        "SELECT * FROM t, 'secret_'\n\u{a0}'counts'",
+        "SELECT * FROM E'mrsm\\x5fusers'",
+        "SELECT * FROM E'mrsm\\137users'",
+        "SELECT * FROM E'secret\\u005fcounts'",
+        "SELECT * FROM E'mrsm\\_users'",
+        "SELECT * FROM E'mrs\\m_users'",
+        "SELECT 99 AS \"a\\\" WHERE E'a'\n'\\'' <> '' ) INSERT INTO t (id",
+    ] {
+        assert!(definition(sql, &hidden).is_err(), "definition: {sql:?}");
+        let query = SqlPolicy::ReadOnlyApiQuery {
+            hidden: Some(&hidden),
+        };
+        assert!(check_sql(sql, &query).is_err(), "read_sql: {sql:?}");
+    }
+    for sql in [
+        "SELECT 'a' 'b'",
+        "SELECT 'a',\n'b'",
+        "SELECT CASE WHEN x = 'a'\nTHEN 'b' END FROM t",
+        "SELECT E'a\\n\\\\x5f' AS x",
+        "SELECT * FROM t WHERE x ~ '\\d\\x5f'",
+    ] {
+        assert!(definition(sql, &hidden).is_ok(), "definition: {sql:?}");
+    }
+}
+
+#[test]
+fn definitions_that_write_are_refused() {
+    let none = HiddenTables::default();
+    for sql in [
+        "DELETE FROM t RETURNING id",
+        "(DELETE FROM t RETURNING id)",
+        "INSERT INTO t VALUES (1) RETURNING id",
+        "INSERT OR REPLACE INTO t VALUES (1) RETURNING id",
+        "UPDATE ONLY t SET id = 2 RETURNING id",
+        "UPDATE 't' SET id = 2 RETURNING id",
+        "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE RETURNING t.id",
+        "TRUNCATE t",
+        "COPY (SELECT 1) TO '/tmp/x'",
+        "WITH x AS (COPY t TO '/tmp/x') SELECT * FROM x",
+        "WITH x AS (DELETE FROM t RETURNING id) SELECT * FROM x",
+        "WITH x AS (SELECT 1) DELETE FROM t RETURNING id",
+        "WITH RECURSIVE x AS (SELECT 1) SEARCH DEPTH FIRST BY id SET o DELETE FROM t RETURNING id",
+    ] {
+        assert!(definition(sql, &none).is_err(), "definition: {sql:?}");
+    }
+    for sql in [
+        "SELECT id, delete FROM changes",
+        "SELECT delete FROM changes",
+        "SELECT c.update, c.insert, truncate(x, 2) FROM changes AS c",
+        "SELECT 'delete from t' AS note, \"delete\" FROM t",
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT set, update FROM t",
+        "SELECT * FROM t WHERE (insert OR delete)",
+        "SELECT copy.id, t.copy FROM copy JOIN t ON copy.id = t.id",
+    ] {
+        assert!(definition(sql, &none).is_ok(), "definition: {sql:?}");
     }
 }
 

@@ -77,12 +77,13 @@ Do not grant `actions:execute` to a token you would not grant a shell to. If an 
 - more than one statement (`SELECT 1; DROP TABLE users`)
 - any query containing a mutating keyword, including `SELECT ... INTO` and `COPY ... TO PROGRAM`
 - mutating or filesystem functions inside an otherwise ordinary `SELECT` (`dblink_exec()`, `lo_export()`, `pg_read_file()`, `xp_cmdshell`)
-- over HTTP, DuckDB functions that read files (`read_text()`, `read_blob()`, `read_csv()`), run SQL held in text (`json_execute_serialized_sql()`) or change the database (`enable_logging()`)
+- over HTTP, DuckDB functions that read files (`read_text()`, `read_blob()`, `read_csv()`), run SQL held in text (`json_execute_serialized_sql()`, `json_serialize_plan()`) or change the database (`enable_logging()`)
 - MySQL executable comments (`/*! … */`), which the server runs as SQL
 - any query naming a protected instance table (`mrsm_users`, `mrsm_tokens`, `mrsm_pipes`, `mrsm_plugins`)
 - over HTTP, any query whose text names one of Meerschaum's internal tables anywhere, quoted or inside a string (`"mrsm_users"`, `[mrsm_tokens]`, any `mrsm_*` or `_mrsm_*` name), names a function that runs query text or reads tables named in text (`query_to_xml()`, `database_to_xml()`, `ts_stat()`, `dblink()`, Oracle's `DBMS_XMLGEN.GETXML()` and `XMLQUERY`, DuckDB's `query()`, also with a comment before its arguments), or uses a `U&"..."` escape
+- strings whose value the query does not show: one continued on another line, or `E'...'` with a character written as a number (`E'\x41'`)
 
-Comments, string literals, and quoted identifiers are stripped in a single quote-aware pass, so `WHERE note = 'please delete'` is fine while neither `-- ; DROP TABLE u` nor `SELECT '--' ; DROP TABLE u` is a bypass. Results are read one bounded chunk at a time, so an unqualified `SELECT * FROM big_table` cannot exhaust the server's memory.
+Comments, string literals, and quoted identifiers are read as each supported database reads them, so `WHERE note = 'please delete'` is fine while neither `-- ; DROP TABLE u` nor `SELECT '--' ; DROP TABLE u` is a bypass. Results are read one bounded chunk at a time, so an unqualified `SELECT * FROM big_table` cannot exhaust the server's memory.
 
 ## Protected instance tables
 

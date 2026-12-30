@@ -216,13 +216,19 @@ const EXECUTABLE_COMMENT: &str =
 const AMBIGUOUS_SPACE: &str = "Refusing a no-break or other Unicode space before `$` or `E'...'`, \
      which DuckDB may read as part of a name. Use an ordinary space.";
 
+const CONTINUED_STRING: &str = "Refusing a string continued on another line, which PostgreSQL and \
+     DuckDB join into one. Write it as one string.";
+
+const NUMERIC_ESCAPE: &str = "Refusing `E'...'` with a character written as a number (`\\x`, \
+     `\\u` or `\\1`). Write the character itself.";
+
 /// One reading of a SQL text.
 pub(super) struct Reading {
     pub(super) tokens: Vec<Token>,
     /// Why this reading could not lex the text (its tokens then run to the end of the text).
     error: Option<&'static str>,
-    /// Why no policy accepts the text: an executable comment (`/*!` or MariaDB's `/*M!`), or a
-    /// space that only sometimes is one.
+    /// Why no policy accepts the text: an executable comment (`/*!` or MariaDB's `/*M!`), a space
+    /// that only sometimes is one, or a string whose value its text does not show.
     refused: Option<&'static str>,
 }
 
@@ -256,6 +262,23 @@ impl Readings {
 /// Unicode does not call whitespace.
 fn is_space(c: char) -> bool {
     c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}')
+}
+
+/// `name` with single ordinary spaces: DuckDB may read any other space in a name as one or more.
+pub(super) fn plain_spaces(name: &str) -> String {
+    let words: Vec<&str> = name.split(is_space).filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+/// Whether the contents of an `E'...'` string write a character as a number.
+fn has_numeric_escape(contents: &[char]) -> bool {
+    let mut chars = contents.iter();
+    while let Some(c) = chars.next() {
+        if *c == '\\' && matches!(chars.next(), Some('x' | 'u' | 'U' | '0'..='7')) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -337,6 +360,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
     let mut out = Vec::new();
     let mut error = None;
     let mut refused = None;
+    let mut string_end = 0;
     let mut i = 0;
     while i < n {
         let c = chars[i];
@@ -387,15 +411,28 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             && chars.get(i + 1) == Some(&'\'')
             && (i == 0 || !ident_char(chars[i - 1]));
         if c == '\'' || prefixed {
-            let escapes = dialect.backslash_escapes
-                || (dialect.escape_strings && prefixed && matches!(c, 'e' | 'E'));
+            let escape_string = dialect.escape_strings && prefixed && matches!(c, 'e' | 'E');
+            let escapes = dialect.backslash_escapes || escape_string;
+            if dialect.bracket_lists
+                && !prefixed
+                && matches!(out.last(), Some(Token::Str(_)))
+                && chars[string_end..i]
+                    .iter()
+                    .any(|c| matches!(c, '\n' | '\r'))
+            {
+                refused.get_or_insert(CONTINUED_STRING);
+            }
             i += if prefixed { 2 } else { 1 };
             let (text, end) = quoted(chars, i, '\'', escapes);
+            if escape_string && has_numeric_escape(&chars[i..end.unwrap_or(n)]) {
+                refused.get_or_insert(NUMERIC_ESCAPE);
+            }
             if end.is_none() {
                 error.get_or_insert("Unterminated string literal.");
             }
             out.push(Token::Str(text));
             i = end.unwrap_or(n);
+            string_end = i;
             continue;
         }
         // Dollar-quoted strings: `$$...$$` or `$tag$...$tag$`.
@@ -411,6 +448,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
                 Some(end) => {
                     out.push(Token::Str(chars[start..end].iter().collect()));
                     i = end + len;
+                    string_end = i;
                 }
                 None => {
                     error.get_or_insert("Unterminated dollar-quoted string.");
