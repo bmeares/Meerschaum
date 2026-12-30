@@ -46,7 +46,7 @@ use meerschaum_core::{Map, Value};
 
 use lexer::{Readings, identifier_chains};
 use policy::{
-    Step, check_config_reference, check_hidden_tables, check_internal_tables, check_one_statement,
+    Step, check_config_reference, check_enclosed, check_hidden_tables, check_internal_tables,
     check_protected_tables, check_read_only, check_source_broker,
 };
 
@@ -361,7 +361,7 @@ pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
                     )));
                 }
             }
-            Step::OneStatement => check_one_statement(&readings, phrasing)?,
+            Step::Enclosed => check_enclosed(&readings, phrasing)?,
             Step::ReadOnly => check_read_only(sql, &readings)?,
             Step::ProtectedTables => check_protected_tables(&readings)?,
             Step::InternalTables => {

@@ -115,6 +115,7 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "force_checkpoint",
     "histogram_values",
     "json_execute_serialized_sql",
+    "pandas_scan",
     "parquet_bloom_probe",
     "parquet_file_metadata",
     "parquet_full_metadata",
@@ -122,7 +123,6 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "parquet_metadata",
     "parquet_page_index",
     "parquet_scan",
-    "pandas_scan",
     "parquet_schema",
     "pragma_storage_info",
     "read_blob",
@@ -229,9 +229,9 @@ const SOURCE_BROKER_PURE_FUNCTIONS: &[&str] = &[
 pub(super) enum Step {
     /// Refuse executable comments (`/*! ... */`) under any reading.
     Lexing,
-    /// One statement under every reading: a definition is put inside a larger query, and a `;`
-    /// would end that query and start another.
-    OneStatement,
+    /// One statement under every reading, which stays inside the parentheses a definition is put
+    /// in: a `;` or an unmatched `)` would leave them and could write.
+    Enclosed,
     /// One read-only statement under every reading (or a bare table name); includes `Lexing`.
     ReadOnly,
     /// v4's protected-table refusal on unquoted words.
@@ -288,7 +288,7 @@ impl SqlPolicy<'_> {
             SqlPolicy::PipeDefinition { .. } => &[
                 ConfigReference,
                 Lexing,
-                OneStatement,
+                Enclosed,
                 InternalTables,
                 HiddenTables,
             ],
@@ -375,14 +375,31 @@ fn statements(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
         .filter(|stmt| !stmt.is_empty())
 }
 
-/// At most one statement (a trailing `;` is fine) under every reading.
-pub(super) fn check_one_statement(readings: &Readings, phrasing: Phrasing) -> Result<(), SqlError> {
+/// At most one statement (a trailing `;` is fine) with no unmatched `)`, under every reading.
+pub(super) fn check_enclosed(readings: &Readings, phrasing: Phrasing) -> Result<(), SqlError> {
     if readings
         .tokens()
         .any(|tokens| statements(tokens).count() > 1)
     {
         return Err(SqlError::forbidden(format!(
             "Refusing {} with more than one statement.",
+            phrasing.subject
+        )));
+    }
+    let leaves = |tokens: &[Token]| {
+        let mut depth = 0i64;
+        tokens.iter().any(|token| {
+            depth += match token {
+                Token::Punct('(') => 1,
+                Token::Punct(')') => -1,
+                _ => 0,
+            };
+            depth < 0
+        })
+    };
+    if readings.tokens().any(leaves) {
+        return Err(SqlError::forbidden(format!(
+            "Refusing {} with a `)` that closes nothing.",
             phrasing.subject
         )));
     }
@@ -497,48 +514,39 @@ fn check_internal_word(raw: &str, called: bool, context: &str) -> Result<(), Sql
     Ok(())
 }
 
-/// Whether the call at `tokens[call]` may be a table source (after `FROM` or `JOIN`) instead of an
-/// item of a `SELECT` list. Reads back over the enclosing expressions to the nearest keyword;
-/// `SELECT` is reserved, so only a column (`t.select`) can share its spelling.
-fn may_be_table_source(tokens: &[Token], call: usize) -> bool {
-    let mut depth = 0usize;
-    for idx in (0..call).rev() {
-        match &tokens[idx] {
-            Token::Punct(')') => depth += 1,
-            Token::Punct('(') => depth = depth.saturating_sub(1),
-            Token::Ident {
-                name,
-                quoted: false,
-            } if depth == 0 => {
-                let column = idx > 0 && tokens[idx - 1] == Token::Punct('.');
-                if name.eq_ignore_ascii_case("select") && !column {
-                    return false;
-                }
-                if name.eq_ignore_ascii_case("from") || name.eq_ignore_ascii_case("join") {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    true
-}
-
-/// DuckDB's `histogram('name', column)` in `FROM` reads the table that computed text names. The
-/// aggregates of the same name (DuckDB, TimescaleDB) stay allowed.
+/// DuckDB's `histogram('name', column)` in `FROM` or `PIVOT` reads the table that computed text
+/// names. The aggregates of that name (DuckDB, TimescaleDB) take one value and then only numbers,
+/// with which the table form shows nothing but a number of rows.
 fn check_histogram(tokens: &[Token], context: &str) -> Result<(), SqlError> {
     let table = tokens.iter().enumerate().any(|(idx, token)| {
         matches!(token, Token::Ident { name, .. } if name.eq_ignore_ascii_case("histogram"))
             && tokens.get(idx + 1) == Some(&Token::Punct('('))
-            && may_be_table_source(tokens, idx)
+            && !takes_only_numbers(&tokens[idx + 2..])
     });
     if table {
         return Err(SqlError::forbidden(format!(
-            "Refusing SQL that reads `histogram()` as a table {context}: it reads tables it does \
-             not name."
+            "Refusing SQL that calls `histogram()` with a second argument that is not a number \
+             {context}: it can read tables it does not name."
         )));
     }
     Ok(())
+}
+
+/// Whether the arguments at the start of `tokens` are one expression and then only numbers.
+fn takes_only_numbers(tokens: &[Token]) -> bool {
+    let (mut depth, mut first) = (0usize, true);
+    for token in tokens {
+        match token {
+            Token::Punct(')') if depth == 0 => return true,
+            Token::Punct(',') if depth == 0 => first = false,
+            Token::Punct(c) if !first && (c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) => {}
+            _ if !first => return false,
+            Token::Punct('(' | '[' | '{') => depth += 1,
+            Token::Punct(')' | ']' | '}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Meerschaum's internal tables and the functions that run query text: anywhere in the raw text

@@ -59,7 +59,7 @@ In a URI, add it as a parameter: `duckdb:////data/lake.duckdb?enable_external_ac
 !!! warning "Leave it off where people you do not trust can send SQL"
     DuckDB has no users or file permissions, so a query could read any file the server can. The API's own checks still refuse `read_csv()` and similar functions in `read_sql` and in the pipes of non-administrators.
 
-Connectors that open the same file in one process need the same value. Code that opens the file with `duckdb.connect()` beside a connector must pass `config={'enable_external_access': False}` too.
+Connectors that open the same file in one process need the same value. Code that opens the file with `duckdb.connect()` beside a connector must pass the same settings, such as `config={'enable_external_access': False}`.
 
 ### Oracle SQL
 

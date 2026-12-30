@@ -42,9 +42,14 @@ pub(super) struct Dialect {
     /// `$` is part of an identifier, so a dollar quote cannot start right after a letter or
     /// digit (v4's statement scanner opened one after any character).
     dollar_in_identifiers: bool,
-    /// `[...]` is a list or a subscript, whose contents are SQL (PostgreSQL, DuckDB), not a quoted
-    /// name. One that holds only words is read as a name all the same.
+    /// `[...]` is a list or a subscript, whose contents are SQL (PostgreSQL, DuckDB), unless it
+    /// could only be a name.
     bracket_lists: bool,
+    /// A backtick is an operator (PostgreSQL, DuckDB 1), unless a pair of them could only quote a
+    /// name.
+    backtick_operators: bool,
+    /// Every character beyond ASCII is part of a name, spaces included (PostgreSQL).
+    ascii_spaces: bool,
 }
 
 /// The readings every SQL text must pass.
@@ -62,6 +67,8 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: true,
         dollar_in_identifiers: false,
         bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
     // v4's table-name scanner.
     Dialect {
@@ -75,8 +82,10 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: true,
         dollar_in_identifiers: true,
         bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
-    // PostgreSQL, TimescaleDB, DuckDB.
+    // PostgreSQL, TimescaleDB.
     Dialect {
         hash_comments: false,
         dash_comments_need_space: false,
@@ -88,6 +97,38 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: true,
         dollar_in_identifiers: true,
         bracket_lists: true,
+        backtick_operators: true,
+        ascii_spaces: true,
+    },
+    // DuckDB 1.
+    Dialect {
+        hash_comments: false,
+        dash_comments_need_space: false,
+        nested_comments: true,
+        carriage_return_ends_comments: true,
+        backslash_escapes: false,
+        escape_strings: true,
+        string_prefixes: true,
+        dollar_quotes: true,
+        dollar_in_identifiers: true,
+        bracket_lists: true,
+        backtick_operators: true,
+        ascii_spaces: false,
+    },
+    // DuckDB 2.
+    Dialect {
+        hash_comments: false,
+        dash_comments_need_space: false,
+        nested_comments: true,
+        carriage_return_ends_comments: true,
+        backslash_escapes: false,
+        escape_strings: true,
+        string_prefixes: true,
+        dollar_quotes: true,
+        dollar_in_identifiers: true,
+        bracket_lists: true,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
     // PostgreSQL with `standard_conforming_strings` off.
     Dialect {
@@ -101,6 +142,8 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: true,
         dollar_in_identifiers: true,
         bracket_lists: true,
+        backtick_operators: true,
+        ascii_spaces: true,
     },
     // MySQL, MariaDB.
     Dialect {
@@ -114,6 +157,8 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: false,
         dollar_in_identifiers: true,
         bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
     // MySQL, MariaDB with `NO_BACKSLASH_ESCAPES`.
     Dialect {
@@ -127,6 +172,8 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: false,
         dollar_in_identifiers: true,
         bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
     // SQLite, Oracle.
     Dialect {
@@ -140,6 +187,8 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: false,
         dollar_in_identifiers: true,
         bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
     // SQL Server.
     Dialect {
@@ -153,6 +202,8 @@ pub(super) const DIALECTS: &[Dialect] = &[
         dollar_quotes: false,
         dollar_in_identifiers: true,
         bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
     },
 ];
 
@@ -162,13 +213,17 @@ const STATEMENT_DIALECT: usize = 0;
 const EXECUTABLE_COMMENT: &str =
     "Refusing an executable comment (`/*! ... */`), which MySQL runs as SQL.";
 
+const AMBIGUOUS_SPACE: &str = "Refusing a no-break or other Unicode space before `$` or `E'...'`, \
+     which DuckDB may read as part of a name. Use an ordinary space.";
+
 /// One reading of a SQL text.
 pub(super) struct Reading {
     pub(super) tokens: Vec<Token>,
     /// Why this reading could not lex the text (its tokens then run to the end of the text).
     error: Option<&'static str>,
-    /// Whether this reading saw an executable comment (`/*!` or MariaDB's `/*M!`).
-    executable_comment: bool,
+    /// Why no policy accepts the text: an executable comment (`/*!` or MariaDB's `/*M!`), or a
+    /// space that only sometimes is one.
+    refused: Option<&'static str>,
 }
 
 /// Every reading of one SQL text, in [`DIALECTS`] order.
@@ -184,11 +239,11 @@ impl Readings {
         self.0.iter().map(|r| r.tokens.as_slice())
     }
 
-    /// Refuse an executable comment under any reading and, when `statements` is set, whatever
-    /// the statement reading cannot lex.
+    /// What no policy accepts under any reading and, when `statements` is set, whatever the
+    /// statement reading cannot lex.
     pub(super) fn lexing_error(&self, statements: bool) -> Option<&'static str> {
-        if self.0.iter().any(|r| r.executable_comment) {
-            return Some(EXECUTABLE_COMMENT);
+        if let Some(reason) = self.0.iter().find_map(|r| r.refused) {
+            return Some(reason);
         }
         if statements {
             return self.0[STATEMENT_DIALECT].error;
@@ -211,7 +266,8 @@ pub(super) fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// The length (in chars) of a dollar-quote tag at `chars[i..]` (`$$` or `$tag$`).
+/// The length (in chars) of a dollar-quote tag at `chars[i..]` (`$$` or `$tag$`). PostgreSQL and
+/// DuckDB take any character beyond ASCII in a tag, spaces included.
 fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
     if chars.get(i) != Some(&'$') {
         return None;
@@ -220,7 +276,7 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
         return Some(2);
     }
     let first = *chars.get(i + 1)?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
+    if !(first.is_ascii_alphabetic() || first == '_' || !first.is_ascii()) {
         return None;
     }
     let mut j = i + 2;
@@ -228,7 +284,7 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
         if *c == '$' {
             return Some(j + 1 - i);
         }
-        if !(c.is_ascii_alphanumeric() || *c == '_') {
+        if !(c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii()) {
             return None;
         }
         j += 1;
@@ -236,12 +292,13 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
     None
 }
 
-/// Whether the `[` at `chars[i]` holds more than the words of a name.
-fn opens_list(chars: &[char], i: usize) -> bool {
-    !chars[i + 1..]
-        .iter()
-        .find(|&&c| !(is_ident_char(c) || c == ' '))
-        .is_some_and(|&c| c == ']')
+/// Whether the text from `chars[i]`, just after a `[` or a backtick, to `close` could only be a name:
+/// no quotes, parentheses, comments or the like. `[Last-Update]` is one on SQL Server.
+fn only_a_name(chars: &[char], i: usize, close: char) -> bool {
+    let text = &chars[i..];
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-' | '.' | '/' | '%');
+    let end = text.iter().position(|&c| !name(c));
+    end.is_some_and(|end| text[end] == close && !text[..end].windows(2).any(|w| w == ['-', '-']))
 }
 
 /// The index after the block comment that opens at `chars[i..]`, or `None` when it is
@@ -272,14 +329,25 @@ fn block_comment_end(chars: &[char], i: usize, nested: bool) -> Option<usize> {
 /// [`Reading::error`]).
 pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
     let n = chars.len();
-    let ident_char = |c: char| is_ident_char(c) && (dialect.dollar_in_identifiers || c != '$');
+    let space = |c: char| is_space(c) && (c.is_ascii() || !dialect.ascii_spaces);
+    let ident_char = |c: char| {
+        (is_ident_char(c) || !c.is_ascii() && !space(c))
+            && (dialect.dollar_in_identifiers || c != '$')
+    };
     let mut out = Vec::new();
     let mut error = None;
-    let mut executable_comment = false;
+    let mut refused = None;
     let mut i = 0;
     while i < n {
         let c = chars[i];
-        if is_space(c) {
+        if space(c) {
+            // DuckDB replaces these spaces before it reads the text, but misses some after quotes.
+            if dialect.bracket_lists
+                && !c.is_ascii()
+                && matches!(chars[i + 1..], ['$', ..] | ['e' | 'E', '\'', ..])
+            {
+                refused.get_or_insert(AMBIGUOUS_SPACE);
+            }
             i += 1;
             continue;
         }
@@ -302,7 +370,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             if chars.get(i + 2) == Some(&'!')
                 || (chars.get(i + 2) == Some(&'M') && chars.get(i + 3) == Some(&'!'))
             {
-                executable_comment = true;
+                refused = Some(EXECUTABLE_COMMENT);
             }
             match block_comment_end(chars, i, dialect.nested_comments) {
                 Some(end) => i = end,
@@ -353,7 +421,10 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             continue;
         }
         // Quoted identifiers: "..." (`""` doubles a quote), `...` (`` `` `` doubles one), [...].
-        if c == '"' || c == '`' || (c == '[' && !(dialect.bracket_lists && opens_list(chars, i))) {
+        if c == '"'
+            || c == '`' && (!dialect.backtick_operators || only_a_name(chars, i + 1, '`'))
+            || c == '[' && (!dialect.bracket_lists || only_a_name(chars, i + 1, ']'))
+        {
             let (name, end) = if c == '[' {
                 match chars[i + 1..].iter().position(|&ch| ch == ']') {
                     Some(p) => (chars[i + 1..i + 1 + p].iter().collect(), Some(i + 2 + p)),
@@ -369,7 +440,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             i = end.unwrap_or(n);
             continue;
         }
-        if is_ident_start(c) {
+        if is_ident_start(c) || !c.is_ascii() {
             let start = i;
             i += 1;
             while i < n && ident_char(chars[i]) {
@@ -387,7 +458,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
     Reading {
         tokens: out,
         error,
-        executable_comment,
+        refused,
     }
 }
 

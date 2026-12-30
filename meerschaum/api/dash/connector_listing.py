@@ -58,7 +58,7 @@ PUBLIC_ATTRIBUTES: frozenset = frozenset(_norm(name) for name in (
     'isolation_level', 'autocommit', 'echo', 'connect_timeout', 'timeout', 'socket_timeout',
     'command_timeout', 'pool_size', 'max_overflow', 'pool_recycle', 'pool_pre_ping', 'pool_timeout',
     'fast_executemany', 'use_insertmanyvalues', 'use_setinputsizes',
-    'ignore_no_transaction_on_rollback', 'protected',
+    'ignore_no_transaction_on_rollback', 'protected', 'enable_external_access',
     ### A connector's own keys (a running connector's `label` and `type`).
     'label', 'type',
 ))

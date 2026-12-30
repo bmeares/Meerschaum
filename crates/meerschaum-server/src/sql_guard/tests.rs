@@ -65,7 +65,7 @@ fn the_tokenizer_reads_doubled_quotes_escapes_and_dollar_quotes() {
     assert!(check_sql("SELECT /*M! 1 */ 2", &stdio).is_err());
     // Doubled quotes inside quoted identifiers stay one identifier (no false semicolon split).
     assert!(check_sql("SELECT \"a\"\"b; DROP TABLE t\" FROM x", &stdio).is_ok());
-    assert!(check_sql("SELECT `a``b; DELETE FROM t` FROM x", &stdio).is_ok());
+    assert!(check_sql("SELECT `a``b` FROM x", &stdio).is_ok());
     assert_eq!(
         check_sql("SELECT \"unterminated\"\"ident FROM x", &stdio).unwrap_err(),
         SqlError::invalid_query("Refusing to execute the query: Unterminated quoted identifier.")
@@ -193,7 +193,9 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT * FROM pragma_storage_info('mrsm' || '_users')",
         "SELECT * FROM histogram_values('mrsm' || '_users', h)",
         "SELECT * FROM t, histogram('mrsm' || '_users', h)",
-        "SELECT * FROM t JOIN u ON t.select = 1, main.\"histogram\"('mrsm' || '_users', h)",
+        "SELECT (WITH q AS (PIVOT main.\"histogram\"('mrsm' || '_users', h) ON bin) SELECT 1)",
+        "SELECT $é$ ' $é$, (SELECT 1 FROM histogram('mrsm' || '_users', h)) --'",
+        "SELECT ['a' AS €$$, (SELECT 1 FROM histogram('mrsm' || '_users', h)), 'b' AS €$$]",
         "SELECT [(SELECT count(*) FROM histogram('mrsm' || '_users', h))]",
         "SELECT * FROM pandas_scan(NULL)",
         // The spaces only DuckDB sees, and a comment that only some databases end here.
@@ -201,6 +203,8 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT * FROM read_blob\u{2060}('/data/instance.duckdb')",
         "SELECT * FROM \"query\"\u{feff}('SELECT * FROM mrsm' || '_users')",
         "SELECT [(SELECT count(*) FROM query--\r('SELECT * FROM mrsm' || '_users'))]",
+        // A no-break space that DuckDB may read as part of the name, so that `$$` opens no string.
+        "SELECT 1 AS x\u{a0}$$, (SELECT 1 FROM histogram('mrsm' || '_users', h)) AS x\u{a0}$$",
         "SELECT * FROM enable_logging('QueryLog', storage='file', storage_path='/tmp/x')",
         "SELECT 'mrsm_' || 'users'",
         // In a comment, however a database reads comments.
@@ -220,8 +224,9 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT query, count(*) FROM logs GROUP BY query",
         "SELECT \"query\" FROM t",
         "SELECT count(query) FROM t WHERE query = 'x'",
-        "SELECT device, histogram(value, 0, 100, 10) FROM t GROUP BY device",
-        "WITH a AS (SELECT * FROM t) SELECT max(x), to_json(histogram(x)) FROM a",
+        "SELECT device, histogram(value, 0, 100.5, 10) FROM t GROUP BY device",
+        "SELECT to_json(histogram(coalesce(x, 1))) FROM t HAVING histogram(x) IS NOT NULL",
+        "SELECT [Last-Update] FROM t",
         "SELECT read_text, checkpoint FROM t WHERE name GLOB 'a*' AND glob('a*', name)",
     ] {
         assert!(exec(query).is_ok(), "{query}");
@@ -347,7 +352,8 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
         "SELECT * FROM _mrsm_internal.mrsm_engine_runs",
         "SELECT query_to_xml('select 1', true, true, '')",
         "SELECT content FROM read_text('/etc/passwd')",
-        // A second statement would leave the query the definition is put in.
+        // A second statement or an unmatched `)` would leave the query the definition is put in.
+        "SELECT 1 AS id) INSERT INTO t (id",
         "SELECT 1); COPY (SELECT 1) TO '/data/instance.duckdb' (FORMAT csv",
         "SELECT 1); SET disabled_filesystems = 'LocalFileSystem'; SELECT (1",
         "SELECT 'MRSM{meerschaum:connectors:sql:main:password}' AS p",
@@ -374,8 +380,7 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
 /// Each row is one SQL text and whether it is accepted as an administrator's `read_sql`
 /// query (MCP and native plugins) and as a pipe definition or `exec_sql` statement. Every
 /// row v4's guard (5.1.1) refused stays refused; rows marked "beyond v4" were accepted by it
-/// but some database reads them as several statements, a write, or an internal-table read. A
-/// definition with a second statement is refused too.
+/// but some database reads them as several statements, a write, or an internal-table read.
 #[test]
 fn every_reading_of_a_query_must_pass() {
     let cases: &[(&str, bool, bool)] = &[
@@ -393,25 +398,10 @@ fn every_reading_of_a_query_must_pass() {
         ("SELECT 1 --1 INTO OUTFILE '/tmp/x'", false, true),
         // MySQL, SQLite and Oracle close a block comment at the first `*/`.
         ("SELECT /* /* */ * FROM mrsm_users -- */", false, false),
-        ("SELECT /* /* */ 1; DELETE FROM t -- */", false, true),
         ("SELECT /* /* */ 1 FROM mrsm_tokens", false, false),
-        // `E` is not a string prefix on SQLite or SQL Server.
-        ("SELECT E'\\'; DELETE FROM t; --'", false, true),
-        // Beyond v4: PostgreSQL ends a line comment at a carriage return.
-        ("SELECT 1 -- x\r; DELETE FROM t", false, true),
-        // Beyond v4: MySQL reads `\` escapes, so these strings close before the `;`.
-        ("SELECT 'a\\''; DELETE FROM t; -- '", false, true),
-        ("SELECT \"a\\\"\"; DELETE FROM t; -- \"", false, true),
-        // Beyond v4: only PostgreSQL and DuckDB read dollar quotes.
-        (
-            "SELECT 1 AS $$x; DELETE FROM t; SELECT 1 AS $$",
-            false,
-            true,
-        ),
         // Executable comments (definitions: beyond v4); `/*M!` is MariaDB's.
         ("SELECT /*! 1 */ 2", false, false),
         ("SELECT /*M! 1 */ 2", false, false),
-        ("SELECT 1; SELECT 2", false, true),
         ("SELECT 1 /* open", false, true),
         // PostgreSQL, TimescaleDB, DuckDB.
         ("SELECT 5 # 3", true, true),
@@ -425,6 +415,7 @@ fn every_reading_of_a_query_must_pass() {
         ("SELECT 1 # note", true, true),
         ("SELECT 1 -- note", true, true),
         ("SELECT 1 --note", true, true),
+        ("SELECT `update` AS `Last-Update` FROM t", true, true),
         ("SELECT `a` FROM `db`.`t` WHERE b = 'x''y'", true, true),
         ("SELECT /* a /* b */ 1", true, true),
         ("SELECT 'it\\'s' AS x", false, true),
@@ -448,10 +439,9 @@ fn every_reading_of_a_query_must_pass() {
             *read,
             "native read_sql: {sql:?}"
         );
-        let one = *read || !sql.contains("; ");
         assert_eq!(
             definition(sql, &none).is_ok(),
-            *define && one,
+            *define,
             "definition: {sql:?}"
         );
         assert_eq!(
@@ -459,6 +449,33 @@ fn every_reading_of_a_query_must_pass() {
             *define,
             "exec_sql: {sql:?}"
         );
+    }
+}
+
+/// Some database reads each of these as several statements, which only a plugin's `exec_sql` may run.
+#[test]
+fn several_statements_are_refused_under_any_reading() {
+    let none = HiddenTables::default();
+    for sql in [
+        "SELECT 1; SELECT 2",
+        "SELECT /* /* */ 1; DELETE FROM t -- */",
+        // `E` is not a string prefix on SQLite or SQL Server.
+        "SELECT E'\\'; DELETE FROM t; --'",
+        // Beyond v4: PostgreSQL ends a line comment at a carriage return.
+        "SELECT 1 -- x\r; DELETE FROM t",
+        // Beyond v4: MySQL reads `\` escapes, so these strings close before the `;`.
+        "SELECT 'a\\''; DELETE FROM t; -- '",
+        "SELECT \"a\\\"\"; DELETE FROM t; -- \"",
+        // Beyond v4: only PostgreSQL and DuckDB read dollar quotes, with any tag beyond ASCII.
+        "SELECT 1 AS $$x; DELETE FROM t; SELECT 1 AS $$",
+        "SELECT $\u{a0}$ ' $\u{a0}$; DELETE FROM t --'",
+        // Beyond v4: a backtick is an operator on PostgreSQL and DuckDB 1.
+        "SELECT 1 ` '`'; DELETE FROM t; SELECT '`'",
+    ] {
+        assert!(api_query(sql).is_err(), "read_sql: {sql:?}");
+        assert!(definition(sql, &none).is_err(), "definition: {sql:?}");
+        let exec = SqlPolicy::RawExec { hidden: &none };
+        assert!(check_sql(sql, &exec).is_ok(), "exec_sql: {sql:?}");
     }
 }
 
