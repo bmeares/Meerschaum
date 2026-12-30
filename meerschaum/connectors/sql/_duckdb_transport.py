@@ -142,10 +142,26 @@ def _canonical(settings):
     }
 
 
-def _no_install(settings):
+def _enabled(name):
+    return os.environ.get(name, '').lower() in ('1', 'true', 'yes')
+
+
+def _host_settings(settings):
+    """Apply the host's switches to connection settings.
+
+    DuckDB has no users or file privileges. Unless MRSM_DUCKDB_EXTERNAL_ACCESS is set, SQL cannot
+    use files, URLs or extensions, whatever a connector asks for.
+    """
     settings = dict(settings)
-    if os.environ.get('MRSM_NO_AUTO_INSTALL', '').lower() in ('1', 'true', 'yes'):
+    if _enabled('MRSM_NO_AUTO_INSTALL'):
         settings['autoinstall_known_extensions'] = False
+    if not _enabled('MRSM_DUCKDB_EXTERNAL_ACCESS'):
+        for name in [name for name in settings if name.lower() == 'enable_external_access']:
+            if str(settings.pop(name)).lower() not in ('false', '0', 'no', 'off'):
+                raise RuntimeError(
+                    'Set MRSM_DUCKDB_EXTERNAL_ACCESS=1 to use `enable_external_access` on a DuckDB connector.'
+                )
+        settings['enable_external_access'] = False
     return settings
 
 
@@ -239,7 +255,7 @@ def native_anchor(database, label, token, options):
         return None
     duckdb = _driver()
     database = _database(database)
-    settings = _no_install(dict(options))
+    settings = _host_settings(dict(options))
     global_settings = _global_settings(settings)
 
     def opener():
@@ -297,7 +313,7 @@ def engine_creator(connector, engine, create_args):
     settings = dict(kwargs.get('config', {}))
     settings.update(kwargs.get('url_config', {}))
     _reject_reserved(settings)
-    settings = _no_install(settings)
+    settings = _host_settings(settings)
     if kwargs.get('read_only'):
         # Access mode is a DB-level DuckDB setting and part of the shared identity.
         settings['access_mode'] = 'READ_ONLY'
@@ -399,7 +415,7 @@ def _local_names():
     global _LOCAL_SETTINGS
     with _LOCK:
         if _LOCAL_SETTINGS is None:
-            connection = _driver().connect(':memory:', config=_no_install({}))
+            connection = _driver().connect(':memory:', config=_host_settings({}))
             try:
                 rows = connection.execute('SELECT name, scope FROM duckdb_settings()').fetchall()
                 _LOCAL_SETTINGS = {name.lower() for name, scope in rows if scope.upper() == 'LOCAL'}

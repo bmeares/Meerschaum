@@ -94,6 +94,55 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
     "xmltable",
 ];
 
+/// DuckDB functions refused when they are called. Its connections refuse other files on their own
+/// (`enable_external_access`), but not these: readers of the open database's own file (which holds
+/// every table), functions that run or sample what computed text names, and functions that change
+/// the shared database from inside a `SELECT` (file logging stops the whole process).
+const DUCKDB_FUNCTIONS: &[&str] = &[
+    "add_grammar_extension",
+    "checkpoint",
+    "create_external_resource",
+    "deregister_external_resource",
+    "destroy_external_resource",
+    "disable_logging",
+    "disable_profiling",
+    "duckdb_table_sample",
+    "enable_logging",
+    "enable_profiling",
+    "force_checkpoint",
+    "json_execute_serialized_sql",
+    "parquet_bloom_probe",
+    "parquet_file_metadata",
+    "parquet_full_metadata",
+    "parquet_kv_metadata",
+    "parquet_metadata",
+    "parquet_page_index",
+    "parquet_scan",
+    "parquet_schema",
+    "pragma_storage_info",
+    "read_blob",
+    "read_csv",
+    "read_csv_auto",
+    "read_duckdb",
+    "read_json",
+    "read_json_auto",
+    "read_json_objects",
+    "read_json_objects_auto",
+    "read_ndjson",
+    "read_ndjson_auto",
+    "read_ndjson_objects",
+    "read_parquet",
+    "read_single_csv_file",
+    "read_single_json_file",
+    "read_single_parquet_file",
+    "read_text",
+    "register_external_resource",
+    "register_external_resource_type",
+    "remove_grammar_extension",
+    "sniff_csv",
+    "truncate_duckdb_logs",
+];
+
 /// Ordinary pure SQL functions, syntax keywords and parameterized type names the source broker
 /// permits. Database file/network readers and user-defined functions can escape table-name
 /// guards, so the source broker deliberately allows only this small unqualified set.
@@ -408,11 +457,17 @@ fn check_internal_word(raw: &str, called: bool, context: &str) -> Result<(), Sql
             "Refusing SQL that calls `{lower}()` {context}: it reads tables it does not name."
         )));
     }
+    if called && DUCKDB_FUNCTIONS.contains(&lower.as_str()) {
+        return Err(SqlError::forbidden(format!(
+            "Refusing SQL that calls `{lower}()` {context}: it reads files, runs other SQL or \
+             changes the database."
+        )));
+    }
     Ok(())
 }
 
 /// Meerschaum's internal tables and the functions that run query text: anywhere in the raw text
-/// (comments, strings and quoted names included), then `query(...)` calls under every reading.
+/// (comments, strings and quoted names included), then calls under every reading.
 pub(super) fn check_internal_tables(
     sql: &str,
     readings: &Readings,

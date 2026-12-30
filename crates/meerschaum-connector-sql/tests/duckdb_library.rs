@@ -498,3 +498,48 @@ async fn infinite_timestamps_and_dates_read_as_the_python_limits() {
     assert_eq!(days.value(1), -719_162); // 0001-01-01
     assert_eq!(days.value(2), 19_723);
 }
+
+/// SQL reaches the open database only: no other file, URL, `ATTACH` or extension, by any syntax.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_access_is_off_and_cannot_be_turned_on() {
+    if driver().await.is_none() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mrsm-duckdb-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = |name: &str| dir.join(name).display().to_string().replace('\\', "/");
+    std::fs::write(path("secret.json"), r#"{"a": "secret"}"#).unwrap();
+    let uri = format!("duckdb:///{}", path("own.duckdb"));
+    let spec = ConnectionSpec::from_uri(&uri, None, None).unwrap();
+    let d = SqlDriver::connect(&spec).await.unwrap();
+    d.exec("CREATE TABLE t AS SELECT 1 AS a").await.unwrap();
+    d.exec("CHECKPOINT").await.unwrap();
+    let (secret, own) = (path("secret.json"), path("own.duckdb"));
+    for sql in [
+        format!("SELECT content FROM read_text('{secret}')"),
+        format!("SELECT a FROM '{secret}'"),
+        format!("SELECT a FROM \"{secret}\""),
+        format!("SELECT a FROM t, '{secret}'"),
+        format!("SELECT a FROM \"{own}\""),
+        format!("COPY t TO '{}'", path("out.csv")),
+        format!("ATTACH '{}' AS other", path("other.duckdb")),
+        "LOAD spatial".into(),
+        "SET enable_external_access = true".into(),
+        format!("SET allowed_directories = ['{}']", path("")),
+    ] {
+        assert!(d.exec(&sql).await.is_err(), "{sql}");
+    }
+    let error = d
+        .value(&format!("SELECT content FROM read_text('{secret}')"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("MRSM_DUCKDB_EXTERNAL_ACCESS=1"), "{error}");
+    assert_eq!(
+        d.value("SELECT a FROM t").await.unwrap(),
+        Some(SqlValue::Int(1))
+    );
+    assert!(!dir.join("out.csv").exists() && !dir.join("other.duckdb").exists());
+    drop(d);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

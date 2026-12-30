@@ -77,6 +77,7 @@ Do not grant `actions:execute` to a token you would not grant a shell to. If an 
 - more than one statement (`SELECT 1; DROP TABLE users`)
 - any query containing a mutating keyword, including `SELECT ... INTO` and `COPY ... TO PROGRAM`
 - mutating or filesystem functions inside an otherwise ordinary `SELECT` (`dblink_exec()`, `lo_export()`, `pg_read_file()`, `xp_cmdshell`)
+- over HTTP, DuckDB functions that read files (`read_text()`, `read_blob()`, `read_csv()`), run SQL held in text (`json_execute_serialized_sql()`) or change the database (`enable_logging()`)
 - MySQL executable comments (`/*! … */`), which the server runs as SQL
 - any query naming a protected instance table (`mrsm_users`, `mrsm_tokens`, `mrsm_pipes`, `mrsm_plugins`)
 - over HTTP, any query whose text names one of Meerschaum's internal tables anywhere, quoted or inside a string (`"mrsm_users"`, `[mrsm_tokens]`, any `mrsm_*` or `_mrsm_*` name), names a function that runs query text or reads tables named in text (`query_to_xml()`, `database_to_xml()`, `ts_stat()`, `dblink()`, Oracle's `DBMS_XMLGEN.GETXML()` and `XMLQUERY`, DuckDB's `query()`, also with a comment before its arguments), or uses a `U&"..."` escape
@@ -90,12 +91,14 @@ The pipe tools refuse any pipe whose `target` is `mrsm_users`, `mrsm_tokens`, `m
 !!! warning "This is a keyword check, not a SQL parser"
     It blocks the realistic escalation paths from a read scope, but a sufficiently exotic flavor-specific construct could slip through. **If `read_sql` is reachable by anyone you do not trust, back the connector with a read-only database role.** That is the only durable guarantee; the statement check is defense in depth.
 
+    DuckDB has no roles. Meerschaum opens it without access to other files, URLs or extensions instead; keep [`MRSM_DUCKDB_EXTERNAL_ACCESS`](../environment.md#mrsm_duckdb_external_access) unset on such a server. When people you do not trust can send SQL, do not use DuckDB for the instance that holds the accounts.
+
 ## Deployment checklist
 
 - [ ] Tokens are scoped to the minimum each agent needs, no `*` in production.
 - [ ] `api:mcp:read_only` is `true` anywhere agents should only look.
 - [ ] `actions:execute` is granted deliberately, if at all.
-- [ ] Connectors reachable via `read_sql` use read-only database roles.
+- [ ] Connectors reachable via `read_sql` use read-only database roles, and `MRSM_DUCKDB_EXTERNAL_ACCESS` is unset.
 - [ ] The API is behind TLS ([NGINX](../api-instance/nginx.md)), bearer tokens must not cross plaintext.
 - [ ] `api:dash:mcp:enabled` is left `false` on any public instance.
 

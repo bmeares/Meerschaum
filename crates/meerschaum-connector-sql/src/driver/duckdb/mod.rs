@@ -32,7 +32,7 @@ use crate::error::{Result, SqlError};
 use crate::uri::ConnectionSpec;
 
 fn db_err(e: String) -> SqlError {
-    SqlError::Database(e)
+    SqlError::Database(duckdb_lib::explain_external_access(e))
 }
 
 fn task_err(e: tokio::task::JoinError) -> SqlError {
@@ -84,14 +84,14 @@ fn check_pid(pid: u32) -> Result<()> {
 }
 
 impl DuckdbConnector {
-    fn open(&self, no_auto_install: bool) -> Result<ffi::Connection> {
+    fn open(&self, settings: &duckdb_lib::Settings) -> Result<ffi::Connection> {
         check_pid(self.pid)?;
         let mut primary = self
             .primary
             .lock()
             .map_err(|_| SqlError::Database("The DuckDB connection lock is poisoned.".into()))?;
         if primary.is_none() {
-            let db = ffi::Database::open(self.path.as_deref(), no_auto_install).map_err(db_err)?;
+            let db = ffi::Database::open(self.path.as_deref(), settings).map_err(db_err)?;
             *primary = Some(Arc::new(db));
         }
         let conn = primary
@@ -119,7 +119,7 @@ impl NativeConnector for DuckdbConnector {
         // Find the library, or download it on first use (not under `MRSM_NO_AUTO_INSTALL`).
         let settings = duckdb_lib::Settings::from_process_env();
         duckdb_lib::ensure_loaded(&settings).await?;
-        let conn = self.open(settings.no_auto_install)?;
+        let conn = self.open(&settings)?;
         Ok(Box::new(DuckdbConn {
             pid: self.pid,
             conn: Arc::new(Mutex::new(conn)),

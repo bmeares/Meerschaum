@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 type Result<T> = std::result::Result<T, SqlError>;
 fn error(e: impl std::fmt::Display) -> SqlError {
-    SqlError::Database(e.to_string())
+    SqlError::Database(meerschaum_connector_sql::duckdb_lib::explain_external_access(e.to_string()))
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {

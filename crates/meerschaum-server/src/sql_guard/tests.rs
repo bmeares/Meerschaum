@@ -184,6 +184,14 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT pg_read_binary_file('base/1/2')",
         "SELECT * FROM U&\"mrsm\\005fusers\"",
         "SELECT * FROM sqlite_dbpage",
+        // DuckDB: its own database file, SQL and table names in computed text, and functions
+        // that change the database.
+        "SELECT content FROM read_blob('/data/instance.duckdb')",
+        "SELECT * FROM \"READ_TEXT\" /* a */ ('/etc/passwd')",
+        "SELECT * FROM system.main.read_csv('/etc/passwd')",
+        "SELECT * FROM json_execute_serialized_sql(json_serialize_sql('FROM mrsm' || '_users'))",
+        "SELECT * FROM pragma_storage_info('mrsm' || '_users')",
+        "SELECT * FROM enable_logging('QueryLog', storage='file', storage_path='/tmp/x')",
         "SELECT 'mrsm_' || 'users'",
         // In a comment, however a database reads comments.
         "SELECT 1 -- mrsm_users",
@@ -202,6 +210,7 @@ fn internal_tables_are_refused_however_a_query_reaches_them() {
         "SELECT query, count(*) FROM logs GROUP BY query",
         "SELECT \"query\" FROM t",
         "SELECT count(query) FROM t WHERE query = 'x'",
+        "SELECT read_text, checkpoint FROM t WHERE name GLOB 'a*' AND glob('a*', name)",
     ] {
         assert!(exec(query).is_ok(), "{query}");
     }
@@ -323,6 +332,7 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
         "SELECT * FROM \"mrsm_pipes\"",
         "SELECT * FROM _mrsm_internal.mrsm_engine_runs",
         "SELECT query_to_xml('select 1', true, true, '')",
+        "SELECT content FROM read_text('/etc/passwd')",
         "SELECT 'MRSM{meerschaum:connectors:sql:main:password}' AS p",
     ] {
         assert!(definition(sql, &none).is_err(), "{sql}");

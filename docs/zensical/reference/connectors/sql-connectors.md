@@ -40,6 +40,8 @@ Setting `MRSM_DUCKDB_LIB` explicitly selects the native C API in Python too. SQL
 
 The native C API path refuses unsupported per-connection options, including read-only settings. Use the Python extra when configuring these options.
 
+DuckDB SQL cannot use files, URLs, `ATTACH` or extensions unless [`MRSM_DUCKDB_EXTERNAL_ACCESS=1`](/reference/environment/#mrsm_duckdb_external_access) is set.
+
 ### Oracle SQL
 
 The `oracle` flavor needs [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client.html) (the `libclntsh` library) installed on the machine; Meerschaum cannot download it for you. Make it visible to the loader:

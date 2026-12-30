@@ -15,7 +15,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 
 
-def _run(tmp_path, program, *args, native_pin=False):
+def _run(tmp_path, program, *args, native_pin=False, external_access=False):
     for name in ('root', 'plugins'):
         (tmp_path / name).mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items()
@@ -28,6 +28,8 @@ def _run(tmp_path, program, *args, native_pin=False):
         MRSM_SQL_W17CDUCKGUARD=f'sqlite:///{tmp_path}/guard.db',
         MRSM_CONFIG='{"meerschaum":{"instance":"sql:w17cduckguard"}}',
     )
+    if external_access:
+        env['MRSM_DUCKDB_EXTERNAL_ACCESS'] = '1'
     if native_pin:
         env['MRSM_DUCKDB_LIB'] = native_pin if isinstance(native_pin, str) else str(tmp_path / 'explicit-driver-never-opened.so')
     process = subprocess.Popen(
@@ -672,3 +674,46 @@ def test_native_lazy_relative_file_and_option_refusal(tmp_path):
         else: raise AssertionError('native options silently discarded')
         assert not forbidden.exists()
     ''', native_pin=library)
+
+
+@pytest.mark.parametrize('external_access', [False, True])
+def test_external_access_needs_the_host_switch(tmp_path, external_access):
+    _run(tmp_path, '''
+        import sys
+        from pathlib import Path
+        import sqlalchemy
+        from meerschaum import _core
+        from meerschaum.connectors.sql import SQLConnector
+        root, allowed = Path(sys.argv[1]), sys.argv[2] == 'True'
+        secret = root / 'secret.json'
+        secret.write_text('{"a": "secret"}')
+        query = f"SELECT a FROM '{secret}'"
+
+        def attempt(read):
+            try:
+                return str(read())
+            except Exception as e:
+                return f'refused: {e}'
+
+        sdk = SQLConnector('extsdk', flavor='duckdb', database=str(root / 'sdk.duckdb'))
+        core = _core.SqlConnector('extcore', {'uri': f'duckdb:///{root}/core.duckdb'})
+
+        def native(connector, sql):
+            return [frame.to_pandas().to_dict() for frame in connector.sql_query(sql)]
+
+        def engine():
+            with sdk.engine.connect() as connection:
+                return connection.execute(sqlalchemy.text(query)).fetchall()
+
+        for read in (lambda: sdk.value(query), lambda: native(core, query), engine):
+            result = attempt(read)
+            assert ('secret' in result and 'refused' not in result) is allowed, result
+        if not allowed:
+            assert 'MRSM_DUCKDB_EXTERNAL_ACCESS=1' in attempt(lambda: native(core, query))
+
+        # A connector may repeat the default, but only the host turns access on.
+        for value, works in (('false', True), ('true', allowed)):
+            uri = f'duckdb:///{root}/option_{value}.duckdb?enable_external_access={value}'
+            result = attempt(lambda: native(_core.SqlConnector('extopt' + value, {'uri': uri}), 'SELECT 42 AS answer'))
+            assert ('42' in result) is works, result
+    ''', tmp_path, external_access, external_access=external_access)
