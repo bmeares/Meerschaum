@@ -1017,9 +1017,9 @@ fn targets_take_no_text_that_another_pipe_can_change() {
 }
 
 #[test]
-fn config_references_are_refused_wherever_they_are_added() {
+fn parameters_reach_no_configuration_or_pipe_unchecked() {
     let adds = |old: &str, new: &str, resolved: &str| {
-        adds_config_reference(Some(&map(old)), &map(new), &map(resolved))
+        reach_refusal(Some(&map(old)), &map(new), &map(resolved)).is_some()
     };
     let stored = r#"{"tags": ["MRSM{a}"], "columns": {"id": "id"}}"#;
     let edited = r#"{"tags": ["MRSM{a}"], "columns": {"id": "b"}}"#;
@@ -1034,6 +1034,36 @@ fn config_references_are_refused_wherever_they_are_added() {
     let templated = r#"{"columns": {"id": "{{ self.metric }}"}}"#;
     assert!(adds("{}", templated, r#"{"columns": {"id": "MRSM{a}"}}"#));
     assert!(!adds("{}", templated, r#"{"columns": {"id": "a"}}"#));
+    for (refused, new) in [
+        (
+            true,
+            r#"{"note": "{{ Pipe('a', 'b', target='c').target }}"}"#,
+        ),
+        (
+            true,
+            r#"{"note": ["{{ Pipe('a', 'b', parameters={'c': 1}).parameters['c'] }}"]}"#,
+        ),
+        (true, r#"{"parents": ["Pipe('a', 'b', target='c')"]}"#),
+        (
+            true,
+            r#"{"child": {"connector": "a", "metric": "b", "tags": ["c"]}}"#,
+        ),
+        (
+            false,
+            r#"{"note": "{{ Pipe('a', 'b').columns['c'] }} {{ self.tags }}"}"#,
+        ),
+        (
+            false,
+            r#"{"parents": [{"connector": "a", "metric": "b", "lookback_days": 1}]}"#,
+        ),
+        (
+            false,
+            r#"{"reference": "Pipe('a', 'b')", "child": "Pipe('a', 'c')"}"#,
+        ),
+    ] {
+        assert_eq!(adds("{}", new, new), refused, "{new}");
+        assert!(!adds(new, new, new), "{new}");
+    }
 }
 
 /// The last check, whoever saved the pipe.

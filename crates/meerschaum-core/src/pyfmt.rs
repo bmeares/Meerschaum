@@ -782,17 +782,46 @@ pub fn json_key(key: &Value) -> String {
 ///
 /// PARITY: the Python function splits on every `,` and on the first `=` of each part, so string
 /// arguments containing `,` or `=` are split apart (`utils/misc.py:1476`).
+///
+/// PARITY 531-CONFIG-REFERENCES: v4 also accepts references and templates written with escapes or
+/// in pieces (`'\x4dRSM{...}'`, `'Pi' 'pe(...)'`), which no check of the text can see.
 pub fn parse_arguments_str(args_str: &str) -> Result<(Vec<Value>, Map), String> {
     let mut args = Vec::new();
     let mut kwargs = Map::new();
     for part in args_str.split(',') {
-        if let Some((key, val)) = part.split_once('=') {
-            kwargs.insert(key.trim().to_string(), literal_eval(val)?);
-        } else {
-            args.push(literal_eval(part.trim())?);
+        let (key, text) = match part.split_once('=') {
+            Some((key, text)) => (Some(key.trim()), text),
+            None => (None, part.trim()),
+        };
+        let value = literal_eval(text)?;
+        if let Some(opening) = hidden_opening(&value, text) {
+            return Err(format!("`{opening}` may not be written with escapes"));
+        }
+        match key {
+            Some(key) => {
+                kwargs.insert(key.to_string(), value);
+            }
+            None => args.push(value),
         }
     }
     Ok((args, kwargs))
+}
+
+/// What opens a reference or a template in a string or key of `value` that `text`, its source,
+/// does not spell out.
+fn hidden_opening(value: &Value, text: &str) -> Option<&'static str> {
+    let hidden = |s: &str| {
+        let opening = ["MRSM{", "{{", "Pipe("].into_iter().find(|o| s.contains(o));
+        opening.filter(|_| !text.contains(s))
+    };
+    match value {
+        Value::Str(s) => hidden(s),
+        Value::List(list) => list.iter().find_map(|value| hidden_opening(value, text)),
+        Value::Map(map) => map
+            .iter()
+            .find_map(|(key, value)| hidden(key).or_else(|| hidden_opening(value, text))),
+        _ => None,
+    }
 }
 
 /// Port of `meerschaum.utils.misc.string_to_dict`: parse JSON or the simple `a:1,b:2` syntax.

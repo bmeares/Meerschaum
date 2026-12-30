@@ -409,6 +409,9 @@ fn definitions_reach_no_files_servers_or_settings() {
         "SELECT utl_file.fopen('d', 'f', 'r') FROM dual",
         "SELECT dbms_lob.substr(bfilename('d', 'f')) FROM dual",
         "SELECT dblink_connect('host=x')",
+        "SELECT pg_file_write('/tmp/x', 'x', false)",
+        "SELECT dburitype('/PUBLIC/MR' || 'SM_USERS').getclob() FROM dual",
+        "SELECT urifactory.getUri('/PUBLIC/T').getclob() FROM dual",
     ] {
         assert!(definition(sql, &none).is_err(), "{sql}");
     }
@@ -420,6 +423,19 @@ fn definitions_reach_no_files_servers_or_settings() {
     ] {
         assert!(definition(sql, &none).is_ok(), "{sql}");
     }
+}
+
+/// `#` starts a comment on MySQL only.
+#[test]
+fn an_operator_with_a_hash_hides_no_parenthesis() {
+    let on = |sql, flavor| definition(sql, &HiddenTables::default().with_flavor(Some(flavor)));
+    let json = "SELECT data #>> '{a}' AS a, count(\n id) FROM t GROUP BY 1";
+    assert!(on(json, "postgresql").is_ok());
+    for flavor in ["mysql", "unknown"] {
+        assert!(on(json, flavor).is_err());
+    }
+    let leaves = "SELECT data #>> '{a}') AS a FROM t";
+    assert!(on(leaves, "postgresql").is_err());
 }
 
 /// Oracle reads `q'[']'` as one quote.

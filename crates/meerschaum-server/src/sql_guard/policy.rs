@@ -25,6 +25,7 @@ const CATALOG_SCHEMAS: &[&str] = &[
 /// Catalog tables, views and functions (any qualification).
 const CATALOG_NAMES: &[&str] = &[
     "all_objects",
+    "all_tab_cols",
     "all_tab_columns",
     "all_tables",
     "all_views",
@@ -59,6 +60,7 @@ const CATALOG_NAMES: &[&str] = &[
     "pg_statistic",
     "pg_stats",
     "pg_tables",
+    "pg_type",
     "pg_views",
     "pragma_show",
     "pragma_table_info",
@@ -69,6 +71,7 @@ const CATALOG_NAMES: &[&str] = &[
     "syscolumns",
     "sysobjects",
     "user_objects",
+    "user_tab_cols",
     "user_tab_columns",
     "user_tables",
     "user_views",
@@ -93,6 +96,7 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
     "dblink_exec",
     "dblink_open",
     "dblink_send_query",
+    "dburitype",
     "getxml",
     "getxmltype",
     "newcontext",
@@ -111,6 +115,8 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
     "table_to_xmlschema",
     "ts_rewrite",
     "ts_stat",
+    "urifactory",
+    "xdburitype",
     "xmlquery",
     "xmltable",
 ];
@@ -172,6 +178,9 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
 /// server's files, reach other servers, change the session of a pooled connection or write.
 const SERVER_FUNCTIONS: &[&str] = &[
     "bfilename",
+    "fn_get_audit_file",
+    "fn_trace_gettable",
+    "fn_xe_file_target_read_file",
     "httpuritype",
     "lo_create",
     "lo_creat",
@@ -542,7 +551,7 @@ pub(super) fn check_enclosed(
             depth < 0
         })
     };
-    if readings.tokens().any(leaves) {
+    if readings.tokens_for(flavor).any(leaves) {
         return Err(SqlError::forbidden(format!(
             "Refusing {} with a `)` that closes nothing.",
             phrasing.subject
@@ -786,7 +795,9 @@ pub(super) fn check_server_functions(
                     // Sequences are ordinary in definitions.
                     lower != "nextval" && MUTATING_FUNCTIONS.contains(&lower.as_str())
                         || SERVER_FUNCTIONS.contains(&lower.as_str())
-                        || ["dblink", "pg_ls_"].iter().any(|p| lower.starts_with(p))
+                        || ["dblink", "pg_file_", "pg_logical_slot_", "pg_ls_"]
+                            .iter()
+                            .any(|p| lower.starts_with(p))
                 }
                 Some(Token::Punct('.')) => package && lower != "dbms_lob",
                 _ => false,

@@ -427,7 +427,7 @@ async fn only_administrators_save_config_references() {
     for parameters in [
         json!({"columns": {"datetime": secret}}),
         json!({"columns": {"datetime": "{{ self.parameters['a'] }}"}, "a": secret}),
-        json!({"columns": {"datetime": "{{ Pipe('plugin:shared', 'configured').parameters['a'] }}"}}),
+        json!({"columns": {"datetime": r"{{ Pipe('a', 'b', target='\x4dRSM{a}').target[0] }}"}}),
     ] {
         let r = call(&f, "POST", &otto, &path, Some(parameters.clone())).await;
         assert_eq!(

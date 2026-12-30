@@ -143,19 +143,11 @@ pub fn target_sources(parameters: &Map) -> TemplateSources {
         .get("target")
         .is_some_and(|target| target.truthy() && !target.py_str().contains("{{"));
     let references = references(parameters);
-    for reference in &references {
-        let values = match reference {
-            Value::List(values) => values.as_slice(),
-            value => std::slice::from_ref(value),
-        };
-        for value in values {
-            let pipe = pipe_from_value(value, Some(&own_instance()), &PipeDefaults::default());
-            // What names no pipe is ignored.
-            match pipe.ok().flatten() {
-                Some(pipe) if !only_keys(&pipe) => out.refusal = Some(REFERENCE_WITH_PARAMETERS),
-                Some(pipe) if !written => out.references.push(pipe),
-                _ => {}
-            }
+    for pipe in references.iter().flat_map(relations) {
+        if !only_keys(&pipe) {
+            out.refusal = Some(REFERENCE_WITH_PARAMETERS);
+        } else if !written {
+            out.references.push(pipe);
         }
     }
     let other = TARGET_FROM_ANOTHER_PIPE;
@@ -325,15 +317,33 @@ impl TemplateSources {
     }
 }
 
-/// Whether the parameters `new`, saved in place of `old`, add a reference to the server's
-/// configuration (`MRSM{...}`), written out or, in `resolved`, put together by templates.
-pub fn adds_config_reference(old: Option<&Map>, new: &Map, resolved: &Map) -> bool {
-    fn adds(old: Option<&Value>, new: &Value, resolved: Option<&Value>) -> bool {
+const CONFIG_REFERENCE: &str = "Refusing parameters with an `MRSM{...}` config reference: only \
+     administrators may read the server's configuration into pipe parameters.";
+
+const MORE_THAN_KEYS: &str = "Refusing a `Pipe(...)` with more in it than the keys of a pipe: \
+     its parameters could reach other pipes and the server's configuration, unchecked.";
+
+/// The parameters that name other pipes without a template.
+const RELATION_KEYS: [&str; 6] = [
+    "reference",
+    "references",
+    "parent",
+    "parents",
+    "child",
+    "children",
+];
+
+/// Why someone other than an administrator may not save the parameters `new` in place of `old`,
+/// whatever they are for: they add a reference to the server's configuration (`MRSM{...}`),
+/// written out or, in `resolved`, put together by templates, or a `Pipe(...)` with parameters.
+pub fn reach_refusal(old: Option<&Map>, new: &Map, resolved: &Map) -> Option<&'static str> {
+    type Refusal = Option<&'static str>;
+    fn adds(old: Option<&Value>, new: &Value, resolved: Option<&Value>) -> Refusal {
         if old == Some(new) {
-            return false;
+            return None;
         }
         match new {
-            Value::Map(map) => map.iter().any(|(key, value)| {
+            Value::Map(map) => map.iter().find_map(|(key, value)| {
                 adds(
                     old.and_then(|old| old.get(key)),
                     value,
@@ -345,19 +355,56 @@ pub fn adds_config_reference(old: Option<&Map>, new: &Map, resolved: &Map) -> bo
                     Some(Value::List(list)) => list.get(index).cloned(),
                     _ => None,
                 };
-                list.iter().enumerate().any(|(index, value)| {
+                list.iter().enumerate().find_map(|(index, value)| {
                     adds(at(old, index).as_ref(), value, at(resolved, index).as_ref())
                 })
             }
             Value::Str(text) => {
                 let inserted = resolved.filter(|_| text.contains("{{"));
-                text.contains("MRSM{") || inserted.is_some_and(|value| config_references(value) > 0)
+                if text.contains("MRSM{") || inserted.is_some_and(|v| config_references(v) > 0) {
+                    return Some(CONFIG_REFERENCE);
+                }
+                let mut templates = parse(text, true).templates.into_iter();
+                templates
+                    .any(|template| {
+                        !matches!(template.target, TemplateTarget::SelfPipe)
+                            && named_pipe(&template).is_none()
+                    })
+                    .then_some(MORE_THAN_KEYS)
             }
-            _ => false,
+            _ => None,
         }
     }
-    new.iter()
-        .any(|(key, value)| adds(old.and_then(|old| old.get(key)), value, resolved.get(key)))
+    new.iter().find_map(|(key, value)| {
+        let old = old.and_then(|old| old.get(key));
+        let related = RELATION_KEYS.contains(&key.as_str()) && old != Some(value);
+        if related && !relations(value).iter().all(only_keys) {
+            return Some(MORE_THAN_KEYS);
+        }
+        adds(old, value, resolved.get(key))
+    })
+}
+
+/// The pipes that the value of one of [`RELATION_KEYS`] names. What names no pipe is ignored.
+fn relations(value: &Value) -> Vec<Pipe> {
+    let values = match value {
+        Value::List(values) => values.as_slice(),
+        value => std::slice::from_ref(value),
+    };
+    let pipe = |value: &Value| {
+        let mut value = value.clone();
+        if let Value::Map(map) = &mut value {
+            // The options of a dependency, which are not about the pipe.
+            map.retain(|key, _| {
+                !["lookback", "lookahead", "axis", "role"]
+                    .iter()
+                    .any(|option| key.starts_with(option))
+            });
+        }
+        let pipe = pipe_from_value(&value, Some(&own_instance()), &PipeDefaults::default());
+        pipe.ok().flatten()
+    };
+    values.iter().filter_map(pipe).collect()
 }
 
 /// The strings of `value` that contain a template.

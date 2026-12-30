@@ -306,6 +306,19 @@ impl Readings {
         self.0.iter().map(|r| r.tokens.as_slice())
     }
 
+    /// The readings that apply to `flavor`: only MySQL and MariaDB start a comment with `#`, which
+    /// is part of an operator in PostgreSQL (`data #>> '{a}'`).
+    pub(super) fn tokens_for(&self, flavor: Option<&str>) -> impl Iterator<Item = &[Token]> {
+        let reads = |dialect: &Dialect| flavor.is_some_and(|f| dialect.flavors.contains(&f));
+        let known = DIALECTS.iter().any(reads);
+        let hash = !known || DIALECTS.iter().any(|d| d.hash_comments && reads(d));
+        DIALECTS
+            .iter()
+            .zip(self.tokens())
+            .filter(move |(dialect, _)| hash || !dialect.hash_comments)
+            .map(|(_, tokens)| tokens)
+    }
+
     /// What no policy accepts under any reading and, when `statements` is set, whatever the
     /// statement reading cannot lex.
     pub(super) fn lexing_error(&self, statements: bool) -> Option<&'static str> {

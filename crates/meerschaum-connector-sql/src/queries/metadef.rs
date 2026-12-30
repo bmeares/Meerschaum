@@ -247,8 +247,18 @@ fn metadef_impl(
         dateadd_str
     };
     let pipe = args.pipe;
+    let Some(mut definition) = get_pipe_query(pipe) else {
+        return Ok(None);
+    };
+    // PARITY 531-PARENT-PUSHDOWN: v4 bounds a definition whose parent keeps its table on the
+    // parent's column, which the definition may have renamed.
+    let keeps_table = |parent: &ParentSpec| {
+        pipe.column("datetime").is_some()
+            && mentions_table(&definition, flavor, &parent.target)
+            && replace_parent(&definition, parent, flavor, "definition").is_none()
+    };
     let parent = match args.parents {
-        [only] => Some(only),
+        [only] if !keeps_table(only) => Some(only),
         _ => None,
     };
     let parent_dt_col = parent.and_then(|p| p.dt_col.clone());
@@ -358,10 +368,6 @@ fn metadef_impl(
     }
 
     let definition_name = sql_item_name("definition", flavor, None);
-    let Some(mut definition) = get_pipe_query(pipe) else {
-        return Ok(None);
-    };
-
     let mut pushdowns = Vec::new();
     let mut unbounded_parent = false;
     for parent in args.parents {
@@ -611,6 +617,17 @@ mod tests {
                 .as_deref(),
             Some("SELECT \"cte\".x, 'FROM readings' FROM \"cte\" JOIN readings_2 USING (x)")
         );
+        assert_eq!(
+            duck(
+                "SELECT [readings.x, 1], '$.a', '$.b' FROM other o, readings, readings r \
+                 ORDER BY 1, readings.x"
+            )
+            .as_deref(),
+            Some(
+                "SELECT [\"cte\".x, 1], '$.a', '$.b' FROM other o, \"cte\", \"cte\" r \
+                 ORDER BY 1, \"cte\".x"
+            )
+        );
         // `FROM` in an argument or a comparison is not followed by a table.
         assert_eq!(
             duck(
@@ -634,7 +651,8 @@ mod tests {
             "SELECT 1 -- a\r FROM readings\n FROM readings",
             "SELECT 1 FROM readings'a'",
             // The name also stands for something the replacement would leave behind.
-            "SELECT 1 FROM readings a, readings b",
+            "SELECT 1 FROM readings UNION ALL SELECT 1 FROM Readings",
+            "SELECT 1 FROM readings UNION ALL SELECT 1 FROM main.\"readings\"",
             "SELECT readings.x FROM readings AS readings",
             "SELECT E'\\'', ' \" ', \"a FROM readings\"\" b \"",
         ] {

@@ -36,6 +36,8 @@ Fixes security issues with DuckDB connectors and with the SQL definitions and ta
     - the table of a pipe on another instance, when the database it runs on has pipes that the author cannot see
 - **A target can only be another pipe's whole target**, `{{ Pipe('a', 'b').target }}`, on the same instance. Text around it, `.parameters['c']`, a template inside another parameter and a `reference` with parameters of its own are refused, also in `schema`. Another pipe's keys are fine: `stats_{{ Pipe('a', 'b').metric_key }}`. A pipe that already has such a target is hidden from everyone but administrators.
 - **Only administrators can save an `MRSM{...}` reference** in a pipe's parameters through the API, in any parameter. Existing ones keep working.
+- **A template no longer passes on another pipe's `MRSM{...}` reference**, whoever saved it. If `a:b` has `x: MRSM{...}`, `{{ Pipe('a', 'b').parameters['x'] }}` is now plain text. Write the reference in the pipe that uses it, or inherit it with `reference`. A `target` with a reference still works in `{{ Pipe('a', 'b') }}`.
+- **`Pipe(...)` can only name a pipe by its keys** in any parameter, also in `reference`, `parents` and `children`, unless an administrator saves it: `{{ Pipe('a', 'b', parameters={...}) }}` is refused.
 - **Only administrators can set a target, `reference` or definition on a Pipeline** through the API. A Pipeline needs none of them.
 - **New table and schema names cannot contain** `'`, `\`, `;`, line breaks, `--`, `/*`, `*/` or two `$`, unless an administrator saves them. Existing names keep working.
 - **DuckDB reads run one statement at a time**, in `read_sql` and `SQLConnector.read()`. Run several with `exec()`.
@@ -50,8 +52,9 @@ Fixes security issues with DuckDB connectors and with the SQL definitions and ta
 - **The SQL that a sync runs is the SQL that was checked.** Before, a user could save a harmless definition that inserts a parameter and then edit the parameter, name a parent's table so that a sync changed the rest of the query, or change what the definition inserts through a route that did not check it, and read the accounts table through their own pipe. This is not limited to DuckDB.
 - **A pipe's target cannot be switched to one of Meerschaum's own tables.** Before, a normal user could point a pipe's `target` at another pipe's parameter and then edit that parameter: they could read the accounts table and add an administrator, on any database. Now no sync or read uses one of those tables unless the pipe's own `target` spells it out, whoever saved the pipe.
 - **A pipe that shares the table of another pipe is hidden along with it.** Before, making a pipe private did not stop a pipe with its table as `target`, through a template or a `reference`, from reading it.
-- **A pipe's parameters can no longer reveal the server's configuration.** Before, a normal user could put an `MRSM{...}` reference in a pipe's `columns`, or put one together from two parameters, and read a connector's password in the names of its columns.
-- **`SHOW TABLES` no longer lists the tables of pipes the user cannot see**, and neither do more of the databases' own catalog tables.
+- **A pipe's parameters can no longer reveal the server's configuration, files or environment variables.** Before, a normal user could put an `MRSM{...}` reference in a pipe's `columns`, also hidden in a template, and read a connector's password or the key that signs logins in the names of its columns. This worked on every database.
+- **A template can no longer read the parameters of a pipe the user cannot see.** Before, parameters inside a `Pipe(...)` could name one unchecked.
+- **`SHOW TABLES` no longer lists the tables of pipes the user cannot see**, and neither do more of the databases' own catalog tables. Some catalog functions can still show their names, but not their rows.
 - **If an untrusted account may have used this**, delete `api/.api_secret_key` in the Meerschaum root directory and restart the API, change the passwords and the credentials in your configuration, and review the accounts and your pipes' definitions and targets.
 
 ### 5.3.0

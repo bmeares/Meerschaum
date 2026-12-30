@@ -188,6 +188,15 @@ impl TemplateResolver for PyResolver<'_> {
     }
 
     fn attribute(&self, pipe: &Pipe, name: &str) -> Result<Value, String> {
+        // The Python pipe has its config references resolved, which only a target may show.
+        if name != "target"
+            && let Some(value) = pipe.attribute(name)
+        {
+            return Ok(value);
+        }
+        if name.starts_with('_') {
+            return Err(format!("'{name}' is private"));
+        }
         let obj = self.py_pipe_as(pipe, true).map_err(py_err_text)?;
         let value = obj.getattr(name).map_err(py_err_text)?;
         py_to_core(&value).map_err(py_err_text)

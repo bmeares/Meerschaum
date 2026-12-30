@@ -276,14 +276,8 @@ pub fn check_pipeline_parameters(
             )));
         }
     }
-    if rules::adds_config_reference(old, new, new) {
-        return Err(forbidden(CONFIG_REFERENCE));
-    }
-    Ok(())
+    rules::reach_refusal(old, new, new).map_or(Ok(()), |reason| Err(forbidden(reason)))
 }
-
-const CONFIG_REFERENCE: &str = "Refusing parameters with an `MRSM{...}` config reference: only \
-     administrators may read the server's configuration into pipe parameters.";
 
 /// Where a definition runs: a SQL pipe's source connector, otherwise its destination (the
 /// framework cannot infer the database used inside a custom connector).
@@ -400,8 +394,8 @@ pub async fn check_saved(
     let mark = format!("\"{}\"", sql_guard::TABLE_MARK);
     let (resolved, marked) =
         meerschaum_connector::template::resolve_templates(&candidate, conn, defaults, &mark).await;
-    if rules::adds_config_reference(old, new, resolved.parameters()) {
-        return Err(forbidden(CONFIG_REFERENCE));
+    if let Some(reason) = rules::reach_refusal(old, new, resolved.parameters()) {
+        return Err(forbidden(reason));
     }
     // Keys derive a target even when no target parameter was supplied: different keys can resolve
     // to the same table (and `mrsm/users` names `mrsm_users`).

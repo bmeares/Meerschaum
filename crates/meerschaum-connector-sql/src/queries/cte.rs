@@ -38,12 +38,12 @@ pub fn wrap_query_with_cte(
 
 /// The names, strings and comments of a query, as `flavor` reads them.
 fn tokens(flavor: Flavor) -> &'static Regex {
-    static STANDARD: LazyLock<Regex> = LazyLock::new(|| {
-        token_regex(
-            r#""(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]"#,
-            r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'",
-        )
-    });
+    const TEXT: &str = r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'";
+    static STANDARD: LazyLock<Regex> =
+        LazyLock::new(|| token_regex(r#""(?:""|[^"])*"|`(?:``|[^`])*`"#, TEXT));
+    // `[a b]` is a name, not a list.
+    static BRACKETS: LazyLock<Regex> =
+        LazyLock::new(|| token_regex(r#""(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]"#, TEXT));
     // `--` needs a space after it, `"` quotes a string and `\` escapes a quote.
     static MYSQL: LazyLock<Regex> = LazyLock::new(|| {
         token_regex(
@@ -51,7 +51,11 @@ fn tokens(flavor: Flavor) -> &'static Regex {
             r#"--(?:[\x00-\x09\x0b-\x20\x7f][^\n]*|\n|$)|#[^\n]*|/\*.*?\*/|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*""#,
         )
     });
-    if flavor.no_cte() { &MYSQL } else { &STANDARD }
+    match flavor {
+        flavor if flavor.no_cte() => &MYSQL,
+        Flavor::Mssql | Flavor::Sqlite | Flavor::Geopackage => &BRACKETS,
+        _ => &STANDARD,
+    }
 }
 
 fn token_regex(quoted_name: &str, other: &str) -> Regex {
@@ -62,9 +66,33 @@ fn token_regex(quoted_name: &str, other: &str) -> Regex {
 /// The functions whose arguments may contain `FROM`.
 const FROM_ARGUMENT: [&str; 5] = ["extract", "trim", "substring", "overlay", "position"];
 
+/// The keywords that end the list of tables after `FROM`.
+const AFTER_TABLES: [&str; 17] = [
+    "select",
+    "where",
+    "group",
+    "having",
+    "window",
+    "qualify",
+    "order",
+    "limit",
+    "offset",
+    "fetch",
+    "for",
+    "union",
+    "intersect",
+    "except",
+    "minus",
+    "start",
+    "connect",
+];
+
+fn plain(name: &str) -> String {
+    name.trim_matches(['"', '`', '[', ']']).to_lowercase()
+}
+
 /// Whether `query` may name the table `target`, however it is quoted, qualified or capitalized.
 pub(crate) fn mentions_table(query: &str, flavor: Flavor, target: &str) -> bool {
-    let plain = |name: &str| name.trim_matches(['"', '`', '[', ']']).to_lowercase();
     let target = plain(target);
     tokens(flavor)
         .captures_iter(query)
@@ -76,8 +104,9 @@ pub(crate) fn mentions_table(query: &str, flavor: Flavor, target: &str) -> bool 
 
 /// `query` with each table called one of `names` (after `FROM` or `JOIN`) replaced by `table`,
 /// and with `columns` the `name.` before a column too. `None` when there is no such table, when
-/// `columns` is set and the name is also used in some other way (an alias, `FROM a, name`), or when
-/// the query could be read in two ways: a replacement must not change what is a string or a comment.
+/// `columns` is set and the last of `names` is also used in some other way (an alias, or the table
+/// quoted or qualified differently), or when the query could be read in two ways: a replacement
+/// must not change what is a string or a comment.
 pub(crate) fn replace_tables(
     query: &str,
     flavor: Flavor,
@@ -94,24 +123,39 @@ pub(crate) fn replace_tables(
     if unclear.iter().any(|text| query.contains(text)) {
         return None;
     }
-    // `tokens` reads neither `$$...$$` nor `E'\''` as PostgreSQL and DuckDB do.
-    if columns && !flavor.no_cte() && (query.matches('$').count() > 1 || query.contains("\\'")) {
+    // `tokens` reads neither `$$...$$` nor `E'\''` as PostgreSQL and DuckDB do, nor `q'[...]'` as
+    // Oracle does.
+    static QUOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\w*\$|\\'").unwrap());
+    static ORACLE_QUOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bn?q'").unwrap());
+    let other_quotes = match flavor {
+        flavor if flavor.no_cte() || !columns => None,
+        Flavor::Mssql | Flavor::Sqlite | Flavor::Geopackage => None,
+        Flavor::Oracle => Some(&ORACLE_QUOTES),
+        _ => Some(&QUOTES),
+    };
+    if other_quotes.is_some_and(|quotes| quotes.is_match(query)) {
         return None;
     }
+    let target = names.last().map(|name| plain(name));
     let mut out = String::new();
     let mut found = false;
     let mut last = 0;
     let mut relation = false;
-    // The open parentheses: whether each is that of `EXTRACT(HOUR FROM ts)` or the like.
-    let mut open: Vec<bool> = Vec::new();
+    // The query and its open parentheses: whether each is that of `EXTRACT(HOUR FROM ts)` or the
+    // like, and whether it is in the list of tables after `FROM`.
+    let mut open = vec![(false, false)];
     let mut before = "";
     let mut end = 0;
     for captures in tokens(flavor).captures_iter(query) {
         let all = captures.get(0).expect("the whole match");
         for c in query[end..all.start()].chars() {
             match c {
-                '(' => open.push(FROM_ARGUMENT.iter().any(|f| before.eq_ignore_ascii_case(f))),
-                ')' => drop(open.pop()),
+                '(' => {
+                    let argument = FROM_ARGUMENT.iter().any(|f| before.eq_ignore_ascii_case(f));
+                    open.push((argument, false));
+                }
+                ')' if open.len() > 1 => drop(open.pop()),
+                ',' => relation = open.last().is_some_and(|(_, tables)| *tables),
                 _ => {}
             }
             if !c.is_whitespace() {
@@ -132,6 +176,10 @@ pub(crate) fn replace_tables(
             // `FROM E'...'` is a string, and a new quote must not join the one after it.
             let is_table =
                 names.contains(&text) && !query[token.end()..].starts_with(['\'', '"', '`', ']']);
+            let last = text.rsplit('.').next().map(plain);
+            if columns && !is_table && last == target {
+                return None;
+            }
             found |= is_table;
             is_table.then_some(text)
         } else if columns && names.contains(&text) {
@@ -151,9 +199,11 @@ pub(crate) fn replace_tables(
             last = token.start() + prefix.len();
         }
         // Not a table: `EXTRACT(HOUR FROM ts)`, `a IS DISTINCT FROM b`.
+        let level = open.last_mut().expect("the query itself");
         let from = text.eq_ignore_ascii_case("from")
-            && open.last() != Some(&true)
+            && !level.0
             && !before.eq_ignore_ascii_case("distinct");
+        level.1 = from || level.1 && !AFTER_TABLES.iter().any(|k| text.eq_ignore_ascii_case(k));
         relation = from || text.eq_ignore_ascii_case("join");
         before = text;
     }

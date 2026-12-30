@@ -39,22 +39,16 @@ impl Pipe {
 }
 
 /// [`Pipe::resolved_parameters`] at a template nesting depth (see
-/// [`crate::template::MAX_TEMPLATE_DEPTH`]).
+/// [`crate::template::MAX_TEMPLATE_DEPTH`]), with no configuration but `config`.
 pub(crate) fn resolve_at_depth(
     pipe: &Pipe,
     resolver: &dyn TemplateResolver,
+    config: Option<&Config>,
     depth: usize,
 ) -> Result<ResolvedParameters, PipeError> {
     let mut warnings = Vec::new();
     let mut visited = vec![pipe.clone()];
-    let parameters = resolve_inner(
-        pipe,
-        resolver,
-        resolver.config(),
-        &mut visited,
-        &mut warnings,
-        depth,
-    )?;
+    let parameters = resolve_inner(pipe, resolver, config, &mut visited, &mut warnings, depth)?;
     Ok(ResolvedParameters {
         parameters,
         warnings,

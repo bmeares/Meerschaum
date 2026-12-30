@@ -24,6 +24,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::config::Config;
 use crate::pipe::{Pipe, PipeDefaults};
 use crate::pyfmt::{JsonStyle, json_dumps, literal_eval_constant, parse_arguments_str, py_str};
 use crate::value::{Map, Value};
@@ -212,8 +213,9 @@ pub trait TemplateResolver {
         pipe.raw_parameters().clone()
     }
 
-    /// The config registry used to resolve `MRSM{}` symlinks in parameters (none by default).
-    fn config(&self) -> Option<&crate::config::Config> {
+    /// The config registry used to resolve `MRSM{}` symlinks in parameters (none by default), and
+    /// in the targets of the pipes that templates name.
+    fn config(&self) -> Option<&Config> {
         None
     }
 }
@@ -316,11 +318,12 @@ pub fn evaluate(
     evaluate_at_depth(template, self_pipe, resolver, 0, &mut Vec::new())
 }
 
-/// A copy of `pipe` with its parameters resolved (references, templates, symlinks), as Python's
-/// `pipe.parameters` property returns them.
+/// A copy of `pipe` with its parameters resolved (references and templates, and with `config` its
+/// config references), as Python's `pipe.parameters` property returns them.
 fn with_resolved_parameters(
     pipe: &Pipe,
     resolver: &dyn TemplateResolver,
+    config: Option<&Config>,
     depth: usize,
     warnings: &mut Vec<String>,
 ) -> Result<Pipe, String> {
@@ -332,13 +335,29 @@ fn with_resolved_parameters(
     if depth >= MAX_TEMPLATE_DEPTH || resolutions > MAX_NESTED_RESOLUTIONS {
         return Err("maximum recursion depth exceeded".to_string());
     }
-    let resolved = crate::pipe::resolve::resolve_at_depth(pipe, resolver, depth + 1)
+    let resolved = crate::pipe::resolve::resolve_at_depth(pipe, resolver, config, depth + 1)
         .map_err(|e| e.to_string())?;
     warnings.extend(resolved.warnings);
     let mut out = pipe.clone();
     out.set_parameters(resolved.parameters);
     out.resolution_snapshot = true;
     Ok(out)
+}
+
+/// `value`, taken from the parameters of another pipe, with its config references made plain text.
+/// PARITY 531-CONFIG-REFERENCES: v4 follows them, so that whoever may name a pipe could read the
+/// configuration that the pipe's owner referenced.
+fn without_references(value: Value) -> Value {
+    match value {
+        Value::Str(text) => Value::Str(text.replace("MRSM{", "MRSM {")),
+        Value::Map(map) => Value::Map(
+            map.into_iter()
+                .map(|(key, value)| (key, without_references(value)))
+                .collect(),
+        ),
+        Value::List(list) => Value::List(list.into_iter().map(without_references).collect()),
+        value => value,
+    }
 }
 
 /// [`evaluate`] at a nesting depth; warnings from nested parameter resolution (Python emits
@@ -386,13 +405,12 @@ pub(crate) fn evaluate_at_depth(
         Some(sp) if is_self => sp.clone(),
         _ => resolver.load_pipe(&pipe),
     };
-    if chain.is_empty() {
-        let resolved = with_resolved_parameters(&loaded, resolver, depth, warnings)?;
+    // Of the configuration, a template sees no more than the name of a table.
+    let config = resolver.config();
+    let Some((first, rest)) = chain.split_first() else {
+        let resolved = with_resolved_parameters(&loaded, resolver, config, depth, warnings)?;
         return resolver.table_reference(&resolved).map(Value::Str);
-    }
-
-    let mut iter = chain.iter();
-    let first = iter.next().expect("non-empty chain");
+    };
     let mut value = match first {
         Accessor::Attr(name) if is_self && name == "parameters" => {
             Value::Map(resolver.raw_parameters(&loaded))
@@ -407,7 +425,8 @@ pub(crate) fn evaluate_at_depth(
             resolver.attribute(&loaded, name)?
         }
         Accessor::Attr(name) => {
-            let resolved = with_resolved_parameters(&loaded, resolver, depth, warnings)?;
+            let config = config.filter(|_| name == "target");
+            let resolved = with_resolved_parameters(&loaded, resolver, config, depth, warnings)?;
             resolver.attribute(&resolved, name)?
         }
         Accessor::Index(Value::Str(key)) if key == "parameters" => {
@@ -417,14 +436,31 @@ pub(crate) fn evaluate_at_depth(
             if KEY_ATTRIBUTES.contains(&key.as_str()) {
                 loaded.get_item(key)
             } else {
-                with_resolved_parameters(&loaded, resolver, depth, warnings)?.get_item(key)
+                with_resolved_parameters(&loaded, resolver, None, depth, warnings)?.get_item(key)
             }
         }
         Accessor::Index(_) => {
             return Err("TypeError: attribute name must be string".to_string());
         }
     };
-    for accessor in iter {
+    // `self.parameters` has only what the pipe itself sets, the other attributes also what a
+    // `reference` does.
+    let name = match first {
+        Accessor::Attr(name) | Accessor::Index(Value::Str(name)) => name.as_str(),
+        Accessor::Index(_) => "",
+    };
+    let raw = resolver.raw_parameters(&loaded);
+    let inherits = raw.contains_key("reference") || raw.contains_key("references");
+    let own = is_self && (name == "parameters" || !inherits);
+    if !own && name != "target" && config_references(&value) > 0 {
+        warnings.push(format!(
+            "Not following the `MRSM{{...}}` references of another pipe in '{}': write them in \
+             the parameters of this pipe.",
+            template.raw
+        ));
+        value = without_references(value);
+    }
+    for accessor in rest {
         value = match accessor {
             Accessor::Index(key) => index_value(&value, key)?,
             Accessor::Attr(name) => {
@@ -741,6 +777,41 @@ mod tests {
             resolved("x {{ self.parameters['c'] }}"),
             Value::from("x MRSM{x}")
         );
+    }
+
+    #[test]
+    fn templates_take_no_config_reference_from_another_pipe() {
+        let pipe = |metric: &str, parameters: &str| {
+            let parameters = Value::from_json_str(parameters).unwrap().to_map();
+            let pipe = Pipe::builder("plugin:x", metric).parameters(parameters);
+            pipe.build().unwrap()
+        };
+        let resolver = InMemoryResolver {
+            pipes: vec![pipe(
+                "other",
+                r#"{"a": "MRSM{x}", "columns": {"id": "MRSM{x}"}}"#,
+            )],
+            ..Default::default()
+        };
+        let me = pipe("me", r#"{"reference": "Pipe('plugin:x', 'other')"}"#);
+        let resolved = |text: &str| replace_pipes_syntax(text, Some(&me), &resolver).value;
+        for text in [
+            "{{ Pipe('plugin:x', 'other').parameters['a'] }}",
+            "{{ Pipe('plugin:x', 'other').columns['id'] }}",
+            // What a `reference` sets.
+            "{{ self.columns['id'] }}",
+        ] {
+            assert_eq!(resolved(text), Value::from("MRSM {x}"), "{text}");
+        }
+        for text in [
+            r"{{ Pipe('plugin:x', 'b', parameters={'a': '\x4dRSM{x}'}).parameters['a'] }}",
+            r"{{ Pipe('plugin:x', 'b', parameters={'a': 'MRSM\173x}'}).parameters['a'] }}",
+            r"{{ Pipe('plugin:x', 'b', target='\x7b{ self.metric }}') }}",
+            r#"{{ Pipe('plugin:x', 'b', parameters={'reference': 'Pipe\x28"plugin:x"\x2c"other"\x29'}).columns }}"#,
+            r#"{{ Pipe('plugin:x', 'b', parameters={'reference': 'Pi' 'pe("plugin:x"\x2c"other"\x29'}).columns }}"#,
+        ] {
+            assert_eq!(resolved(text), Value::from(text));
+        }
     }
 
     #[test]

@@ -217,7 +217,7 @@ print(pipe.parameters['username'])
 ```
 
 !!! warning "`MRSM{}` is not `{{ Pipe() }}`"
-    `MRSM{key1:key2}` references **configuration** values; `{{ Pipe('ck', 'mk', 'lk') }}` references another **pipe**. See [Pipe Parameters](/reference/pipes/parameters/).
+    `MRSM{key1:key2}` references **configuration** values; `{{ Pipe('ck', 'mk', 'lk') }}` references another **pipe**. See [Pipe Parameters](/reference/pipes/parameters/). A template does not pass on another pipe's `MRSM{}` references, except in its `target`.
 
 ## Secrets in configuration
 
