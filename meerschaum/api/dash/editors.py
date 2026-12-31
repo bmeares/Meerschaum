@@ -61,6 +61,17 @@ def save_parameters_text(
     return (True, message), shown, shown
 
 
+def may_resolve(viewer: Any, pipe: mrsm.Pipe) -> bool:
+    """
+    Whether the viewer may see the pipe's parameters resolved: what a config reference stands for
+    may be a password, which only administrators see.
+    """
+    saved = pipe.get_parameters(apply_symlinks=False) or {}
+    return viewer.no_auth or viewer.is_admin or not (
+        'MRSM{' in str(saved) or saved.get('reference') or saved.get('references')
+    )
+
+
 def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, show):
     """
     `(text, read only, draft)` of an editor whose **Show resolved** switch changed: what `show`
@@ -73,6 +84,7 @@ def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, sh
         return draft['text'], draft['read_only'], None
     ### The pipe's parameters and SQL definition are not public.
     from meerschaum.api.dash import access
-    if pipe is None or draft or not access.resolve_viewer(session_store_data).can_read_pipes:
+    viewer = access.resolve_viewer(session_store_data)
+    if pipe is None or draft or not viewer.can_read_pipes:
         raise PreventUpdate
-    return show(pipe), True, {'text': text, 'read_only': bool(read_only)}
+    return show(pipe, may_resolve(viewer, pipe)), True, {'text': text, 'read_only': bool(read_only)}

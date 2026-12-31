@@ -143,7 +143,7 @@ pub fn target_sources(parameters: &Map) -> TemplateSources {
         .get("target")
         .is_some_and(|target| target.truthy() && !target.py_str().contains("{{"));
     let references = references(parameters);
-    for pipe in references.iter().flat_map(relations) {
+    for pipe in references.iter().flat_map(own_relations) {
         if !only_keys(&pipe) {
             out.refusal = Some(REFERENCE_WITH_PARAMETERS);
         } else if !written {
@@ -347,11 +347,11 @@ pub fn reach_refusal(old: Option<&Map>, new: &Map, resolved: &Map) -> Option<&'s
         }
         match new {
             Value::Map(map) => map.iter().find_map(|(key, value)| {
-                adds(
-                    old.and_then(|old| old.get(key)),
-                    value,
-                    resolved.and_then(|resolved| resolved.get(key)),
-                )
+                let old = old.and_then(|old| old.get(key));
+                if old.is_none() && key.contains("MRSM{") {
+                    return Some(CONFIG_REFERENCE);
+                }
+                adds(old, value, resolved.and_then(|resolved| resolved.get(key)))
             }),
             Value::List(list) => {
                 let at = |value: Option<&Value>, index| match value {
@@ -381,7 +381,7 @@ pub fn reach_refusal(old: Option<&Map>, new: &Map, resolved: &Map) -> Option<&'s
     new.iter().find_map(|(key, value)| {
         let old = old.and_then(|old| old.get(key));
         if RELATION_KEYS.contains(&key.as_str()) && old != Some(value) {
-            if !relations(value).iter().all(only_keys) {
+            if !own_relations(value).iter().all(only_keys) {
                 return Some(MORE_THAN_KEYS);
             }
             // A `reference` is read as written.
@@ -395,8 +395,14 @@ pub fn reach_refusal(old: Option<&Map>, new: &Map, resolved: &Map) -> Option<&'s
     })
 }
 
-/// The pipes that the value of one of [`RELATION_KEYS`] names. What names no pipe is ignored.
-fn relations(value: &Value) -> Vec<Pipe> {
+/// [`relations`] of a pipe on [`own_instance`].
+fn own_relations(value: &Value) -> Vec<Pipe> {
+    relations(value, &own_instance(), &PipeDefaults::default())
+}
+
+/// The pipes that the value of one of `RELATION_KEYS` of `of` names. What names no pipe is
+/// ignored.
+pub fn relations(value: &Value, of: &Pipe, defaults: &PipeDefaults) -> Vec<Pipe> {
     let values = match value {
         Value::List(values) => values.as_slice(),
         value => std::slice::from_ref(value),
@@ -411,8 +417,7 @@ fn relations(value: &Value) -> Vec<Pipe> {
                     .any(|option| key.starts_with(option))
             });
         }
-        let pipe = pipe_from_value(&value, Some(&own_instance()), &PipeDefaults::default());
-        pipe.ok().flatten()
+        pipe_from_value(&value, Some(of), defaults).ok().flatten()
     };
     values.iter().filter_map(pipe).collect()
 }

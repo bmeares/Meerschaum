@@ -394,6 +394,7 @@ impl InstanceAccess<'_> {
                 || rules::target_sources(pipe.raw_parameters())
                     .refusal
                     .is_none()
+                    && guard::shows_schema(pipe.raw_parameters())
                     && pipe.target(None).is_ok_and(|target| {
                         crate::sql_guard::check_target(
                             &target,
@@ -410,6 +411,7 @@ impl InstanceAccess<'_> {
             && (self.access.is_admin()
                 || (pipe.connector_keys == "mrsm" && pipe.metric_key == "pipeline")
                 || rules::target_sources(&pipe.parameters).refusal.is_none()
+                    && guard::shows_schema(&pipe.parameters)
                     && pipe.targets.iter().all(|target| {
                         crate::sql_guard::check_target(
                             target,

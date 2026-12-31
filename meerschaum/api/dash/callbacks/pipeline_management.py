@@ -228,7 +228,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                     pipe = make_pipe(ref, parameters)
                     if pipe.get_id() is None:
                         registered, message = pipe_writes.register_pipe(
-                            pipe, dict(pipe.parameters or {}), viewer=viewer,
+                            pipe, dict(pipe.get_parameters(apply_symlinks=False) or {}), viewer=viewer,
                         )
                         if not registered:
                             raise ValueError(f'Could not register {pipe}: {message}')

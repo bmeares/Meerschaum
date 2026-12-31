@@ -181,3 +181,35 @@ print('JSON:' + json.dumps({
 }))
 '''))
     assert out['parameters'] and out['preview'] and out['write'][0] is False
+
+
+def test_config_references_stay_hidden_from_viewers(sandbox):
+    """None is followed in a key, and only administrators see what those in values stand for."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, '''
+import json, os
+import meerschaum as mrsm
+from meerschaum.api.dash import access, editors
+os.environ['HOST_SECRET'] = 'hunter2'
+conn = mrsm.get_connector('sql:apihosttest')
+key = 'MRSM{env:HOST_SECRET}'
+pipes = {
+    'keys': {'columns': {key: 'id'}, 'dtypes': {key: 'int'}},
+    'both': {'columns': {key: 'id'}, 'note': [key]},
+    'inherits': {'reference': "Pipe('refs', 'both')"},
+    'plain': {'target': "{{ Pipe('refs', 'both').target }}"},
+}
+pipes = {name: mrsm.Pipe('refs', name, instance=conn, parameters=p) for name, p in pipes.items()}
+for pipe in pipes.values():
+    assert pipe.register()[0]
+eddie, admin = access.make_viewer('eddie', role='editor'), access.make_viewer('root', admin=True)
+print('JSON:' + json.dumps({
+    'keys': [list(p.columns) + list(p.get_dtypes(infer=False)) for n, p in pipes.items() if n in ('keys', 'both')],
+    'note': pipes['both'].parameters['note'],
+    'eddie': {name: editors.may_resolve(eddie, pipe) for name, pipe in pipes.items()},
+    'admin': editors.may_resolve(admin, pipes['both']),
+}))
+'''))
+    assert 'hunter2' not in str(out['keys']), out
+    assert out['note'] == ['hunter2'] and out['admin'] is True, out
+    assert out['eddie'] == {'keys': False, 'both': False, 'inherits': False, 'plain': True}

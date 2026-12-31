@@ -190,10 +190,11 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
 /// other sessions: planner statistics (`pg_stats` has samples of every column, so the password
 /// hashes of `mrsm_users`), statement histories, page readers and the database's own accounts.
 const ROW_CATALOG: &[&str] = &[
-    "column_statistics",
+    "citus_lock_waits",
     "fn_get_sql",
-    "general_log",
     "get_raw_page",
+    "hist_head$",
+    "histgrm$",
     "performance_schema",
     "pg_authid",
     "pg_backend_memory_contexts",
@@ -208,36 +209,68 @@ const ROW_CATALOG: &[&str] = &[
     "pg_subscription",
     "pg_user_mapping",
     "pg_user_mappings",
-    "processlist",
-    "slow_log",
+    "query_store_plan",
+    "query_store_query_text",
     "sql_logins",
     "sqlite_stat3",
     "sqlite_stat4",
-    "statement_analysis",
     "syscacheobjects",
     "syslogins",
     "sysprocesses",
+    "user$",
 ];
 
 /// The beginnings of such names, those of TimescaleDB's chunks among them.
 const ROW_CATALOG_PREFIXES: &[&str] = &[
     "_compressed_hypertable_",
     "_hyper_",
+    "citus_dist_stat_",
+    "citus_stat_",
     "compress_hyper_",
     "dm_db_stats_",
     "dm_exec_",
-    "events_statements_",
+    "dm_fts_index_keywords",
+    "dm_tran_version_store",
+    "dm_xe_",
     "fn_dblog",
     "fn_dump_dblog",
     "fn_full_dblog",
     "pg_get_backend_memory_",
     "pg_get_wal_",
+    "pg_largeobject",
     "pg_stat_activity",
     "pg_stat_get_",
     "pg_stat_statements",
     "pg_toast",
-    "query_store_",
-    "statements_with_",
+];
+
+/// Such views of `information_schema` and MySQL's `sys`, whose names alone are ordinary.
+const ROW_VIEWS: &[&str] = &[
+    "_pg_user_mappings",
+    "column_statistics",
+    "innodb_lock_waits",
+    "innodb_locks",
+    "innodb_trx",
+    "processlist",
+    "schema_table_lock_waits",
+    "session",
+    "statement_analysis",
+    "user_mapping_options",
+];
+
+/// Oracle's views of such data, behind `all_`, `cdb_`, `dba_` and `user_`. Those of columns have
+/// their lowest and highest values.
+const ORACLE_ROW_VIEWS: &[&str] = &[
+    "hist_sqlbind",
+    "hist_sqltext",
+    "part_col_statistics",
+    "part_histograms",
+    "subpart_col_statistics",
+    "subpart_histograms",
+    "tab_col_statistics",
+    "tab_cols",
+    "tab_columns",
+    "tab_histograms",
 ];
 
 /// Whether `lower` shows rows or SQL that a query does not name: see [`ROW_CATALOG`].
@@ -245,13 +278,19 @@ pub(super) fn is_row_catalog(lower: &str) -> bool {
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| lower.starts_with(prefix));
     ROW_CATALOG.contains(&lower)
         || starts(ROW_CATALOG_PREFIXES)
-        // Oracle's dynamic views and column statistics, and MySQL's `sys.x$session`.
+        // Oracle's dynamic views, and MySQL's `sys.x$session`.
         || starts(&["v$", "gv$", "v_$", "gv_$", "x$"])
-        || ["all_", "cdb_", "dba_", "user_"].iter().any(|whose| {
-            lower.strip_prefix(whose).is_some_and(|view| {
-                view.ends_with("_histograms") || view.ends_with("_col_statistics")
-            })
+        || lower.split_once('_').is_some_and(|(whose, view)| {
+            ["all", "cdb", "dba", "user"].contains(&whose) && ORACLE_ROW_VIEWS.contains(&view)
         })
+}
+
+/// [`is_row_catalog`] for a name behind a schema: see [`ROW_VIEWS`].
+pub(super) fn is_row_view(schema: &str, name: &str) -> bool {
+    let (schema, name) = (schema.to_ascii_lowercase(), name.to_ascii_lowercase());
+    schema == "mysql"
+        || ["information_schema", "sys"].contains(&schema.as_str())
+            && (ROW_VIEWS.contains(&name.as_str()) || name.starts_with("statements_with_"))
 }
 
 /// DuckDB functions refused when they are called. Its connections refuse other files on their own
@@ -330,6 +369,234 @@ const SERVER_FUNCTIONS: &[&str] = &[
     "sys_exec",
 ];
 
+/// The functions of PostgreSQL that start with `pg_` and may be called: they show types, names,
+/// sizes and settings. The others read files and other sessions, wait, or change the server.
+const PG_FUNCTIONS: &[&str] = &[
+    "pg_backend_pid",
+    "pg_basetype",
+    "pg_char_to_encoding",
+    "pg_client_encoding",
+    "pg_collation_for",
+    "pg_column_compression",
+    "pg_column_is_updatable",
+    "pg_column_size",
+    "pg_conf_load_time",
+    "pg_current_snapshot",
+    "pg_current_xact_id",
+    "pg_current_xact_id_if_assigned",
+    "pg_database_size",
+    "pg_describe_object",
+    "pg_encoding_max_length",
+    "pg_encoding_to_char",
+    "pg_get_constraintdef",
+    "pg_get_expr",
+    "pg_get_function_arguments",
+    "pg_get_function_identity_arguments",
+    "pg_get_function_result",
+    "pg_get_functiondef",
+    "pg_get_indexdef",
+    "pg_get_keywords",
+    "pg_get_partition_constraintdef",
+    "pg_get_partkeydef",
+    "pg_get_ruledef",
+    "pg_get_serial_sequence",
+    "pg_get_statisticsobjdef",
+    "pg_get_triggerdef",
+    "pg_get_userbyid",
+    "pg_get_viewdef",
+    "pg_has_role",
+    "pg_indexes_size",
+    "pg_input_error_info",
+    "pg_input_is_valid",
+    "pg_is_in_recovery",
+    "pg_is_other_temp_schema",
+    "pg_lsn",
+    "pg_my_temp_schema",
+    "pg_partition_ancestors",
+    "pg_partition_root",
+    "pg_partition_tree",
+    "pg_postmaster_start_time",
+    "pg_relation_filenode",
+    "pg_relation_is_updatable",
+    "pg_relation_size",
+    "pg_sequence_last_value",
+    "pg_size_bytes",
+    "pg_size_pretty",
+    "pg_snapshot_xip",
+    "pg_snapshot_xmax",
+    "pg_snapshot_xmin",
+    "pg_table_size",
+    "pg_tablespace_size",
+    "pg_timezone_abbrevs",
+    "pg_timezone_names",
+    "pg_total_relation_size",
+    "pg_typeof",
+    "pg_visible_in_snapshot",
+    "pg_wal_lsn_diff",
+    "pg_xact_commit_timestamp",
+];
+
+/// Functions of PostgreSQL's extensions (PostGIS, TimescaleDB, `tablefunc`, `xml2`) that build
+/// SQL from their arguments, read a table named in text or change the database, however they are
+/// called. Found by reading `pg_proc`: the functions with an `EXECUTE`, the volatile ones and
+/// those written in C that take text.
+const EXTENSION_FUNCTIONS: &[&str] = &[
+    "_registermissingfaces",
+    "_st_adjacentedges",
+    "_st_mintolerance",
+    "add_columnstore_policy",
+    "add_compaction_policy",
+    "add_compression_policy",
+    "add_continuous_aggregate_policy",
+    "add_dimension",
+    "add_job",
+    "add_policies",
+    "add_reorder_policy",
+    "add_retention_policy",
+    "addedge",
+    "addface",
+    "addgeometrycolumn",
+    "addnode",
+    "addoverviewconstraints",
+    "addrasterconstraints",
+    "addtosearchpath",
+    "alter_job",
+    "alter_policies",
+    "asgml",
+    "attach_tablespace",
+    "chunk_statistics_reset",
+    "compact_chunk",
+    "compress_chunk",
+    "connectby",
+    "convert_to_columnstore",
+    "convert_to_rowstore",
+    "create_census_base_tables",
+    "create_hypertable",
+    "create_reference_table",
+    "debug_standardize_address",
+    "decompress_chunk",
+    "delete_job",
+    "detach_tablespace",
+    "detach_tablespaces",
+    "disable_chunk_skipping",
+    "drop_chunks",
+    "dropgeometrycolumn",
+    "dropgeometrytable",
+    "dropoverviewconstraints",
+    "droprasterconstraints",
+    "enable_chunk_skipping",
+    "findlayer",
+    "findvertexsegmentpairsbelowdistance",
+    "get_tract",
+    "getedgebypoint",
+    "getfacebypoint",
+    "getfacecontainingpoint",
+    "getnodebypoint",
+    "getnodeedges",
+    "getringedges",
+    "install_geocode_settings",
+    "install_missing_indexes",
+    "install_pagc_tables",
+    "loader_load_staged_data",
+    "move_chunk",
+    "pgrowlocks",
+    "polygonize",
+    "populate_geometry_columns",
+    "postgis_extensions_upgrade",
+    "postgres_fdw_disconnect",
+    "postgres_fdw_disconnect_all",
+    "remove_columnstore_policy",
+    "remove_compaction_policy",
+    "remove_compression_policy",
+    "remove_continuous_aggregate_policy",
+    "remove_policies",
+    "remove_reorder_policy",
+    "remove_retention_policy",
+    "removeunusedprimitives",
+    "reorder_chunk",
+    "set_adaptive_chunking",
+    "set_chunk_time_interval",
+    "set_geocode_setting",
+    "set_integer_now_func",
+    "set_number_partitions",
+    "set_partitioning_interval",
+    "setsearchpathforinstall",
+    "st_addedgemodface",
+    "st_addedgenewfaces",
+    "st_addisoedge",
+    "st_addisonode",
+    "st_changeedgegeom",
+    "st_createoverview",
+    "st_estimated_extent",
+    "st_estimatedextent",
+    "st_findextent",
+    "st_fromflatgeobuftotable",
+    "st_getfaceedges",
+    "st_getfacegeometry",
+    "st_modedgeheal",
+    "st_modedgesplit",
+    "st_moveisonode",
+    "st_newedgeheal",
+    "st_newedgessplit",
+    "st_remedgemodface",
+    "st_remedgenewface",
+    "st_remisonode",
+    "st_removeisoedge",
+    "st_removeisonode",
+    "st_retile",
+    "st_valuecount",
+    "st_valuepercent",
+    "standardize_address",
+    "timescaledb_post_restore",
+    "timescaledb_pre_restore",
+    "undistribute_table",
+    "updategeometrysrid",
+    "updaterastersrid",
+    "verify_heapam",
+    "xpath_table",
+    "xslt_process",
+];
+
+/// The beginnings of such names, pgRouting's and Citus's among them. PostGIS's topology functions
+/// have `topo` anywhere.
+const EXTENSION_FUNCTION_PREFIXES: &[&str] = &[
+    "_add_overview_",
+    "_add_raster_",
+    "_drop_overview_",
+    "_drop_raster_",
+    "_pgr_",
+    "_postgis_",
+    "_st_mapalgebra",
+    "_st_valuecount",
+    "_updaterastersrid",
+    "bt_",
+    "citus_",
+    "crosstab",
+    "dblink",
+    "heap_force_",
+    "hypopg",
+    "lo_",
+    "loread",
+    "master_",
+    "pgr_",
+    "pgstat",
+    "run_command_on_",
+    "st_mapalgebra",
+    "worker_",
+];
+
+/// Schemas of extensions whose functions all do so.
+const EXTENSION_SCHEMAS: &[&str] = &[
+    "_timescaledb_functions",
+    "_timescaledb_internal",
+    "cron",
+    "partman",
+    "pgq",
+    "repack",
+    "timescaledb_experimental",
+    "topology",
+];
+
 /// The words after `SHOW` (and `DESCRIBE`) that list tables or their columns.
 const SHOW_CATALOG: &[&str] = &[
     "__show_tables_expanded",
@@ -352,7 +619,13 @@ const SHOW_CATALOG: &[&str] = &[
 
 /// The words after `SHOW` that show accounts (with password hashes on MariaDB) and statements.
 const SHOW_ROWS: &[&str] = &[
-    "analyze", "binlog", "engine", "explain", "grants", "relaylog",
+    "analyze",
+    "binlog",
+    "engine",
+    "explain",
+    "grants",
+    "processlist",
+    "relaylog",
 ];
 
 const SET_OPERATORS: &[&str] = &["except", "intersect", "union"];
@@ -979,7 +1252,8 @@ pub(super) fn check_internal_tables(
     for tokens in readings.tokens() {
         check_glob(tokens, context)?;
         check_histogram(tokens, context)?;
-        if is_word(tokens, Some(0), &["show"]) && is_word(tokens, Some(1), SHOW_ROWS)
+        let full = usize::from(is_word(tokens, Some(1), &["full"]));
+        if is_word(tokens, Some(0), &["show"]) && is_word(tokens, Some(1 + full), SHOW_ROWS)
             || is_word(tokens, Some(0), &["desc", "describe", "explain"])
                 && (1..tokens.len()).any(|index| {
                     is_word(tokens, Some(index), &["for"])
@@ -1009,8 +1283,7 @@ pub(super) fn check_internal_tables(
                 };
                 let lower = name.to_ascii_lowercase();
                 if lower.contains('$') && is_row_catalog(&lower)
-                    || lower == "mysql" && member.is_some()
-                    || lower == "sys" && member.is_some_and(|m| m.eq_ignore_ascii_case("session"))
+                    || member.is_some_and(|member| is_row_view(&lower, member))
                 {
                     return Err(SqlError::forbidden(format!(
                         "Refusing SQL that names '{name}' {context}: it can show rows of tables \
@@ -1041,17 +1314,27 @@ pub(super) fn check_server_functions(
                     // Sequences are ordinary in definitions.
                     lower != "nextval" && MUTATING_FUNCTIONS.contains(&lower.as_str())
                         || SERVER_FUNCTIONS.contains(&lower.as_str())
-                        || ["dblink", "pg_file_", "pg_logical_slot_", "pg_ls_"]
+                        || lower.starts_with("pg_")
+                            && !lower.ends_with("_is_visible")
+                            && !PG_FUNCTIONS.contains(&lower.as_str())
+                        || EXTENSION_FUNCTIONS.contains(&lower.as_str())
+                        || EXTENSION_FUNCTION_PREFIXES
                             .iter()
                             .any(|p| lower.starts_with(p))
+                        || lower.contains("topo")
+                        || lower.ends_with("_distributed_table")
                 }
-                Some(Token::Punct('.')) => package && lower != "dbms_lob",
+                Some(Token::Punct('.')) => {
+                    package && lower != "dbms_lob"
+                        || EXTENSION_SCHEMAS.contains(&lower.as_str())
+                            && tokens.get(index + 3) == Some(&Token::Punct('('))
+                }
                 _ => false,
             };
             if refused {
                 return Err(SqlError::forbidden(format!(
-                    "Refusing {} that calls `{lower}`: it reaches outside the query, to files, \
-                     other servers or the database's own settings.",
+                    "Refusing {} that calls `{lower}`: it can run other SQL, change the database \
+                     or reach files, other servers and settings.",
                     phrasing.subject
                 )));
             }

@@ -426,6 +426,7 @@ async fn only_administrators_save_config_references() {
     .await;
     for parameters in [
         json!({"columns": {"datetime": secret}}),
+        json!({"dtypes": {secret: "int"}}),
         json!({"columns": {"datetime": "{{ self.parameters['a'] }}"}, "a": secret}),
         json!({"columns": {"datetime": r"{{ Pipe('a', 'b', target='\x4dRSM{a}').target[0] }}"}}),
     ] {
@@ -533,6 +534,8 @@ async fn a_pipeline_names_no_hidden_pipe() {
     for change in [
         json!({"columns": {"a": format!("{{{{ {secret}.parameters['note'] }}}}")}}),
         json!({"parents": [secret]}),
+        json!({"parents": [123, secret]}),
+        json!({"children": [{"connector_keys": "plugin:data", "metric_key": "secret", "lookback": 1}]}),
         json!({"child": secret}),
     ] {
         for (method, name, path) in [

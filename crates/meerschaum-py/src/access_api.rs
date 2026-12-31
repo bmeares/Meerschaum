@@ -986,9 +986,13 @@ pub fn access_sql_definition_changed(
 /// `_core.access_target_refusal(parameters)`: why the pipe's target may not be used by anyone but
 /// an administrator (`None` when it may).
 #[pyfunction]
-pub fn access_target_refusal(parameters: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
+pub fn access_target_refusal(parameters: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
     let parameters = map_of(Some(parameters))?.unwrap_or_default();
-    Ok(access::target_sources(&parameters).refusal)
+    let schema = parameters.get("schema").filter(|v| v.truthy());
+    let refusal = access::target_sources(&parameters).refusal;
+    Ok(refusal.map(String::from).or_else(|| {
+        schema.and_then(|v| meerschaum_server::sql_guard::check_schema(&v.py_str()).err())
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1132,18 +1136,20 @@ pub fn access_check_saved(
     Ok(checked.err())
 }
 
-/// `_core.access_sql_guard(text, hidden, identifier_byte_limit=None, target=False)`: the
+/// `_core.access_sql_guard(text, hidden, identifier_byte_limit=None, target=False, flavor=None)`: the
 /// server's SQL guard refusal (`None` when allowed), shared by console Preview and writes.
 #[pyfunction]
-#[pyo3(signature = (text, hidden, identifier_byte_limit=None, target=false))]
+#[pyo3(signature = (text, hidden, identifier_byte_limit=None, target=false, flavor=None))]
 pub fn access_sql_guard(
     text: &str,
     hidden: Vec<String>,
     identifier_byte_limit: Option<usize>,
     target: bool,
+    flavor: Option<&str>,
 ) -> Option<String> {
     let hidden = meerschaum_server::sql_guard::HiddenTables::new(hidden)
-        .with_identifier_byte_limit(identifier_byte_limit);
+        .with_identifier_byte_limit(identifier_byte_limit)
+        .with_flavor(flavor);
     if target {
         meerschaum_server::sql_guard::check_target(text, &hidden).err()
     } else {

@@ -247,7 +247,13 @@ pub fn check_pipe_target(
     for target in std::iter::once(target).chain(conn.pipe_target_aliases(pipe)) {
         sql_guard::check_target(&target, hidden).map_err(forbidden)?;
     }
-    check_schema(pipe)
+    Ok(())
+}
+
+/// Whether the `schema` in these parameters is not the database's catalog.
+pub(crate) fn shows_schema(parameters: &Map) -> bool {
+    let schema = parameters.get("schema").filter(|v| v.truthy());
+    schema.is_none_or(|schema| sql_guard::check_schema(&schema.py_str()).is_ok())
 }
 
 fn check_schema(pipe: &Pipe) -> Result<(), ApiError> {
@@ -486,9 +492,10 @@ pub async fn check_saved(
     // The pipe that a template names can get another target later. That one is checked against the
     // tables of its own instance, and only a SQL instance quotes its name.
     let source = definition_instance_keys(pipe);
-    let elsewhere =
-        |keys: &str| keys != source && (!definition_hidden.is_empty() || !keys.starts_with("sql:"));
-    if sources.instances(pipe.instance_keys()).any(elsewhere) {
+    if sources
+        .instances(pipe.instance_keys())
+        .any(|keys| keys != source)
+    {
         return Err(forbidden(format!(
             "Refusing a SQL definition that names the table of a pipe on another instance than \
              '{source}', where it runs."
@@ -507,12 +514,11 @@ fn referenced(
     let mut out = referenced_pipes_in_parameters(parameters, Some(pipe), defaults);
     let mut with = pipe.clone();
     with.set_parameters(parameters.clone());
-    let related = [
-        with.references(defaults),
-        with.parents(defaults),
-        with.children(defaults),
-    ];
-    for r in related.into_iter().flatten().flatten().flatten() {
+    let related = ["references", "parents", "children"]
+        .into_iter()
+        .flat_map(|key| with.relation_values(key))
+        .flat_map(|value| rules::relations(&value, &with, defaults));
+    for r in related {
         if !out.contains(&r) {
             out.push(r);
         }

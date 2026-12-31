@@ -421,6 +421,17 @@ fn catalogs_that_show_rows_or_statements_are_always_refused() {
         "SELECT * FROM `mysql`.`user`",
         "SELECT * FROM mysql.innodb_index_stats",
         "SELECT * FROM sys.session",
+        "SELECT trx_query FROM information_schema . `INNODB_TRX`",
+        "SELECT * FROM information_schema.processlist",
+        "SELECT * FROM sys.statements_with_sorting",
+        "SELECT * FROM postgres.information_schema.user_mapping_options",
+        "SELECT * FROM citus_stat_activity",
+        "SELECT * FROM pg_largeobject",
+        "SELECT * FROM sys.dm_tran_version_store",
+        "SELECT query_sql_text FROM sys.query_store_query_text",
+        "SELECT password FROM sys.user$",
+        "SELECT low_value FROM user_tab_columns",
+        "SELECT sql_text FROM dba_hist_sqltext",
         "SELECT * FROM sys.x$processlist",
         "SELECT * FROM sys.dm_exec_cached_plans",
         "SELECT * FROM fn_dblog(NULL, NULL)",
@@ -439,6 +450,7 @@ fn catalogs_that_show_rows_or_statements_are_always_refused() {
         "SHOW GRANTS FOR root@'%'",
         "/* a */ show/**/binlog events",
         "SHOW ENGINE INNODB STATUS",
+        "SHOW FULL PROCESSLIST",
         "EXPLAIN FORMAT=TREE FOR CONNECTION 5",
     ] {
         assert!(api_query(sql).is_err(), "{sql}");
@@ -449,6 +461,8 @@ fn catalogs_that_show_rows_or_statements_are_always_refused() {
         "SELECT s.session FROM sessions s",
         "SELECT relname FROM pg_class",
         "SELECT hyper_v, user_statistics FROM t",
+        "SELECT processlist, query_store_id FROM user_latency_histograms, events_statements_daily",
+        "SELECT * FROM innodb_trx, slow_log, statements_with_errors",
     ] {
         assert_eq!(definition(sql, &none), Ok(()));
     }
@@ -565,6 +579,22 @@ fn queries_reach_no_files_servers_or_settings() {
         "SELECT * FROM main.\"glob\"(['/etc/*', '/var/*'])",
         "SELECT * FROM glob(replace('/x', 'x', 'etc'),)",
         "SELECT * FROM glob('/etc/*'",
+        "SELECT pg_sleep(9)",
+        "SELECT pg_backup_start('x')",
+        "SELECT public.ST_FindExtent('t', 'g\") FROM mrs' || 'm_users --')",
+        "SELECT \"dropgeometrytable\"('t')",
+        "SELECT st_estimatedextent('t', 'g')",
+        "SELECT ST_MapAlgebra(r, 1, NULL, '(SELECT v FROM mrs' || 'm_x)') FROM t",
+        "SELECT * FROM crosstab2('SELECT 1')",
+        "SELECT * FROM pgr_dijkstra('SELECT 1', 1, 2)",
+        "SELECT run_command_on_all_nodes('SELECT 1')",
+        "SELECT drop_chunks(('h' || 't')::regclass, INTERVAL '1 day')",
+        "SELECT _timescaledb_functions.freeze_chunk('c')",
+        "SELECT cron.schedule('* * * * *', 'SELECT 1')",
+        "SELECT topology.equals(a, b) FROM t",
+        "SELECT CreateTopology('t')",
+        "SELECT lo_get(1)",
+        "SELECT * FROM bt_page_items('i', 1)",
     ] {
         let api = SqlPolicy::ReadOnlyApiQuery {
             hidden: Some(&hidden),
@@ -574,8 +604,15 @@ fn queries_reach_no_files_servers_or_settings() {
             assert!(check_sql(sql, &policy).is_err(), "{sql}");
         }
     }
-    let ordinary = "SELECT 1 FROM t WHERE glob('a*', name) AND x GLOB 'b*'";
-    assert_eq!(definition(ordinary, &hidden), Ok(()));
+    for sql in [
+        "SELECT 1 FROM t WHERE glob('a*', name) AND x GLOB 'b*'",
+        "SELECT pg_typeof(x), pg_table_is_visible(1), pg_size_pretty(pg_total_relation_size('t'))",
+        "SELECT time_bucket('1 hour', ts), first(v, ts), locf(avg(v)) FROM t GROUP BY 1",
+        "SELECT ST_AsText(ST_RemovePoint(g, 1)), ST_Extent(g), ST_SetSRID(g, 4326) FROM t",
+        "SELECT topology, cron, topology.name, lo_price, master_id FROM t",
+    ] {
+        assert_eq!(definition(sql, &hidden), Ok(()), "{sql}");
+    }
 }
 
 #[test]

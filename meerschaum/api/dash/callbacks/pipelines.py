@@ -217,7 +217,9 @@ def load_inspector_section(selection, section, resolve, retry, session):
     try:
         if section == 'query' or not section:
             from meerschaum.api.dash._support import get_pipe_query
-            query = get_pipe_query(pipe, apply_symlinks=True if resolve is None else resolve, warn=False)
+            from meerschaum.api.dash import access, editors
+            resolve = resolve is not False and editors.may_resolve(access.resolve_viewer(session), pipe)
+            query = get_pipe_query(pipe, apply_symlinks=resolve, warn=False)
             body = [html.Pre(
                 html.Code(query), id='pipeline-query-view', tabIndex=0,
                 style={'maxHeight': '400px', 'overflow': 'auto'},
@@ -237,7 +239,7 @@ def load_inspector_section(selection, section, resolve, retry, session):
                 html.Div(id='pipeline-stage-edit-alert'),
             ]
         elif section == 'parameters':
-            body = html.Pre(json.dumps(pipe.parameters, indent=2, default=str))
+            body = html.Pre(json.dumps(pipe.get_parameters(apply_symlinks=False), indent=2, default=str))
         elif section == 'relations':
             from meerschaum.api.dash.pipes import build_relations_body
             body = build_relations_body(pipe)

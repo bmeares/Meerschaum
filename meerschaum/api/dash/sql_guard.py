@@ -51,6 +51,7 @@ def check_definition(sql: str, hidden: Iterable[str]) -> Optional[str]:
     from meerschaum import _core
     return _core.access_sql_guard(
         str(sql or ''), list(hidden), getattr(hidden, 'identifier_byte_limit', None),
+        flavor=getattr(hidden, 'flavor', None),
     )
 
 

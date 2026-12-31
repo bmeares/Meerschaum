@@ -77,6 +77,7 @@ Do not grant `actions:execute` to a token you would not grant a shell to. If an 
 - more than one statement (`SELECT 1; DROP TABLE users`)
 - any query containing a mutating keyword, including `SELECT ... INTO` and `COPY ... TO PROGRAM`
 - mutating or filesystem functions inside an otherwise ordinary `SELECT` (`dblink_exec()`, `lo_export()`, `pg_read_file()`, `xp_cmdshell`)
+- over HTTP, PostgreSQL functions that start with `pg_`, except those that show types, sizes, names and settings, and functions of its extensions that run SQL held in text or change the database (`ST_FindExtent()`, `crosstab()`, `drop_chunks()`, `pgr_dijkstra()`)
 - over HTTP, DuckDB functions that read files (`read_text()`, `read_blob()`, `read_csv()`), run SQL held in text (`json_execute_serialized_sql()`, `json_serialize_plan()`) or change the database (`enable_logging()`)
 - MySQL executable comments (`/*! … */`), which the server runs as SQL
 - any query naming a protected instance table (`mrsm_users`, `mrsm_tokens`, `mrsm_pipes`, `mrsm_plugins`)

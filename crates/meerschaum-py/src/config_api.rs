@@ -31,6 +31,7 @@ use meerschaum_core::config::{
     Config, ConfigError, ConfigMap, ConfigState, ConfigValue, GetOptions, LoadError, Notice, Paths,
     SubstituteOptions,
 };
+use meerschaum_core::pipe::resolve::{HELD, hold_keys};
 use meerschaum_core::{Map, Value};
 use num_bigint::BigInt;
 use pyo3::exceptions::{PyKeyError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
@@ -1379,14 +1380,28 @@ pub fn search_and_substitute_config<'py>(
     }
 }
 
+/// Undo [`hold_keys`] in the keys of `map`, at every depth.
+fn release_keys(map: ConfigMap) -> ConfigMap {
+    fn release(value: ConfigValue) -> ConfigValue {
+        match value {
+            ConfigValue::Map(map) => ConfigValue::Map(release_keys(map)),
+            ConfigValue::List(list) => ConfigValue::List(list.into_iter().map(release).collect()),
+            value => value,
+        }
+    }
+    map.into_iter()
+        .map(|(key, value)| (key.replace(HELD, "MRSM{"), release(value)))
+        .collect()
+}
+
 /// Substitute the `MRSM{}` symlinks of a pipe's resolved parameters (`Pipe.get_parameters`):
-/// `search_and_substitute_config(parameters)` over the live config. Parameters without a symlink
-/// skip the registry.
+/// `search_and_substitute_config(parameters)` over the live config, but none in keys (PARITY
+/// 531-CONFIG-REFERENCES). Parameters without a symlink skip the registry.
 pub(crate) fn substitute_parameters<'py>(
     py: Python<'py>,
     parameters: &Map,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let cfg = ConfigValue::map_from_value(parameters);
+    let cfg = ConfigValue::map_from_value(&hold_keys(parameters));
     let options = SubstituteOptions::default();
     if !map_contains_text(&cfg, &options.needle()) {
         return crate::convert::core_to_py(py, &Value::Map(parameters.clone()));
@@ -1395,7 +1410,7 @@ pub(crate) fn substitute_parameters<'py>(
     match substitute_in_live_config(py, &mut conv, &cfg, &options)? {
         None => crate::convert::core_to_py(py, &Value::Map(parameters.clone())),
         Some(substituted) => Ok(FromCfg::new(py, &conv.opaque)?
-            .map(&substituted)?
+            .map(&release_keys(substituted))?
             .into_any()),
     }
 }

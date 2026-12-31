@@ -527,17 +527,17 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
     if lower.is_empty() {
         return Ok(());
     }
-    let last = lower
+    let mut parts = lower
         .rsplit('.')
-        .next()
-        .unwrap_or(&lower)
-        .trim_matches(['"', '`', '[', ']']);
+        .map(|part| part.trim_matches(['"', '`', '[', ']']));
+    let last = parts.next().unwrap_or(&lower);
+    let schema = parts.next().unwrap_or_default();
     if is_internal_table(&lower) {
         return Err(format!(
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
         ));
     }
-    if policy::is_row_catalog(last) {
+    if policy::is_row_catalog(last) || policy::is_row_view(schema, last) {
         return Err(format!(
             "Refusing to target '{target}': it can show rows of other tables."
         ));

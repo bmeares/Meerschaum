@@ -60,7 +60,7 @@ fn substitute(config: Option<&Config>, params: Map, warnings: &mut Vec<String>) 
         None => params,
         // PARITY 531-CONFIG-REFERENCES: v4 replaces them in keys too, where a sync records the
         // names of columns.
-        Some(cfg) => match cfg.search_and_substitute(&rename_keys(&params, "MRSM{", HELD)) {
+        Some(cfg) => match cfg.search_and_substitute(&hold_keys(&params)) {
             Ok(m) => rename_keys(&m, HELD, "MRSM{"),
             Err(e) => {
                 warnings.push(e);
@@ -71,7 +71,12 @@ fn substitute(config: Option<&Config>, params: Map, warnings: &mut Vec<String>) 
 }
 
 /// Stands for `MRSM{` in the keys of parameters while their config references are replaced.
-const HELD: &str = "MRSM\u{1}{";
+pub const HELD: &str = "MRSM\u{1}{";
+
+/// `params` with [`HELD`] in its keys, ready to have the config references of its values replaced.
+pub fn hold_keys(params: &Map) -> Map {
+    rename_keys(params, "MRSM{", HELD)
+}
 
 /// `map` with `from` replaced by `to` in its keys, at every depth.
 fn rename_keys(map: &Map, from: &str, to: &str) -> Map {
