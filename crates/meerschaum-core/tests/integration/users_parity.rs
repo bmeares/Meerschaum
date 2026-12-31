@@ -1,9 +1,7 @@
-//! Parity: passlib-format password hashing in both directions, `valid_username`, and token API
+//! Parity: recorded passlib-format password hashes, `valid_username`, and token API
 //! keys (`fixtures/users.json`).
 
 use crate::common;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 use meerschaum_core::Value;
 use meerschaum_core::users::{
@@ -84,75 +82,4 @@ fn an_explicit_empty_scope_list_grants_no_permissions() {
     let empty = Token::new(None, Expiration::Never, Some(vec![]), 366, now);
     assert!(empty.scopes.is_empty());
     assert!(meerschaum_core::access::scopes_to_permissions(&empty.scopes).is_empty());
-}
-
-/// Rust-produced hashes must verify with the Python `verify_password`. Runs the Python side
-/// with `PYTHONPATH` set to the repository root; skipped (with a message) when Python or the
-/// package cannot be imported.
-#[test]
-fn rust_hashes_verify_in_python() {
-    let passwords = ["hunter2", "", "pässwörd ✓", " spaces ", "emoji 🐍"];
-    let mut cases = Vec::new();
-    for p in passwords {
-        cases.push((p.to_string(), hash_password(p, None, Some(1000)).unwrap()));
-    }
-    cases.push((
-        "default-rounds".to_string(),
-        hash_password("default-rounds", None, Some(1_000_000)).unwrap(),
-    ));
-    cases.push((
-        "token-secret".to_string(),
-        Token::hash_secret("token-secret").unwrap(),
-    ));
-    // A wrong password must not verify on the Python side either.
-    cases.push(("wrong".to_string(), cases[0].1.clone()));
-
-    let payload = Value::List(
-        cases
-            .iter()
-            .map(|(p, h)| {
-                let mut m = meerschaum_core::Map::new();
-                m.insert("password".into(), Value::from(p.as_str()));
-                m.insert("hash".into(), Value::from(h.as_str()));
-                Value::Map(m)
-            })
-            .collect(),
-    );
-    let repo = common::repo_root();
-    let script = common::fixtures().join("verify.py");
-    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".to_string());
-    let child = Command::new(&python)
-        .arg(&script)
-        .current_dir(&repo)
-        .env("PYTHONPATH", &repo)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        eprintln!("skipping: could not start {python}");
-        return;
-    };
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.to_json_string().as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    if !output.status.success() {
-        eprintln!("skipping: the Python side could not run (is meerschaum importable?)");
-        return;
-    }
-    let text = String::from_utf8(output.stdout).unwrap();
-    let results = Value::from_json_str(text.trim().lines().last().unwrap()).unwrap();
-    let results: Vec<bool> = results
-        .as_list()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_bool().unwrap())
-        .collect();
-    let mut expected = vec![true; cases.len()];
-    *expected.last_mut().unwrap() = false;
-    assert_eq!(results, expected, "Python verification of Rust hashes");
 }

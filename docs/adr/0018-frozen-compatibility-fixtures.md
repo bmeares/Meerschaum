@@ -19,8 +19,9 @@ intentional differences in `crates/meerschaum-py/PARITY.md`. The Rust core remai
 Routine tests no longer install v4 or regenerate snapshots. They can detect changes in the
 recorded behavior but cannot prove that v4 can read newly written state. The release upgrade
 check still installs v4.1.4 in an isolated scratch environment, writes SQLite state and checks
-that the installed candidate wheel can reopen it. Historical benchmarks take a separately
-provisioned interpreter.
+that the installed candidate wheel can read and extend it. As on a fresh installation, v4
+resolves its own dependencies on first use. An upstream dependency change can therefore
+affect this upgrade check. Historical benchmarks take a separately provisioned interpreter.
 
 ## Provenance of the final recordings
 

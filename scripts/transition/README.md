@@ -1,8 +1,8 @@
 # v4 -> v5 transition harness
 
-Unit and parity tests compare v4.1.4 and v5 side by side. This harness does what a user does on upgrade: it
-takes state that **released meerschaum 4.1.4 created** and continues it with the working tree's v5, on the
-same root and the same databases, then compares.
+Routine compatibility tests replay frozen results. This harness upgrades a live installation.
+It continues on the same root and databases that released Meerschaum 4.1.4 created and
+compares the state each version reads.
 
 ```bash
 scripts/transition/run.sh                                   # sqlite

@@ -90,6 +90,7 @@ def test_the_workflows_and_ci_scripts_are_inputs(changes):
     assert 'rust' not in _on(changes, '.github/workflows/wheels.yaml')
     assert _on(changes, 'scripts/ci/release_matrix.py') == {'pytest'}
     assert 'rust' in _on(changes, '.github/workflows/rust.yaml')
+    assert 'rust_test' in _on(changes, 'scripts/ci/uv.sh')
 
 
 def test_the_version_file_is_a_packaging_input(changes):

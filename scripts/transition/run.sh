@@ -15,6 +15,8 @@
 #   MRSM_TRANSITION_V4_PY   interpreter for v4 (default: <scratch>/venv-v4, created here with
 #                           `pip install meerschaum==4.1.4`, so v4 installs its dependencies like a user's)
 #   MRSM_TRANSITION_V4_API_PY  interpreter for the v4 API baseline (default: the transition v4 interpreter)
+#                           Use an override if incompatible FastAPI and python-multipart versions
+#                           cause HTTP 400 on login with a fresh v4 install.
 # Needs: uv, network access (PyPI), the built extension (scripts/rust/build_py.sh) and, for the standalone binary
 # checks, target/debug/mrsm. Every process gets an explicit scratch MRSM_ROOT_DIR / MRSM_PLUGINS_DIR and a scratch
 # sqlite default instance; v4 runs under `env -i`-style clean environments.

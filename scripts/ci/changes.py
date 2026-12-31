@@ -107,6 +107,7 @@ RUST = (
 # extension they build, `doctor` and `execute_policy` read two Python files as text, and the generated
 # tables come from the extras. Other Python (the facade, the SDK, the actions) never reaches a cargo test.
 RUST_TEST_EXTRA = (
+    'scripts/ci/uv.sh',
     'crates/**/tests/**',
     'crates/**/src/*.json',
     'meerschaum/worker/**',
