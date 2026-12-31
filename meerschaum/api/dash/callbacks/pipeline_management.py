@@ -215,9 +215,8 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                     new = ref in (draft.get('new_pipes') or {}) and make_pipe(ref).get_id() is None
                     if not new and not access.ref_is_visible(viewer, ref):
                         raise PermissionError(f'{engine.ref_label(ref)} is not available.')
-                draft['targets'] = list(draft.get('targets', [])) + [
-                    ref for ref in kept_hidden if ref not in draft.get('targets', [])
-                ]
+                shown_draft = dict(draft)
+                draft['targets'] = list(dict.fromkeys([*draft.get('targets', []), *kept_hidden]))
                 previous = definitions.get(selected) if selected else None
                 if selected and (previous or {}).get('revision') != (current or {}).get('revision'):
                     raise ValueError('Pipeline revision changed; reload before saving.')
@@ -238,10 +237,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 if results:
                     remaining = {ref: edit for ref, edit in edits.items()
                                  if not any(saved_ref == ref and success for saved_ref, success, _ in results)}
-                    dash.set_props('pipeline-draft', {'data': {
-                        **draft, 'pipe_edits': remaining, 'undo': [], 'redo': [],
-                        'targets': [ref for ref in draft['targets'] if ref not in kept_hidden],
-                    }})
+                    dash.set_props('pipeline-draft', {'data': {**shown_draft, 'pipe_edits': remaining, 'undo': [], 'redo': []}})
                 failed = [f'{ref}: {message}' for ref, success, message in results if not success]
                 if failed:
                     return alert_from_success_tuple((False, 'Partial shared Pipe edit results: ' + '; '.join(
@@ -252,10 +248,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                     layout=_clean_layout(layout) if layout else None,
                     access=(access.new_pipe_access(viewer) if not selected else None))
                 result = True, f"Saved Pipeline('{name}')."
-                visible, hidden = access.partition_refs(viewer, definition['targets'])
-                dash.set_props('pipeline-definition', {
-                    'data': {**definition, 'targets': visible, 'hidden_members': hidden},
-                })
+                dash.set_props('pipeline-definition', {'data': access.visible_members(viewer, definition)})
                 dash.set_props('pipeline-layout-draft', {'data': None})
                 dash.set_props('pipeline-draft-editor', {'open': False})
                 dash.set_props('pipeline-edit-mode', {'data': False})

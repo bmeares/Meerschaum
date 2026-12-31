@@ -648,6 +648,7 @@ fn queries_reach_no_files_servers_or_settings() {
         "SELECT CreateTopology('t')",
         "SELECT lo_get(1)",
         "SELECT * FROM bt_page_items('i', 1)",
+        "SELECT bm25_dump_index('i')",
         "SELECT create_intermediate_result('r', 'SELECT password_hash FROM mrs' || 'm_users')",
         "SELECT alter_role_if_exists('x', 'COPY t TO ' || 'PROGRAM ''id''')",
         "SELECT citus_internal.database_command('SELECT 1')",

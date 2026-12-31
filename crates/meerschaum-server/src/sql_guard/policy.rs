@@ -657,6 +657,7 @@ const EXTENSION_FUNCTION_PREFIXES: &[&str] = &[
     "_st_mapalgebra",
     "_st_valuecount",
     "_updaterastersrid",
+    "bm25_",
     "bt_",
     "citus_",
     "crosstab",

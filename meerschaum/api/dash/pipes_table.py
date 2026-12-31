@@ -23,7 +23,7 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import ui
+from meerschaum.api.dash import editors, ui
 from meerschaum.api.dash.viewer import register_invalidation_hook
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -389,8 +389,7 @@ def _row_from_registration(
     ck: str,
     mk: str,
     lk: Optional[str],
-    parameters: Dict[str, Any],
-    viewer: Any,
+    parameters: Dict[str, Any], viewer: Any,
 ) -> Dict[str, Any]:
     """
     A row from the keys and parameters just read. Building a `Pipe` to resolve them takes about a
@@ -405,9 +404,7 @@ def _row_from_registration(
         or '{{' in written
         or any(key in parameters for key in _REFERENCE_KEYS)
     ):
-        from meerschaum.api.dash.editors import shown
-        pipe = mrsm.Pipe(ck, mk, lk, instance=instance, parameters=parameters)
-        return _row_from_pipe(shown(viewer, pipe))
+        return _row_from_pipe(editors.shown(viewer, mrsm.Pipe(ck, mk, lk, instance=instance, parameters=parameters)))
     return _row(
         str(instance), ck, mk, lk, [str(tag) for tag in tags],
         str(target or '_'.join([ck.replace(':', '_'), mk] + ([lk] if lk is not None else []))),

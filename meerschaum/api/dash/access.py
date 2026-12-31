@@ -68,7 +68,7 @@ __all__ = (
     'visible_ref_subset', 'visible_refs', 'visible_registrations',
     # Pipelines.
     'hidden_members', 'may_sync_pipeline', 'pipeline_registry', 'pipeline_registry_parameters',
-    'visible_pipeline', 'visible_pipelines',
+    'visible_members', 'visible_pipeline', 'visible_pipelines',
     # Users' rights and jobs.
     'attributes_with_rights', 'can_see_email', 'filter_jobs', 'user_rights',
 )
@@ -648,13 +648,16 @@ def visible_pipelines(
         parameters = registry.get(str(name))
         if parameters is None or not _can_see(viewer, parameters, reservation):
             continue
-        definition = dict(definition)
-        targets = [str(ref) for ref in (definition.get('targets') or [])]
-        visible, hidden = partition_refs(viewer, targets) if include_members else ([], 0)
-        definition['targets'] = visible
-        definition['hidden_members'] = hidden
-        visible_definitions[name] = definition
+        visible_definitions[name] = visible_members(
+            viewer, definition if include_members else {**definition, 'targets': []},
+        )
     return visible_definitions
+
+
+def visible_members(viewer: Viewer, definition: Dict[str, Any]) -> Dict[str, Any]:
+    """A Pipeline's definition without the members `viewer` may not see, which are counted."""
+    visible, hidden = partition_refs(viewer, definition.get('targets') or [])
+    return {**definition, 'targets': visible, 'hidden_members': hidden}
 
 
 def visible_pipeline(name: str, instance: Any, viewer: Optional[Viewer] = None) -> Optional[Dict[str, Any]]:

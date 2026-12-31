@@ -6,7 +6,7 @@
  "meerschaum/_internal/docs/index.py": 1009,
  "meerschaum/api/dash/callbacks/dashboard.py": 1310,
  "meerschaum/api/dash/callbacks/jobs.py": 1316,
- "meerschaum/api/dash/callbacks/pipeline_management.py": 1068,
+ "meerschaum/api/dash/callbacks/pipeline_management.py": 1067,
  "meerschaum/api/dash/callbacks/pipes.py": 1189,
  "meerschaum/api/dash/callbacks/users.py": 1165,
  "meerschaum/api/dash/engine.py": 1450,
