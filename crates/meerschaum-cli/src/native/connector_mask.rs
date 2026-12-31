@@ -92,6 +92,7 @@ pub const PUBLIC_ATTRIBUTES: &[&str] = &[
     "use_setinputsizes",
     "ignore_no_transaction_on_rollback",
     "protected",
+    "enable_external_access",
     // A connector's own keys.
     "label",
     "type",

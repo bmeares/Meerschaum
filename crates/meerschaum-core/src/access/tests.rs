@@ -900,6 +900,205 @@ fn sql_definitions() {
     assert!(!sql_definition_changed("sql:main", &old, &columns));
 }
 
+/// A definition changes with the parameters it inserts, and only an edit of the pipe may change it.
+#[test]
+fn sql_definitions_include_what_their_templates_insert() {
+    let templated = |definition: &str| {
+        let mut out = map(r#"{"q": "{{ self.parameters['r'] }}", "r": "a", "tags": ["x"]}"#);
+        let fetch = [("definition".to_string(), Value::Str(definition.into()))];
+        out.insert("fetch".into(), Value::Map(fetch.into_iter().collect()));
+        out
+    };
+    let set = |old: &Map, key: &str| {
+        let mut new = old.clone();
+        new.insert(key.into(), Value::Str("b".into()));
+        sql_definition_changed("sql:main", old, &new)
+    };
+    let refused = |parameters: &Map| definition_sources("sql:main", parameters).refusal.is_some();
+    let old = templated("{{ self.parameters['q'] }}");
+    assert!(set(&old, "q") && set(&old, "r") && !set(&old, "tags"));
+    assert!(set(&templated("SELECT {{ self.target }}"), "target_name"));
+    for definition in [
+        "{{ self.parameters['q'] }}",
+        "SELECT {{ self.columns['id'] }} FROM {{ self }} JOIN {{ Pipe('sql:main', 'a') }}",
+    ] {
+        assert!(!refused(&templated(definition)), "{definition}");
+    }
+    for definition in [
+        "{{ Pipe('sql:main', 'a').parameters['q'] }}",
+        "SELECT * FROM {{ Pipe('sql:main', 'a').target }}",
+        "SELECT '{{ self.dtypes }}'",
+        "SELECT '{{ self.parameters['access']['owner'] }}'",
+        "SELECT '{{ self.parameters['locks'] }}'",
+        "SELECT '{{ self.parameters['valkey']['dtypes'] }}'",
+        "SELECT '{{ self.parameters }}'",
+        "SELECT * FROM {{ Pipe('sql:main', 'a', target='b') }}",
+        "SELECT * FROM {{ Pipe('sql:main', 'a', parameters={'target': 'b'}) }}",
+        r"SELECT * FROM {{ Pipe('sql:main', '\x7b\x7b self.metric }}') }}",
+    ] {
+        assert!(refused(&templated(definition)), "{definition}");
+    }
+    let mut indirect = templated("{{ self.parameters['q'] }}");
+    indirect.insert(
+        "r".into(),
+        Value::Str("{{ Pipe('sql:main', 'a').parameters['q'] }}".into()),
+    );
+    assert!(refused(&indirect));
+    let inherited = map(r#"{"reference": "Pipe('sql:main', 'a')"}"#);
+    assert!(refused(&inherited));
+    assert!(definition_sources("plugin:x", &inherited).refusal.is_none());
+    // A definition that may turn out empty is inherited after all.
+    for (definition, inherits) in [("{{ self.parameters['q'] }} ", true), ("SELECT 1", false)] {
+        let mut parameters = templated(definition);
+        parameters.insert("reference".into(), inherited["reference"].clone());
+        assert_eq!(refused(&parameters), inherits, "{definition}");
+    }
+}
+
+#[test]
+fn targets_take_no_text_that_another_pipe_can_change() {
+    let refused = |parameters: &str| target_sources(&map(parameters)).refusal.is_some();
+    for target in [
+        "table",
+        "{{ self.parameters['t'] }}",
+        "{{ self.parameters['n']['t'] }}",
+        "{{ self.metric }}_{{ Pipe('sql:main', 'a').metric_key }}",
+        "{{ Pipe('sql:main', 'a') }}",
+        "{{ Pipe('sql:main', 'a').target }}",
+        "{{ Pipe('sql:main', 'a').parameters['target'] }}",
+    ] {
+        let parameters = format!(
+            r#"{{"target": "{target}", "t": "a", "n": {{"t": "b", "u": "{{{{ Pipe('a', 'b').tags }}}}"}}}}"#
+        );
+        assert!(!refused(&parameters), "{target}");
+        assert!(!refused(&format!(
+            r#"{{"reference": "a", "tags": "{target}"}}"#
+        )));
+    }
+    for parameters in [
+        r#"{"target": "{{ Pipe('sql:main', 'a').parameters['t'] }}"}"#,
+        r#"{"target_name": "{{ Pipe('sql:main', 'a').columns['t'] }}"}"#,
+        r#"{"target": "{{ self.parameters['t'] }}", "t": "{{ Pipe('sql:main', 'a').tags[0] }}"}"#,
+        r#"{"target": "{{ self.columns['t'] }}", "reference": "{{ Pipe('sql:main', 'a') }}"}"#,
+        r#"{"target": "{{ self.columns['t'] }}_b", "columns": {"t": "{{ Pipe('sql:main', 'a').target }}"}}"#,
+        r#"{"schema": "{{ self.tags[0] }}_b", "tags": ["{{ Pipe('sql:main', 'a') }}"]}"#,
+        r#"{"target": "{{ self.parameters['access']['owner'] }}"}"#,
+        r#"{"target": "{{ Pipe('sql:main', 'a').target }}_users"}"#,
+        r#"{"target": "{{ Pipe('sql:main', 'a') }}_users"}"#,
+        r#"{"target": "{{ Pipe('sql:main', 'a').parameters['target_name'] }}"}"#,
+        r#"{"target": "{{ Pipe('sql:main', 'a', parameters={'target': 'b'}).target }}"}"#,
+        r#"{"target": "{{ Pipe('sql:main', 'a', target='b') }}"}"#,
+        r#"{"schema": "{{ Pipe('sql:main', 'a').parameters['t'] }}"}"#,
+        r#"{"reference": "Pipe('sql:main', 'a', target='b')"}"#,
+        r#"{"references": [{"connector": "a", "metric": "b", "parameters": {"target": "c"}}]}"#,
+    ] {
+        assert!(refused(parameters), "{parameters}");
+    }
+    // The instances of the pipes that set the target, and whether a new reference is a change.
+    let instances = |parameters: &str| -> Vec<String> {
+        let sources = target_sources(&map(parameters));
+        sources.instances("sql:main").map(Into::into).collect()
+    };
+    let reference = r#"{"reference": "Pipe('a', 'b', instance='sql:c')"}"#;
+    assert_eq!(instances(reference), ["sql:c"]);
+    for reference in ["Pipe('a', 'b')", "{{ Pipe('a', 'b') }}"] {
+        let reference = format!(r#"{{"reference": "{reference}"}}"#);
+        assert_eq!(instances(&reference), ["sql:main"]);
+    }
+    // A key is not a table: the pipe is not hidden along with the other one.
+    let key = r#"{"target": "x_{{ Pipe('a', 'b', instance='sql:c').metric_key }}"}"#;
+    assert!(instances(key).is_empty());
+    let own = r#"{"target": "t", "reference": "{{ Pipe('a', 'b', instance='sql:c') }}"}"#;
+    assert!(instances(own).is_empty());
+    assert_ne!(
+        target_sources(&map(reference)).values,
+        target_sources(&map("{}")).values
+    );
+}
+
+#[test]
+fn parameters_reach_no_configuration_or_pipe_unchecked() {
+    let adds = |old: &str, new: &str, resolved: &str| {
+        reach_refusal(Some(&map(old)), &map(new), &map(resolved)).is_some()
+    };
+    let stored = r#"{"tags": ["MRSM{a}"], "columns": {"id": "id"}}"#;
+    let edited = r#"{"tags": ["MRSM{a}"], "columns": {"id": "b"}}"#;
+    assert!(!adds(stored, edited, edited));
+    for new in [
+        r#"{"columns": {"datetime": "MRSM{a}"}}"#,
+        r#"{"tags": ["MRSM{a}", "MRSM{b}"]}"#,
+        r#"{"access": {"owner": "MRSM{a}"}}"#,
+    ] {
+        assert!(adds(stored, new, new), "{new}");
+    }
+    let templated = r#"{"columns": {"id": "{{ self.metric }}"}}"#;
+    assert!(adds("{}", templated, r#"{"columns": {"id": "MRSM{a}"}}"#));
+    assert!(!adds("{}", templated, r#"{"columns": {"id": "a"}}"#));
+    for (refused, new) in [
+        (
+            true,
+            r#"{"note": "{{ Pipe('a', 'b', target='c').target }}"}"#,
+        ),
+        (
+            true,
+            r#"{"note": ["{{ Pipe('a', 'b', parameters={'c': 1}).parameters['c'] }}"]}"#,
+        ),
+        (true, r#"{"parents": ["Pipe('a', 'b', target='c')"]}"#),
+        (
+            true,
+            r#"{"child": {"connector": "a", "metric": "b", "tags": ["c"]}}"#,
+        ),
+        (
+            true,
+            r#"{"parents": ["{{ self.tags[0] }}"], "tags": ["a"]}"#,
+        ),
+        (
+            true,
+            r#"{"parent": {"connector": "a", "metric": "{{ self.metric }}"}}"#,
+        ),
+        (
+            false,
+            r#"{"note": "{{ Pipe('a', 'b').columns['c'] }} {{ self.tags }}"}"#,
+        ),
+        (
+            false,
+            r#"{"parents": [{"connector": "a", "metric": "b", "lookback_days": 1}]}"#,
+        ),
+        (
+            false,
+            r#"{"reference": "Pipe('a', 'b')", "child": "Pipe('a', 'c')"}"#,
+        ),
+    ] {
+        assert_eq!(adds("{}", new, new), refused, "{new}");
+        assert!(!adds(new, new, new), "{new}");
+    }
+}
+
+/// The last check, whoever saved the pipe.
+#[test]
+fn only_a_written_target_names_an_internal_table() {
+    let target = |parameters: &str| {
+        let pipe = crate::Pipe::builder("plugin:x", "p").parameters(map(parameters));
+        pipe.build().unwrap().checked_target(None)
+    };
+    for parameters in [
+        r#"{"target": "mrsm_users"}"#,
+        r#"{"target_name": "mrsm_users"}"#,
+        r#"{"target": "{{ self.parameters['t'] }}", "t": "users"}"#,
+    ] {
+        assert!(target(parameters).is_ok(), "{parameters}");
+    }
+    for parameters in [
+        r#"{"target": "{{ self.parameters['t'] }}", "t": "mrsm_users"}"#,
+        r#"{"target": "{{ self.parameters['t'] }}_users", "t": "public.\"MRSM"}"#,
+        r#"{"reference": "Pipe('plugin:x', 'a', target='mrsm_users')"}"#,
+    ] {
+        assert!(target(parameters).is_err(), "{parameters}");
+    }
+    let internal = crate::Pipe::builder("mrsm", "users").build().unwrap();
+    assert_eq!(internal.checked_target(None).unwrap(), "mrsm_users");
+}
+
 #[test]
 fn serde_names() {
     assert_eq!(

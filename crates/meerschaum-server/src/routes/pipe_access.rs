@@ -142,6 +142,11 @@ pub fn changed_access(
         merged.insert(key.clone(), to_core(value));
     }
     let new = PipeAccess::parse(&Value::Map(merged)).map_err(|e| ApiError::new(400, e))?;
+    // The parameters are read with their templates and config references resolved.
+    let written = |name: &Option<String>| name.as_ref().is_some_and(|name| name.contains('{'));
+    if new != old && (written(&new.owner) || written(&new.team)) {
+        return Err(ApiError::new(400, "An owner or team may not contain `{`."));
+    }
     if !caller.no_auth() {
         caller
             .check_access_change(&old, &new)

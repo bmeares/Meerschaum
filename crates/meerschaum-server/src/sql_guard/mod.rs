@@ -5,7 +5,7 @@
 //! visibility alone cannot keep a definition or query from reading another team's table or
 //! Meerschaum's internal tables. [`check_sql`] enforces one [`SqlPolicy`]:
 //!
-//! - **Pipe SQL definitions** ([`SqlPolicy::PipeDefinition`]): no `MRSM{...}` config symlinks,
+//! - **Pipe SQL definitions** ([`SqlPolicy::PipeDefinition`]): one statement, no `MRSM{...}` config symlinks,
 //!   no Meerschaum internal tables (`mrsm_*`, `_mrsm_*`, `sqlite_dbpage`, protected instance
 //!   tables) or functions that run query text, no tables of pipes the caller cannot see (bare,
 //!   quoted, schema-qualified, or in string literals), and no catalog reads while hidden pipes
@@ -35,6 +35,7 @@
 //! The submodules are private: `lexer` reads a text the way each SQL dialect does, `policy`
 //! holds the checks each [`SqlPolicy`] runs, and this module exposes the interface.
 
+mod cockroach;
 mod lexer;
 mod policy;
 #[cfg(test)]
@@ -42,12 +43,16 @@ mod tests;
 
 use std::fmt;
 
-use meerschaum_core::{Map, Value};
+use meerschaum_core::cte::wrap_with_cte;
+use meerschaum_core::pipe::is_internal_table;
+use meerschaum_core::pyfmt::py_strip;
+use meerschaum_core::{Map, Pipe, Value};
 
-use lexer::{Readings, identifier_chains};
+use lexer::{Readings, identifier_chains, plain_spaces};
 use policy::{
-    Step, check_config_reference, check_hidden_tables, check_internal_tables,
-    check_protected_tables, check_read_only, check_source_broker,
+    Step, check_config_reference, check_enclosed, check_hidden_tables, check_internal_tables,
+    check_protected_tables, check_read_only, check_server_functions, check_source_broker,
+    keeps_table_whole,
 };
 
 /// The parameter keys of a pipe's SQL definition, in the order `get_pipe_query` reads them
@@ -58,10 +63,6 @@ pub(crate) const DEFINITION_KEYS: &[&[&str]] = &[
     &["query"],
     &["sql"],
 ];
-
-/// The target-name parameters of a pipe.
-pub(crate) const TARGET_KEYS: &[&str] =
-    &["target", "target_name", "target_table", "target_table_name"];
 
 /// v4's `PROTECTED_TABLES`: the instance tables `read_sql` and the pipe tools refuse.
 pub(crate) const PROTECTED_TABLES: &[&str] =
@@ -229,9 +230,11 @@ pub enum SqlPolicy<'a> {
     /// for administrators and `Some(...)` for non-administrators; keeps v4 MCP's protected-table
     /// refusal wording.
     ReadOnlyApiQuery {
-        /// Hidden tables for non-administrators (`None` skips hidden-table / catalog / `MRSM{}`
-        /// checks while still enforcing read-only, protected tables, and internal tables).
+        /// Hidden tables for non-administrators (`None` skips only the hidden-table, catalog and
+        /// `MRSM{}` checks).
         hidden: Option<&'a HiddenTables>,
+        /// The SQL flavor of the database.
+        flavor: Option<&'a str>,
     },
     /// A read-only SQL query from a native plugin host call (`read_sql` / `read_sql_with` /
     /// `tx_read_sql`) for an API caller.
@@ -302,6 +305,8 @@ pub fn changes_definition(connector_keys: &str, old: Option<&Map>, new: &Map) ->
 pub struct HiddenTables {
     names: Vec<String>,
     identifier_byte_limit: Option<usize>,
+    flavor: Option<String>,
+    pipes: Vec<String>,
 }
 
 impl HiddenTables {
@@ -313,15 +318,51 @@ impl HiddenTables {
     {
         let mut out: Vec<String> = Vec::new();
         for name in names {
-            let name = name.as_ref().trim().to_lowercase();
+            let name = plain_spaces(&name.as_ref().to_lowercase());
             if !name.is_empty() && !out.contains(&name) {
                 out.push(name);
             }
         }
         HiddenTables {
             names: out,
-            identifier_byte_limit: None,
+            ..Default::default()
         }
+    }
+
+    /// The keys of the visible pipes that have one of these tables, through a template or a
+    /// `reference`.
+    pub(crate) fn with_pipes(mut self, pipes: Vec<String>) -> Self {
+        self.pipes = pipes;
+        self
+    }
+
+    /// The names, in lower case.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The keys given to [`Self::with_pipes`].
+    pub(crate) fn into_pipes(self) -> Vec<String> {
+        self.pipes
+    }
+
+    /// Whether `pipe` has the table of a hidden pipe, through a template or a `reference`.
+    pub(crate) fn has_table_of(&self, pipe: &Pipe) -> bool {
+        !self.pipes.is_empty() && self.pipes.contains(&crate::access::keys_ref(pipe))
+    }
+
+    /// The SQL flavor of the database, which decides where its strings and comments end.
+    pub fn with_flavor(mut self, flavor: Option<&str>) -> Self {
+        self.flavor = flavor.map(Into::into);
+        self
+    }
+
+    /// The one of these tables that `part`, a name in a query, is or holds rows of.
+    fn table(&self, part: &str) -> Option<&String> {
+        let flavor = self.flavor.as_deref();
+        self.names
+            .iter()
+            .find(|name| *name == part || policy::is_partition(part, name, flavor))
     }
 
     /// Normalize query identifiers as the database does, so a long spelling cannot alias a
@@ -339,18 +380,57 @@ impl HiddenTables {
         while !identifier.is_char_boundary(end) {
             end -= 1;
         }
-        identifier[..end].to_lowercase()
+        plain_spaces(&identifier[..end].to_lowercase())
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.names.is_empty()
+    }
+
+    /// Whether one of these tables is called one of `targets`.
+    pub(crate) fn names_any(&self, targets: &[String]) -> bool {
+        !self.is_empty()
+            && targets
+                .iter()
+                .any(|target| self.names.contains(&self.normalize_identifier(target)))
     }
 }
 
-/// Check `sql` against a [`SqlPolicy`].
+/// Check `sql` against a [`SqlPolicy`]. A definition must also pass as a sync rewrites it.
 pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
+    check_text(sql, policy)?;
+    // CockroachDB reads the rows of the statement in `FROM [SELECT ...]`.
+    if cockroach::is_possible(policy.flavor()) && sql.contains('[') {
+        check_text(&cockroach::open_brackets(sql), policy)?;
+    }
+    if matches!(policy, SqlPolicy::PipeDefinition { .. }) {
+        for rewritten in rewritten_definitions(sql) {
+            check_text(&rewritten, policy)?;
+        }
+    }
+    Ok(())
+}
+
+/// `sql` as syncs wrap it, on its own and behind the `WITH` query of a parent pipe. The wrapper
+/// looks for the main `SELECT` of a `WITH` definition with rules of its own: where it reads quotes
+/// and comments unlike the database, the line it adds can end a comment. Two rounds are enough:
+/// more only repeat the wrapper's own text.
+fn rewritten_definitions(sql: &str) -> Vec<String> {
+    let wrap = |query: &str, parent: &str| wrap_with_cte(query, parent, "\"rewritten_definition\"");
+    let sql = py_strip(sql).trim_end_matches(';');
+    let mut out = Vec::new();
+    for text in [Some(sql.to_string()), wrap("SELECT 1", sql)] {
+        let once = text.and_then(|text| wrap(&text, "SELECT 1"));
+        let twice = once.as_deref().and_then(|text| wrap(text, "SELECT 1"));
+        out.extend([once, twice].into_iter().flatten());
+    }
+    out
+}
+
+fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     let readings = Readings::new(sql);
     let phrasing = policy.phrasing();
+    let flavor = policy.flavor();
     for step in policy.steps() {
         match step {
             Step::Lexing => {
@@ -361,11 +441,13 @@ pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
                     )));
                 }
             }
+            Step::Enclosed => check_enclosed(&readings, flavor, phrasing)?,
             Step::ReadOnly => check_read_only(sql, &readings)?,
             Step::ProtectedTables => check_protected_tables(&readings)?,
             Step::InternalTables => {
-                check_internal_tables(sql, &readings, phrasing.internal_context)?;
+                check_internal_tables(sql, &readings, flavor, phrasing.internal_context)?;
             }
+            Step::ServerFunctions => check_server_functions(&readings, phrasing)?,
             Step::ConfigReference => check_config_reference(sql, phrasing)?,
             Step::HiddenTables => {
                 if let Some(hidden) = policy.hidden() {
@@ -376,6 +458,63 @@ pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
         }
     }
     Ok(())
+}
+
+/// What stands for the table of a pipe in [`check_table_places`].
+pub(crate) const TABLE_MARK: &str = "the_table_of_a_pipe";
+
+/// Check where a definition puts the tables of its `{{ Pipe() }}` templates, given with every such
+/// template replaced by a quoted [`TABLE_MARK`]. Another name can take the place of a whole quoted
+/// name. Inside a pair of quotes, the name would be read as SQL.
+pub(crate) fn check_table_places(sql: &str) -> Result<(), String> {
+    if !sql.contains(TABLE_MARK) {
+        return Ok(());
+    }
+    let whole = |sql: &str| keeps_table_whole(&Readings::new(sql));
+    if whole(sql) && rewritten_definitions(sql).iter().all(|sql| whole(sql)) {
+        return Ok(());
+    }
+    Err(
+        "Refusing a SQL definition with `{{ Pipe(...) }}` or `{{ self }}` inside a quoted name: \
+         it is already a whole quoted name."
+            .into(),
+    )
+}
+
+/// Check a table or schema name that a caller who is not an administrator gives a pipe, besides
+/// [`check_target`]. `{{ Pipe() }}` puts it into other definitions, where it must not end a string
+/// or a comment.
+pub fn check_new_name(name: &str) -> Result<(), String> {
+    // A pipe with a `reference` to this one could resolve what this one cannot.
+    if name.contains("{{") {
+        return Err(format!(
+            "Refusing a target or schema whose template does not resolve: '{name}'."
+        ));
+    }
+    if name.contains(|c: char| {
+        c.is_control() || matches!(c, '\'' | '\\' | ';' | '\u{2028}' | '\u{2029}')
+    }) || ["--", "/*", "*/", "MRSM{"]
+        .iter()
+        .any(|mark| name.contains(mark))
+        || name.matches('$').count() > 1
+    {
+        return Err(format!(
+            "Refusing the target or schema '{}': its name may not contain a single quote, a \
+             backslash, a semicolon, a line break, two `$`, `--`, `/*`, `*/` or `MRSM{{`.",
+            name.escape_debug()
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse the `schema` of a pipe that is a schema of the database's catalog.
+pub fn check_schema(schema: &str) -> Result<(), String> {
+    if !policy::is_catalog_schema(schema) {
+        return Ok(());
+    }
+    Err(format!(
+        "Refusing the schema '{schema}': it is the database's catalog."
+    ))
 }
 
 /// Check a target table name (`target`, `target_name`, `target_table`, `target_table_name`) a
@@ -389,31 +528,46 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
                 .into(),
         );
     }
-    let lower = target.trim().to_lowercase();
+    let lower = plain_spaces(&target.to_lowercase());
     if lower.is_empty() {
         return Ok(());
     }
-    let last = lower
+    let mut parts = lower
         .rsplit('.')
-        .next()
-        .unwrap_or(&lower)
-        .trim_matches(['"', '`', '[', ']']);
-    if last.starts_with("mrsm_") || last.starts_with("_mrsm_") {
+        .map(|part| part.trim_matches(['"', '`', '[', ']']));
+    let last = parts.next().unwrap_or(&lower);
+    let schema = parts.next().unwrap_or_default();
+    if is_internal_table(&lower) {
         return Err(format!(
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
         ));
     }
+    if policy::is_row_catalog(last) || policy::is_row_view(schema, last, hidden.flavor.as_deref()) {
+        return Err(format!(
+            "Refusing to target '{target}': it can show rows of other tables."
+        ));
+    }
+    if !hidden.is_empty() && policy::is_catalog_name(last, hidden.flavor.as_deref()) {
+        return Err(format!(
+            "Refusing to target '{target}': it is part of the database's catalog, and this \
+             instance has pipes you cannot see."
+        ));
+    }
     let readings = Readings::new(target);
-    let named = |h: &String| {
-        *h == lower
-            || h == last
-            || readings.tokens().any(|tokens| {
-                identifier_chains(tokens, |name| hidden.normalize_identifier(name))
-                    .iter()
-                    .any(|chain| chain.last() == Some(h))
+    let mut named = readings.tokens().any(|tokens| {
+        identifier_chains(tokens, |name| hidden.normalize_identifier(name))
+            .iter()
+            .any(|chain| {
+                chain
+                    .last()
+                    .is_some_and(|name| hidden.table(name).is_some())
             })
-    };
-    if hidden.names.iter().any(named) {
+    });
+    named |= hidden
+        .table(&lower)
+        .or_else(|| hidden.table(last))
+        .is_some();
+    if named {
         return Err(format!(
             "Refusing to target '{target}': it is the table of a pipe you cannot see."
         ));

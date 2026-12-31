@@ -236,6 +236,11 @@ pub fn check_pipe_target(
     if let Some(reason) = conn.pipe_target_refusal(pipe) {
         return Err(forbidden(reason));
     }
+    if hidden.has_table_of(pipe) {
+        return Err(forbidden(
+            "Refusing a target taken from a pipe you cannot see.",
+        ));
+    }
     let target = pipe
         .target(None)
         .map_err(|e| ApiError::new(400, e.to_string()))?;
@@ -243,6 +248,46 @@ pub fn check_pipe_target(
         sql_guard::check_target(&target, hidden).map_err(forbidden)?;
     }
     Ok(())
+}
+
+/// Whether the `schema` in these parameters is not the database's catalog.
+pub(crate) fn shows_schema(parameters: &Map) -> bool {
+    let schema = parameters.get("schema").filter(|v| v.truthy());
+    schema.is_none_or(|schema| sql_guard::check_schema(&schema.py_str()).is_ok())
+}
+
+fn check_schema(pipe: &Pipe) -> Result<(), ApiError> {
+    let schema = pipe.param("schema").filter(|v| v.truthy());
+    schema.map_or(Ok(()), |schema| {
+        sql_guard::check_schema(&schema.py_str()).map_err(forbidden)
+    })
+}
+
+/// Refuse what the parameters `new` of a saved Pipeline change in where its data is or what it
+/// runs. A Pipeline needs none of it, and other pipes can take its table.
+pub async fn check_pipeline_parameters(
+    state: &AppState,
+    access: &Access,
+    pipe: &Pipe,
+    old: Option<&Map>,
+    new: &Map,
+) -> Result<(), ApiError> {
+    if access.is_admin() {
+        return Ok(());
+    }
+    let others = ["schema", "reference", "references"];
+    let definitions = ["fetch", "definition", "query", "sql"];
+    for key in rules::TARGET_KEYS.iter().chain(&others).chain(&definitions) {
+        if new.contains_key(*key) && old.and_then(|old| old.get(*key)) != new.get(*key) {
+            return Err(forbidden(format!(
+                "Only administrators may set `{key}` on a Pipeline."
+            )));
+        }
+    }
+    if let Some(reason) = rules::reach_refusal(old, new, new) {
+        return Err(forbidden(reason));
+    }
+    check_references(state, access, pipe, old, new).await
 }
 
 /// Where a definition runs: a SQL pipe's source connector, otherwise its destination (the
@@ -304,29 +349,6 @@ pub async fn check_parameters(
     }
     let index = super::pipe_index(state, Some(&conn.connector_keys())).await?;
     let hidden = index.hidden_targets(state, access);
-    // Keys derive a target even when no target parameter was supplied. Check that name too:
-    // different keys can resolve to the same table (and `mrsm/users` names `mrsm_users`).
-    let mut candidate = pipe.clone();
-    candidate.set_parameters(new.clone());
-    let target = candidate
-        .target(None)
-        .map_err(|e| ApiError::new(400, e.to_string()))?;
-    let previous_target = old.and_then(|parameters| {
-        let mut stored = pipe.clone();
-        stored.set_parameters(parameters.clone());
-        stored.target(None).ok()
-    });
-    if previous_target.as_deref() != Some(target.as_str()) {
-        check_pipe_target(conn.as_ref(), &candidate, &hidden)?;
-    }
-    // A target of its own: never an internal table or a hidden pipe's.
-    for key in sql_guard::TARGET_KEYS {
-        if let Some(target) = new.get(*key).filter(|v| v.truthy()).map(Value::py_str)
-            && old.and_then(|o| o.get(*key)).map(Value::py_str) != Some(target.clone())
-        {
-            sql_guard::check_target(&target, &hidden).map_err(forbidden)?;
-        }
-    }
     // A connector reserved for some teams: their pipes only, registered and defined by their
     // members.
     let new_team = PipeAccess::from_parameters(new).team;
@@ -339,46 +361,151 @@ pub async fn check_parameters(
     if old.is_none() || defines || team_changed {
         check_pipe_connector(state, access, pipe.connector_keys(), new_team.as_deref())?;
     }
-    // `{{ Pipe() }}` and `reference(s)` that this edit adds: only to pipes the caller can see.
-    let defaults = state.config.pipe_defaults.clone();
+    check_references(state, access, pipe, old, new).await?;
+    check_saved(
+        conn.as_ref(),
+        pipe,
+        old,
+        new,
+        &hidden,
+        definition_hidden.as_ref(),
+        &state.config.pipe_defaults,
+    )
+    .await
+}
+
+/// The pipes that `new` names and `old` does not must be pipes the caller can see: those of
+/// `{{ Pipe() }}` templates and `reference(s)`, parents and children.
+async fn check_references(
+    state: &AppState,
+    access: &Access,
+    pipe: &Pipe,
+    old: Option<&Map>,
+    new: &Map,
+) -> Result<(), ApiError> {
+    let defaults = &state.config.pipe_defaults;
     let before: Vec<Pipe> = old
-        .map(|o| referenced(pipe, o, &defaults))
+        .map(|o| referenced(pipe, o, defaults))
         .unwrap_or_default();
-    for reference in referenced(pipe, new, &defaults) {
-        if before.contains(&reference) {
-            continue;
-        }
-        if !reference_visible(state, access, &reference).await? {
+    for reference in referenced(pipe, new, defaults) {
+        if !before.contains(&reference) && !reference_visible(state, access, &reference).await? {
             return Err(forbidden(format!(
                 "Refusing to reference {reference}: it is a pipe you cannot see."
             )));
         }
     }
-    // The definition as it runs: templates resolved against the instance.
-    let (resolved, _) =
-        meerschaum_connector::template::resolve_pipe(&candidate, conn.as_ref(), None, &defaults)
-            .await;
-    if let Ok(target) = resolved.target(None)
-        && previous_target.as_deref() != Some(target.as_str())
-    {
-        check_pipe_target(conn.as_ref(), &resolved, &hidden)?;
+    Ok(())
+}
+
+/// Check the target and, with the hidden tables of its source in `definition_hidden`, the SQL
+/// definition in the parameters `new` that someone other than an administrator saves in place of
+/// `old`: as written, and with the templates resolved against the instance.
+pub async fn check_saved(
+    conn: &dyn InstanceConnector,
+    pipe: &Pipe,
+    old: Option<&Map>,
+    new: &Map,
+    hidden: &sql_guard::HiddenTables,
+    definition_hidden: Option<&sql_guard::HiddenTables>,
+    defaults: &meerschaum_core::pipe::PipeDefaults,
+) -> Result<(), ApiError> {
+    let mut candidate = pipe.clone();
+    candidate.set_parameters(new.clone());
+    let mark = format!("\"{}\"", sql_guard::TABLE_MARK);
+    let (resolved, marked) =
+        meerschaum_connector::template::resolve_templates(&candidate, conn, defaults, &mark).await;
+    if let Some(reason) = rules::reach_refusal(old, new, resolved.parameters()) {
+        return Err(forbidden(reason));
+    }
+    // Keys derive a target even when no target parameter was supplied: different keys can resolve
+    // to the same table (and `mrsm/users` names `mrsm_users`).
+    let target = resolved
+        .target(None)
+        .map_err(|e| ApiError::new(400, e.to_string()))?;
+    let previous_target = old.and_then(|old| {
+        let mut stored = pipe.clone();
+        stored.set_parameters(old.clone());
+        let resolver = meerschaum_core::template::InMemoryResolver::default();
+        stored.resolve_parameters_with(&resolver, None).ok()?;
+        stored.target(None).ok()
+    });
+    if previous_target.as_deref() != Some(target.as_str()) {
+        check_pipe_target(conn, &resolved, hidden)?;
+    }
+    let sources = rules::target_sources(new);
+    if old.is_none_or(|old| rules::target_sources(old).values != sources.values) {
+        if let Some(reason) = sources.refusal {
+            return Err(forbidden(reason));
+        }
+        // Another instance has hidden tables of its own.
+        if sources
+            .instances(pipe.instance_keys())
+            .any(|keys| keys != pipe.instance_keys())
+        {
+            return Err(forbidden(
+                "Refusing a target taken from a pipe on another instance: give the pipe a `target` of \
+                 its own.",
+            ));
+        }
+        // A pipe with a `reference` to this one could use a name that this one does not.
+        let name = |key: &str| {
+            resolved
+                .param(key)
+                .filter(|v| v.truthy())
+                .map(Value::py_str)
+        };
+        for target in rules::TARGET_KEYS.into_iter().filter_map(name) {
+            sql_guard::check_target(&target, hidden).map_err(forbidden)?;
+            sql_guard::check_new_name(&target).map_err(forbidden)?;
+        }
+        for name in [Some(target), name("schema")].into_iter().flatten() {
+            sql_guard::check_new_name(&name).map_err(forbidden)?;
+        }
+        check_schema(&resolved)?;
     }
     let Some(definition_hidden) = definition_hidden else {
         return Ok(());
     };
-    let policy = sql_guard::SqlPolicy::PipeDefinition {
-        hidden: &definition_hidden,
-    };
-    for definition in sql_guard::definitions(new) {
-        sql_guard::check_sql(&definition, &policy).map_err(|e| forbidden(e.into_message()))?;
+    let sources = rules::definition_sources(pipe.connector_keys(), new);
+    if let Some(reason) = sources.refusal {
+        return Err(forbidden(reason));
     }
-    for definition in sql_guard::definitions(resolved.parameters()) {
-        sql_guard::check_sql(&definition, &policy).map_err(|e| forbidden(e.into_message()))?;
+    let policy = sql_guard::SqlPolicy::PipeDefinition {
+        hidden: definition_hidden,
+    };
+    let run = sql_guard::definitions(resolved.parameters());
+    for definition in sql_guard::definitions(new).iter().chain(&run) {
+        sql_guard::check_sql(definition, &policy).map_err(|e| forbidden(e.into_message()))?;
+    }
+    if run.iter().any(|text| {
+        !meerschaum_core::template::parse(text, true)
+            .templates
+            .is_empty()
+    }) {
+        return Err(forbidden(
+            "Refusing a SQL definition with a template that does not resolve.",
+        ));
+    }
+    for definition in sql_guard::definitions(marked.parameters()) {
+        sql_guard::check_table_places(&definition).map_err(forbidden)?;
+    }
+    // The pipe that a template names can get another target later. That one is checked against the
+    // tables of its own instance, and only a SQL instance quotes its name.
+    let source = definition_instance_keys(pipe);
+    if sources
+        .instances(pipe.instance_keys())
+        .any(|keys| keys != source)
+    {
+        return Err(forbidden(format!(
+            "Refusing a SQL definition that names the table of a pipe on another instance than \
+             '{source}', where it runs."
+        )));
     }
     Ok(())
 }
 
-/// The pipes a parameters tree references (`{{ Pipe() }}` templates and `reference(s)`).
+/// The pipes a parameters tree names: in `{{ Pipe() }}` templates, `reference(s)`, parents and
+/// children.
 fn referenced(
     pipe: &Pipe,
     parameters: &Map,
@@ -387,11 +514,13 @@ fn referenced(
     let mut out = referenced_pipes_in_parameters(parameters, Some(pipe), defaults);
     let mut with = pipe.clone();
     with.set_parameters(parameters.clone());
-    if let Ok(refs) = with.references(defaults) {
-        for r in refs.into_iter().flatten() {
-            if !out.contains(&r) {
-                out.push(r);
-            }
+    let related = ["references", "parents", "children"]
+        .into_iter()
+        .flat_map(|key| with.relation_values(key))
+        .flat_map(|value| rules::relations(&value, &with, defaults));
+    for r in related {
+        if !out.contains(&r) {
+            out.push(r);
         }
     }
     out
@@ -486,6 +615,7 @@ mod tests {
         let context = |access| InstanceAccess {
             access,
             reservation: Vec::new(),
+            shared: Vec::new(),
         };
         // Left out: kept.
         let out = merge_edit(&context(&bob), &old, map(r#"{"columns": {"id": "x"}}"#)).unwrap();

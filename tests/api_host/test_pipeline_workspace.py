@@ -286,6 +286,22 @@ draft = {'targets':['good','failed'],'pipe_edits':{'good':{'baseline':'a'},'fail
 page.manage_selection(0, 1, 'daily', 'daily', draft, {'revision':1}, '', {})
 assert updates['pipeline-draft']['data']['pipe_edits'] == {'failed': {'baseline':'b'}}
 assert updates['pipeline-draft']['data']['undo'] == []
+# The browser never gets the members that the viewer may not see.
+from meerschaum.api.dash import access
+page._viewer = lambda _: access.make_viewer('eddie', role='editor')
+page._require_pipeline_rights = lambda *a: None
+access.hidden_members = lambda *a, **k: ['secret']
+access.ref_is_visible = lambda viewer, ref: ref != 'secret'
+def save():
+    updates.clear()
+    fresh = {**draft, 'targets': ['good', 'failed']}
+    page.manage_selection(0, 1, 'daily', 'daily', fresh, {'revision':1}, '', {})
+    return updates
+assert save()['pipeline-draft']['data']['targets'] == ['good', 'failed']
+pipeline_editing.apply_edits = lambda *a, **k: [('good',True,'saved'),('failed',True,'saved')]
+page.save_pipeline = lambda name, targets, *a, **k: {'name': name, 'targets': list(targets)}
+saved = save()['pipeline-definition']['data']
+assert saved == {'name': 'daily', 'targets': ['good', 'failed'], 'hidden_members': 1}, saved
 '''))
 
 

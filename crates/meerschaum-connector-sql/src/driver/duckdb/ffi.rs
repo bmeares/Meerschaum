@@ -238,11 +238,17 @@ impl Database {
         }
         Ok(())
     }
-    /// Open (or create) the database at `path` (`None`: in memory). With `no_auto_install`,
+    /// Open (or create) the database at `path` (`None`: in memory). Without `external_access`,
+    /// DuckDB refuses host files, URLs, `ATTACH` and extensions, and no statement can turn them
+    /// back on; its own database file stays readable by `read_blob()`. With `no_auto_install`,
     /// DuckDB's own extension auto-installer is off (`MRSM_NO_AUTO_INSTALL` forbids every
     /// implicit install, including `INSTALL` of a known extension from DuckDB's repository);
     /// extensions already installed still auto-load.
-    pub fn open(path: Option<&str>, no_auto_install: bool) -> Result<Database, String> {
+    pub fn open(
+        path: Option<&str>,
+        no_auto_install: bool,
+        external_access: bool,
+    ) -> Result<Database, String> {
         let a = api();
         let c_path = path
             .map(|p| CString::new(p).map_err(|e| e.to_string()))
@@ -260,6 +266,18 @@ impl Database {
                     c"autoinstall_known_extensions".as_ptr(),
                     c"false".as_ptr(),
                 );
+            }
+            // Never open with DuckDB's default (on) when the setting could not be applied.
+            if !external_access
+                && !(have_cfg
+                    && (a.duckdb_set_config)(
+                        cfg,
+                        c"enable_external_access".as_ptr(),
+                        c"false".as_ptr(),
+                    ) == 0)
+            {
+                (a.duckdb_destroy_config)(&mut cfg);
+                return Err("DuckDB did not accept `enable_external_access=false`.".into());
             }
             let state = (a.duckdb_open_ext)(
                 c_path.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),

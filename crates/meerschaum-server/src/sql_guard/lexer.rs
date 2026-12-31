@@ -42,6 +42,20 @@ pub(super) struct Dialect {
     /// `$` is part of an identifier, so a dollar quote cannot start right after a letter or
     /// digit (v4's statement scanner opened one after any character).
     dollar_in_identifiers: bool,
+    /// `[...]` is a list or a subscript, whose contents are SQL (PostgreSQL, DuckDB), unless it
+    /// could only be a name.
+    bracket_lists: bool,
+    /// A backtick is an operator (PostgreSQL, DuckDB 1), unless a pair of them could only quote a
+    /// name.
+    backtick_operators: bool,
+    /// Every character beyond ASCII is part of a name, spaces included (PostgreSQL).
+    ascii_spaces: bool,
+    /// `]]` stands for `]` in `[...]` (SQL Server).
+    bracket_escapes: bool,
+    /// `q'[...]'` is a string that ends at `]'`, with any character for the brackets (Oracle).
+    alternative_quotes: bool,
+    /// The flavors that read SQL this way unless the server's settings say otherwise.
+    pub(super) flavors: &'static [&'static str],
 }
 
 /// The readings every SQL text must pass.
@@ -58,6 +72,12 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: false,
         dollar_quotes: true,
         dollar_in_identifiers: false,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &[],
     },
     // v4's table-name scanner.
     Dialect {
@@ -70,8 +90,14 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: true,
         dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &[],
     },
-    // PostgreSQL, TimescaleDB, DuckDB.
+    // PostgreSQL, TimescaleDB.
     Dialect {
         hash_comments: false,
         dash_comments_need_space: false,
@@ -82,6 +108,55 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: true,
         dollar_in_identifiers: true,
+        bracket_lists: true,
+        backtick_operators: true,
+        ascii_spaces: true,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &[
+            "postgresql",
+            "postgis",
+            "timescaledb",
+            "timescaledb-ha",
+            "citus",
+            "cockroachdb",
+        ],
+    },
+    // DuckDB 1.
+    Dialect {
+        hash_comments: false,
+        dash_comments_need_space: false,
+        nested_comments: true,
+        carriage_return_ends_comments: true,
+        backslash_escapes: false,
+        escape_strings: true,
+        string_prefixes: true,
+        dollar_quotes: true,
+        dollar_in_identifiers: true,
+        bracket_lists: true,
+        backtick_operators: true,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &["duckdb"],
+    },
+    // DuckDB 2.
+    Dialect {
+        hash_comments: false,
+        dash_comments_need_space: false,
+        nested_comments: true,
+        carriage_return_ends_comments: true,
+        backslash_escapes: false,
+        escape_strings: true,
+        string_prefixes: true,
+        dollar_quotes: true,
+        dollar_in_identifiers: true,
+        bracket_lists: true,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &["duckdb"],
     },
     // PostgreSQL with `standard_conforming_strings` off.
     Dialect {
@@ -94,6 +169,12 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: true,
         dollar_in_identifiers: true,
+        bracket_lists: true,
+        backtick_operators: true,
+        ascii_spaces: true,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &[],
     },
     // MySQL, MariaDB.
     Dialect {
@@ -106,6 +187,12 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &["mysql", "mariadb"],
     },
     // MySQL, MariaDB with `NO_BACKSLASH_ESCAPES`.
     Dialect {
@@ -118,8 +205,14 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &[],
     },
-    // SQLite, Oracle.
+    // SQLite.
     Dialect {
         hash_comments: false,
         dash_comments_need_space: false,
@@ -130,6 +223,30 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: false,
+        flavors: &["sqlite", "geopackage"],
+    },
+    // Oracle.
+    Dialect {
+        hash_comments: false,
+        dash_comments_need_space: false,
+        nested_comments: false,
+        carriage_return_ends_comments: false,
+        backslash_escapes: false,
+        escape_strings: false,
+        string_prefixes: true,
+        dollar_quotes: false,
+        dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: false,
+        alternative_quotes: true,
+        flavors: &["oracle"],
     },
     // SQL Server.
     Dialect {
@@ -142,6 +259,12 @@ pub(super) const DIALECTS: &[Dialect] = &[
         string_prefixes: true,
         dollar_quotes: false,
         dollar_in_identifiers: true,
+        bracket_lists: false,
+        backtick_operators: false,
+        ascii_spaces: false,
+        bracket_escapes: true,
+        alternative_quotes: false,
+        flavors: &["mssql"],
     },
 ];
 
@@ -151,13 +274,23 @@ const STATEMENT_DIALECT: usize = 0;
 const EXECUTABLE_COMMENT: &str =
     "Refusing an executable comment (`/*! ... */`), which MySQL runs as SQL.";
 
+const AMBIGUOUS_SPACE: &str = "Refusing a no-break or other Unicode space before `$` or `E'...'`, \
+     which DuckDB may read as part of a name. Use an ordinary space.";
+
+const CONTINUED_STRING: &str = "Refusing a string continued on another line, which PostgreSQL and \
+     DuckDB join into one. Write it as one string.";
+
+const NUMERIC_ESCAPE: &str = "Refusing `E'...'` with a character written as a number (`\\x`, \
+     `\\u` or `\\1`). Write the character itself.";
+
 /// One reading of a SQL text.
 pub(super) struct Reading {
     pub(super) tokens: Vec<Token>,
     /// Why this reading could not lex the text (its tokens then run to the end of the text).
     error: Option<&'static str>,
-    /// Whether this reading saw an executable comment (`/*!` or MariaDB's `/*M!`).
-    executable_comment: bool,
+    /// Why no policy accepts the text: an executable comment (`/*!` or MariaDB's `/*M!`), a space
+    /// that only sometimes is one, or a string whose value its text does not show.
+    refused: Option<&'static str>,
 }
 
 /// Every reading of one SQL text, in [`DIALECTS`] order.
@@ -173,17 +306,66 @@ impl Readings {
         self.0.iter().map(|r| r.tokens.as_slice())
     }
 
-    /// Refuse an executable comment under any reading and, when `statements` is set, whatever
-    /// the statement reading cannot lex.
+    /// The readings that apply to `flavor`: only MySQL and MariaDB start a comment with `#`, which
+    /// is part of an operator in PostgreSQL (`data #>> '{a}'`).
+    pub(super) fn tokens_for(&self, flavor: Option<&str>) -> impl Iterator<Item = &[Token]> {
+        let reads = |dialect: &Dialect| flavor.is_some_and(|f| dialect.flavors.contains(&f));
+        let known = DIALECTS.iter().any(reads);
+        let hash = !known || DIALECTS.iter().any(|d| d.hash_comments && reads(d));
+        DIALECTS
+            .iter()
+            .zip(self.tokens())
+            .filter(move |(dialect, _)| hash || !dialect.hash_comments)
+            .map(|(_, tokens)| tokens)
+    }
+
+    /// What no policy accepts under any reading and, when `statements` is set, whatever the
+    /// statement reading cannot lex.
     pub(super) fn lexing_error(&self, statements: bool) -> Option<&'static str> {
-        if self.0.iter().any(|r| r.executable_comment) {
-            return Some(EXECUTABLE_COMMENT);
+        if let Some(reason) = self.0.iter().find_map(|r| r.refused) {
+            return Some(reason);
         }
         if statements {
             return self.0[STATEMENT_DIALECT].error;
         }
         None
     }
+
+    /// Whether the text ends inside a string, a quoted name or a comment as `flavor` reads it, or
+    /// in every reading when the flavor is unknown.
+    pub(super) fn unterminated(&self, flavor: Option<&str>) -> bool {
+        let open = |(_, reading): (_, &Reading)| reading.error.is_some();
+        let mut readings = DIALECTS.iter().zip(&self.0);
+        match flavor.filter(|f| DIALECTS.iter().any(|d| d.flavors.contains(f))) {
+            Some(flavor) => readings
+                .filter(|(dialect, _)| dialect.flavors.contains(&flavor))
+                .any(open),
+            None => readings.all(open),
+        }
+    }
+}
+
+/// Whether some database reads `c` as a space. DuckDB also skips three invisible characters that
+/// Unicode does not call whitespace.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}')
+}
+
+/// `name` with single ordinary spaces: DuckDB may read any other space in a name as one or more.
+pub(super) fn plain_spaces(name: &str) -> String {
+    let words: Vec<&str> = name.split(is_space).filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
+/// Whether the contents of an `E'...'` string write a character as a number.
+fn has_numeric_escape(contents: &[char]) -> bool {
+    let mut chars = contents.iter();
+    while let Some(c) = chars.next() {
+        if *c == '\\' && matches!(chars.next(), Some('x' | 'u' | 'U' | '0'..='7')) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -194,7 +376,8 @@ pub(super) fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// The length (in chars) of a dollar-quote tag at `chars[i..]` (`$$` or `$tag$`).
+/// The length (in chars) of a dollar-quote tag at `chars[i..]` (`$$` or `$tag$`). PostgreSQL and
+/// DuckDB take any character beyond ASCII in a tag, spaces included.
 fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
     if chars.get(i) != Some(&'$') {
         return None;
@@ -203,7 +386,7 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
         return Some(2);
     }
     let first = *chars.get(i + 1)?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
+    if !(first.is_ascii_alphabetic() || first == '_' || !first.is_ascii()) {
         return None;
     }
     let mut j = i + 2;
@@ -211,12 +394,34 @@ fn dollar_tag_len(chars: &[char], i: usize) -> Option<usize> {
         if *c == '$' {
             return Some(j + 1 - i);
         }
-        if !(c.is_ascii_alphanumeric() || *c == '_') {
+        if !(c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii()) {
             return None;
         }
         j += 1;
     }
     None
+}
+
+/// Where the contents start when `chars` opens an Oracle `q'[...]'` or `nq'[...]'`.
+fn alternative_quote(chars: &[char]) -> Option<usize> {
+    let national = matches!(chars, ['n' | 'N', ..]) as usize;
+    match chars[national..] {
+        ['q' | 'Q', '\'', open, ..] if !open.is_whitespace() => Some(national + 3),
+        _ => None,
+    }
+}
+
+/// Whether the text from `chars[i]`, just after a `[` or a backtick, to `close` could only be a name:
+/// no quotes, parentheses, comments or the like. `[Last-Update]` is one on SQL Server.
+fn only_a_name(chars: &[char], i: usize, close: char) -> bool {
+    let text = &chars[i..];
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | ' ' | '-' | '.' | '/' | '%');
+    let end = text.iter().position(|&c| !name(c));
+    end.is_some_and(|end| {
+        text[end] == close
+            && text.get(end + 1) != Some(&close)
+            && !text[..end].windows(2).any(|w| w == ['-', '-'])
+    })
 }
 
 /// The index after the block comment that opens at `chars[i..]`, or `None` when it is
@@ -247,14 +452,26 @@ fn block_comment_end(chars: &[char], i: usize, nested: bool) -> Option<usize> {
 /// [`Reading::error`]).
 pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
     let n = chars.len();
-    let ident_char = |c: char| is_ident_char(c) && (dialect.dollar_in_identifiers || c != '$');
+    let space = |c: char| is_space(c) && (c.is_ascii() || !dialect.ascii_spaces);
+    let ident_char = |c: char| {
+        (is_ident_char(c) || !c.is_ascii() && !space(c))
+            && (dialect.dollar_in_identifiers || c != '$')
+    };
     let mut out = Vec::new();
     let mut error = None;
-    let mut executable_comment = false;
+    let mut refused = None;
+    let mut string_end = 0;
     let mut i = 0;
     while i < n {
         let c = chars[i];
-        if c.is_whitespace() {
+        if space(c) {
+            // DuckDB replaces these spaces before it reads the text, but misses some after quotes.
+            if dialect.bracket_lists
+                && !c.is_ascii()
+                && matches!(chars[i + 1..], ['$', ..] | ['e' | 'E', '\'', ..])
+            {
+                refused.get_or_insert(AMBIGUOUS_SPACE);
+            }
             i += 1;
             continue;
         }
@@ -277,7 +494,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             if chars.get(i + 2) == Some(&'!')
                 || (chars.get(i + 2) == Some(&'M') && chars.get(i + 3) == Some(&'!'))
             {
-                executable_comment = true;
+                refused = Some(EXECUTABLE_COMMENT);
             }
             match block_comment_end(chars, i, dialect.nested_comments) {
                 Some(end) => i = end,
@@ -288,27 +505,58 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             }
             continue;
         }
-        // String literals, with an `E` / `N` / `B` / `X` prefix read as part of them.
+        if dialect.alternative_quotes
+            && let Some(start) = alternative_quote(&chars[i..])
+        {
+            let start = i + start;
+            let close = match chars[start - 1] {
+                '[' => ']',
+                '(' => ')',
+                '{' => '}',
+                '<' => '>',
+                other => other,
+            };
+            let end = (start..n).find(|&j| chars[j] == close && chars.get(j + 1) == Some(&'\''));
+            if end.is_none() {
+                error.get_or_insert("Unterminated string literal.");
+            }
+            out.push(Token::Str(chars[start..end.unwrap_or(n)].iter().collect()));
+            i = end.map_or(n, |end| end + 2);
+            continue;
+        }
+        // String literals, with an `E` / `N` / `B` / `X` prefix read as part of them. A name before
+        // the prefix would have taken it, as it does the `$` of a dollar quote.
         let prefixed = dialect.string_prefixes
             && matches!(c, 'e' | 'E' | 'n' | 'N' | 'b' | 'B' | 'x' | 'X')
-            && chars.get(i + 1) == Some(&'\'')
-            && (i == 0 || !ident_char(chars[i - 1]));
+            && chars.get(i + 1) == Some(&'\'');
         if c == '\'' || prefixed {
-            let escapes = dialect.backslash_escapes
-                || (dialect.escape_strings && prefixed && matches!(c, 'e' | 'E'));
+            let escape_string = dialect.escape_strings && prefixed && matches!(c, 'e' | 'E');
+            let escapes = dialect.backslash_escapes || escape_string;
+            if dialect.bracket_lists
+                && !prefixed
+                && matches!(out.last(), Some(Token::Str(_)))
+                && chars[string_end..i]
+                    .iter()
+                    .any(|c| matches!(c, '\n' | '\r'))
+            {
+                refused.get_or_insert(CONTINUED_STRING);
+            }
             i += if prefixed { 2 } else { 1 };
             let (text, end) = quoted(chars, i, '\'', escapes);
+            if escape_string && has_numeric_escape(&chars[i..end.unwrap_or(n)]) {
+                refused.get_or_insert(NUMERIC_ESCAPE);
+            }
             if end.is_none() {
                 error.get_or_insert("Unterminated string literal.");
             }
             out.push(Token::Str(text));
             i = end.unwrap_or(n);
+            string_end = i;
             continue;
         }
         // Dollar-quoted strings: `$$...$$` or `$tag$...$tag$`.
         if dialect.dollar_quotes
             && let Some(len) = dollar_tag_len(chars, i)
-            && (!dialect.dollar_in_identifiers || i == 0 || !ident_char(chars[i - 1]))
         {
             let tag = &chars[i..i + len];
             let start = i + len;
@@ -318,6 +566,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
                 Some(end) => {
                     out.push(Token::Str(chars[start..end].iter().collect()));
                     i = end + len;
+                    string_end = i;
                 }
                 None => {
                     error.get_or_insert("Unterminated dollar-quoted string.");
@@ -328,8 +577,13 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             continue;
         }
         // Quoted identifiers: "..." (`""` doubles a quote), `...` (`` `` `` doubles one), [...].
-        if c == '"' || c == '`' || c == '[' {
-            let (name, end) = if c == '[' {
+        if c == '"'
+            || c == '`' && (!dialect.backtick_operators || only_a_name(chars, i + 1, '`'))
+            || c == '[' && (!dialect.bracket_lists || only_a_name(chars, i + 1, ']'))
+        {
+            let (name, end) = if c == '[' && dialect.bracket_escapes {
+                quoted(chars, i + 1, ']', false)
+            } else if c == '[' {
                 match chars[i + 1..].iter().position(|&ch| ch == ']') {
                     Some(p) => (chars[i + 1..i + 1 + p].iter().collect(), Some(i + 2 + p)),
                     None => (chars[i + 1..].iter().collect(), None),
@@ -344,7 +598,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
             i = end.unwrap_or(n);
             continue;
         }
-        if is_ident_start(c) {
+        if is_ident_start(c) || !c.is_ascii() {
             let start = i;
             i += 1;
             while i < n && ident_char(chars[i]) {
@@ -362,7 +616,7 @@ pub(super) fn lex(chars: &[char], dialect: &Dialect) -> Reading {
     Reading {
         tokens: out,
         error,
-        executable_comment,
+        refused,
     }
 }
 
@@ -377,7 +631,11 @@ fn quoted(chars: &[char], start: usize, close: char, escapes: bool) -> (String, 
         let ch = chars[i];
         if escapes && ch == '\\' {
             if i + 1 < n {
-                text.push(chars[i + 1]);
+                // `\t` and the like end a word; the letter would join the next one.
+                text.push(match chars[i + 1] {
+                    't' | 'n' | 'r' | 'f' | 'b' => ' ',
+                    other => other,
+                });
                 i += 2;
                 continue;
             }
@@ -482,9 +740,9 @@ pub(super) fn contains_word(text: &str, word: &str) -> bool {
 pub(super) fn opens_call(rest: &str) -> bool {
     let mut rest = rest.strip_prefix(['"', '`', ']']).unwrap_or(rest);
     loop {
-        rest = rest.trim_start();
+        rest = rest.trim_start_matches(is_space);
         if let Some(after) = rest.strip_prefix("--") {
-            rest = after.split_once('\n').map_or("", |(_, next)| next);
+            rest = after.split_once(['\n', '\r']).map_or("", |(_, next)| next);
         } else if rest.starts_with("/*") {
             let bytes = rest.as_bytes();
             let (mut depth, mut j, mut end) = (0usize, 0usize, rest.len());

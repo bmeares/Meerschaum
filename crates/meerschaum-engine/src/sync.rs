@@ -18,6 +18,7 @@
 //! on their trusted server and hand the observer a conservative superset of dirty cells.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod chunks;
@@ -37,6 +38,7 @@ use meerschaum_connector::{
     ChunkStream, Connector, ConnectorError, DataQuery, DateBound, FetchedKind, InplaceBegin,
     InplaceObserver, InplaceSyncOptions, InstanceConnector, SyncOptions, async_trait,
 };
+use meerschaum_core::config::Config;
 use meerschaum_core::pipe::{ChunkInterval, PipeDefaults};
 use meerschaum_core::success::SyncResult;
 use meerschaum_core::template::TemplateResolver;
@@ -254,6 +256,7 @@ impl meerschaum_connector::InstanceProvider for RegistryProvider<'_> {
 /// Resolves `{{ Pipe(...) }}` from the engine's known pipes and the registry.
 struct EngineResolver<'a> {
     env: &'a SyncEnv<'a>,
+    config: Option<Arc<Config>>,
 }
 
 impl TemplateResolver for EngineResolver<'_> {
@@ -276,6 +279,10 @@ impl TemplateResolver for EngineResolver<'_> {
             out.set_parameters(apply_patch_maps(params, pipe.raw_parameters()));
         }
         out
+    }
+
+    fn config(&self) -> Option<&Config> {
+        self.config.as_deref()
     }
 }
 
@@ -332,11 +339,11 @@ pub fn resolve_parameters(env: &SyncEnv<'_>, pipe: &Pipe) -> (Pipe, Vec<String>)
     if !has_templates(&raw) && !raw.to_json_string().contains("MRSM{") {
         return (pipe.clone(), Vec::new());
     }
-    let resolver = EngineResolver { env };
+    let config = Config::current().ok();
+    let resolver = EngineResolver { env, config };
     let mut out = pipe.clone();
-    let config = meerschaum_core::config::Config::current().ok();
     let warnings = out
-        .resolve_parameters_with(&resolver, config.as_deref())
+        .resolve_parameters_with(&resolver, None)
         .unwrap_or_else(|e| vec![e.to_string()]);
     (out, warnings)
 }

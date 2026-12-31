@@ -643,7 +643,7 @@ pub fn get_db_type_from_pd_type(pd_type: &str, flavor: Option<Flavor>) -> String
     let og_pd_type = pd_type;
     let mut pd_type: String = alias_dtype(pd_type).unwrap_or(pd_type).to_string();
     let mut precision_scale = (None, None);
-    let mut geometry: Option<(String, Srid)> = None;
+    let mut geometry: Option<(String, i64)> = None;
 
     let in_registry = |t: &str| PD_TO_DB_DTYPES_FLAVORS.iter().any(|(k, _)| *k == t);
     let mut found = false;
@@ -673,12 +673,15 @@ pub fn get_db_type_from_pd_type(pd_type: &str, flavor: Option<Flavor>) -> String
         // `int(srid.split(':', maxsplit=1)[-1])` (`utils/dtypes/sql.py:1273`).
         let srid = match srid {
             Srid::Authority(s) => {
-                match parse_py_int(s.split_once(':').map(|(_, r)| r).unwrap_or(&s)) {
-                    Some(i) => Srid::Code(i),
-                    None => Srid::Authority(s),
-                }
+                parse_py_int(s.split_once(':').map(|(_, r)| r).unwrap_or(&s)).unwrap_or(0)
             }
-            other => other,
+            Srid::Code(code) => code,
+        };
+        // PARITY 531-GEOMETRY-TYPES: Python puts any text of the dtype into the SQL type.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == ' ';
+        let gtype = match gtype.chars().all(plain) {
+            true => gtype,
+            false => "geometry".to_string(),
         };
         geometry = Some((gtype, srid));
         found = true;
@@ -738,6 +741,20 @@ mod tests {
             get_db_type_from_pd_type("geometry[POINT, EPSG:4326]", Some(Flavor::Postgresql)),
             "TEXT"
         );
+        for (dtype, expected) in [
+            (
+                "geometry[LINESTRING Z, 4326]",
+                "GEOMETRY(LINESTRING Z, 4326)",
+            ),
+            ("geometry[POINT/*]", "GEOMETRY(GEOMETRY, 0)"),
+            ("geography[POINT', 4326]", "GEOGRAPHY(GEOMETRY, 4326)"),
+            ("geometry[POINT, a:b--]", "GEOMETRY(POINT, 0)"),
+        ] {
+            assert_eq!(
+                get_db_type_from_pd_type(dtype, Some(Flavor::Postgis)),
+                expected
+            );
+        }
     }
 
     #[test]

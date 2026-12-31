@@ -197,7 +197,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 for key, value in (('parents', parents), ('children', children)):
                     if value is not ... and bool(value) != bool(draft.get(key)):
                         draft[key] = value or None
-                from meerschaum.api.dash.pipeline_editing import apply_edits
+                from meerschaum.api.dash.pipeline_editing import apply_edits, make_pipe
                 from meerschaum.api.dash import access
                 edits = draft.get('pipe_edits') or {}
                 definitions = list_pipelines(instance)
@@ -212,23 +212,22 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 ### and they may add only pipes they can see.
                 kept_hidden = access.hidden_members(selected, instance, viewer=viewer) if selected else []
                 for ref in draft.get('targets', []):
-                    if ref not in (draft.get('new_pipes') or {}) and not access.ref_is_visible(viewer, ref):
+                    new = ref in (draft.get('new_pipes') or {}) and access.is_new_ref(viewer, ref)
+                    if not new and not access.ref_is_visible(viewer, ref):
                         raise PermissionError(f'{engine.ref_label(ref)} is not available.')
-                draft['targets'] = list(draft.get('targets', [])) + [
-                    ref for ref in kept_hidden if ref not in draft.get('targets', [])
-                ]
+                shown_draft = dict(draft)
+                draft['targets'] = list(dict.fromkeys([*draft.get('targets', []), *kept_hidden]))
                 previous = definitions.get(selected) if selected else None
                 if selected and (previous or {}).get('revision') != (current or {}).get('revision'):
                     raise ValueError('Pipeline revision changed; reload before saving.')
                 for ref, parameters in sorted((draft.get('new_pipes') or {}).items()):
                     if ref not in draft.get('targets', []):
                         continue
-                    from meerschaum.api.dash.pipeline_editing import make_pipe
                     from meerschaum.api.dash import pipe_writes
                     pipe = make_pipe(ref, parameters)
                     if pipe.get_id() is None:
                         registered, message = pipe_writes.register_pipe(
-                            pipe, dict(pipe.parameters or {}), viewer=viewer,
+                            pipe, dict(pipe.get_parameters(apply_symlinks=False) or {}), viewer=viewer,
                         )
                         if not registered:
                             raise ValueError(f'Could not register {pipe}: {message}')
@@ -238,7 +237,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 if results:
                     remaining = {ref: edit for ref, edit in edits.items()
                                  if not any(saved_ref == ref and success for saved_ref, success, _ in results)}
-                    dash.set_props('pipeline-draft', {'data': {**draft, 'pipe_edits': remaining, 'undo': [], 'redo': []}})
+                    dash.set_props('pipeline-draft', {'data': {**shown_draft, 'pipe_edits': remaining, 'undo': [], 'redo': []}})
                 failed = [f'{ref}: {message}' for ref, success, message in results if not success]
                 if failed:
                     return alert_from_success_tuple((False, 'Partial shared Pipe edit results: ' + '; '.join(
@@ -249,7 +248,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                     layout=_clean_layout(layout) if layout else None,
                     access=(access.new_pipe_access(viewer) if not selected else None))
                 result = True, f"Saved Pipeline('{name}')."
-                dash.set_props('pipeline-definition', {'data': definition})
+                dash.set_props('pipeline-definition', {'data': access.visible_members(viewer, definition)})
                 dash.set_props('pipeline-layout-draft', {'data': None})
                 dash.set_props('pipeline-draft-editor', {'open': False})
                 dash.set_props('pipeline-edit-mode', {'data': False})

@@ -619,9 +619,10 @@ class SQLConnector(InstanceConnector):
                 raise RuntimeError(self._rust_unavailable())
             attributes = {key: value for key, value in self.meta.items()
                           if key not in ('type', 'label')}
-            ### The core reads `protected` as text (`True` / `'true'` both mark it).
-            if attributes.get('protected') is not None:
-                attributes['protected'] = str(attributes['protected'])
+            ### The core reads these switches as text (`True` / `'true'` both turn them on).
+            for name in ('protected', 'enable_external_access'):
+                if attributes.get(name) is not None:
+                    attributes[name] = str(attributes[name])
             if self.flavor == 'duckdb':
                 from ._duckdb_transport import prepare_connector
                 attributes['_duckdb_memory_id'] = prepare_connector(self)

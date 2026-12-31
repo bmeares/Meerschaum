@@ -219,12 +219,13 @@ def test_driver_scalar_and_complex_types(tmp_path):
         assert cursor.fetchmany(2) == []
         assert db.execute("SELECT currval('query_once')").fetchone() == (4,)
         db.execute('CREATE TABLE query_side_effect (id INTEGER)')
-        for sql in ('SELECT $1 AS x; INSERT INTO query_side_effect VALUES (1)',
-                    'INSERT INTO query_side_effect VALUES ($1) RETURNING id'):
+        for sql, params in (('SELECT $1 AS x; INSERT INTO query_side_effect VALUES (1)', [7]),
+                            ('INSERT INTO query_side_effect VALUES ($1) RETURNING id', [7]),
+                            ('SELECT 1 AS x; INSERT INTO query_side_effect VALUES (1)', [])):
             try:
-                transport.query(db, sql, [7])
+                transport.query(db, sql, params)
             except RuntimeError as e:
-                assert 'exactly one SELECT' in str(e), e
+                assert 'exactly one ' in str(e), e
             else:
                 raise AssertionError('unsafe bound read shape was executed')
         assert db.execute('SELECT count(*) FROM query_side_effect').fetchone() == (0,)
@@ -672,3 +673,55 @@ def test_native_lazy_relative_file_and_option_refusal(tmp_path):
         else: raise AssertionError('native options silently discarded')
         assert not forbidden.exists()
     ''', native_pin=library)
+
+
+def test_external_access_needs_the_connector_setting(tmp_path):
+    _run(tmp_path, '''
+        import sys
+        from pathlib import Path
+        import sqlalchemy
+        from meerschaum import _core
+        from meerschaum.connectors.sql import SQLConnector
+        root = Path(sys.argv[1])
+        secret = root / 'secret.json'
+        secret.write_text('{"a": "secret"}')
+        query = f"SELECT a FROM '{secret}'"
+
+        def attempt(read):
+            try:
+                return str(read())
+            except Exception as e:
+                return f'refused: {e}'
+
+        def native(name, attributes):
+            connector = _core.SqlConnector('ext' + name, attributes)
+            return [frame.to_pandas().to_dict() for frame in connector.sql_query(query)]
+
+        def engine(connector):
+            with connector.engine.connect() as connection:
+                return connection.execute(sqlalchemy.text(query)).fetchall()
+
+        settings = {'unset': {}, 'off': {'enable_external_access': 'false'}, 'on': {'enable_external_access': True}}
+        for name, kw in settings.items():
+            uri = f'duckdb:///{root}/{name}_uri.duckdb'
+            if kw:
+                uri += f'?enable_external_access={kw["enable_external_access"]}'
+            by_attribute = SQLConnector('attr' + name, flavor='duckdb', database=str(root / f'{name}.duckdb'), **kw)
+            by_uri = SQLConnector('uri' + name, uri=uri)
+            for read in (
+                lambda: by_attribute.value(query),
+                lambda: engine(by_attribute),
+                lambda: by_uri.value(query),
+                lambda: engine(by_uri),
+                lambda: native(name, {'uri': f'{uri}'.replace('_uri', '_core')}),
+            ):
+                result = attempt(read)
+                assert ('secret' in result and 'refused' not in result) is (name == 'on'), (name, result)
+        assert '`enable_external_access: true`' in attempt(
+            lambda: native('hint', {'uri': f'duckdb:///{root}/hint.duckdb'})
+        )
+
+        # One file has one value per process.
+        clash = SQLConnector('clash', flavor='duckdb', database=str(root / 'unset.duckdb'), enable_external_access=True)
+        assert 'Conflicting DuckDB connection settings' in attempt(lambda: clash.value('SELECT 1'))
+    ''', tmp_path)

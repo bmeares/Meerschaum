@@ -301,7 +301,23 @@ impl Access {
             access: self,
             reservation: rules::connector_reservation(&state.connectors(), instance_keys)
                 .unwrap_or_default(),
+            shared: Vec::new(),
         }
+    }
+
+    /// [`Access::for_instance`] to list pipes: without those that have a hidden pipe's table.
+    pub async fn for_listing(
+        &self,
+        state: &AppState,
+        instance_keys: Option<&str>,
+    ) -> Result<InstanceAccess<'_>, ApiError> {
+        let keys = state.get_api_connector(instance_keys)?.connector_keys();
+        let access = self.for_instance(state, &keys);
+        if self.is_admin() {
+            return Ok(access);
+        }
+        let index = pipe_index(state, instance_keys).await?;
+        Ok(access.without_shared(&index))
     }
 
     /// Whether a pipe may be exposed through the generic pipe routes. Internal state has
@@ -338,6 +354,8 @@ impl Access {
 pub struct InstanceAccess<'a> {
     access: &'a Access,
     reservation: Vec<String>,
+    /// [`IndexedPipe::keys_ref`] of the pipes that have a hidden pipe's table.
+    shared: Vec<String>,
 }
 
 impl InstanceAccess<'_> {
@@ -360,31 +378,47 @@ impl InstanceAccess<'_> {
         })
     }
 
-    /// [`Access::can_see_pipe`] with this instance's reservation.
+    /// This access without the pipes of `index` that have a hidden pipe's table.
+    pub(crate) fn without_shared(mut self, index: &PipeIndex) -> Self {
+        self.shared = index.pipes_with(index.hidden_targets_for(&self));
+        self
+    }
+
+    /// [`Access::can_see_pipe`] with this instance's reservation. A pipe whose target takes text
+    /// from another pipe's parameters is hidden: these checks read its target before
+    /// `{{ Pipe() }}` templates are resolved, and that text may name any table.
     pub fn can_see_pipe(&self, pipe: &Pipe) -> bool {
         self.can_see(pipe.raw_parameters())
+            && (self.shared.is_empty() || !self.shared.contains(&keys_ref(pipe)))
             && (self.access.is_admin()
-                || pipe.target(None).is_ok_and(|target| {
-                    crate::sql_guard::check_target(
-                        &target,
-                        &crate::sql_guard::HiddenTables::default(),
-                    )
-                    .is_ok()
-                }))
+                || rules::target_sources(pipe.raw_parameters())
+                    .refusal
+                    .is_none()
+                    && guard::shows_schema(pipe.raw_parameters())
+                    && pipe.target(None).is_ok_and(|target| {
+                        crate::sql_guard::check_target(
+                            &target,
+                            &crate::sql_guard::HiddenTables::default(),
+                        )
+                        .is_ok()
+                    }))
     }
 
     /// [`Access::can_see_pipe`] for an entry of this instance's bulk pipe index.
     pub fn can_see_indexed(&self, pipe: &IndexedPipe) -> bool {
         self.can_see(&pipe.parameters)
+            && (self.shared.is_empty() || !self.shared.contains(&pipe.keys_ref()))
             && (self.access.is_admin()
                 || (pipe.connector_keys == "mrsm" && pipe.metric_key == "pipeline")
-                || pipe.targets.iter().all(|target| {
-                    crate::sql_guard::check_target(
-                        target,
-                        &crate::sql_guard::HiddenTables::default(),
-                    )
-                    .is_ok()
-                }))
+                || rules::target_sources(&pipe.parameters).refusal.is_none()
+                    && guard::shows_schema(&pipe.parameters)
+                    && pipe.targets.iter().all(|target| {
+                        crate::sql_guard::check_target(
+                            target,
+                            &crate::sql_guard::HiddenTables::default(),
+                        )
+                        .is_ok()
+                    }))
     }
 
     /// Whether the caller may change a pipe with these parameters (within its permissions).
@@ -926,9 +960,27 @@ pub struct IndexedPipe {
     pub parameters: Map,
     /// The target table names (as configured and as the default).
     pub targets: Vec<String>,
+    /// The other pipes of the instance whose table it has, as [`Self::keys_ref`], and whether only
+    /// if they set a target.
+    pub shares: Vec<(String, bool)>,
 }
 
 impl IndexedPipe {
+    /// A pipe registered on `conn`.
+    pub fn new(conn: &dyn InstanceConnector, pipe: &Pipe) -> Self {
+        Self {
+            connector_keys: pipe.connector_keys().into(),
+            metric_key: pipe.metric_key().into(),
+            location_key: pipe.location_key().map(Into::into),
+            parameters: pipe.raw_parameters().clone(),
+            targets: pipe_targets_on(conn, pipe),
+            shares: rules::target_sources(pipe.raw_parameters())
+                .neighbors(pipe.instance_keys())
+                .map(|(pipe, inherited)| (keys_ref(pipe), inherited))
+                .collect(),
+        }
+    }
+
     /// `connector|metric|location` (`None` for no location).
     pub fn keys_ref(&self) -> String {
         format!(
@@ -940,6 +992,12 @@ impl IndexedPipe {
     }
 }
 
+/// [`IndexedPipe::keys_ref`] of any pipe.
+pub(crate) fn keys_ref(pipe: &Pipe) -> String {
+    let location = pipe.location_key().unwrap_or("None");
+    format!("{}|{}|{location}", pipe.connector_keys(), pipe.metric_key())
+}
+
 /// The registered pipes of an instance (one bulk read).
 #[derive(Debug, Clone, Default)]
 pub struct PipeIndex {
@@ -949,6 +1007,8 @@ pub struct PipeIndex {
     pub pipes: Vec<IndexedPipe>,
     /// The instance's database identifier clipping rule, also used for SQL definitions.
     pub identifier_byte_limit: Option<usize>,
+    /// The instance's SQL flavor.
+    pub flavor: Option<String>,
 }
 
 impl PipeIndex {
@@ -982,13 +1042,66 @@ impl PipeIndex {
         if access.access.is_admin() {
             return crate::sql_guard::HiddenTables::default();
         }
-        crate::sql_guard::HiddenTables::new(
-            self.pipes
+        self.hidden_targets_where(|pipe| !access.can_see(&pipe.parameters))
+    }
+
+    /// The target names of the pipes for which `is_hidden`, and the other pipes that have them.
+    pub fn hidden_targets_where(
+        &self,
+        is_hidden: impl Fn(&IndexedPipe) -> bool,
+    ) -> crate::sql_guard::HiddenTables {
+        let hidden = || self.pipes.iter().filter(|p| is_hidden(p));
+        let tables =
+            crate::sql_guard::HiddenTables::new(hidden().flat_map(|p| p.targets.iter().cloned()))
+                .with_identifier_byte_limit(self.identifier_byte_limit)
+                .with_flavor(self.flavor.as_deref());
+        // A pipe that names a hidden table itself is refused by that name, but not the pipes that
+        // take the table from it.
+        let named = self.pipes.iter().filter(|p| tables.names_any(&p.targets));
+        let sharing = self.sharing(hidden().chain(named));
+        tables.with_pipes(sharing)
+    }
+
+    /// [`IndexedPipe::keys_ref`] of the pipes that have one of `tables`, by its name or through
+    /// others.
+    pub fn pipes_with(&self, tables: crate::sql_guard::HiddenTables) -> Vec<String> {
+        let named = self.pipes.iter().filter(|p| tables.names_any(&p.targets));
+        let mut pipes: Vec<String> = named.map(IndexedPipe::keys_ref).collect();
+        pipes.extend(tables.into_pipes());
+        pipes
+    }
+
+    /// The pipes that have the table of one of `hidden`, directly or through others.
+    fn sharing<'a>(&'a self, hidden: impl Iterator<Item = &'a IndexedPipe>) -> Vec<String> {
+        let sharing: Vec<&IndexedPipe> =
+            self.pipes.iter().filter(|p| !p.shares.is_empty()).collect();
+        if sharing.is_empty() {
+            return Vec::new();
+        }
+        let sets_target = |p: &IndexedPipe| {
+            let set = |key: &&str| p.parameters.get(*key).is_some_and(Value::truthy);
+            !p.shares.is_empty() || rules::TARGET_KEYS.iter().any(set)
+        };
+        // Every table that is out of reach, and whether a `reference` to its pipe inherits it.
+        let mut tables: HashMap<String, bool> =
+            hidden.map(|p| (p.keys_ref(), sets_target(p))).collect();
+        let mut out = Vec::new();
+        loop {
+            let reached = |(other, inherited): &(String, bool)| {
+                tables.get(other).is_some_and(|sets| *sets || !inherited)
+            };
+            let more: Vec<String> = sharing
                 .iter()
-                .filter(|p| !access.can_see(&p.parameters))
-                .flat_map(|p| p.targets.iter().cloned()),
-        )
-        .with_identifier_byte_limit(self.identifier_byte_limit)
+                .filter(|p| p.shares.iter().any(reached))
+                .map(|p| p.keys_ref())
+                .filter(|keys| !tables.contains_key(keys))
+                .collect();
+            if more.is_empty() {
+                return out;
+            }
+            tables.extend(more.iter().map(|keys| (keys.clone(), true)));
+            out.extend(more);
+        }
     }
 
     /// How many pipes `access` cannot see.
@@ -1047,16 +1160,10 @@ pub(crate) fn index_from_dict(
     conn: &dyn InstanceConnector,
 ) -> PipeIndex {
     let mut pipes = Vec::new();
-    for (ck, metrics) in dict {
-        for (mk, locations) in metrics {
-            for (lk, handle) in locations {
-                pipes.push(IndexedPipe {
-                    connector_keys: ck.clone(),
-                    metric_key: mk.clone(),
-                    location_key: lk.clone(),
-                    parameters: handle.pipe.raw_parameters().clone(),
-                    targets: pipe_targets_on(conn, &handle.pipe),
-                });
+    for metrics in dict.values() {
+        for locations in metrics.values() {
+            for handle in locations.values() {
+                pipes.push(IndexedPipe::new(conn, &handle.pipe));
             }
         }
     }
@@ -1064,6 +1171,7 @@ pub(crate) fn index_from_dict(
         instance_keys: instance_keys.to_string(),
         pipes,
         identifier_byte_limit: conn.sql_identifier_byte_limit(),
+        flavor: conn.sql_flavor().map(Into::into),
     }
 }
 
@@ -1385,6 +1493,7 @@ impl RefFilter {
                     location_key: pipe.location_key().map(str::to_string),
                     parameters: pipe.raw_parameters().clone(),
                     targets: pipe_targets(pipe),
+                    shares: Vec::new(),
                 },
             )));
         }
@@ -1576,7 +1685,8 @@ mod tests {
         assert!(
             InstanceAccess {
                 access: &access,
-                reservation: Vec::new()
+                reservation: Vec::new(),
+                shared: Vec::new(),
             }
             .can_see(&private)
         );

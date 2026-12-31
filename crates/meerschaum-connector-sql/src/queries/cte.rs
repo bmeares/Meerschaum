@@ -1,161 +1,16 @@
 //! CTE helpers: `find_top_level_select_index`, `get_leading_with_index`, `wrap_query_with_cte`,
 //! `format_cte_subquery` (`meerschaum/utils/sql.py:2687-2940`).
-//!
-//! Indices are code-point indices into the query, like Python string indices.
+//! The text handling is in [`meerschaum_core::cte`].
 
 use crate::error::{Result, SqlError};
 use crate::flavor::Flavor;
 use crate::ident::sql_item_name;
-use meerschaum_core::pyfmt::{indent, py_lstrip, py_rstrip, py_strip};
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn find_from(chars: &[char], needle: &[char], start: usize) -> Option<usize> {
-    if needle.is_empty() || start > chars.len() {
-        return None;
-    }
-    (start..=chars.len().saturating_sub(needle.len())).find(|&i| chars[i..].starts_with(needle))
-}
-
-/// Lowercase the query per character so indices line up with the original.
-///
-/// PARITY: Python lowercases the whole string (`query.lower()`), which can change the length of
-/// a handful of non-ASCII characters (e.g. `'İ'`); this keeps one character per character.
-fn lower_chars(query: &str) -> Vec<char> {
-    query
-        .chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
-
-/// `find_top_level_select_index(query, last)`: the code-point index of the first (or last)
-/// top-level `SELECT`, skipping comments, string literals, quoted identifiers and parentheses.
-pub fn find_top_level_select_index(query: &str, last: bool) -> Option<usize> {
-    let q = lower_chars(query);
-    let n = q.len();
-    let mut depth: i64 = 0;
-    let mut found = None;
-    let mut i = 0;
-    let select: Vec<char> = "select".chars().collect();
-    while i < n {
-        let ch = q[i];
-        let nxt = if i + 1 < n { Some(q[i + 1]) } else { None };
-        if ch == '-' && nxt == Some('-') {
-            i = match find_from(&q, &['\n'], i) {
-                None => n,
-                Some(eol) => eol + 1,
-            };
-            continue;
-        }
-        if ch == '/' && nxt == Some('*') {
-            i = match find_from(&q, &['*', '/'], i + 2) {
-                None => n,
-                Some(end) => end + 2,
-            };
-            continue;
-        }
-        if ch == '\'' {
-            i += 1;
-            while i < n {
-                if q[i] == '\'' {
-                    if i + 1 < n && q[i + 1] == '\'' {
-                        i += 2;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '"' || ch == '`' {
-            i = match find_from(&q, &[ch], i + 1) {
-                None => n,
-                Some(end) => end + 1,
-            };
-            continue;
-        }
-        if ch == '[' {
-            i = match find_from(&q, &[']'], i + 1) {
-                None => n,
-                Some(end) => end + 1,
-            };
-            continue;
-        }
-        if ch == '(' {
-            depth += 1;
-            i += 1;
-            continue;
-        }
-        if ch == ')' {
-            depth -= 1;
-            i += 1;
-            continue;
-        }
-        if depth == 0 && ch == 's' && q[i..].starts_with(&select) {
-            let before_ok = i == 0 || !is_word_char(q[i - 1]);
-            let after_ok = i + 6 == n || !is_word_char(q[i + 6]);
-            if before_ok && after_ok {
-                if !last {
-                    return Some(i);
-                }
-                found = Some(i);
-                i += 6;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    found
-}
-
-/// `get_leading_with_index(query)`: the index of a leading `WITH` (after whitespace and
-/// comments), or `None`.
-pub fn get_leading_with_index(query: &str) -> Option<usize> {
-    let q = lower_chars(query);
-    let n = q.len();
-    let mut i = 0;
-    while i < n {
-        let ch = q[i];
-        let nxt = if i + 1 < n { Some(q[i + 1]) } else { None };
-        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
-            i += 1;
-            continue;
-        }
-        if ch == '-' && nxt == Some('-') {
-            i = match find_from(&q, &['\n'], i) {
-                None => n,
-                Some(eol) => eol + 1,
-            };
-            continue;
-        }
-        if ch == '/' && nxt == Some('*') {
-            i = match find_from(&q, &['*', '/'], i + 2) {
-                None => n,
-                Some(end) => end + 2,
-            };
-            continue;
-        }
-        break;
-    }
-    let with: Vec<char> = "with".chars().collect();
-    if i <= n && q[i..].starts_with(&with) && (i + 4 == n || !is_word_char(q[i + 4])) {
-        return Some(i);
-    }
-    None
-}
-
-/// Slice a string by code-point indices.
-pub(crate) fn char_slice(s: &str, start: usize, end: Option<usize>) -> String {
-    let it = s.chars().skip(start);
-    match end {
-        Some(e) => it.take(e.saturating_sub(start)).collect(),
-        None => it.collect(),
-    }
-}
+pub(crate) use meerschaum_core::cte::char_slice;
+use meerschaum_core::cte::wrap_with_cte;
+pub use meerschaum_core::cte::{find_top_level_select_index, get_leading_with_index};
+use meerschaum_core::pyfmt::py_lstrip;
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// `wrap_query_with_cte(sub_query, parent_query, flavor, cte_name)`.
 pub fn wrap_query_with_cte(
@@ -169,51 +24,191 @@ pub fn wrap_query_with_cte(
     let cte_name_quoted = sql_item_name(cte_name, flavor, None);
 
     if flavor.no_cte() {
-        // PARITY: plain substring replacement of the CTE name (`utils/sql.py:2850`), so other
-        // identifiers containing it are rewritten too.
-        let marker = "--MRSM_SUBQUERY--";
-        return Ok(parent_query
-            .replace(&cte_name_quoted, marker)
-            .replace(cte_name, marker)
-            .replace(marker, &format!("(\n{sub_query}\n) AS {cte_name_quoted}")));
+        // PARITY 531-PARENT-PUSHDOWN: v4 replaces the name anywhere in the text, also inside a
+        // string, a comment or a longer name (`utils/sql.py:2850`).
+        let names = [cte_name_quoted.as_str(), cte_name];
+        let subquery = format!("(\n{sub_query}\n) AS {cte_name_quoted}");
+        let query = replace_tables(parent_query, flavor, &names, &subquery, false);
+        return Ok(query.unwrap_or_else(|| parent_query.to_string()));
     }
 
-    let lead = if get_leading_with_index(sub_query).is_some() {
-        let select_index = find_top_level_select_index(sub_query, false)
-            .ok_or_else(|| SqlError::NoTopLevelSelect(sub_query.to_string()))?;
-        let definitions_raw = char_slice(sub_query, 0, Some(select_index));
-        let mut definitions = py_rstrip(&definitions_raw).to_string();
-        if definitions.ends_with(',') {
-            definitions.pop();
-            definitions = py_rstrip(&definitions).to_string();
-        }
-        let body_raw = char_slice(sub_query, select_index, None);
-        let body = py_strip(&body_raw);
-        format!(
-            "{definitions}\n, {cte_name_quoted} AS (\n{}\n)",
-            indent(body, "    ")
-        )
-    } else {
-        format!(
-            "WITH {cte_name_quoted} AS (\n{}\n)",
-            indent(sub_query, "    ")
-        )
-    };
+    wrap_with_cte(sub_query, parent_query, &cte_name_quoted)
+        .ok_or_else(|| SqlError::NoTopLevelSelect(sub_query.to_string()))
+}
 
-    let Some(parent_with_index) = get_leading_with_index(parent_query) else {
-        return Ok(format!("{lead}\n{parent_query}"));
+/// The names, strings and comments of a query, as `flavor` reads them.
+fn tokens(flavor: Flavor) -> &'static Regex {
+    const TEXT: &str = r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'";
+    static STANDARD: LazyLock<Regex> =
+        LazyLock::new(|| token_regex(r#""(?:""|[^"])*"|`(?:``|[^`])*`"#, TEXT));
+    // `[a b]` is a name, not a list.
+    static BRACKETS: LazyLock<Regex> =
+        LazyLock::new(|| token_regex(r#""(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]"#, TEXT));
+    // `--` needs a space after it, `"` quotes a string and `\` escapes a quote.
+    static MYSQL: LazyLock<Regex> = LazyLock::new(|| {
+        token_regex(
+            r"`(?:``|[^`])*`",
+            r#"--(?:[\x00-\x09\x0b-\x20\x7f][^\n]*|\n|$)|#[^\n]*|/\*.*?\*/|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*""#,
+        )
+    });
+    match flavor {
+        flavor if flavor.no_cte() => &MYSQL,
+        Flavor::Mssql | Flavor::Sqlite | Flavor::Geopackage => &BRACKETS,
+        _ => &STANDARD,
+    }
+}
+
+fn token_regex(quoted_name: &str, other: &str) -> Regex {
+    let name = format!(r"(?:{quoted_name}|[\w$]+)");
+    Regex::new(&format!(r"(?s){other}|(?P<id>{name}(?:\.(?:{name}|\*))*)")).unwrap()
+}
+
+/// The functions whose arguments may contain `FROM`.
+const FROM_ARGUMENT: [&str; 5] = ["extract", "trim", "substring", "overlay", "position"];
+
+/// The keywords that end the list of tables after `FROM`.
+const AFTER_TABLES: [&str; 17] = [
+    "select",
+    "where",
+    "group",
+    "having",
+    "window",
+    "qualify",
+    "order",
+    "limit",
+    "offset",
+    "fetch",
+    "for",
+    "union",
+    "intersect",
+    "except",
+    "minus",
+    "start",
+    "connect",
+];
+
+fn plain(name: &str) -> String {
+    name.trim_matches(['"', '`', '[', ']']).to_lowercase()
+}
+
+/// Whether `query` may name the table `target`, however it is quoted, qualified or capitalized.
+pub(crate) fn mentions_table(query: &str, flavor: Flavor, target: &str) -> bool {
+    let target = plain(target);
+    tokens(flavor)
+        .captures_iter(query)
+        .filter_map(|captures| captures.name("id"))
+        .any(|id| {
+            plain(id.as_str()) == target || id.as_str().split('.').any(|p| plain(p) == target)
+        })
+}
+
+/// `query` with each table called one of `names` (after `FROM` or `JOIN`) replaced by `table`,
+/// and with `columns` the `name.` before a column too. `None` when there is no such table, when
+/// `columns` is set and the last of `names` is also used in some other way (an alias, or the table
+/// quoted or qualified differently), or when the query could be read in two ways: a replacement
+/// must not change what is a string or a comment.
+pub(crate) fn replace_tables(
+    query: &str,
+    flavor: Flavor,
+    names: &[&str],
+    table: &str,
+    columns: bool,
+) -> Option<String> {
+    // `[a]]b]` is one name on SQL Server, and `tokens` reads two. MySQL runs what is in `/*!`.
+    let unclear: &[&str] = match flavor {
+        Flavor::Mssql => &["]]"],
+        Flavor::Mysql | Flavor::Mariadb => &["/*!", "/*M!"],
+        _ => &[],
     };
-    // The parent query declares CTEs of its own: hoist them after the new definition.
-    let prefix_raw = char_slice(parent_query, 0, Some(parent_with_index));
-    let parent_prefix = py_rstrip(&prefix_raw);
-    let rest_raw = char_slice(parent_query, parent_with_index + 4, None);
-    let parent_rest = py_lstrip(&rest_raw);
-    let prefix = if parent_prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{parent_prefix}\n")
+    if unclear.iter().any(|text| query.contains(text)) {
+        return None;
+    }
+    // `tokens` reads neither `$$...$$` nor `E'\''` as PostgreSQL and DuckDB do, nor `q'[...]'` as
+    // Oracle does.
+    static QUOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\w*\$|\\'").unwrap());
+    static ORACLE_QUOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bn?q'").unwrap());
+    let other_quotes = match flavor {
+        flavor if flavor.no_cte() || !columns => None,
+        Flavor::Mssql | Flavor::Sqlite | Flavor::Geopackage => None,
+        Flavor::Oracle => Some(&ORACLE_QUOTES),
+        _ => Some(&QUOTES),
     };
-    Ok(format!("{prefix}{lead}\n, {parent_rest}"))
+    if other_quotes.is_some_and(|quotes| quotes.is_match(query)) {
+        return None;
+    }
+    let target = names.last().map(|name| plain(name));
+    let mut out = String::new();
+    let mut found = false;
+    let mut last = 0;
+    let mut relation = false;
+    // The query and its open parentheses: whether each is that of `EXTRACT(HOUR FROM ts)` or the
+    // like, and whether it is in the list of tables after `FROM`.
+    let mut open = vec![(false, false)];
+    let mut before = "";
+    let mut end = 0;
+    for captures in tokens(flavor).captures_iter(query) {
+        let all = captures.get(0).expect("the whole match");
+        for c in query[end..all.start()].chars() {
+            match c {
+                '(' => {
+                    let argument = FROM_ARGUMENT.iter().any(|f| before.eq_ignore_ascii_case(f));
+                    open.push((argument, false));
+                }
+                ')' if open.len() > 1 => drop(open.pop()),
+                ',' => relation = open.last().is_some_and(|(_, tables)| *tables),
+                _ => {}
+            }
+            if !c.is_whitespace() {
+                before = "";
+            }
+        }
+        end = all.end();
+        let Some(token) = captures.name("id") else {
+            let text = &captures[0];
+            let nested = text.starts_with("/*") && text[2..].contains("/*");
+            if nested || text.starts_with("--") && text.trim_end().contains('\r') {
+                return None;
+            }
+            continue;
+        };
+        let text = token.as_str();
+        let matched = if relation {
+            // `FROM E'...'` is a string, and a new quote must not join the one after it.
+            let is_table =
+                names.contains(&text) && !query[token.end()..].starts_with(['\'', '"', '`', ']']);
+            let last = text.rsplit('.').next().map(plain);
+            if columns && !is_table && last == target {
+                return None;
+            }
+            found |= is_table;
+            is_table.then_some(text)
+        } else if columns && names.contains(&text) {
+            return None;
+        } else {
+            // Qualified columns may precede the table reference in the SELECT list.
+            names.iter().copied().find(|name| {
+                columns
+                    && text
+                        .strip_prefix(name)
+                        .is_some_and(|suffix| suffix.starts_with('.'))
+            })
+        };
+        if let Some(prefix) = matched {
+            out.push_str(&query[last..token.start()]);
+            out.push_str(table);
+            last = token.start() + prefix.len();
+        }
+        // Not a table: `EXTRACT(HOUR FROM ts)`, `a IS DISTINCT FROM b`.
+        let level = open.last_mut().expect("the query itself");
+        let from = text.eq_ignore_ascii_case("from")
+            && !level.0
+            && !before.eq_ignore_ascii_case("distinct");
+        level.1 = from || level.1 && !AFTER_TABLES.iter().any(|k| text.eq_ignore_ascii_case(k));
+        relation = from || text.eq_ignore_ascii_case("join");
+        before = text;
+    }
+    out.push_str(&query[last..]);
+    found.then_some(out)
 }
 
 /// The `cols_to_select` argument of [`format_cte_subquery`].
@@ -256,6 +251,30 @@ mod tests {
         assert_eq!(
             wrap_query_with_cte(sub, parent, Flavor::Mssql, "src").unwrap(),
             "WITH foo AS (SELECT 1 AS val)\n, [src] AS (\n    SELECT (val * 2) AS newval FROM foo\n)\nSELECT newval * 3 FROM src"
+        );
+    }
+
+    #[test]
+    fn mysql_replaces_only_tables() {
+        let wrap = |parent| wrap_query_with_cte("SELECT 1", parent, Flavor::Mysql, "src").unwrap();
+        assert_eq!(
+            wrap("SELECT `src`.a, 'src' FROM `src` -- FROM src"),
+            "SELECT `src`.a, 'src' FROM (\nSELECT 1\n) AS `src` -- FROM src"
+        );
+        for parent in [
+            "SELECT '--MRSM_SUBQUERY--' FROM a",
+            "SELECT 1 # FROM src",
+            "SELECT 'a\\' FROM src' FROM a",
+            "SELECT \"a\\\" FROM src\" FROM a",
+            "SELECT `x FROM src y` FROM a",
+            "SELECT 1 /*! FROM src */",
+            "SELECT 1 FROM src`a`",
+        ] {
+            assert_eq!(wrap(parent), parent);
+        }
+        assert_eq!(
+            wrap("SELECT 1--1 FROM src"),
+            "SELECT 1--1 FROM (\nSELECT 1\n) AS `src`"
         );
     }
 

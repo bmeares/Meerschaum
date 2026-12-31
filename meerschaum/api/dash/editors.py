@@ -7,6 +7,7 @@ What the parameters and SQL editors of a pipe show, and what saving one does.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 
 import meerschaum as mrsm
@@ -61,6 +62,29 @@ def save_parameters_text(
     return (True, message), shown, shown
 
 
+def shown(viewer: Any, pipe: mrsm.Pipe) -> mrsm.Pipe:
+    """
+    The pipe as the viewer may see it. What a config reference stands for may be a password, so only
+    administrators see it: for others the references stay as they are written.
+    """
+    if viewer.no_auth or viewer.is_admin:
+        return pipe
+    pipe = mrsm.Pipe(
+        pipe.connector_keys, pipe.metric_key, pipe.location_key, instance=pipe.instance_keys,
+        parameters=deepcopy(pipe.get_parameters(apply_symlinks=False) or {}),
+    )
+    pipe._follows_config = False
+    return pipe
+
+
+def shown_precision(viewer: Any, pipe: mrsm.Pipe) -> Optional[Dict[str, Any]]:
+    """The pipe's precision, or `None` when it has a reference that the viewer may not follow."""
+    try:
+        return shown(viewer, pipe).precision
+    except ValueError:
+        return None
+
+
 def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, show):
     """
     `(text, read only, draft)` of an editor whose **Show resolved** switch changed: what `show`
@@ -73,6 +97,7 @@ def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, sh
         return draft['text'], draft['read_only'], None
     ### The pipe's parameters and SQL definition are not public.
     from meerschaum.api.dash import access
-    if pipe is None or draft or not access.resolve_viewer(session_store_data).can_read_pipes:
+    viewer = access.resolve_viewer(session_store_data)
+    if pipe is None or draft or not viewer.can_read_pipes:
         raise PreventUpdate
-    return show(pipe), True, {'text': text, 'read_only': bool(read_only)}
+    return show(shown(viewer, pipe)), True, {'text': text, 'read_only': bool(read_only)}

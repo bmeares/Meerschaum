@@ -565,9 +565,13 @@ pub trait InstanceConnector: Connector {
         self.pipe_table_reference(pipe).into_iter().collect()
     }
 
-    /// The database's byte limit for SQL identifiers, when it silently clips longer
-    /// identifiers supplied in queries (`None`: no such normalization).
+    /// The byte limit at which the database silently clips SQL identifiers (`None`: it does not).
     fn sql_identifier_byte_limit(&self) -> Option<usize> {
+        None
+    }
+
+    /// The SQL flavor of the database (`None`: not a SQL connector).
+    fn sql_flavor(&self) -> Option<&str> {
         None
     }
 

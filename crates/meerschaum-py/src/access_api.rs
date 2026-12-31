@@ -983,6 +983,18 @@ pub fn access_sql_definition_changed(
     Ok(access::sql_definition_changed(connector_keys, &old, &new))
 }
 
+/// `_core.access_target_refusal(parameters)`: why the pipe's target may not be used by anyone but
+/// an administrator (`None` when it may).
+#[pyfunction]
+pub fn access_target_refusal(parameters: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let parameters = map_of(Some(parameters))?.unwrap_or_default();
+    let schema = parameters.get("schema").filter(|v| v.truthy());
+    let refusal = access::target_sources(&parameters).refusal;
+    Ok(refusal.map(String::from).or_else(|| {
+        schema.and_then(|v| meerschaum_server::sql_guard::check_schema(&v.py_str()).err())
+    }))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Stores over an instance
 // ---------------------------------------------------------------------------------------------
@@ -1002,21 +1014,31 @@ fn runtime_err(e: impl std::fmt::Display) -> PyErr {
 }
 
 /// `_core.access_pipe_targets(pipe, context)`: configured, legacy and physical table aliases,
-/// with the backend's identifier clipping rule. This only inspects connector metadata.
+/// with the backend's identifier clipping rule. Only templates read the instance.
 #[pyfunction]
 pub fn access_pipe_targets<'py>(
     py: Python<'py>,
     pipe: &Bound<'py, PyAny>,
     context: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let core = core_pipe(pipe, ParamsView::Unresolved)?;
+    let mut core = core_pipe(pipe, ParamsView::Unresolved)?;
     let conn = instance_of(py, &core, context)?;
+    // The table may be that of another pipe.
+    if meerschaum_connector::template::needs_instance_resolution(&core) {
+        let (conn, pipe) = (conn.clone(), core.clone());
+        let defaults = crate::core_api::py_defaults(py)?;
+        (core, _) = facade::spawn_block_on(py, async move {
+            meerschaum_connector::template::resolve_templates(&pipe, conn.as_ref(), &defaults, "")
+                .await
+        });
+    }
     let out = PyDict::new(py);
     out.set_item(
         "targets",
         meerschaum_server::access::pipe_targets_on(conn.as_ref(), &core),
     )?;
     out.set_item("identifier_byte_limit", conn.sql_identifier_byte_limit())?;
+    out.set_item("flavor", conn.sql_flavor())?;
     out.set_item(
         "definition_instance_keys",
         meerschaum_server::access::guard::definition_instance_keys(&core),
@@ -1024,18 +1046,110 @@ pub fn access_pipe_targets<'py>(
     Ok(out)
 }
 
-/// `_core.access_sql_guard(text, hidden, identifier_byte_limit=None, target=False)`: the
+type RegisteredRow<'py> = (String, String, Option<String>, Bound<'py, PyAny>, bool);
+
+/// `_core.access_hidden_tables(pipe, context, rows)`: the tables of the pipes that a viewer may
+/// not see on the instance of `pipe`, as `(names, identifier_byte_limit, flavor)`, and the keys
+/// (`connector|metric|location`) of the pipes that have one. `rows` are all of the instance's
+/// pipes: `(connector_keys, metric_key, location_key, parameters, visible)`.
+#[pyfunction]
+pub fn access_hidden_tables(
+    py: Python<'_>,
+    pipe: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyDict>,
+    rows: Vec<RegisteredRow<'_>>,
+) -> PyResult<(SavedTables, Vec<String>)> {
+    use meerschaum_server::access::{IndexedPipe, PipeIndex};
+    let (conn, _) = conn_of(py, pipe, context)?;
+    let instance_keys = conn.connector_keys();
+    let defaults = crate::core_api::py_defaults(py)?;
+    let mut pipes = Vec::with_capacity(rows.len());
+    let mut hidden = std::collections::HashSet::new();
+    for (connector_keys, metric_key, location_key, parameters, visible) in rows {
+        let pipe = meerschaum_core::Pipe::builder(&connector_keys, &metric_key)
+            .location(location_key.as_deref())
+            .instance(&instance_keys)
+            .defaults(defaults.clone())
+            .parameters(map_of(Some(&parameters))?.unwrap_or_default())
+            .build()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let pipe = IndexedPipe::new(conn.as_ref(), &pipe);
+        if !visible {
+            hidden.insert(pipe.keys_ref());
+        }
+        pipes.push(pipe);
+    }
+    let (limit, flavor) = (conn.sql_identifier_byte_limit(), conn.sql_flavor());
+    let index = PipeIndex {
+        instance_keys,
+        pipes,
+        identifier_byte_limit: limit,
+        flavor: flavor.map(Into::into),
+    };
+    let tables = index.hidden_targets_where(|pipe| hidden.contains(&pipe.keys_ref()));
+    let names = tables.names().to_vec();
+    let saved = (names, limit, index.flavor.clone());
+    Ok((saved, index.pipes_with(tables)))
+}
+
+type SavedTables = (Vec<String>, Option<usize>, Option<String>);
+
+/// `_core.access_check_saved(pipe, context, hidden, definition_hidden=None, old=None)`: why
+/// someone other than an administrator may not save the target and, with the hidden tables of its
+/// source, the SQL definition in the pipe's parameters in place of `old` (`None` when they may).
+/// Each `hidden` is `(names, identifier_byte_limit, flavor)`.
+#[pyfunction]
+#[pyo3(signature = (pipe, context, hidden, definition_hidden=None, old=None))]
+pub fn access_check_saved(
+    py: Python<'_>,
+    pipe: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyDict>,
+    hidden: SavedTables,
+    definition_hidden: Option<SavedTables>,
+    old: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Option<String>> {
+    let core = core_pipe(pipe, ParamsView::Raw)?;
+    let old = map_of(old.map(|old| old.as_any()))?;
+    let conn = instance_of(py, &core, context)?;
+    let tables = |(names, limit, flavor): SavedTables| {
+        meerschaum_server::sql_guard::HiddenTables::new(names)
+            .with_identifier_byte_limit(limit)
+            .with_flavor(flavor.as_deref())
+    };
+    let (hidden, definition_hidden) = (tables(hidden), definition_hidden.map(tables));
+    let defaults = crate::core_api::py_defaults(py)?;
+    let checked = facade::spawn_block_on(py, async move {
+        let new = core.raw_parameters();
+        let definition_hidden = definition_hidden.as_ref();
+        meerschaum_server::access::guard::check_saved(
+            conn.as_ref(),
+            &core,
+            old.as_ref(),
+            new,
+            &hidden,
+            definition_hidden,
+            &defaults,
+        )
+        .await
+        .map_err(|e| e.detail_text())
+    });
+    Ok(checked.err())
+}
+
+/// `_core.access_sql_guard(text, hidden, identifier_byte_limit=None, target=False, flavor=None)`: the
 /// server's SQL guard refusal (`None` when allowed), shared by console Preview and writes.
 #[pyfunction]
-#[pyo3(signature = (text, hidden, identifier_byte_limit=None, target=false))]
+#[pyo3(signature = (text, hidden, identifier_byte_limit=None, target=false, flavor=None))]
 pub fn access_sql_guard(
     text: &str,
     hidden: Vec<String>,
     identifier_byte_limit: Option<usize>,
     target: bool,
+    flavor: Option<&str>,
 ) -> Option<String> {
     let hidden = meerschaum_server::sql_guard::HiddenTables::new(hidden)
-        .with_identifier_byte_limit(identifier_byte_limit);
+        .with_identifier_byte_limit(identifier_byte_limit)
+        .with_flavor(flavor);
     if target {
         meerschaum_server::sql_guard::check_target(text, &hidden).err()
     } else {
@@ -1421,6 +1535,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_valid_team_name, m)?)?;
     m.add_function(wrap_pyfunction!(access_same_team, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_definition_changed, m)?)?;
+    m.add_function(wrap_pyfunction!(access_check_saved, m)?)?;
+    m.add_function(wrap_pyfunction!(access_target_refusal, m)?)?;
+    m.add_function(wrap_pyfunction!(access_hidden_tables, m)?)?;
     m.add_function(wrap_pyfunction!(access_pipe_targets, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_guard, m)?)?;
     m.add_function(wrap_pyfunction!(get_teams, m)?)?;

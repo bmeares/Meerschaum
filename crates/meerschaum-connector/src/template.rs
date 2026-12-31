@@ -44,6 +44,8 @@ pub struct SnapshotResolver {
     defaults: PipeDefaults,
     config: Option<Arc<Config>>,
     entries: Vec<Entry>,
+    /// What every table reference is, when only its place matters.
+    table: Option<String>,
     /// Problems met while fetching referenced pipes.
     pub warnings: Vec<String>,
 }
@@ -66,14 +68,23 @@ impl TemplateResolver for SnapshotResolver {
     }
 
     fn table_reference(&self, pipe: &Pipe) -> Result<String, String> {
+        if let Some(table) = &self.table {
+            return Ok(table.clone());
+        }
+        let entry = self.entries.iter().find(|e| e.pipe == *pipe);
         if let Some(Entry {
             table_reference: Some(t),
             ..
-        }) = self.entries.iter().find(|e| e.pipe == *pipe)
+        }) = entry
         {
             return Ok(t.clone());
         }
-        pipe.target(None).map_err(|e| e.to_string())
+        let target = pipe.target(None).map_err(|e| e.to_string())?;
+        if let Some(registered) = entry.and_then(|e| e.registered.as_ref()) {
+            pipe.check_written(&target, registered, None)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(target)
     }
 
     fn load_pipe(&self, pipe: &Pipe) -> Pipe {
@@ -210,4 +221,25 @@ pub async fn resolve_pipe(
         Err(e) => warnings.push(format!("Failed to resolve the parameters of {pipe}: {e}")),
     }
     (out, warnings)
+}
+
+/// Two copies of `pipe` with only its templates resolved, `MRSM{...}` references left as written:
+/// one as [`resolve_pipe`] does it, and one with every `{{ Pipe() }}` and `{{ self }}` replaced by
+/// `table`, to see where a definition puts its tables.
+pub async fn resolve_templates(
+    pipe: &Pipe,
+    home: &dyn InstanceConnector,
+    defaults: &PipeDefaults,
+    table: &str,
+) -> (Pipe, Pipe) {
+    let mut resolver = prepare_resolver(pipe, home, None, defaults, None).await;
+    let resolve = |resolver: &SnapshotResolver| {
+        let mut out = pipe.clone();
+        // A template that does not resolve stays as written.
+        let _ = out.resolve_parameters_with(resolver, None);
+        out
+    };
+    let resolved = resolve(&resolver);
+    resolver.table = Some(table.to_string());
+    (resolved, resolve(&resolver))
 }

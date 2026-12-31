@@ -1239,8 +1239,8 @@ def get_db_type_from_pd_type(
         og_pd_type = pd_type
         pd_type = 'geometry' if 'geometry' in pd_type else 'geography'
         geometry_type, geometry_srid = get_geometry_type_srid(og_pd_type)
-        if isinstance(geometry_srid, str):
-            geometry_srid = int(geometry_srid.split(':', maxsplit=1)[-1])
+        geometry_srid = int(str(geometry_srid).split(':', maxsplit=1)[-1])
+        geometry_type = geometry_type if geometry_type.replace(' ', '').isidentifier() else 'geometry'
         found_db_type = True
     elif pd_type.startswith('numeric['):
         og_pd_type = pd_type

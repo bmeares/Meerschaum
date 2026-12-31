@@ -13,7 +13,7 @@ use meerschaum_kernel::value::Value as KValue;
 
 use crate::driver::SqlParam;
 use crate::driver::params::{placeholder, placeholders};
-use crate::flavor::Flavor;
+use crate::flavor::{DriverFamily, Flavor};
 use crate::queries::table::get_table_exists_query;
 
 use super::{SqlConnector, be, frame_docs, kv_int, kv_str};
@@ -100,6 +100,21 @@ impl SqlConnector {
         if !crate::readonly::is_read_statement(sql, Some(self.flavor)) {
             return Err(crate::SqlError::Protected(refusal));
         }
+        self.read_and_roll_back(sql).await
+    }
+
+    /// [`read_raw`](Self::read_raw) for the SQL of an API caller: PostgreSQL, MySQL and MariaDB run
+    /// it in a read-only transaction on any connector, where no function can write.
+    pub async fn read_only(&self, sql: &str) -> crate::Result<meerschaum_kernel::Frame> {
+        match self.flavor.driver_family() {
+            DriverFamily::Postgres | DriverFamily::Mysql if !self.is_protected() => {
+                self.read_and_roll_back(sql).await
+            }
+            _ => self.read_raw(sql).await,
+        }
+    }
+
+    async fn read_and_roll_back(&self, sql: &str) -> crate::Result<meerschaum_kernel::Frame> {
         self.log(sql);
         let mut tx = self.driver.begin_read_only().await?;
         let frame = tx.read_frame(sql).await;

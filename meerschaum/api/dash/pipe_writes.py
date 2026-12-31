@@ -35,10 +35,6 @@ def _viewer(viewer: Any = None) -> Any:
     return viewer if viewer is not None else access.current_viewer()
 
 
-def _targets_changed(old: Dict[str, Any], new: Dict[str, Any]) -> bool:
-    return any((old or {}).get(key) != (new or {}).get(key) for key in sql_guard.TARGET_KEYS)
-
-
 def connector_allows(viewer: Any, connector_keys: str, team: Optional[str]) -> SuccessTuple:
     """
     Whether a pipe of `team` (`None`: Everyone) may use the connector `connector_keys` through
@@ -84,17 +80,17 @@ def _check_sql(viewer: Any, pipe: mrsm.Pipe, old: Dict[str, Any], new: Dict[str,
     changed = access.sql_definition_changed(str(pipe.connector_keys), old or {}, new or {})
     if changed and not viewer.can('pipes:define_sql'):
         return False, "Your account may not set SQL definitions."
-    if changed or _targets_changed(old, new) or not old:
-        refusal = sql_guard.check_parameters(viewer, pipe, new or {}, check_definitions=changed)
-        if refusal:
-            return False, refusal
-    return True, ''
+    refusal = sql_guard.check_parameters(
+        viewer, pipe, new or {}, check_definitions=changed, old=old,
+    )
+    return not refusal, refusal or ''
 
 
 def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
     """
     The `pipe_ref`s of the pipes a parameters tree references: its `{{ Pipe(...) }}` templates
-    (in any string, attribute chains included) and its `reference` / `references`.
+    (in any string, attribute chains included), its `reference` / `references`, its parents and
+    its children.
     """
     from meerschaum import _core
     from meerschaum.utils.pipes import get_pipe_from_value
@@ -119,10 +115,15 @@ def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
             ))
         except Exception:
             continue
-    values = (parameters or {}).get('references', (parameters or {}).get('reference', None)) or []
-    if isinstance(values, (str, dict)):
-        values = [values]
-    for value in values if isinstance(values, list) else []:
+    values = []
+    for keys in (('references', 'reference'), ('parents', 'parent'), ('children', 'child')):
+        value = next((parameters[key] for key in keys if key in (parameters or {})), None) or []
+        values.extend(value if isinstance(value, list) else [value])
+    for value in values:
+        if isinstance(value, dict):
+            ### The options of a dependency, which are not about the pipe.
+            options = ('lookback', 'lookahead', 'axis', 'role')
+            value = {key: item for key, item in value.items() if not str(key).startswith(options)}
         try:
             other = get_pipe_from_value(value, _pipe=pipe)
         except Exception:
@@ -342,6 +343,11 @@ def register_pipe(
         return False, "This server does not allow registering pipes (`api:permissions:registration:pipes`)."
     if not viewer.can('pipes:register'):
         return False, "Your account may not register pipes."
+    ### As the API server: no internal (`mrsm`) pipes, and only instances the viewer may use.
+    if not (viewer.no_auth or viewer.is_admin) and access.visible_pipe(
+        pipe.connector_keys, pipe.metric_key, pipe.location_key, pipe.instance_keys, viewer=viewer,
+    ) is None:
+        return False, f"You may not register {pipe} on '{pipe.instance_keys}'."
     team = str(team).strip() if team else None
     if team and team != access.EVERYONE and team not in access.assignable_teams(viewer):
         return False, f"You are not a member of the team '{team}'."
@@ -390,6 +396,8 @@ def set_access(
     team = None if (not team or team == access.EVERYONE) else str(team)
     owner = (str(owner).strip() or None) if owner else None
     if owner is not None:
+        if '{' in owner:
+            return False, "An owner may not contain `{`."
         from meerschaum.api import get_api_connector
         if owner not in set(str(name) for name in (get_api_connector().get_users() or [])):
             return False, f"User '{owner}' does not exist."

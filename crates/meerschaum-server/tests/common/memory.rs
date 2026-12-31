@@ -446,7 +446,7 @@ impl InstanceConnector for MemoryInstance {
         }
         let id = d.next_pipe_id;
         d.next_pipe_id += 1;
-        d.pipes.insert(k, (id, pipe.parameters().clone()));
+        d.pipes.insert(k, (id, pipe.raw_parameters().clone()));
         SuccessTuple::ok(format!("Successfully registered {pipe}."))
     }
 
@@ -483,9 +483,9 @@ impl InstanceConnector for MemoryInstance {
             return SuccessTuple::fail(format!("{pipe} is not registered."));
         };
         *params = if patch {
-            meerschaum_core::value::apply_patch_maps(params, pipe.parameters())
+            meerschaum_core::value::apply_patch_maps(params, pipe.raw_parameters())
         } else {
-            pipe.parameters().clone()
+            pipe.raw_parameters().clone()
         };
         SuccessTuple::ok(format!("Successfully edited {pipe}."))
     }

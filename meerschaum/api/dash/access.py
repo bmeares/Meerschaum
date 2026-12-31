@@ -31,7 +31,7 @@ import time
 import json
 
 import meerschaum as mrsm
-from typing import Callable, Set
+from typing import Callable, FrozenSet, Set
 from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional, Tuple, SuccessTuple
 from meerschaum.api.dash.viewer import (
     ANONYMOUS,
@@ -61,14 +61,14 @@ __all__ = (
     # Pipes and their locks.
     'EDIT_MODES', 'HIDDEN_LABEL', 'LOCKS', 'PIPE_ACTION_LOCK_OPS', 'PIPE_ACTION_PERMISSIONS',
     'REFS_TTL_SECONDS', 'VISIBILITIES', 'access_fields', 'assignable_teams', 'can_edit_pipe',
-    'can_lock', 'can_manage_access', 'can_see_pipe', 'check_parameters_change', 'hidden_label',
+    'can_lock', 'can_manage_access', 'can_see_pipe', 'check_parameters_change', 'hidden_label', 'is_new_ref',
     'lock_refusal', 'may_run_pipe_action', 'new_pipe_access', 'partition_refs', 'pipe_access',
     'pipe_locks', 'pipe_ref', 'pipe_visibility', 'ref_is_visible', 'registered_pipes', 'resolve_visible_pipe',
     'sql_definition_changed', 'visible_pipe', 'visible_pipe_from_meta', 'visible_pipes',
     'visible_ref_subset', 'visible_refs', 'visible_registrations',
     # Pipelines.
     'hidden_members', 'may_sync_pipeline', 'pipeline_registry', 'pipeline_registry_parameters',
-    'visible_pipeline', 'visible_pipelines',
+    'visible_members', 'visible_pipeline', 'visible_pipelines',
     # Users' rights and jobs.
     'attributes_with_rights', 'can_see_email', 'filter_jobs', 'user_rights',
 )
@@ -242,7 +242,10 @@ def _can_see(
         return False
     if not _rule('can_see', viewer, parameters, reservation):
         return False
+    from meerschaum import _core
     from meerschaum.api.dash.sql_guard import TARGET_KEYS, check_target
+    if _core.access_target_refusal(parameters):
+        return False
     return not any(
         check_target(str(parameters[key]), ())
         for key in TARGET_KEYS if parameters.get(key)
@@ -403,12 +406,17 @@ def visible_pipes(viewer: Viewer, pipes: Iterable[Any]) -> List[Any]:
             )
         except Exception:
             continue
-        if _can_see(viewer, parameters, reservation):
+        if (
+            _can_see(viewer, parameters, reservation)
+            and _keys_ref(pipe.connector_keys, pipe.metric_key, pipe.location_key)
+            not in _shared_pipes(viewer, instance)
+        ):
             visible.append(pipe)
     return visible
 
 
 _refs_cache: Dict[Tuple[str, str, Optional[str], Tuple[str, ...]], Tuple[float, Optional[Set[str]]]] = {}
+_shared_cache: Dict[Tuple[str, str, Optional[str], Tuple[str, ...]], Tuple[float, FrozenSet[str]]] = {}
 _refs_lock = threading.Lock()
 
 
@@ -416,6 +424,33 @@ def _forget_refs(username: Optional[str]) -> None:
     """Drop every cached visible-pipes set (a change of anyone's rights may change them)."""
     with _refs_lock:
         _refs_cache.clear()
+        _shared_cache.clear()
+
+
+def _keys_ref(connector_keys: Any, metric_key: Any, location_key: Any) -> str:
+    return '|'.join((str(connector_keys), str(metric_key), str(location_key)))
+
+
+def _shared_pipes(viewer: Viewer, instance: Any) -> FrozenSet[str]:
+    """
+    The keys of the pipes that have the table of a pipe the viewer may not see, which the API
+    hides too (reused for `REFS_TTL_SECONDS`).
+    """
+    if viewer.no_auth or viewer.is_admin:
+        return frozenset()
+    from meerschaum.api.dash.sql_guard import hidden_tables
+    key = (str(viewer.username), str(instance), viewer.acting_team, _reservation(viewer, instance))
+    now = time.monotonic()
+    with _refs_lock:
+        entry = _shared_cache.get(key, None)
+    if entry is not None and now - entry[0] < REFS_TTL_SECONDS:
+        return entry[1]
+    pipes = hidden_tables(viewer, instance).pipes
+    with _refs_lock:
+        if len(_shared_cache) > 2048:
+            _shared_cache.clear()
+        _shared_cache[key] = (now, pipes)
+    return pipes
 
 
 register_invalidation_hook(_forget_refs)
@@ -470,7 +505,17 @@ def visible_registrations(
 ) -> List[Tuple[str, str, Optional[str], Dict[str, Any]]]:
     """Read an instance's registrations and apply its reservation to the batch."""
     visible = pipe_visibility(viewer, instance)
-    return [row for row in registered_pipes(instance, **filters) if visible(row[3])]
+    rows = [row for row in registered_pipes(instance, **filters) if visible(row[3])]
+    if not (viewer.no_auth or viewer.is_admin):
+        from meerschaum.api.dash.sql_guard import TARGET_KEYS, check_target
+        ### `_can_see()` checked the others' targets.
+        rows = [
+            row for row in rows
+            if any((row[3] or {}).get(key) for key in TARGET_KEYS)
+            or not check_target('_'.join([row[0].replace(':', '_'), *map(str, filter(None, row[1:3]))]), ())
+        ]
+    shared = _shared_pipes(viewer, instance) if rows else ()
+    return [row for row in rows if _keys_ref(*row[:3]) not in shared]
 
 
 def visible_registered_pipes(viewer: Viewer, instance: Any, **filters: Any) -> List[Any]:
@@ -507,13 +552,12 @@ def visible_refs(viewer: Viewer, instance: Any) -> Optional[Set[str]]:
         if isinstance(instance, str):
             from meerschaum.api.dash.engine import get_instance
             instance = get_instance(instance, strict=True)
-        pipes = registered_pipes(instance)
+        pipes = visible_registrations(viewer, instance)
     except Exception:
         ### An instance this API does not serve (or cannot read) shows nothing.
         pipes = []
-    for ck, mk, lk, parameters in pipes:
-        if _can_see(viewer, parameters, reservation):
-            refs.add(pipe_ref(instance_keys, ck, mk, lk))
+    for ck, mk, lk, _ in pipes:
+        refs.add(pipe_ref(instance_keys, ck, mk, lk))
     with _refs_lock:
         if len(_refs_cache) > 2048:
             _refs_cache.clear()
@@ -539,17 +583,16 @@ def visible_ref_subset(viewer: Viewer, refs: Iterable[str]) -> Set[str]:
         instance_visible = set()
         try:
             conn = get_instance(keys, strict=True)
-            reservation = _reservation(viewer, conn)
             for offset in range(0, len(members), 128):
                 chunk = members[offset:offset + 128]
                 wanted = set(chunk)
-                rows = registered_pipes(conn,
+                rows = visible_registrations(viewer, conn,
                     connector_keys=sorted({member[0] for member in chunk}),
                     metric_keys=sorted({member[1] for member in chunk}),
                 )
                 instance_visible.update(
-                    pipe_ref(keys, ck, mk, lk) for ck, mk, lk, parameters in rows
-                    if (str(ck), str(mk), str(lk)) in wanted and _can_see(viewer, parameters, reservation)
+                    pipe_ref(keys, ck, mk, lk) for ck, mk, lk, _ in rows
+                    if (str(ck), str(mk), str(lk)) in wanted
                 )
             visible.update(instance_visible)
         except Exception:
@@ -605,13 +648,16 @@ def visible_pipelines(
         parameters = registry.get(str(name))
         if parameters is None or not _can_see(viewer, parameters, reservation):
             continue
-        definition = dict(definition)
-        targets = [str(ref) for ref in (definition.get('targets') or [])]
-        visible, hidden = partition_refs(viewer, targets) if include_members else ([], 0)
-        definition['targets'] = visible
-        definition['hidden_members'] = hidden
-        visible_definitions[name] = definition
+        visible_definitions[name] = visible_members(
+            viewer, definition if include_members else {**definition, 'targets': []},
+        )
     return visible_definitions
+
+
+def visible_members(viewer: Viewer, definition: Dict[str, Any]) -> Dict[str, Any]:
+    """A Pipeline's definition without the members `viewer` may not see, which are counted."""
+    visible, hidden = partition_refs(viewer, definition.get('targets') or [])
+    return {**definition, 'targets': visible, 'hidden_members': hidden}
 
 
 def visible_pipeline(name: str, instance: Any, viewer: Optional[Viewer] = None) -> Optional[Dict[str, Any]]:
@@ -700,7 +746,8 @@ def resolve_visible_pipe(
     if str(connector_keys) == 'mrsm' and not (viewer.no_auth or viewer.is_admin):
         return None, None
     try:
-        instance = get_instance((None if instance_keys in (None, '') else str(instance_keys)), strict=True)
+        instance_keys = None if instance_keys in (None, '') else str(instance_keys)
+        instance = get_instance(instance_keys, strict=True, viewer=viewer)
         location_key = None if location_key in (None, 'None', '[None]') else str(location_key)
         pipe = mrsm.Pipe(str(connector_keys), str(metric_key), location_key, instance=instance)
     except Exception:
@@ -745,6 +792,14 @@ def ref_is_visible(viewer: Viewer, ref: str) -> bool:
     except Exception:
         return False
     return refs is None or ref in refs
+
+
+def is_new_ref(viewer: Viewer, ref: str) -> bool:
+    """Whether `ref` names a pipe that is not registered, on an instance the viewer may use."""
+    from meerschaum.api.dash.engine import split_ref
+    instance_keys, *keys = split_ref(ref)
+    pipe = visible_pipe(*keys, instance_keys, viewer=viewer)
+    return pipe is not None and pipe.get_id() is None
 
 
 #: How a pipe the viewer may not see is named (a graph's node, a run's stage).

@@ -120,7 +120,7 @@ impl SqlConnector {
             .as_ref()
             .and_then(|column| parent.dtypes().get(column).map(Value::py_str));
         Ok(Some(ParentSpec {
-            target: parent.target(None).map_err(be)?,
+            target: parent.checked_target(None).map_err(be)?,
             schema: instance.pipe_table_schema(&parent),
             dt_col,
             dt_typ,

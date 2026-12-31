@@ -142,10 +142,23 @@ def _canonical(settings):
     }
 
 
-def _no_install(settings):
+def _host_settings(settings, external_access=None):
+    """Apply the host's switches and the connector's `enable_external_access` to its settings.
+
+    DuckDB has no users or file privileges, so SQL cannot use files, URLs or extensions unless
+    the connector turns `enable_external_access` on. If both its URI and its attribute of that
+    name are set, both must be true.
+    """
     settings = dict(settings)
     if os.environ.get('MRSM_NO_AUTO_INSTALL', '').lower() in ('1', 'true', 'yes'):
         settings['autoinstall_known_extensions'] = False
+    names = [name for name in settings if name.lower() == 'enable_external_access']
+    values = [settings.pop(name) for name in names]
+    if external_access is not None:
+        values.append(external_access)
+    settings['enable_external_access'] = bool(values) and all(
+        str(value).strip().lower() in ('1', 'true', 'yes', 'on', 'y', 't') for value in values
+    )
     return settings
 
 
@@ -234,12 +247,12 @@ def native_anchor(database, label, token, options):
     _check_pid()
     _reject_reserved(options)
     if policy() == 'native':
-        if options:
+        if any(name.lower() != 'enable_external_access' for name in options):
             raise RuntimeError('Native DuckDB C API transport does not support these connection options; unset MRSM_DUCKDB_LIB and restart to use public driver settings.')
         return None
     duckdb = _driver()
     database = _database(database)
-    settings = _no_install(dict(options))
+    settings = _host_settings(dict(options))
     global_settings = _global_settings(settings)
 
     def opener():
@@ -297,7 +310,7 @@ def engine_creator(connector, engine, create_args):
     settings = dict(kwargs.get('config', {}))
     settings.update(kwargs.get('url_config', {}))
     _reject_reserved(settings)
-    settings = _no_install(settings)
+    settings = _host_settings(settings, connector.__dict__.get('enable_external_access'))
     if kwargs.get('read_only'):
         # Access mode is a DB-level DuckDB setting and part of the shared identity.
         settings['access_mode'] = 'READ_ONLY'
@@ -399,7 +412,7 @@ def _local_names():
     global _LOCAL_SETTINGS
     with _LOCK:
         if _LOCAL_SETTINGS is None:
-            connection = _driver().connect(':memory:', config=_no_install({}))
+            connection = _driver().connect(':memory:', config=_host_settings({}))
             try:
                 rows = connection.execute('SELECT name, scope FROM duckdb_settings()').fetchall()
                 _LOCAL_SETTINGS = {name.lower() for name, scope in rows if scope.upper() == 'LOCAL'}
@@ -436,11 +449,16 @@ def query(connection, sql, params):
     if complete is not None:
         complete()
     names = None
+    # `sql()` would run every statement it is given; the native C API reads only one.
+    statements = connection.extract_statements(sql)
+    if not params and len(statements) > 1:
+        raise RuntimeError(
+            'DuckDB reads require exactly one statement; use SQLConnector.exec() for more.'
+        )
     if params:
         # Bound relations materialize immediately and deduplicate output names. DESCRIBE
         # retains the original names without evaluating the data plan. Never prepend it
         # to multiple statements: a trailing write could otherwise run during metadata.
-        statements = connection.extract_statements(sql)
         if len(statements) != 1 or statements[0].type != _driver().StatementType.SELECT:
             raise RuntimeError(
                 'Parameterized native DuckDB reads require exactly one SELECT statement; '

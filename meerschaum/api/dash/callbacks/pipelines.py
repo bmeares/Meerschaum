@@ -214,6 +214,9 @@ def load_inspector_section(selection, section, resolve, retry, session):
         raise PreventUpdate
     instance, connector, metric, location = _engine.split_ref(ref)
     pipe = mrsm.Pipe(connector, metric, location, instance=instance)
+    if section in ('query', 'parameters', None, ''):
+        from meerschaum.api.dash import access, editors
+        pipe = editors.shown(access.resolve_viewer(session), pipe)
     try:
         if section == 'query' or not section:
             from meerschaum.api.dash._support import get_pipe_query

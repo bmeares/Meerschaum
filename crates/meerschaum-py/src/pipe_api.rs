@@ -347,7 +347,12 @@ impl PyPipe {
         if let Some(p) = parameters.filter(|p| !p.is_none()) {
             pipe.set_parameters(map_arg(Some(p))?);
         }
-        pipe.target(sql_flavor)
+        let target = pipe.target(sql_flavor);
+        target
+            .and_then(|target| {
+                pipe.check_written(&target, self.lock().raw_parameters(), sql_flavor)?;
+                Ok(target)
+            })
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 

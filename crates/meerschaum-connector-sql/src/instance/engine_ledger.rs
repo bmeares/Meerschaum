@@ -34,6 +34,10 @@ pub enum LedgerScope<'a> {
 }
 
 /// The `DELETE` compacting the ledger table `ledger`; `None` for flavors without it.
+///
+/// PostgreSQL reads each parent's newest entry and lowest cursor once, not once per entry: in a
+/// hypertable, finding the newest entry can walk the whole `seq` index of every chunk without
+/// entries of that parent.
 pub fn compact_ledger_query(flavor: Flavor, ledger: &str, scope: LedgerScope) -> Option<String> {
     let postgres = matches!(
         flavor,
@@ -46,16 +50,31 @@ pub fn compact_ledger_query(flavor: Flavor, ledger: &str, scope: LedgerScope) ->
     if !postgres && !matches!(flavor, Flavor::Sqlite | Flavor::Geopackage) {
         return None;
     }
+    if postgres && let LedgerScope::All(cursors) = scope {
+        return Some(format!(
+            "WITH lowest AS MATERIALIZED (\
+             SELECT c.parent_ref, MIN(c.seq) AS seq FROM {cursors} c GROUP BY c.parent_ref), \
+             newest AS MATERIALIZED (\
+             SELECT m.pipe_ref, MAX(m.seq) AS seq FROM {ledger} m \
+             WHERE m.pipe_ref IN (SELECT parent_ref FROM lowest) GROUP BY m.pipe_ref) \
+             DELETE FROM {ledger} AS l USING lowest, newest \
+             WHERE l.pipe_ref = lowest.parent_ref AND l.pipe_ref = newest.pipe_ref \
+             AND l.seq < newest.seq AND l.seq <= lowest.seq"
+        ));
+    }
+    let first = placeholder(flavor, 1);
+    // `?` cannot be used twice.
+    let this = if postgres { &first } else { "l.pipe_ref" };
     let lowest_cursor = |cursors: &str| {
-        format!("l.seq <= (SELECT MIN(c.seq) FROM {cursors} c WHERE c.parent_ref = l.pipe_ref)")
+        format!("l.seq <= (SELECT MIN(c.seq) FROM {cursors} c WHERE c.parent_ref = {this})")
     };
     let no_cursor = |cursors: &str| {
         format!(
-            "NOT EXISTS (SELECT 1 FROM {cursors} c WHERE c.parent_ref = l.pipe_ref \
+            "NOT EXISTS (SELECT 1 FROM {cursors} c WHERE c.parent_ref = {this} \
              AND c.seq IS NOT NULL)"
         )
     };
-    let parent = format!("l.pipe_ref = {} AND ", placeholder(flavor, 1));
+    let parent = format!("l.pipe_ref = {first} AND ");
     let second = placeholder(flavor, 2);
     let (parent, needed) = match scope {
         LedgerScope::Through(None) => (parent, format!("l.seq <= {second}")),
@@ -82,7 +101,7 @@ pub fn compact_ledger_query(flavor: Flavor, ledger: &str, scope: LedgerScope) ->
     };
     Some(format!(
         "DELETE FROM {ledger} AS l WHERE {parent}l.seq < \
-         (SELECT MAX(m.seq) FROM {ledger} m WHERE m.pipe_ref = l.pipe_ref) AND {needed}"
+         (SELECT MAX(m.seq) FROM {ledger} m WHERE m.pipe_ref = {this}) AND {needed}"
     ))
 }
 
@@ -123,10 +142,29 @@ impl SqlConnector {
         };
         let query = compact_ledger_query(self.flavor, &self.pipe_table_name(&ledger), scope)
             .expect("the flavor was checked above");
-        self.exec_params_checked(&query, &[SqlParam::Text(parent_ref.to_string()), last])
+        self.compact(&query, &[SqlParam::Text(parent_ref.to_string()), last])
             .await
             .map(Some)
-            .map_err(be)
+    }
+
+    /// Run a compaction. On PostgreSQL the server itself ends it after a few seconds, also when
+    /// this process is gone, and only one runs at a time: it is housekeeping, and the next run
+    /// tries again.
+    async fn compact(&self, query: &str, params: &[SqlParam]) -> ConnectorResult<u64> {
+        if matches!(self.flavor, Flavor::Sqlite | Flavor::Geopackage) {
+            return self.exec_params_checked(query, params).await.map_err(be);
+        }
+        self.log(query);
+        let mut tx = self.driver.begin_write().await.map_err(be)?;
+        for limit in ["statement_timeout = '10s'", "lock_timeout = '1s'"] {
+            tx.exec(&format!("SET LOCAL {limit}")).await.map_err(be)?;
+        }
+        tx.advisory_xact_lock(self.flavor, "engine-ledger-compaction")
+            .await
+            .map_err(be)?;
+        let deleted = tx.exec_with(query, params).await.map_err(be)?;
+        tx.commit().await.map_err(be)?;
+        Ok(deleted)
     }
 
     /// The edge cursors table of `instance_keys`, when it exists.
@@ -173,7 +211,7 @@ impl SqlConnector {
             ) else {
                 return Ok(0);
             };
-            self.exec_params_checked(&query, &[]).await.map_err(be)
+            self.compact(&query, &[]).await
         }
         .await;
         match result {
@@ -220,10 +258,10 @@ mod tests {
 
     #[test]
     fn compaction_keeps_the_newest_entry_and_what_cursors_need() {
-        let newest = "l.seq < (SELECT MAX(m.seq) FROM \"l\" m WHERE m.pipe_ref = l.pipe_ref)";
-        let no_cursor = "NOT EXISTS (SELECT 1 FROM \"c\" c WHERE c.parent_ref = l.pipe_ref \
+        let newest = "l.seq < (SELECT MAX(m.seq) FROM \"l\" m WHERE m.pipe_ref = $1)";
+        let no_cursor = "NOT EXISTS (SELECT 1 FROM \"c\" c WHERE c.parent_ref = $1 \
                          AND c.seq IS NOT NULL)";
-        let lowest = "l.seq <= (SELECT MIN(c.seq) FROM \"c\" c WHERE c.parent_ref = l.pipe_ref)";
+        let lowest = "l.seq <= (SELECT MIN(c.seq) FROM \"c\" c WHERE c.parent_ref = $1)";
         let q =
             compact_ledger_query(Flavor::Timescaledb, "\"l\"", LedgerScope::Through(None)).unwrap();
         assert_eq!(
@@ -258,8 +296,14 @@ mod tests {
 
         let q =
             compact_ledger_query(Flavor::Postgresql, "\"l\"", LedgerScope::All("\"c\"")).unwrap();
-        assert!(q.ends_with(&format!("{newest} AND {lowest}")), "{q}");
-        assert!(!q.contains("$1") && !q.contains("created"), "{q}");
+        assert!(
+            q.ends_with("AND l.seq < newest.seq AND l.seq <= lowest.seq"),
+            "{q}"
+        );
+        // Nothing is looked up once per entry.
+        assert!(!q.contains("$1") && !q.contains("(SELECT MAX"), "{q}");
+        let q = compact_ledger_query(Flavor::Sqlite, "\"l\"", LedgerScope::All("\"c\"")).unwrap();
+        assert!(q.contains("m.pipe_ref = l.pipe_ref) AND l.seq <= "), "{q}");
 
         assert!(compact_ledger_query(Flavor::Mysql, "l", LedgerScope::Through(None)).is_none());
         assert!(compact_ledger_query(Flavor::Mssql, "l", LedgerScope::Unread(None)).is_none());

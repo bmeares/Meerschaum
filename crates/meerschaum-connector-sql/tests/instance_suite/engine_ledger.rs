@@ -164,16 +164,18 @@ async fn first_write_compacts(flavor: &'static str) {
     let Some((c, schema)) = open(flavor, "ledger_first").await else {
         return;
     };
-    let (p, q, r) = (
-        format!("{}:p", c.prefix),
-        format!("{}:q", c.prefix),
-        format!("{}:r", c.prefix),
-    );
+    let [p, q, r, t] = ["p", "q", "r", "t"].map(|name| format!("{}:{name}", c.prefix));
     let old = Utc::now() - TimeDelta::hours(2);
     let mut rows: Vec<Doc> = (1..=3).map(|n| entry(&p, n, old)).collect();
     rows.extend((1..=3).map(|n| entry(&q, n, old)));
+    rows.extend((1..=3).map(|n| entry(&t, n, old)));
     write_engine_rows(&c, "engine_ledger", rows).await;
-    write_engine_rows(&c, "engine_cursors", vec![cursor(&q, "child", 1)]).await;
+    let cursors = vec![
+        cursor(&q, "child", 1),
+        cursor(&q, "other", 2),
+        cursor(&t, "child", 9),
+    ];
+    write_engine_rows(&c, "engine_cursors", cursors).await;
 
     let next = reopen(&c, &schema).await;
     write_engine_rows(&next, "engine_ledger", vec![entry(&r, 1, Utc::now())]).await;
@@ -182,7 +184,8 @@ async fn first_write_compacts(flavor: &'static str) {
         vec![1, 2, 3],
         "no stored cursor: a consumer's first run may still read them"
     );
-    assert_eq!(seqs(&next, &q).await, vec![2, 3], "after the cursor");
+    assert_eq!(seqs(&next, &q).await, vec![2, 3], "after the lowest cursor");
+    assert_eq!(seqs(&next, &t).await, vec![3], "the newest entry stays");
     assert_eq!(seqs(&next, &r).await, vec![1]);
     close(&c, &schema).await;
 }

@@ -322,11 +322,13 @@ impl meerschaum_core::template::TemplateResolver for SelfLiveResolver<'_> {
 /// (reference pipes merged, `{{ Pipe() }}` substituted, by `meerschaum_core`) and the
 /// `_symlinks` map v4 records on the pipe: `{path_tuple: {'original', 'substituted'}}` for every
 /// string the `{{ }}` templating changed. `MRSM{}` symlinks are substituted too, against the live
-/// config (`search_and_substitute_config`).
+/// config (`search_and_substitute_config`), unless `config` is `False`.
 #[pyfunction]
+#[pyo3(signature = (pipe, config=true))]
 pub fn get_parameters<'py>(
     py: Python<'py>,
     pipe: &Bound<'py, PyAny>,
+    config: bool,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyDict>)> {
     let mut me = core_pipe(pipe, ParamsView::Keys)?;
     // The live raw map, read from the pipe's `_core.Pipe` (the Python `attributes` view is a
@@ -354,7 +356,11 @@ pub fn get_parameters<'py>(
     crate::core_api::emit_warnings(py, warnings, 2)?;
     let resolved_map = me.parameters().clone();
     // `MRSM{}` symlinks resolve against the live config in the registry.
-    let resolved = crate::config_api::substitute_parameters(py, &resolved_map)?;
+    let resolved = if config {
+        crate::config_api::substitute_parameters(py, &resolved_map)?
+    } else {
+        core_to_py(py, &Value::Map(resolved_map.clone()))?
+    };
     let symlinks = PyDict::new(py);
     let mut templates = Vec::new();
     for (k, v) in &raw {

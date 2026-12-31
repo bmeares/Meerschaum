@@ -59,6 +59,24 @@ pub struct Settings {
     pub no_auto_install: bool,
 }
 
+/// The connector setting that turns on DuckDB's option of the same name. DuckDB has no users or
+/// file privileges, so by default a connector's SQL reaches only its own database.
+pub const EXTERNAL_ACCESS: &str = "enable_external_access";
+
+/// `message`, naming [`EXTERNAL_ACCESS`] when DuckDB refused a file, URL or extension.
+pub fn explain_external_access(message: String) -> String {
+    if message.contains("disabled by configuration")
+        || message.contains("disabled through configuration")
+    {
+        format!(
+            "{message}\nSet `{EXTERNAL_ACCESS}: true` on the connector to let its SQL use files, \
+             URLs and extensions. Leave it off where people you do not trust can send SQL."
+        )
+    } else {
+        message
+    }
+}
+
 impl Settings {
     /// Read the settings through an environment lookup.
     ///

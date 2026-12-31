@@ -35,7 +35,7 @@ from meerschaum.api.dash.components import (
 from meerschaum.api.dash.sessions import is_session_authenticated
 from meerschaum.config import get_config
 import meerschaum as mrsm
-from meerschaum.api.dash import ui
+from meerschaum.api.dash import access, editors, ui
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -358,7 +358,7 @@ def accordion_items_from_pipe(
         _ = items_titles.pop(item, None)
 
     builders = {
-        'overview': lambda: build_keys_body(pipe),
+        'overview': lambda: build_keys_body(editors.shown(access.current_viewer(), pipe)),
         'stats': lambda: build_stats_body(pipe),
         'columns': lambda: build_columns_body(pipe),
         'parameters': lambda: build_parameters_body(
@@ -411,7 +411,7 @@ def indices_rows(pipe: mrsm.Pipe) -> List[Any]:
     """A table row per index of the pipe: its key, columns, name and whether it identifies rows."""
     columns = pipe.columns
     try:
-        index_names = pipe.get_indices()
+        index_names = {} if 'MRSM{' in f"{pipe.target} {pipe.indices}" else pipe.get_indices()
     except Exception:
         index_names = {}
     rows = []
@@ -526,7 +526,7 @@ def build_stats_body(pipe: mrsm.Pipe) -> Any:
     if newest_time is not None:
         stats_rows.append(html.Tr([html.Td("Newest time"), html.Td(str(newest_time))]))
 
-    precision = pipe.precision
+    precision = editors.shown_precision(access.current_viewer(), pipe)
     if precision:
         stats_rows.append(
             html.Tr([
@@ -923,8 +923,9 @@ def _remove_declared(owner: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Tuple
     Remove every entry matching `other` from `owner`'s declared `relation`.
     Return whether anything was removed and the result of persisting.
     """
-    from copy import deepcopy
-    parameters = deepcopy(owner.get_parameters(apply_symlinks=False, refresh=True) or {})
+    from meerschaum.api.dash import pipe_writes
+    base = owner.get_parameters(apply_symlinks=False, refresh=True) or {}
+    parameters = dict(base)
     key, values = _declared_relation_values(parameters, relation)
     other_identity = _pipe_identity(other)
     kept = []
@@ -941,8 +942,7 @@ def _remove_declared(owner: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Tuple
         parameters[key] = kept
     else:
         parameters.pop(key, None)
-    owner.parameters = parameters
-    return True, owner.edit(debug=debug)
+    return True, pipe_writes.save_parameters(owner, parameters, base=base)
 
 
 def add_pipe_relation(pipe: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> SuccessTuple:
@@ -950,14 +950,15 @@ def add_pipe_relation(pipe: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Succe
     Declare `other` as a parent or child of `pipe` (`relation` is `'parents'` or `'children'`)
     by appending it to `pipe`'s parameters. Existing entries and their edge options are kept.
     """
-    from copy import deepcopy
+    from meerschaum.api.dash import pipe_writes
     if relation not in RELATION_KEYS:
         return False, f"Invalid relation '{relation}'."
     noun = 'parent' if relation == 'parents' else 'child'
     if _pipe_identity(other) == _pipe_identity(pipe):
         return False, f"A pipe cannot be its own {noun}."
 
-    parameters = deepcopy(pipe.get_parameters(apply_symlinks=False, refresh=True) or {})
+    base = pipe.get_parameters(apply_symlinks=False, refresh=True) or {}
+    parameters = dict(base)
     key, values = _declared_relation_values(parameters, relation)
     other_identity = _pipe_identity(other)
     for value in values:
@@ -977,8 +978,7 @@ def add_pipe_relation(pipe: mrsm.Pipe, relation: str, other: mrsm.Pipe) -> Succe
     if key == singular:
         parameters.pop(singular, None)
     parameters[plural] = values + [relation_reference_string(other, pipe)]
-    pipe.parameters = parameters
-    success, msg = pipe.edit(debug=debug)
+    success, msg = pipe_writes.save_parameters(pipe, parameters, base=base)
     if not success:
         return False, msg
     return True, f"Added {other} as a {noun} of {pipe}."

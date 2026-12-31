@@ -169,8 +169,8 @@ impl McpBackend for NativeBackend {
                 .map_err(|_| SqlReadError::Unsupported)?;
             let sql = instance.sql().ok_or(SqlReadError::Unsupported)?;
             let frame = session
-                // A protected connector runs only a read statement, read-only.
-                .block_on(sql.read_raw(&query))
+                // A protected connector runs only a read statement.
+                .block_on(sql.read_only(&query))
                 .map_err(|_| SqlReadError::Failed)?;
             let json = meerschaum_server::serialize::data_to_json(
                 &frame,

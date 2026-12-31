@@ -279,6 +279,7 @@ fn hidden(
             .flat_map(|pipe| access::pipe_targets_on(conn, pipe)),
     )
     .with_identifier_byte_limit(conn.sql_identifier_byte_limit())
+    .with_flavor(conn.sql_flavor())
 }
 
 fn canonical<'a>(pipes: &'a [Pipe], ck: &str, mk: &str, lk: Option<&str>) -> Option<&'a Pipe> {

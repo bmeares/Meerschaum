@@ -825,7 +825,7 @@ def download_pipe_csv(n_clicks, session_store_data):
     if not bounds:
         raise PreventUpdate
     begin, end = bounds[-1]
-    filename = str(pipe.target) + f" {begin} - {end}.csv"
+    filename = str(editors.shown(access.current_viewer(), pipe).target) + f" {begin} - {end}.csv"
     try:
         docs = pipe.get_data(begin=begin, end=end, as_docs=True, debug=debug)
     except Exception as e:
