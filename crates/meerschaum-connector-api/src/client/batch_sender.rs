@@ -230,7 +230,8 @@ fn request_digest(
     reference: &str,
 ) -> ConnectorResult<String> {
     let body = match &options.body {
-        Body::Text(text) | Body::Json(text) => text.as_bytes(),
+        // The server claims the batch after decoding its content coding.
+        Body::Text(text) | Body::Json(text) | Body::PipeData(text) => text.as_bytes(),
         _ => return Err(refused()),
     };
     let url =

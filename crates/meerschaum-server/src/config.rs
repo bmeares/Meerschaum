@@ -80,8 +80,8 @@ pub struct BodyLimits {
     pub auth: Option<usize>,
     /// `body_bytes`: every other route's JSON or form body, `/execute` and MCP.
     pub body: Option<usize>,
-    /// `data_bytes`: the authenticated pipe data sync route (`POST /pipes/{...}/data`). The
-    /// engine routes and plugin uploads keep their own fixed limits.
+    /// `data_bytes`: the authenticated pipe data sync route (`POST /pipes/{...}/data`), on
+    /// both the wire and decoded bytes. Engine routes and plugin uploads keep their fixed limits.
     pub data: Option<usize>,
     /// `proxy_bytes`: a request forwarded to the Python API host (plugin routes, Dash callbacks),
     /// counted as it streams and never buffered.

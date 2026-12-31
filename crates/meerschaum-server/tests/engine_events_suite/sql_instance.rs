@@ -18,6 +18,8 @@ use meerschaum_kernel::enforce::{PipeInput, pipe_enforce_dtypes};
 use meerschaum_kernel::value::Value as KValue;
 use meerschaum_server::{AppState, ServerConfig};
 
+mod uploads;
+
 const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef";
 
 struct Served {
@@ -43,6 +45,13 @@ fn unique(tag: &str) -> String {
 
 /// Serve `conn` (with `--no-auth`) on a random loopback port and build a client for it.
 async fn serve(conn: Arc<SqlConnector>) -> Served {
+    serve_with(conn, std::convert::identity).await
+}
+
+async fn serve_with(
+    conn: Arc<SqlConnector>,
+    wrap: impl FnOnce(axum::Router) -> axum::Router,
+) -> Served {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = ServerConfig::for_root(&conn.keys(), dir.path());
     cfg.no_auth = true;
@@ -55,7 +64,7 @@ async fn serve(conn: Arc<SqlConnector>) -> Served {
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let app = meerschaum_server::app(state);
+    let app = wrap(meerschaum_server::app(state));
     let task = tokio::spawn(async move {
         let _ = axum::serve(
             listener,
@@ -77,10 +86,16 @@ async fn serve(conn: Arc<SqlConnector>) -> Served {
 }
 
 async fn sqlite() -> (Served, tempfile::TempDir) {
+    sqlite_with(std::convert::identity).await
+}
+
+async fn sqlite_with(
+    wrap: impl FnOnce(axum::Router) -> axum::Router,
+) -> (Served, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let uri = format!("sqlite:///{}", dir.path().join("w17bs.db").display());
     let conn = Arc::new(SqlConnector::from_uri("w17bs", &uri).await.unwrap());
-    (serve(conn).await, dir)
+    (serve_with(conn, wrap).await, dir)
 }
 
 /// The server-flavored instances the environment provides.

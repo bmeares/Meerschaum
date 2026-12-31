@@ -80,6 +80,21 @@ print('API_CHUNKS:' + json.dumps(sorted(row['id'] for row in pipe.get_data(as_do
 ''')
 
 
+def test_pipe_upload_content_encoding(source_server):
+    """Plain clients keep working and an invalid coding never reaches the JSON parser."""
+    assert python_json(source_server, f'''
+conn = m.get_connector('api:capped')
+path = '/pipes/{SOURCE}/{METRIC}/None/data'
+assert conn.post(path, data='[]').json()[0] is True
+assert conn.post(path, data='[]', headers={{'Content-Encoding': 'identity'}}).ok
+for coding, status in [('unknown', 415), ('zstd', 400)]:
+    response = conn.post(path, data='[]', headers={{'Content-Encoding': coding}})
+    assert response.status_code == status
+    assert response.json()['detail']
+print('API_CHUNKS:' + json.dumps(True))
+''') is True
+
+
 def test_real_api_copy_and_source_sync_keep_all_rows_and_filters(capped_server):
     server = capped_server
     result = copy(server, METRIC)

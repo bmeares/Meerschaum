@@ -12,7 +12,7 @@
 //!
 //! | Module | What it does |
 //! |---|---|
-//! | [`compression`] | zstd / gzip responses, content `ETag`s and the static files' cache policy |
+//! | [`compression`] | zstd pipe uploads, zstd / gzip responses, content `ETag`s and static asset caching |
 //! | [`config`] | `api:*` config keys, `start api` flags, `api:uvicorn` → `api:server` renames |
 //! | [`auth`] | Secret key file, HS256 JWTs, API keys, `ScopedAuth`, `CurrentScopes` |
 //! | [`access`] | Who may see and do what: effective permissions, teams, pipes' visibility |
@@ -176,10 +176,16 @@ pub async fn serve_with_tls(
 /// They must not install a fallback (`/dash/*` is the server's: proxied to the host or the
 /// pointer page).
 pub fn app_with_console(state: AppState, console: axum::Router) -> axum::Router {
-    app(state.clone()).merge(console.layer(axum::middleware::from_fn_with_state(
-        state,
-        executor::callbacks::guard,
-    )))
+    app(state.clone()).merge(console_routes(state, console))
+}
+
+fn console_routes(state: AppState, console: axum::Router) -> axum::Router {
+    console
+        .layer(axum::middleware::from_fn(compression::upload::negotiate))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            executor::callbacks::guard,
+        ))
 }
 
 /// [`app_with_mcp`] plus an optional router of `meerschaum-web`'s exact routes (it must not
@@ -191,10 +197,7 @@ pub fn app_with_mcp_and_console(
 ) -> axum::Router {
     let app = app_with_mcp(state.clone(), mcp);
     match console {
-        Some(console) => app.merge(console.layer(axum::middleware::from_fn_with_state(
-            state,
-            executor::callbacks::guard,
-        ))),
+        Some(console) => app.merge(console_routes(state, console)),
         None => app,
     }
 }

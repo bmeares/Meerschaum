@@ -179,7 +179,7 @@ impl APIConnector {
                     &r_url,
                     RequestOptions {
                         query: query.clone(),
-                        body: Body::Text(json_str),
+                        body: Body::PipeData(json_str),
                         // A sync path records this sync's outcome itself, through this client
                         // (`client/sync_status.rs`): the server must not record the posts.
                         headers: if meerschaum_connector::sync_status::in_recorded_sync() {

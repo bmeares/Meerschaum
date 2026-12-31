@@ -397,6 +397,9 @@ pub fn router_with_mcp(state: AppState, mcp: std::sync::Arc<crate::mcp::McpServe
     ))
     .fallback(fallback)
     .method_not_allowed_fallback(method_not_allowed)
+    .layer(axum::middleware::from_fn(
+        crate::compression::upload::negotiate,
+    ))
     .layer(axum::middleware::from_fn_with_state(
         state.clone(),
         rate_limit,

@@ -18,7 +18,7 @@ include = ["build.rs", "src/**/*", "/LICENSE", "/NOTICE"]
 default = ["client"]
 # The `APIConnector` HTTP client. Without it the crate only provides the route/auth models
 # (`models`, `routes`, `wire`), so the server can depend on it without pulling in `reqwest`.
-client = ["dep:reqwest", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:rustls-platform-verifier", "dep:aws-lc-sys"]
+client = ["dep:reqwest", "dep:zstd", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:rustls-platform-verifier", "dep:aws-lc-sys"]
 
 [dependencies]
 meerschaum-connector = { workspace = true }
@@ -35,6 +35,7 @@ tracing = { workspace = true }
 # these on for every reqwest client of a build, so the clients which must see a body as it was sent
 # (downloads checked against a hash, the Grafana proxy) say `.no_gzip().no_zstd()`.
 reqwest = { workspace = true, optional = true, features = ["multipart", "gzip", "zstd"] }
+zstd = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 # `rustls-tls-native-roots` only compiles the `wss://` connector type in; the TLS configuration is built
 # in `client::wss` (an explicit crypto provider and the platform verifier, like reqwest), because the
