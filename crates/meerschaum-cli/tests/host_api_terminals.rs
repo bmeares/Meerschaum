@@ -533,6 +533,18 @@ mod fixture {
         output
     }
 
+    async fn probe_terminal(socket: &mut Socket, context: &Path, stage: &'static str) {
+        send(socket, json!(["stdin", "terminal probe\r"]), stage).await;
+        until_output(socket, stage, |output| {
+            output.contains("Confined Host terminal plugin completed")
+        })
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(context.join("state/terminal-plugin-positive")).unwrap(),
+            "confined"
+        );
+    }
+
     async fn version(socket: &mut Socket, stage: &'static str) {
         eprintln!("Host terminal lifecycle stage: {stage}");
         send(socket, json!(["stdin", "show version\r"]), stage).await;
@@ -790,20 +802,7 @@ def terminal_probe(action=None,**kw):
             "The private terminal did not bind this candidate's SDK package: {}",
             initial_spec["runtime"]["packages"]
         );
-        send(
-            &mut socket,
-            json!(["stdin", "terminal probe\r"]),
-            "captured plugin A",
-        )
-        .await;
-        until_output(&mut socket, "captured plugin A", |output| {
-            output.contains("Confined Host terminal plugin completed")
-        })
-        .await;
-        assert_eq!(
-            std::fs::read_to_string(context.join("state/terminal-plugin-positive")).unwrap(),
-            "confined"
-        );
+        probe_terminal(&mut socket, &context, "captured plugin A").await;
         std::fs::write(
             root.join("plugins/new_probe.py"),
             r#"
@@ -1088,6 +1087,8 @@ def new_probe(action=None,**kw):
         assert_eq!(team_record["team_id"], team.id.clone().unwrap());
         let team_panes = panes(&tmux_socket);
         assert_eq!(team_panes.len(), 1);
+        // Even a member of the team owning the file has only API access in this terminal.
+        probe_terminal(&mut team_socket, &team_context, "registered team plugin").await;
         team.members.clear();
         assert!(instance.edit_team(&team).await.success);
         wait_until(
