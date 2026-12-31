@@ -247,20 +247,22 @@ pub fn check_pipe_target(
     for target in std::iter::once(target).chain(conn.pipe_target_aliases(pipe)) {
         sql_guard::check_target(&target, hidden).map_err(forbidden)?;
     }
-    check_schema(pipe, hidden)
+    check_schema(pipe)
 }
 
-fn check_schema(pipe: &Pipe, hidden: &sql_guard::HiddenTables) -> Result<(), ApiError> {
+fn check_schema(pipe: &Pipe) -> Result<(), ApiError> {
     let schema = pipe.param("schema").filter(|v| v.truthy());
     schema.map_or(Ok(()), |schema| {
-        sql_guard::check_schema(&schema.py_str(), hidden).map_err(forbidden)
+        sql_guard::check_schema(&schema.py_str()).map_err(forbidden)
     })
 }
 
 /// Refuse what the parameters `new` of a saved Pipeline change in where its data is or what it
 /// runs. A Pipeline needs none of it, and other pipes can take its table.
-pub fn check_pipeline_parameters(
+pub async fn check_pipeline_parameters(
+    state: &AppState,
     access: &Access,
+    pipe: &Pipe,
     old: Option<&Map>,
     new: &Map,
 ) -> Result<(), ApiError> {
@@ -276,7 +278,10 @@ pub fn check_pipeline_parameters(
             )));
         }
     }
-    rules::reach_refusal(old, new, new).map_or(Ok(()), |reason| Err(forbidden(reason)))
+    if let Some(reason) = rules::reach_refusal(old, new, new) {
+        return Err(forbidden(reason));
+    }
+    check_references(state, access, pipe, old, new).await
 }
 
 /// Where a definition runs: a SQL pipe's source connector, otherwise its destination (the
@@ -350,21 +355,7 @@ pub async fn check_parameters(
     if old.is_none() || defines || team_changed {
         check_pipe_connector(state, access, pipe.connector_keys(), new_team.as_deref())?;
     }
-    // `{{ Pipe() }}` and `reference(s)` that this edit adds: only to pipes the caller can see.
-    let defaults = state.config.pipe_defaults.clone();
-    let before: Vec<Pipe> = old
-        .map(|o| referenced(pipe, o, &defaults))
-        .unwrap_or_default();
-    for reference in referenced(pipe, new, &defaults) {
-        if before.contains(&reference) {
-            continue;
-        }
-        if !reference_visible(state, access, &reference).await? {
-            return Err(forbidden(format!(
-                "Refusing to reference {reference}: it is a pipe you cannot see."
-            )));
-        }
-    }
+    check_references(state, access, pipe, old, new).await?;
     check_saved(
         conn.as_ref(),
         pipe,
@@ -372,9 +363,32 @@ pub async fn check_parameters(
         new,
         &hidden,
         definition_hidden.as_ref(),
-        &defaults,
+        &state.config.pipe_defaults,
     )
     .await
+}
+
+/// The pipes that `new` names and `old` does not must be pipes the caller can see: those of
+/// `{{ Pipe() }}` templates and `reference(s)`, parents and children.
+async fn check_references(
+    state: &AppState,
+    access: &Access,
+    pipe: &Pipe,
+    old: Option<&Map>,
+    new: &Map,
+) -> Result<(), ApiError> {
+    let defaults = &state.config.pipe_defaults;
+    let before: Vec<Pipe> = old
+        .map(|o| referenced(pipe, o, defaults))
+        .unwrap_or_default();
+    for reference in referenced(pipe, new, defaults) {
+        if !before.contains(&reference) && !reference_visible(state, access, &reference).await? {
+            return Err(forbidden(format!(
+                "Refusing to reference {reference}: it is a pipe you cannot see."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Check the target and, with the hidden tables of its source in `definition_hidden`, the SQL
@@ -441,7 +455,7 @@ pub async fn check_saved(
         for name in [Some(target), name("schema")].into_iter().flatten() {
             sql_guard::check_new_name(&name).map_err(forbidden)?;
         }
-        check_schema(&resolved, hidden)?;
+        check_schema(&resolved)?;
     }
     let Some(definition_hidden) = definition_hidden else {
         return Ok(());
@@ -483,7 +497,8 @@ pub async fn check_saved(
     Ok(())
 }
 
-/// The pipes a parameters tree references (`{{ Pipe() }}` templates and `reference(s)`).
+/// The pipes a parameters tree names: in `{{ Pipe() }}` templates, `reference(s)`, parents and
+/// children.
 fn referenced(
     pipe: &Pipe,
     parameters: &Map,
@@ -492,11 +507,14 @@ fn referenced(
     let mut out = referenced_pipes_in_parameters(parameters, Some(pipe), defaults);
     let mut with = pipe.clone();
     with.set_parameters(parameters.clone());
-    if let Ok(refs) = with.references(defaults) {
-        for r in refs.into_iter().flatten() {
-            if !out.contains(&r) {
-                out.push(r);
-            }
+    let related = [
+        with.references(defaults),
+        with.parents(defaults),
+        with.children(defaults),
+    ];
+    for r in related.into_iter().flatten().flatten().flatten() {
+        if !out.contains(&r) {
+            out.push(r);
         }
     }
     out
@@ -591,6 +609,7 @@ mod tests {
         let context = |access| InstanceAccess {
             access,
             reservation: Vec::new(),
+            shared: Vec::new(),
         };
         // Left out: kept.
         let out = merge_edit(&context(&bob), &old, map(r#"{"columns": {"id": "x"}}"#)).unwrap();

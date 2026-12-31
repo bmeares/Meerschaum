@@ -323,6 +323,9 @@ const CONFIG_REFERENCE: &str = "Refusing parameters with an `MRSM{...}` config r
 const MORE_THAN_KEYS: &str = "Refusing a `Pipe(...)` with more in it than the keys of a pipe: \
      its parameters could reach other pipes and the server's configuration, unchecked.";
 
+const TEMPLATE_RELATION: &str = "Refusing a parent or child named by a template: write the keys \
+     of the pipe.";
+
 /// The parameters that name other pipes without a template.
 const RELATION_KEYS: [&str; 6] = [
     "reference",
@@ -377,9 +380,16 @@ pub fn reach_refusal(old: Option<&Map>, new: &Map, resolved: &Map) -> Option<&'s
     }
     new.iter().find_map(|(key, value)| {
         let old = old.and_then(|old| old.get(key));
-        let related = RELATION_KEYS.contains(&key.as_str()) && old != Some(value);
-        if related && !relations(value).iter().all(only_keys) {
-            return Some(MORE_THAN_KEYS);
+        if RELATION_KEYS.contains(&key.as_str()) && old != Some(value) {
+            if !relations(value).iter().all(only_keys) {
+                return Some(MORE_THAN_KEYS);
+            }
+            // A `reference` is read as written.
+            let mut templates = Vec::new();
+            strings(value, &mut templates);
+            if !key.starts_with("reference") && !templates.is_empty() {
+                return Some(TEMPLATE_RELATION);
+            }
         }
         adds(old, value, resolved.get(key))
     })

@@ -511,6 +511,42 @@ async fn a_literal_target_does_not_break_the_chain_to_a_hidden_table() {
     ] {
         let r = get(&f, &otto, &url(("plugin:ops", metric), "/attributes")).await;
         assert_eq!(r.status, status, "{metric}: {}", r.text());
+        // No list has the pipes that answer 404.
+        for list in ["/pipes", "/pipes/keys", "/pipes/plugin:ops"] {
+            let r = get(&f, &otto, list).await;
+            let listed = r.text().contains(&format!("\"{metric}\""));
+            assert_eq!(listed, status == StatusCode::OK, "{list}: {}", r.text());
+        }
+    }
+}
+
+/// A Pipeline's parameters are read by the pipes that name it.
+#[tokio::test]
+async fn a_pipeline_names_no_hidden_pipe() {
+    let f = fixture().await;
+    let otto = token(&f, "otto").await;
+    let secret = "Pipe('plugin:data', 'secret')";
+    let path = "/pipelines/reader/register";
+    let plain = json!({"pipeline": {"name": "reader", "targets": []}});
+    let r = call(&f, "POST", &otto, path, Some(plain)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for change in [
+        json!({"columns": {"a": format!("{{{{ {secret}.parameters['note'] }}}}")}}),
+        json!({"parents": [secret]}),
+        json!({"child": secret}),
+    ] {
+        for (method, name, path) in [
+            ("PATCH", "reader", "/pipelines/reader/edit?patch=true"),
+            ("POST", "other", "/pipelines/other/register"),
+        ] {
+            let mut body = json!({"pipeline": {"name": name, "targets": []}});
+            for (key, value) in change.as_object().unwrap() {
+                body[key] = value.clone();
+            }
+            let r = call(&f, method, &otto, path, Some(body)).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}: {}", r.text());
+            assert!(r.text().contains("you cannot see"), "{}", r.text());
+        }
     }
 }
 

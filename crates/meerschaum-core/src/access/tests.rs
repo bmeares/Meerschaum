@@ -1049,6 +1049,14 @@ fn parameters_reach_no_configuration_or_pipe_unchecked() {
             r#"{"child": {"connector": "a", "metric": "b", "tags": ["c"]}}"#,
         ),
         (
+            true,
+            r#"{"parents": ["{{ self.tags[0] }}"], "tags": ["a"]}"#,
+        ),
+        (
+            true,
+            r#"{"parent": {"connector": "a", "metric": "{{ self.metric }}"}}"#,
+        ),
+        (
             false,
             r#"{"note": "{{ Pipe('a', 'b').columns['c'] }} {{ self.tags }}"}"#,
         ),

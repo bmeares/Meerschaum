@@ -19,10 +19,14 @@ TARGET_KEYS: Tuple[str, ...] = ('target', 'target_name', 'target_table', 'target
 
 
 class HiddenTables(list):
-    """Hidden target aliases with the connector's identifier clipping rule and SQL flavor."""
+    """
+    Hidden target aliases with the connector's identifier clipping rule and SQL flavor, and the
+    keys (`connector|metric|location`) of the pipes that have one of these tables.
+    """
 
-    def __init__(self, names=(), identifier_byte_limit=None, flavor=None):
+    def __init__(self, names=(), identifier_byte_limit=None, flavor=None, pipes=()):
         super().__init__(names)
+        self.pipes = frozenset(pipes)
         self.identifier_byte_limit = identifier_byte_limit
         self.flavor = flavor
 
@@ -73,22 +77,18 @@ def definitions(parameters: Dict[str, Any]) -> List[str]:
 def hidden_tables(viewer: Any, instance: Any) -> HiddenTables:
     """Hidden configured/default/physical targets and the backend's clipping rule."""
     import meerschaum as mrsm
+    from meerschaum import _core
     from meerschaum.api.dash import access
     if viewer.no_auth or viewer.is_admin:
         return HiddenTables()
     conn = instance if not isinstance(instance, str) else mrsm.get_connector(instance)
     carrier = mrsm.Pipe('mrsm', 'access', instance=conn, temporary=True)
-    metadata = pipe_metadata(carrier)
     visible = access.pipe_visibility(viewer, conn)
-    names = []
-    for ck, mk, lk, parameters in access.registered_pipes(conn):
-        if visible(parameters):
-            continue
-        pipe = mrsm.Pipe(ck, mk, lk, instance=conn, parameters=parameters, temporary=True)
-        names.extend(pipe_metadata(pipe)['targets'])
-    return HiddenTables(
-        list(dict.fromkeys(names)), metadata['identifier_byte_limit'], metadata['flavor'],
-    )
+    (names, limit, flavor), pipes = _core.access_hidden_tables(carrier, _context(carrier), [
+        (ck, mk, lk, parameters, visible(parameters))
+        for ck, mk, lk, parameters in access.registered_pipes(conn)
+    ])
+    return HiddenTables(names, limit, flavor, pipes)
 
 
 def check_pipe_targets(viewer: Any, pipe: Any, parameters: Dict[str, Any]) -> Optional[str]:
@@ -101,6 +101,8 @@ def check_pipe_targets(viewer: Any, pipe: Any, parameters: Dict[str, Any]) -> Op
         instance=pipe.instance_connector, parameters=parameters, temporary=True,
     )
     hidden = hidden_tables(viewer, pipe.instance_connector)
+    if f'{pipe.connector_keys}|{pipe.metric_key}|{pipe.location_key}' in hidden.pipes:
+        return 'This is the table of a pipe you cannot see.'
     for target in pipe_metadata(candidate)['targets']:
         refusal = check_target(target, hidden)
         if refusal:

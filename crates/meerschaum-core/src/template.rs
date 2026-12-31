@@ -347,7 +347,7 @@ fn with_resolved_parameters(
 /// `value`, taken from the parameters of another pipe, with its config references made plain text.
 /// PARITY 531-CONFIG-REFERENCES: v4 follows them, so that whoever may name a pipe could read the
 /// configuration that the pipe's owner referenced.
-fn without_references(value: Value) -> Value {
+pub fn without_references(value: Value) -> Value {
     match value {
         Value::Str(text) => Value::Str(text.replace("MRSM{", "MRSM {")),
         Value::Map(map) => Value::Map(
@@ -455,7 +455,7 @@ pub(crate) fn evaluate_at_depth(
     if !own && name != "target" && config_references(&value) > 0 {
         warnings.push(format!(
             "Not following the `MRSM{{...}}` references of another pipe in '{}': write them in \
-             the parameters of this pipe.",
+             the parameters of this pipe, and read them with `{{{{ self.parameters[...] }}}}`.",
             template.raw
         ));
         value = without_references(value);
@@ -549,16 +549,29 @@ pub(crate) fn replace_at_depth(
         };
         out = out.replace(ph, &rendered);
     }
-    // PARITY 531-CONFIG-REFERENCES: v4 reads the configuration for one put together from pieces.
-    if out.matches("MRSM{").count() > written {
+    // PARITY 531-CONFIG-REFERENCES: v4 reads the configuration for one put together from pieces, and
+    // evaluates a template put together from pieces when the text is resolved again.
+    let known = |t: &Template| text.contains(&t.raw) || resolved.iter().any(|v| spells(v, &t.raw));
+    if out.matches("MRSM{").count() > written || !parse(&out, true).templates.iter().all(known) {
         warnings.push(format!(
-            "Refusing to put an `MRSM{{...}}` reference together from templates: '{text}'."
+            "Refusing to put an `MRSM{{...}}` reference or a template together from templates: \
+             '{text}'."
         ));
         out = text.to_string();
     }
     Replaced {
         value: Value::Str(out),
         warnings,
+    }
+}
+
+/// Whether a string in `value` contains `text`.
+fn spells(value: &Value, text: &str) -> bool {
+    match value {
+        Value::Str(s) => s.contains(text),
+        Value::Map(map) => map.values().any(|value| spells(value, text)),
+        Value::List(list) => list.iter().any(|value| spells(value, text)),
+        _ => false,
     }
 }
 
@@ -753,11 +766,13 @@ mod tests {
     }
 
     #[test]
-    fn templates_put_no_config_reference_together() {
+    fn templates_put_no_config_reference_or_template_together() {
         let me = Pipe::builder("plugin:x", "me")
             .parameters(
                 Value::from_json_str(
-                    r#"{"a": "MRSM", "b": "{x}", "c": "MRSM{x}", "d": {"MRSM{x}": "json"}}"#,
+                    r#"{"a": "MRSM", "b": "{x}", "c": "MRSM{x}", "d": {"MRSM{x}": "json"},
+                        "e": "{", "f": "{{ Pipe('plugin:x', 'pr", "g": "iv').target }}",
+                        "h": "{{ Pipe('plugin:x', 'other').target }}"}"#,
                 )
                 .unwrap()
                 .to_map(),
@@ -770,12 +785,20 @@ mod tests {
             "{{ self.parameters['a'] }}{x}",
             // The names of columns that a sync records.
             "x {{ self.parameters['d'] }}",
+            // Templates that another resolution would evaluate.
+            "{{ self.parameters['f'] }}{{ self.parameters['g'] }}",
+            "{{ self.parameters['e'] }}{ Pipe('plugin:x', 'priv').target }}",
+            "{{ Pipe('plugin:x', '{{ self.metric }}').target }}",
         ] {
             assert_eq!(resolved(text), Value::from(text));
         }
         assert_eq!(
             resolved("x {{ self.parameters['c'] }}"),
             Value::from("x MRSM{x}")
+        );
+        assert_eq!(
+            resolved("x {{ self.parameters['h'] }}"),
+            Value::from("x {{ Pipe('plugin:x', 'other').target }}")
         );
     }
 
@@ -812,6 +835,26 @@ mod tests {
         ] {
             assert_eq!(resolved(text), Value::from(text));
         }
+    }
+
+    #[test]
+    fn a_parent_that_a_template_names_keeps_only_its_keys() {
+        let parents = |parameters: &str| {
+            let parameters = Value::from_json_str(parameters).unwrap().to_map();
+            let pipe = Pipe::builder("plugin:x", "me").parameters(parameters);
+            let mut pipe = pipe.build().unwrap();
+            pipe.resolve_parameters_with(&resolver(), None).unwrap();
+            let parents = pipe.parents(&PipeDefaults::default()).unwrap();
+            parents[0].clone().unwrap()
+        };
+        let other = r#"{"connector": "a", "metric": "b", "parameters": {"target": "c"}}"#;
+        let named = parents(&format!(
+            r#"{{"parents": ["{{{{ self.tags[0] }}}}"], "tags": [{other}]}}"#
+        ));
+        assert_eq!(named.metric_key(), "b");
+        assert!(named.raw_parameters().is_empty());
+        let written = parents(&format!(r#"{{"parents": [{other}]}}"#));
+        assert_eq!(written.target(None).unwrap(), "c");
     }
 
     #[test]

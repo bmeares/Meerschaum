@@ -3,7 +3,7 @@
 //! ...) is in `config_api.rs`.
 
 use meerschaum_core::pipe::PipeDefaults;
-use meerschaum_core::template::TemplateResolver;
+use meerschaum_core::template::{TemplateResolver, without_references};
 use meerschaum_core::{Map, Pipe, Value};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
@@ -128,28 +128,30 @@ impl<'py> PyResolver<'py> {
                 return Ok(obj.bind(self.py).clone());
             }
         }
+        let obj = self.new_py_pipe(pipe, Value::Map(pipe.parameters().clone()))?;
+        self.built
+            .built
+            .borrow_mut()
+            .push((pipe.clone(), obj.clone().unbind()));
+        Ok(obj)
+    }
+
+    /// A Python `Pipe` with the keys of `pipe`.
+    fn new_py_pipe(&self, pipe: &Pipe, parameters: Value) -> PyResult<Bound<'py, PyAny>> {
         let mrsm = self.py.import("meerschaum")?;
         let kwargs = PyDict::new(self.py);
         kwargs.set_item("instance", pipe.instance_keys())?;
-        if !pipe.parameters().is_empty() {
-            kwargs.set_item(
-                "parameters",
-                core_to_py(self.py, &Value::Map(pipe.parameters().clone()))?,
-            )?;
+        if parameters.truthy() {
+            kwargs.set_item("parameters", core_to_py(self.py, &parameters)?)?;
         }
-        let obj = mrsm.getattr("Pipe")?.call(
+        mrsm.getattr("Pipe")?.call(
             (
                 pipe.connector_keys(),
                 pipe.metric_key(),
                 pipe.location_key(),
             ),
             Some(&kwargs),
-        )?;
-        self.built
-            .built
-            .borrow_mut()
-            .push((pipe.clone(), obj.clone().unbind()));
-        Ok(obj)
+        )
     }
 
     fn table_reference_py(&self, pipe: &Pipe) -> PyResult<String> {
@@ -197,7 +199,18 @@ impl TemplateResolver for PyResolver<'_> {
         if name.starts_with('_') {
             return Err(format!("'{name}' is private"));
         }
-        let obj = self.py_pipe_as(pipe, true).map_err(py_err_text)?;
+        if name == "precision" {
+            let precision = pipe.precision(&self.defaults).map_err(|e| e.to_string())?;
+            return Ok(precision.to_value());
+        }
+        let obj = match name {
+            "target" | "id" | "attributes" => self.py_pipe_as(pipe, true),
+            _ => {
+                let parameters = without_references(Value::Map(pipe.parameters().clone()));
+                self.new_py_pipe(pipe, parameters)
+            }
+        }
+        .map_err(py_err_text)?;
         let value = obj.getattr(name).map_err(py_err_text)?;
         py_to_core(&value).map_err(py_err_text)
     }

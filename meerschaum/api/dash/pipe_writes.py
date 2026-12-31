@@ -89,7 +89,8 @@ def _check_sql(viewer: Any, pipe: mrsm.Pipe, old: Dict[str, Any], new: Dict[str,
 def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
     """
     The `pipe_ref`s of the pipes a parameters tree references: its `{{ Pipe(...) }}` templates
-    (in any string, attribute chains included) and its `reference` / `references`.
+    (in any string, attribute chains included), its `reference` / `references`, its parents and
+    its children.
     """
     from meerschaum import _core
     from meerschaum.utils.pipes import get_pipe_from_value
@@ -114,10 +115,11 @@ def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
             ))
         except Exception:
             continue
-    values = (parameters or {}).get('references', (parameters or {}).get('reference', None)) or []
-    if isinstance(values, (str, dict)):
-        values = [values]
-    for value in values if isinstance(values, list) else []:
+    values = []
+    for keys in (('references', 'reference'), ('parents', 'parent'), ('children', 'child')):
+        value = next((parameters[key] for key in keys if key in (parameters or {})), None) or []
+        values.extend(value if isinstance(value, list) else [value])
+    for value in values:
         try:
             other = get_pipe_from_value(value, _pipe=pipe)
         except Exception:

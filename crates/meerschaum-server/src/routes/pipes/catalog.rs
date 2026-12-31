@@ -32,6 +32,7 @@ async fn visible_keys(ctx: &Ctx, access: &Access, keys: PipesKeys) -> Result<Pip
     } else {
         access::pipe_index(&ctx.state, ik.as_deref()).await?
     };
+    let access = access.without_shared(&index);
     let visible = |e: &meerschaum_connector::PipeKeysEntry| {
         if e.connector_keys == "mrsm" {
             return false;
@@ -175,7 +176,7 @@ pub(super) async fn get_pipes(ctx: Ctx) -> ApiResult {
         ..Default::default()
     };
     let instance_keys = conn.connector_keys();
-    let access = access.for_instance(&ctx.state, &instance_keys);
+    let access = access.for_listing(&ctx.state, ik.as_deref()).await?;
     let authoritative = access.needs_authoritative_registration();
     let keys: Vec<_> = if authoritative {
         conn.registered_pipes(&query)
@@ -281,7 +282,7 @@ pub(super) async fn get_pipes_by_connector(ctx: Ctx, Path(ck): Path<String>) -> 
         return Err(not_found());
     };
     let conn = ctx.state.get_api_connector(ik.as_deref())?;
-    let access = access.for_instance(&ctx.state, &conn.connector_keys());
+    let access = access.for_listing(&ctx.state, ik.as_deref()).await?;
     let mut out = serde_json::Map::new();
     for (mk, locations) in metrics {
         let seen: Vec<_> = locations
@@ -310,7 +311,7 @@ pub(super) async fn get_pipes_by_connector_and_metric(
     let ik = ctx.instance_keys();
     let dict = ctx.state.pipes(ik.as_deref(), true).await?;
     let conn = ctx.state.get_api_connector(ik.as_deref())?;
-    let access = access.for_instance(&ctx.state, &conn.connector_keys());
+    let access = access.for_listing(&ctx.state, ik.as_deref()).await?;
     let visible = |locations: &indexmap::IndexMap<Option<String>, Arc<PipeHandle>>| {
         locations.values().any(|h| access.can_see_pipe(&h.pipe))
     };
@@ -332,7 +333,7 @@ pub(super) async fn get_pipe_by_keys(ctx: Ctx, Path((ck, mk, lk)): Keys3) -> Api
     let ik = ctx.instance_keys();
     let dict = ctx.state.pipes(ik.as_deref(), true).await?;
     let conn = ctx.state.get_api_connector(ik.as_deref())?;
-    let access = access.for_instance(&ctx.state, &conn.connector_keys());
+    let access = access.for_listing(&ctx.state, ik.as_deref()).await?;
     let visible = |locations: &indexmap::IndexMap<Option<String>, Arc<PipeHandle>>| {
         locations.values().any(|h| access.can_see_pipe(&h.pipe))
     };

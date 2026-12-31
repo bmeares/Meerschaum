@@ -870,6 +870,24 @@ def get_val_column(self, debug: bool = False) -> Union[str, None]:
     return candidates[0]
 
 
+def _related_pipes(pipe: mrsm.Pipe, plural: str, singular: str) -> List[mrsm.Pipe]:
+    """
+    The pipes set as `parents` or `children`. One that a template or a `reference` names has only
+    its keys (as in the core): no check of this pipe has seen its parameters.
+    """
+    from meerschaum.utils.pipes import get_pipe_from_value
+
+    def _values(parameters: Dict[str, Any]) -> List[Any]:
+        values = parameters.get(plural if plural in parameters else singular, None) or []
+        return [values] if isinstance(values, (str, dict)) else values
+
+    values = _values(pipe.get_parameters())
+    pipes = [get_pipe_from_value(value, _pipe=pipe) for value in values]
+    if values == _values(pipe.get_parameters(apply_symlinks=False)):
+        return pipes
+    return [other and mrsm.Pipe(**other.meta) for other in pipes]
+
+
 @property
 def parents(self) -> List[mrsm.Pipe]:
     """
@@ -879,17 +897,7 @@ def parents(self) -> List[mrsm.Pipe]:
     if _cached_parents is not None:
         return _cached_parents
 
-    from meerschaum.utils.pipes import get_pipe_from_value
-    base_params = self.get_parameters()
-    key = 'parents' if 'parents' in base_params else 'parent'
-    parents_refs = base_params.get(key, None) or []
-    if isinstance(parents_refs, str) or isinstance(parents_refs, dict):
-        parents_refs = [parents_refs]
-
-    if not parents_refs:
-        return []
-
-    self._parents = [get_pipe_from_value(val, _pipe=self) for val in parents_refs]
+    self._parents = _related_pipes(self, 'parents', 'parent')
     return self._parents
 
 
@@ -947,17 +955,7 @@ def children(self) -> List[mrsm.Pipe]:
     if _cached_children is not None:
         return _cached_children
 
-    from meerschaum.utils.pipes import get_pipe_from_value
-    base_params = self.get_parameters()
-    key = 'children' if 'children' in base_params else 'child'
-    children_refs = base_params.get(key, None) or []
-    if isinstance(children_refs, str) or isinstance(children_refs, dict):
-        children_refs = [children_refs]
-
-    if not children_refs:
-        return []
-
-    self._children = [get_pipe_from_value(val, _pipe=self) for val in children_refs]
+    self._children = _related_pipes(self, 'children', 'child')
     return self._children
 
 

@@ -333,6 +333,16 @@ impl HiddenTables {
         self
     }
 
+    /// The names, in lower case.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The keys given to [`Self::with_pipes`].
+    pub(crate) fn into_pipes(self) -> Vec<String> {
+        self.pipes
+    }
+
     /// Whether `pipe` has the table of a hidden pipe, through a template or a `reference`.
     pub(crate) fn has_table_of(&self, pipe: &Pipe) -> bool {
         !self.pipes.is_empty() && self.pipes.contains(&crate::access::keys_ref(pipe))
@@ -342,6 +352,14 @@ impl HiddenTables {
     pub fn with_flavor(mut self, flavor: Option<&str>) -> Self {
         self.flavor = flavor.map(Into::into);
         self
+    }
+
+    /// The one of these tables that `part`, a name in a query, is or holds rows of.
+    fn table(&self, part: &str) -> Option<&String> {
+        let flavor = self.flavor.as_deref();
+        self.names
+            .iter()
+            .find(|name| *name == part || policy::is_partition(part, name, flavor))
     }
 
     /// Normalize query identifiers as the database does, so a long spelling cannot alias a
@@ -484,15 +502,13 @@ pub fn check_new_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse the `schema` of a pipe that is a schema of the database's catalog, while there are
-/// hidden tables.
-pub fn check_schema(schema: &str, hidden: &HiddenTables) -> Result<(), String> {
-    if hidden.is_empty() || !policy::is_catalog_schema(schema) {
+/// Refuse the `schema` of a pipe that is a schema of the database's catalog.
+pub fn check_schema(schema: &str) -> Result<(), String> {
+    if !policy::is_catalog_schema(schema) {
         return Ok(());
     }
     Err(format!(
-        "Refusing the schema '{schema}': it is the database's catalog, and this instance has pipes \
-         you cannot see."
+        "Refusing the schema '{schema}': it is the database's catalog."
     ))
 }
 
@@ -521,23 +537,32 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
         ));
     }
-    if !hidden.is_empty() && policy::is_catalog_name(last) {
+    if policy::is_row_catalog(last) {
+        return Err(format!(
+            "Refusing to target '{target}': it can show rows of other tables."
+        ));
+    }
+    if !hidden.is_empty() && policy::is_catalog_name(last, hidden.flavor.as_deref()) {
         return Err(format!(
             "Refusing to target '{target}': it is part of the database's catalog, and this \
              instance has pipes you cannot see."
         ));
     }
     let readings = Readings::new(target);
-    let named = |h: &String| {
-        *h == lower
-            || h == last
-            || readings.tokens().any(|tokens| {
-                identifier_chains(tokens, |name| hidden.normalize_identifier(name))
-                    .iter()
-                    .any(|chain| chain.last() == Some(h))
+    let mut named = readings.tokens().any(|tokens| {
+        identifier_chains(tokens, |name| hidden.normalize_identifier(name))
+            .iter()
+            .any(|chain| {
+                chain
+                    .last()
+                    .is_some_and(|name| hidden.table(name).is_some())
             })
-    };
-    if hidden.names.iter().any(named) {
+    });
+    named |= hidden
+        .table(&lower)
+        .or_else(|| hidden.table(last))
+        .is_some();
+    if named {
         return Err(format!(
             "Refusing to target '{target}': it is the table of a pipe you cannot see."
         ));

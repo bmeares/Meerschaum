@@ -92,16 +92,17 @@ def no_full_scan(*a, **kw):
     raise AssertionError('Run summary walked every registered pipe')
 access.visible_refs = no_full_scan
 read = access.registered_pipes
-filters = []
+filters, full = [], []
 def targeted(instance, **kw):
-    assert kw.get('metric_keys'), kw
-    filters.append(kw)
+    # Finding the pipes that share a hidden table reads every pipe, once in a few seconds.
+    (filters if kw.get('metric_keys') else full).append(kw)
     return read(instance, **kw)
 access.registered_pipes = targeted
 alice = access.make_viewer('alice', role='viewer')
 first = engine.get_runs(conn, viewer=alice)
 assert len(first) == 1 and 'other-team' not in json.dumps(first), first
-assert len(filters) == 1, filters
+assert engine.get_runs(conn, viewer=alice) == first
+assert (len(filters), len(full)) == (2, 1), (filters, full)
 bob = access.make_viewer('bob', role='viewer', teams={'red': 'member'})
 assert 'other-team' in json.dumps(engine.get_runs(conn, viewer=bob))
 public.parameters['access'] = {'visibility': 'private', 'owner': 'bob'}

@@ -1256,9 +1256,22 @@ impl Pipe {
         plural: &str,
         defaults: &PipeDefaults,
     ) -> Result<Vec<Option<Pipe>>, PipeError> {
-        self.relation_values(plural)
+        // PARITY 531-PARENTS: what a template inserts or a `reference` brings names a pipe by its
+        // keys. v4 keeps its parameters, whose templates no check of this pipe has seen.
+        let mut written = self.clone();
+        written.set_parameters(self.raw_parameters().clone());
+        written.resolution_snapshot = true;
+        let values = self.relation_values(plural);
+        let as_written = values == written.relation_values(plural);
+        values
             .iter()
-            .map(|v| pipe_from_value(v, Some(self), defaults))
+            .map(|value| {
+                let mut pipe = pipe_from_value(value, Some(self), defaults)?;
+                if let Some(pipe) = pipe.as_mut().filter(|_| !as_written) {
+                    pipe.set_parameters(Map::new());
+                }
+                Ok(pipe)
+            })
             .collect()
     }
 

@@ -44,7 +44,7 @@ pub(super) async fn register(ctx: Ctx, Path(name): Path<String>, body: Body) -> 
     )
     .await?;
     let stamped = access::guard::stamp_new_pipe(&caller, &requested)?;
-    access::guard::check_pipeline_parameters(&caller, None, &stamped)?;
+    access::guard::check_pipeline_parameters(&ctx.state, &caller, &pipe, None, &stamped).await?;
     pipe.set_parameters(stamped);
     if conn
         .get_pipe_id(&pipe)
@@ -97,7 +97,7 @@ pub(super) async fn edit(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiR
         requested
     };
     let mut new = access::guard::merge_edit(&pipe_access, &old, requested)?;
-    access::guard::check_pipeline_parameters(&caller, Some(&old), &new)?;
+    access::guard::check_pipeline_parameters(&ctx.state, &caller, &pipe, Some(&old), &new).await?;
     if let Some(Value::Map(definition)) = new.get_mut("pipeline") {
         let identity = old
             .get("pipeline")

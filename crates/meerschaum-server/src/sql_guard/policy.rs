@@ -20,6 +20,48 @@ const CATALOG_SCHEMAS: &[&str] = &[
     "mysql",
     "performance_schema",
     "sqlite_temp_schema",
+    "pg_toast",
+    "timescaledb_information",
+    "timescaledb_experimental",
+    "_timescaledb_cache",
+    "_timescaledb_catalog",
+    "_timescaledb_config",
+    "_timescaledb_internal",
+];
+
+/// Oracle's catalog views, after `all_`, `cdb_`, `dba_` or `user_`.
+const ORACLE_VIEWS: &[&str] = &[
+    "catalog",
+    "col_comments",
+    "cons_columns",
+    "constraints",
+    "dependencies",
+    "extents",
+    "external_tables",
+    "ind_columns",
+    "ind_statistics",
+    "indexes",
+    "lobs",
+    "mviews",
+    "object_tables",
+    "objects",
+    "part_tables",
+    "segments",
+    "sequences",
+    "source",
+    "synonyms",
+    "tab_col_statistics",
+    "tab_cols",
+    "tab_columns",
+    "tab_comments",
+    "tab_histograms",
+    "tab_modifications",
+    "tab_partitions",
+    "tab_privs",
+    "tab_statistics",
+    "tables",
+    "triggers",
+    "views",
 ];
 
 /// Catalog tables, views and functions (any qualification).
@@ -29,8 +71,11 @@ const CATALOG_NAMES: &[&str] = &[
     "all_tab_columns",
     "all_tables",
     "all_views",
+    "citus_shards",
+    "citus_tables",
     "dba_objects",
     "dba_tables",
+    "dbstat",
     "duckdb_columns",
     "duckdb_constraints",
     "duckdb_databases",
@@ -44,6 +89,12 @@ const CATALOG_NAMES: &[&str] = &[
     "duckdb_tables",
     "duckdb_triggers",
     "duckdb_views",
+    "geography_columns",
+    "geometry_columns",
+    "gpkg_contents",
+    "gpkg_extensions",
+    "gpkg_geometry_columns",
+    "gpkg_ogr_contents",
     "pg_attribute",
     "pg_class",
     "pg_constraint",
@@ -51,25 +102,38 @@ const CATALOG_NAMES: &[&str] = &[
     "pg_indexes",
     "pg_matviews",
     "pg_namespace",
-    "pg_stat_activity",
-    "pg_stat_all_tables",
-    "pg_stat_user_tables",
-    "pg_stat_statements",
-    "pg_statio_all_tables",
-    "pg_statio_user_tables",
-    "pg_statistic",
-    "pg_stats",
+    "pg_policies",
+    "pg_policy",
+    "pg_publication_tables",
+    "pg_rewrite",
+    "pg_rules",
+    "pg_seclabels",
+    "pg_sequences",
     "pg_tables",
+    "pg_trigger",
     "pg_type",
     "pg_views",
     "pragma_show",
     "pragma_table_info",
     "pragma_table_list",
+    "raster_columns",
+    "raster_overviews",
     "sqlite_master",
     "sqlite_schema",
+    "sqlite_sequence",
+    "sqlite_stat1",
+    "sqlite_stat2",
     "sqlite_temp_master",
+    "sqlite_temp_schema",
     "syscolumns",
+    "syscomments",
+    "sysconstraints",
+    "sysdepends",
+    "sysforeignkeys",
+    "sysindexes",
+    "sysindexkeys",
     "sysobjects",
+    "sysreferences",
     "user_objects",
     "user_tab_cols",
     "user_tab_columns",
@@ -99,6 +163,7 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
     "dburitype",
     "getxml",
     "getxmltype",
+    "httpuritype",
     "newcontext",
     "pg_read_binary_file",
     "pg_read_file",
@@ -120,6 +185,74 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
     "xmlquery",
     "xmltable",
 ];
+
+/// Catalog tables and functions that show rows of other tables, or the SQL and the passwords of
+/// other sessions: planner statistics (`pg_stats` has samples of every column, so the password
+/// hashes of `mrsm_users`), statement histories, page readers and the database's own accounts.
+const ROW_CATALOG: &[&str] = &[
+    "column_statistics",
+    "fn_get_sql",
+    "general_log",
+    "get_raw_page",
+    "performance_schema",
+    "pg_authid",
+    "pg_backend_memory_contexts",
+    "pg_cursors",
+    "pg_prepared_statements",
+    "pg_shadow",
+    "pg_statistic",
+    "pg_statistic_ext_data",
+    "pg_stats",
+    "pg_stats_ext",
+    "pg_stats_ext_exprs",
+    "pg_subscription",
+    "pg_user_mapping",
+    "pg_user_mappings",
+    "processlist",
+    "slow_log",
+    "sql_logins",
+    "sqlite_stat3",
+    "sqlite_stat4",
+    "statement_analysis",
+    "syscacheobjects",
+    "syslogins",
+    "sysprocesses",
+];
+
+/// The beginnings of such names, those of TimescaleDB's chunks among them.
+const ROW_CATALOG_PREFIXES: &[&str] = &[
+    "_compressed_hypertable_",
+    "_hyper_",
+    "compress_hyper_",
+    "dm_db_stats_",
+    "dm_exec_",
+    "events_statements_",
+    "fn_dblog",
+    "fn_dump_dblog",
+    "fn_full_dblog",
+    "pg_get_backend_memory_",
+    "pg_get_wal_",
+    "pg_stat_activity",
+    "pg_stat_get_",
+    "pg_stat_statements",
+    "pg_toast",
+    "query_store_",
+    "statements_with_",
+];
+
+/// Whether `lower` shows rows or SQL that a query does not name: see [`ROW_CATALOG`].
+pub(super) fn is_row_catalog(lower: &str) -> bool {
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| lower.starts_with(prefix));
+    ROW_CATALOG.contains(&lower)
+        || starts(ROW_CATALOG_PREFIXES)
+        // Oracle's dynamic views and column statistics, and MySQL's `sys.x$session`.
+        || starts(&["v$", "gv$", "v_$", "gv_$", "x$"])
+        || ["all_", "cdb_", "dba_", "user_"].iter().any(|whose| {
+            lower.strip_prefix(whose).is_some_and(|view| {
+                view.ends_with("_histograms") || view.ends_with("_col_statistics")
+            })
+        })
+}
 
 /// DuckDB functions refused when they are called. Its connections refuse other files on their own
 /// (`enable_external_access`), but not these: readers of the open database's own file (which holds
@@ -174,14 +307,13 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "truncate_duckdb_logs",
 ];
 
-/// What a pipe's definition may not call, besides [`MUTATING_FUNCTIONS`]: functions that read the
+/// What a query may not call, besides [`MUTATING_FUNCTIONS`]: functions that read the
 /// server's files, reach other servers, change the session of a pooled connection or write.
 const SERVER_FUNCTIONS: &[&str] = &[
     "bfilename",
     "fn_get_audit_file",
     "fn_trace_gettable",
     "fn_xe_file_target_read_file",
-    "httpuritype",
     "lo_create",
     "lo_creat",
     "lo_from_bytea",
@@ -200,6 +332,7 @@ const SERVER_FUNCTIONS: &[&str] = &[
 
 /// The words after `SHOW` (and `DESCRIBE`) that list tables or their columns.
 const SHOW_CATALOG: &[&str] = &[
+    "__show_tables_expanded",
     "all",
     "columns",
     "create",
@@ -217,9 +350,54 @@ const SHOW_CATALOG: &[&str] = &[
     "triggers",
 ];
 
+/// The words after `SHOW` that show accounts (with password hashes on MariaDB) and statements.
+const SHOW_ROWS: &[&str] = &[
+    "analyze", "binlog", "engine", "explain", "grants", "relaylog",
+];
+
+const SET_OPERATORS: &[&str] = &["except", "intersect", "union"];
+
 /// Whether a name in lower case is one of the database's catalog tables.
-pub(super) fn is_catalog_name(name: &str) -> bool {
+pub(super) fn is_catalog_name(name: &str, flavor: Option<&str>) -> bool {
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+    let oracle = || {
+        starts(&["v$", "gv$", "v_$", "gv_$"])
+            || [
+                "cat", "cols", "dict", "ind", "obj", "seq", "syn", "tab", "tabs",
+            ]
+            .contains(&name)
+            || name.split_once('_').is_some_and(|(whose, view)| {
+                ["all", "cdb", "dba", "user"].contains(&whose) && ORACLE_VIEWS.contains(&view)
+            })
+    };
     CATALOG_NAMES.contains(&name)
+        || starts(&["pg_stat"])
+        || is_row_catalog(name)
+        || flavor == Some("oracle") && oracle()
+}
+
+/// Whether the table `part` holds rows of the table `name`: a partition as the SQL connector names
+/// it (`{name}_p_{bound}`, with every section shortened when that is too long), or a Citus shard.
+pub(super) fn is_partition(part: &str, name: &str, flavor: Option<&str>) -> bool {
+    let Some((base, bound)) = part.rsplit_once('_') else {
+        return false;
+    };
+    let digits = bound.strip_prefix('n').unwrap_or(bound);
+    if bound.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if flavor == Some("citus") && base == name {
+        return true;
+    }
+    let Some(base) = base.strip_suffix("_p") else {
+        return false;
+    };
+    let (short, long) = (base.split('_'), name.split('_'));
+    let sections = part.split('_').count();
+    base == name
+        || part.len() + 2 * sections >= 64
+            && short.clone().count() == long.clone().count()
+            && short.zip(long).all(|(short, long)| long.starts_with(short))
 }
 
 /// Whether a schema is the database's catalog.
@@ -325,7 +503,7 @@ pub(super) enum Step {
     HiddenTables,
     /// The source broker's pure-function allowlist and file-table refusal.
     SourceBroker,
-    /// Functions that reach outside the query (definitions only).
+    /// Functions that reach outside the query.
     ServerFunctions,
 }
 
@@ -362,12 +540,17 @@ impl SqlPolicy<'_> {
                 ReadOnly,
                 ProtectedTables,
                 InternalTables,
+                ServerFunctions,
                 ConfigReference,
                 HiddenTables,
             ],
-            SqlPolicy::ReadOnlyHostQuery { .. } => {
-                &[ReadOnly, InternalTables, ConfigReference, HiddenTables]
-            }
+            SqlPolicy::ReadOnlyHostQuery { .. } => &[
+                ReadOnly,
+                InternalTables,
+                ServerFunctions,
+                ConfigReference,
+                HiddenTables,
+            ],
             SqlPolicy::PipeDefinition { .. } => &[
                 ConfigReference,
                 Lexing,
@@ -671,6 +854,12 @@ fn check_internal_word(raw: &str, called: bool, context: &str) -> Result<(), Sql
             "Refusing SQL that names Meerschaum's internal table '{raw}' {context}."
         )));
     }
+    if is_row_catalog(&lower) {
+        return Err(SqlError::forbidden(format!(
+            "Refusing SQL that names '{raw}' {context}: it can show rows of tables that the SQL \
+             does not name."
+        )));
+    }
     if TEXT_QUERY_FUNCTIONS.contains(&lower.as_str()) && (lower != "query" || called) {
         return Err(SqlError::forbidden(format!(
             "Refusing SQL that calls `{lower}()` {context}: it reads tables it does not name."
@@ -741,6 +930,36 @@ fn reads_a_histogram_table(tokens: &[Token]) -> bool {
     open.iter().any(|(histogram, _)| *histogram)
 }
 
+/// DuckDB's `glob('/etc/*')` lists files. It has one argument, unlike SQLite's `glob(a, b)`.
+fn check_glob(tokens: &[Token], context: &str) -> Result<(), SqlError> {
+    for (index, token) in tokens.iter().enumerate() {
+        if !matches!(token, Token::Ident { name, .. } if name.eq_ignore_ascii_case("glob"))
+            || tokens.get(index + 1) != Some(&Token::Punct('('))
+        {
+            continue;
+        }
+        let arguments = &tokens[index + 2..];
+        let mut depth = 1;
+        let second = arguments.iter().enumerate().find_map(|(i, token)| {
+            match token {
+                Token::Punct('(' | '[' | '{') => depth += 1,
+                Token::Punct(')' | ']' | '}') => depth -= 1,
+                Token::Punct(',') if depth == 1 => {
+                    return Some(arguments.get(i + 1) != Some(&Token::Punct(')')));
+                }
+                _ => {}
+            }
+            (depth == 0).then_some(false)
+        });
+        if second != Some(true) {
+            return Err(SqlError::forbidden(format!(
+                "Refusing SQL that calls `glob()` {context} with one argument: it lists files."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Meerschaum's internal tables and the functions that run query text: anywhere in the raw text
 /// (comments, strings and quoted names included), then calls under every reading.
 pub(super) fn check_internal_tables(
@@ -758,7 +977,19 @@ pub(super) fn check_internal_tables(
         check_internal_word(&sql[start..end], opens_call(&lower[end..]), context)?;
     }
     for tokens in readings.tokens() {
+        check_glob(tokens, context)?;
         check_histogram(tokens, context)?;
+        if is_word(tokens, Some(0), &["show"]) && is_word(tokens, Some(1), SHOW_ROWS)
+            || is_word(tokens, Some(0), &["desc", "describe", "explain"])
+                && (1..tokens.len()).any(|index| {
+                    is_word(tokens, Some(index), &["for"])
+                        && is_word(tokens, Some(index + 1), &["connection"])
+                })
+        {
+            return Err(SqlError::forbidden(format!(
+                "Refusing a statement that shows accounts or other sessions' SQL {context}."
+            )));
+        }
         for (idx, token) in tokens.iter().enumerate() {
             // DuckDB 1 reads the table a string names, which an escape can hide from the text.
             if let Token::Str(text) = token {
@@ -771,13 +1002,28 @@ pub(super) fn check_internal_tables(
             {
                 let called = matches!(tokens.get(idx + 1), Some(Token::Punct('(')));
                 check_internal_word(&name[start..end], called, context)?;
+                // MySQL's accounts and logs, and the statements of its sessions.
+                let member = match tokens.get(idx + 1..idx + 3) {
+                    Some([Token::Punct('.'), Token::Ident { name, .. }]) => Some(name),
+                    _ => None,
+                };
+                let lower = name.to_ascii_lowercase();
+                if lower.contains('$') && is_row_catalog(&lower)
+                    || lower == "mysql" && member.is_some()
+                    || lower == "sys" && member.is_some_and(|m| m.eq_ignore_ascii_case("session"))
+                {
+                    return Err(SqlError::forbidden(format!(
+                        "Refusing SQL that names '{name}' {context}: it can show rows of tables \
+                         that the SQL does not name."
+                    )));
+                }
             }
         }
     }
     Ok(())
 }
 
-/// The functions that a definition may not call, under every reading.
+/// The [`SERVER_FUNCTIONS`] and their like, under every reading.
 pub(super) fn check_server_functions(
     readings: &Readings,
     phrasing: Phrasing,
@@ -816,32 +1062,92 @@ pub(super) fn check_server_functions(
 
 /// Whether a statement or subquery lists tables or columns without naming a catalog table:
 /// `SHOW TABLES`, `FROM (SHOW ALL TABLES)` or DuckDB's bare `DESCRIBE`.
-fn shows_the_catalog(tokens: &[Token]) -> bool {
-    let word = |index: usize| match tokens.get(index) {
-        Some(Token::Ident {
-            name,
-            quoted: false,
-        }) => Some(name.to_ascii_lowercase()),
-        _ => None,
-    };
+fn shows_the_catalog(tokens: &[Token], flavor: Option<&str>) -> bool {
+    if flavor == Some("duckdb") {
+        return (0..tokens.len()).any(|index| shows_the_duckdb_catalog(tokens, index));
+    }
     (0..tokens.len()).any(|index| {
-        let before = index.checked_sub(1).and_then(|i| tokens.get(i));
-        let in_brackets = matches!(before, Some(Token::Punct('(')));
-        if !in_brackets && !matches!(before, None | Some(Token::Punct(';'))) {
-            return false;
-        }
-        if !word(index).is_some_and(|w| ["show", "describe", "desc"].contains(&w.as_str())) {
-            return false;
-        }
-        match tokens.get(index + 1) {
-            None | Some(Token::Punct(';')) => true,
-            // `(show)` may be a column.
-            Some(Token::Punct(')')) => {
-                index >= 2 && word(index - 2).is_some_and(|w| w == "from" || w == "join")
+        let before = index.checked_sub(1).map(|i| &tokens[i]);
+        matches!(before, None | Some(Token::Punct(';' | '(')))
+            && is_word(tokens, Some(index), &["show", "describe", "desc"])
+            && match tokens.get(index + 1) {
+                None | Some(Token::Punct(';')) => true,
+                // `(show)` may be a column.
+                Some(Token::Punct(')')) => is_word(tokens, index.checked_sub(2), &["from", "join"]),
+                _ => is_word(tokens, Some(index + 1), SHOW_CATALOG),
             }
-            _ => word(index + 1).is_some_and(|w| SHOW_CATALOG.contains(&w.as_str())),
-        }
     })
+}
+
+/// Whether the token at `index` is one of these unquoted words.
+fn is_word(tokens: &[Token], index: Option<usize>, words: &[&str]) -> bool {
+    matches!(
+        index.and_then(|i| tokens.get(i)),
+        Some(Token::Ident { name, quoted: false })
+            if words.iter().any(|word| name.eq_ignore_ascii_case(word))
+    )
+}
+
+/// `PRAGMA show_tables`, and DuckDB takes the other statements wherever it takes a query (`INSERT INTO t SHOW`,
+/// `(DESC) UNION ALL SHOW`). It reserves the words, so anything but a field, an alias and the
+/// `DESC` of an `ORDER BY` is one.
+fn shows_the_duckdb_catalog(tokens: &[Token], index: usize) -> bool {
+    if index == 0 && is_word(tokens, Some(0), &["pragma"]) {
+        return true;
+    }
+    let desc = is_word(tokens, Some(index), &["desc"]);
+    if !desc && !is_word(tokens, Some(index), &["show", "describe", "summarize"]) {
+        return false;
+    }
+    match tokens.get(index + 1) {
+        // The database takes quoted names and strings here too.
+        Some(Token::Ident { name, .. } | Token::Str(name))
+            if SHOW_CATALOG
+                .iter()
+                .chain(&["variables"])
+                .any(|word| name.eq_ignore_ascii_case(word)) =>
+        {
+            return true;
+        }
+        None | Some(Token::Punct(')' | ';')) => {}
+        Some(_) if is_word(tokens, Some(index + 1), SET_OPERATORS) => {}
+        // The statement on a table or a query, or the next word after an alias or `DESC`.
+        Some(_) => return false,
+    }
+    let before = index.checked_sub(1);
+    if before.is_some_and(|i| tokens[i] == Token::Punct('.')) {
+        return false;
+    }
+    if is_word(tokens, before, &["as"]) {
+        // `CREATE TABLE t AS SHOW`, unlike `SELECT 1 AS show`.
+        let start = tokens[..index]
+            .iter()
+            .rposition(|t| *t == Token::Punct(';'))
+            .map_or(0, |i| i + 1);
+        let has = |words: &[&str]| (start..index).any(|i| is_word(tokens, Some(i), words));
+        return has(&["create", "prepare"]) && !has(&["from", "select"]);
+    }
+    !(desc && is_ordered(tokens, index))
+}
+
+/// Whether the token at `index` follows an `ORDER BY` in its own query.
+fn is_ordered(tokens: &[Token], index: usize) -> bool {
+    let mut depth = 0;
+    for i in (0..index).rev() {
+        match tokens[i] {
+            Token::Punct(')' | ']' | '}') => depth += 1,
+            Token::Punct('(' | '[' | '{') if depth == 0 => return false,
+            Token::Punct('(' | '[' | '{') => depth -= 1,
+            Token::Punct(';') => return false,
+            _ if depth > 0 => {}
+            _ if is_word(tokens, Some(i), SET_OPERATORS) => return false,
+            _ if is_word(tokens, Some(i), &["order"]) && is_word(tokens, Some(i + 1), &["by"]) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `MRSM{...}` config references.
@@ -867,7 +1173,7 @@ pub(super) fn check_hidden_tables(
     for tokens in readings.tokens() {
         let chains = identifier_chains(tokens, |name| hidden.normalize_identifier(name));
         for part in chains.iter().flatten() {
-            if hidden.names.iter().any(|h| h == part) {
+            if hidden.table(part).is_some() {
                 return Err(SqlError::forbidden(format!(
                     "Refusing {} that names '{part}': it is the table of a pipe \
                      you cannot see.",
@@ -878,7 +1184,8 @@ pub(super) fn check_hidden_tables(
         for token in tokens {
             if let Token::Str(raw) = token {
                 let literal = plain_spaces(&raw.to_lowercase());
-                if let Some(name) = hidden.names.iter().find(|h| contains_word(&literal, h)) {
+                let word = || hidden.names.iter().find(|h| contains_word(&literal, h));
+                if let Some(name) = hidden.table(&literal).or_else(word) {
                     return Err(SqlError::forbidden(format!(
                         "Refusing {} that names '{name}' in a string: it is the table of \
                          a pipe you cannot see.",
@@ -890,19 +1197,25 @@ pub(super) fn check_hidden_tables(
         if hidden.is_empty() {
             continue;
         }
-        if shows_the_catalog(tokens) {
+        if shows_the_catalog(tokens, hidden.flavor.as_deref()) {
             return Err(SqlError::forbidden(format!(
                 "Refusing {} that lists the database's tables or columns while this instance has \
                  pipes you cannot see.",
                 phrasing.subject
             )));
         }
-        for chain in &chains {
-            let schema = chain.len() > 1 && CATALOG_SCHEMAS.contains(&chain[0].as_str());
+        // SQLite and DuckDB read the table that a string names.
+        let strings = tokens.iter().filter_map(|token| match token {
+            Token::Str(text) => Some(vec![text.trim().to_ascii_lowercase()]),
+            _ => None,
+        });
+        for chain in chains.iter().cloned().chain(strings) {
+            // The schema may follow its database: `postgres.information_schema.tables`.
+            let schemas = &chain[..chain.len() - 1];
             if let Some(name) = chain
                 .iter()
-                .find(|p| CATALOG_NAMES.contains(&p.as_str()))
-                .or(schema.then(|| &chain[0]))
+                .find(|part| is_catalog_name(part, hidden.flavor.as_deref()))
+                .or_else(|| schemas.iter().find(|part| is_catalog_schema(part)))
             {
                 return Err(SqlError::forbidden(format!(
                     "Refusing {} that reads the database's catalog ('{name}') \

@@ -127,6 +127,45 @@ assert secret.delete()[0] and public.delete()[0]
     assert out['policy'] and out['teams']
 
 
+def test_pipes_with_a_hidden_table_are_hidden(sandbox):
+    """As on the API: by the table's name, through a template and through a `reference`."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, SETUP + '''
+from meerschaum.api.dash import access, pipe_writes
+pipes = {
+    'boss': {'target': 'Shared_Table', 'access': {'team': 'ops', 'visibility': 'private'}},
+    'middle': {'target': 'shared_table'},
+    'kid': {'target': "{{ Pipe('guard:shared', 'middle', instance='%s').target }}" % conn},
+    'heir': {'reference': "Pipe('guard:shared', 'middle', instance='%s')" % conn},
+    'other': {'target': 'other_table'},
+}
+made = {name: mrsm.Pipe('guard:shared', name, instance=conn, parameters=parameters)
+        for name, parameters in pipes.items()}
+for pipe in made.values():
+    assert pipe.register()[0]
+access._forget_refs(None)
+seen = access.visible_registrations(viewer, conn, connector_keys=['guard:shared'])
+refs = [access.pipe_ref(str(conn), 'guard:shared', name, None) for name in pipes]
+def relation(key):
+    return pipe_writes._check_references(viewer, made['other'], {}, {key: made['boss'].meta})[0]
+print('JSON:' + json.dumps({
+    'registrations': sorted(row[1] for row in seen),
+    'pipes': sorted(pipe.metric_key for pipe in access.visible_pipes(viewer, made.values())),
+    'refs': sorted(ref.split('|')[2] for ref in access.visible_refs(viewer, str(conn))
+                   if '|guard:shared|' in ref),
+    'subset': sorted(ref.split('|')[2] for ref in access.visible_ref_subset(viewer, refs)),
+    'data': sorted(name for name, pipe in made.items()
+                   if sql_guard.check_pipe_targets(viewer, pipe, pipes[name]) is None),
+    'relations': [relation(key) for key in ('reference', 'parents', 'child')],
+}))
+for pipe in made.values():
+    pipe.delete()
+'''))
+    for key in ('registrations', 'pipes', 'refs', 'subset', 'data'):
+        assert out[key] == ['other'], key
+    assert out['relations'] == [False] * 3
+
+
 def test_admin_object_rights_do_not_replace_the_define_sql_scope(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SETUP + '''

@@ -1042,6 +1042,52 @@ pub fn access_pipe_targets<'py>(
     Ok(out)
 }
 
+type RegisteredRow<'py> = (String, String, Option<String>, Bound<'py, PyAny>, bool);
+
+/// `_core.access_hidden_tables(pipe, context, rows)`: the tables of the pipes that a viewer may
+/// not see on the instance of `pipe`, as `(names, identifier_byte_limit, flavor)`, and the keys
+/// (`connector|metric|location`) of the pipes that have one. `rows` are all of the instance's
+/// pipes: `(connector_keys, metric_key, location_key, parameters, visible)`.
+#[pyfunction]
+pub fn access_hidden_tables(
+    py: Python<'_>,
+    pipe: &Bound<'_, PyAny>,
+    context: &Bound<'_, PyDict>,
+    rows: Vec<RegisteredRow<'_>>,
+) -> PyResult<(SavedTables, Vec<String>)> {
+    use meerschaum_server::access::{IndexedPipe, PipeIndex};
+    let (conn, _) = conn_of(py, pipe, context)?;
+    let instance_keys = conn.connector_keys();
+    let defaults = crate::core_api::py_defaults(py)?;
+    let mut pipes = Vec::with_capacity(rows.len());
+    let mut hidden = std::collections::HashSet::new();
+    for (connector_keys, metric_key, location_key, parameters, visible) in rows {
+        let pipe = meerschaum_core::Pipe::builder(&connector_keys, &metric_key)
+            .location(location_key.as_deref())
+            .instance(&instance_keys)
+            .defaults(defaults.clone())
+            .parameters(map_of(Some(&parameters))?.unwrap_or_default())
+            .build()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let pipe = IndexedPipe::new(conn.as_ref(), &pipe);
+        if !visible {
+            hidden.insert(pipe.keys_ref());
+        }
+        pipes.push(pipe);
+    }
+    let (limit, flavor) = (conn.sql_identifier_byte_limit(), conn.sql_flavor());
+    let index = PipeIndex {
+        instance_keys,
+        pipes,
+        identifier_byte_limit: limit,
+        flavor: flavor.map(Into::into),
+    };
+    let tables = index.hidden_targets_where(|pipe| hidden.contains(&pipe.keys_ref()));
+    let names = tables.names().to_vec();
+    let saved = (names, limit, index.flavor.clone());
+    Ok((saved, index.pipes_with(tables)))
+}
+
 type SavedTables = (Vec<String>, Option<usize>, Option<String>);
 
 /// `_core.access_check_saved(pipe, context, hidden, definition_hidden=None, old=None)`: why
@@ -1485,6 +1531,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(access_sql_definition_changed, m)?)?;
     m.add_function(wrap_pyfunction!(access_check_saved, m)?)?;
     m.add_function(wrap_pyfunction!(access_target_refusal, m)?)?;
+    m.add_function(wrap_pyfunction!(access_hidden_tables, m)?)?;
     m.add_function(wrap_pyfunction!(access_pipe_targets, m)?)?;
     m.add_function(wrap_pyfunction!(access_sql_guard, m)?)?;
     m.add_function(wrap_pyfunction!(get_teams, m)?)?;

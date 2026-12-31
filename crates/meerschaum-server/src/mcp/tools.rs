@@ -385,9 +385,15 @@ pub async fn get_pipes(
     } else {
         None
     };
-    let access = caller
-        .as_ref()
-        .map(|caller| caller.for_instance(cx.state, &conn.connector_keys()));
+    let access = match &caller {
+        Some(caller) => Some(
+            caller
+                .for_listing(cx.state, Some(&conn.connector_keys()))
+                .await
+                .map_err(|e| ToolError::other(api_error_str(&e)))?,
+        ),
+        None => None,
+    };
     let authoritative = access
         .as_ref()
         .is_some_and(access::InstanceAccess::needs_authoritative_registration);

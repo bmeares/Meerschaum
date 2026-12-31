@@ -373,7 +373,14 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
         "SELECT name FROM sys.tables",
         "SELECT * FROM \"pg_catalog\".\"pg_tables\"",
         "SELECT 1 # 2 FROM pg_class",
-        "SELECT most_common_vals FROM pg_stats",
+        "SELECT name FROM 'sqlite_master'",
+        "SELECT name FROM 'main'.'SQLite_Schema'",
+        "SELECT * FROM (SUMMARIZE 'duckdb_tables')",
+        "SELECT * FROM postgres.information_schema.tables",
+        "SELECT * FROM pg_stat_user_indexes",
+        "SELECT * FROM geometry_columns",
+        "SELECT * FROM _timescaledb_internal.bgw_job_stat",
+        "SELECT * FROM \"_timescaledb_catalog\".hypertable",
         "SELECT * FROM duckdb_databases()",
         "SHOW TABLES",
         "SELECT * FROM (SHOW ALL TABLES)",
@@ -394,6 +401,181 @@ fn internal_tables_config_references_and_the_catalog_are_refused() {
     ] {
         assert!(definition(sql, &hidden()).is_ok(), "{sql}");
     }
+}
+
+/// `pg_stats` has samples of every column, so the password hashes of every user.
+#[test]
+fn catalogs_that_show_rows_or_statements_are_always_refused() {
+    let none = HiddenTables::default();
+    for sql in [
+        "SELECT histogram_bounds FROM pg_stats WHERE attname = 'password_hash'",
+        "SELECT * FROM \"pg_catalog\".\"pg_statistic\"",
+        "SELECT * FROM postgres.pg_catalog.pg_stats_ext_exprs",
+        "SELECT query FROM pg_stat_activity",
+        "SELECT * FROM pg_stat_statements(true)",
+        "SELECT * FROM pg_toast.pg_toast_1234",
+        "SELECT * FROM _timescaledb_internal._hyper_1_1_chunk",
+        "SELECT * FROM _timescaledb_internal.compress_hyper_2_3_chunk",
+        "SELECT * FROM information_schema.COLUMN_STATISTICS",
+        "SELECT * FROM performance_schema.threads",
+        "SELECT * FROM `mysql`.`user`",
+        "SELECT * FROM mysql.innodb_index_stats",
+        "SELECT * FROM sys.session",
+        "SELECT * FROM sys.x$processlist",
+        "SELECT * FROM sys.dm_exec_cached_plans",
+        "SELECT * FROM fn_dblog(NULL, NULL)",
+        "SELECT * FROM sys.fn_full_dblog(NULL, NULL)",
+        "SELECT * FROM pg_get_backend_memory_contexts()",
+        "SELECT pg_stat_get_backend_activity(1)",
+        "SELECT sql_text FROM v$sql",
+        "SELECT sql_text FROM sys.v_$sqlarea",
+        "SELECT low_value FROM all_tab_col_statistics",
+        "SELECT endpoint_actual_value FROM user_tab_histograms",
+    ] {
+        assert!(definition(sql, &none).is_err(), "{sql}");
+        assert!(api_query(sql).is_err(), "{sql}");
+    }
+    for sql in [
+        "SHOW GRANTS FOR root@'%'",
+        "/* a */ show/**/binlog events",
+        "SHOW ENGINE INNODB STATUS",
+        "EXPLAIN FORMAT=TREE FOR CONNECTION 5",
+    ] {
+        assert!(api_query(sql).is_err(), "{sql}");
+    }
+    assert_eq!(api_query("SHOW VARIABLES LIKE 'version'"), Ok(()));
+    for sql in [
+        "SELECT mysql, session, sys FROM t WHERE flavor = 'mysql'",
+        "SELECT s.session FROM sessions s",
+        "SELECT relname FROM pg_class",
+        "SELECT hyper_v, user_statistics FROM t",
+    ] {
+        assert_eq!(definition(sql, &none), Ok(()));
+    }
+}
+
+/// The partitions of a hidden table hold its rows.
+#[test]
+fn hidden_partitions_are_refused() {
+    let long = "a_very_long_target_name_of_many_sections_that_does_not_fit_in_63_bytes";
+    let hidden = HiddenTables::new(["secret_counts", long]);
+    let shortened = |bound: &str| {
+        use meerschaum_core::pipe::truncate_string_sections_best_effort as shorten;
+        shorten(&format!("{long}_p_{bound}"), "_", 64)
+    };
+    let names = [
+        "secret_counts_p_20260101000000".to_string(),
+        "public.\"Secret_Counts_p_n10\"".to_string(),
+        shortened("20260101000000"),
+        shortened("7"),
+        shortened("n1000"),
+    ];
+    for name in &names {
+        let sql = format!("SELECT * FROM {name}");
+        assert!(definition(&sql, &hidden).is_err(), "{sql}");
+        assert!(check_target(name, &hidden).is_err(), "{name}");
+    }
+    for name in [
+        "secret_counts_p",
+        "secret_counts_p_all",
+        "secret_counts_2026",
+        "secret_p_2026",
+        "s_c_p_2026",
+        "other_p_20260101000000",
+    ] {
+        let sql = format!("SELECT * FROM {name}");
+        assert_eq!(definition(&sql, &hidden), Ok(()));
+    }
+    let shard = "SELECT * FROM secret_counts_102008";
+    assert!(definition(shard, &hidden.with_flavor(Some("citus"))).is_err());
+}
+
+/// DuckDB runs `SHOW` and its like wherever it takes a query, and reserves the words.
+#[test]
+fn duckdb_shows_no_catalog_in_any_place() {
+    let hidden = hidden().with_flavor(Some("duckdb"));
+    for sql in [
+        "SHOW",
+        "DESC tables",
+        "SUMMARIZE databases",
+        "SHOW \"tables\"",
+        "SHOW 'variables'",
+        "SHOW TABLES FROM main",
+        "SELECT * FROM ((SHOW))",
+        "SELECT * FROM ((DESCRIBE))",
+        "SELECT * FROM tv, (SHOW)",
+        "FROM (SHOW) UNION ALL SHOW",
+        "SELECT 1 ORDER BY 1 UNION ALL DESC",
+        "SELECT 1 UNION ALL BY NAME DESC",
+        "WITH x AS (SHOW) FROM x",
+        "SELECT ARRAY(DESC)",
+        "SUMMARIZE (SHOW)",
+        "DESCRIBE SHOW",
+        "SELECT (SELECT max(a ORDER BY b) FROM (DESC))",
+    ] {
+        assert!(definition(sql, &hidden).is_err(), "{sql}");
+    }
+    for sql in [
+        "EXPLAIN DESC tables",
+        "EXPLAIN (FORMAT json) DESC",
+        "INSERT INTO t DESC",
+        "INSERT INTO t (a, b) SHOW TABLES",
+        "CREATE TABLE t AS SHOW",
+        "CREATE TABLE t AS DESC tables",
+        "CREATE MACRO t() AS TABLE DESC",
+        "PREPARE p AS SHOW",
+        "PRAGMA show_tables",
+        "SELECT 1; SHOW",
+    ] {
+        assert!(shows_the_duckdb_catalog_in(sql), "{sql}");
+    }
+    for sql in [
+        "SELECT a FROM tv ORDER BY a DESC",
+        "SELECT a FROM tv ORDER BY max(a) DESC, b DESC LIMIT 3",
+        "SELECT row_number() OVER (PARTITION BY a ORDER BY b DESC) FROM tv",
+        "SELECT list(a ORDER BY b DESC NULLS LAST) AS desc FROM tv",
+        "SELECT 1 AS show, tv.desc, tv.show FROM tv",
+        "SELECT \"show\", (\"describe\") FROM tv",
+        "SUMMARIZE tv",
+        "DESCRIBE SELECT 1",
+        "SELECT * FROM (SUMMARIZE (SELECT 1))",
+    ] {
+        assert_eq!(definition(sql, &hidden), Ok(()), "{sql}");
+    }
+    assert!(!shows_the_duckdb_catalog_in(
+        "CREATE TABLE t AS SELECT 1 AS show"
+    ));
+}
+
+fn shows_the_duckdb_catalog_in(sql: &str) -> bool {
+    let hidden = hidden().with_flavor(Some("duckdb"));
+    check_sql(sql, &SqlPolicy::RawExec { hidden: &hidden })
+        .is_err_and(|e| e.message.contains("lists the database's tables"))
+}
+
+/// Users who do not see every pipe query as strictly as a definition does.
+#[test]
+fn queries_reach_no_files_servers_or_settings() {
+    let hidden = hidden();
+    for sql in [
+        "SELECT set_config('search_path', 'other', false)",
+        "SELECT pg_ls_logdir()",
+        "SELECT httpuritype.createuri('http://127.0.0.1/').getclob() FROM dual",
+        "SELECT * FROM glob('/etc/*')",
+        "SELECT * FROM main.\"glob\"(['/etc/*', '/var/*'])",
+        "SELECT * FROM glob(replace('/x', 'x', 'etc'),)",
+        "SELECT * FROM glob('/etc/*'",
+    ] {
+        let api = SqlPolicy::ReadOnlyApiQuery {
+            hidden: Some(&hidden),
+        };
+        let host = SqlPolicy::ReadOnlyHostQuery { hidden: &hidden };
+        for policy in [api, host, SqlPolicy::PipeDefinition { hidden: &hidden }] {
+            assert!(check_sql(sql, &policy).is_err(), "{sql}");
+        }
+    }
+    let ordinary = "SELECT 1 FROM t WHERE glob('a*', name) AND x GLOB 'b*'";
+    assert_eq!(definition(ordinary, &hidden), Ok(()));
 }
 
 #[test]
@@ -704,11 +886,12 @@ fn targets() {
         ("pg_tables", "pg_catalog"),
         ("sqlite_master", "Information_Schema"),
     ] {
-        assert!(check_target(name, &hidden).is_err() && check_schema(schema, &hidden).is_err());
+        assert!(check_target(name, &hidden).is_err() && check_schema(schema).is_err());
         let none = HiddenTables::default();
-        assert!(check_target(name, &none).is_ok() && check_schema(schema, &none).is_ok());
+        assert!(check_target(name, &none).is_ok());
+        assert!(check_target(&format!("{schema}.pg_stats"), &none).is_err());
     }
-    assert!(check_schema("public", &hidden).is_ok());
+    assert!(check_schema("public").is_ok());
     for target in [
         "--",
         "a /* b",
