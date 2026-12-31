@@ -21,8 +21,10 @@ TEAM = 'Gauges'
 MANAGER = 'gauge-manager'
 MEMBER = 'gauge-reader'
 OTHER = 'other-gauge-manager'
+NEW_MANAGER = 'new-gauge-manager'
 NAME = 'earth_engine'
 FIRST = b'{\n  "fixture": "first synthetic value"\n}\n'
+OTHER_VALUE = b'other synthetic credential'
 FROM_FILE = bytes([0, 255, 10, 65])
 ROTATED = b'{\n  "fixture": "second synthetic value"\n}\n'
 ARGS = ['sync', 'pipes', '-c', 'plugin:gauge_auth', '-m', 'checks', '-i', 'sql:gauges']
@@ -49,7 +51,7 @@ def _start(server):
 import meerschaum as mrsm
 from tests.quick_users import User
 main = mrsm.get_connector('sql:w7console')
-for name in ({MANAGER!r}, {MEMBER!r}, {OTHER!r}):
+for name in ({MANAGER!r}, {MEMBER!r}, {OTHER!r}, {NEW_MANAGER!r}):
     assert main.register_user(User(name, {PASSWORD!r}, attributes={{'role': 'operator'}}))[0]
 settings = {{'isolated': True, 'plugins_write': True, 'instance': 'sql:gauges', 'plugins': ['gauge_auth']}}
 team = mrsm.Team({TEAM!r}, members=[{MEMBER!r}], managers=[{MANAGER!r}], instance=main, attributes=settings)
@@ -76,7 +78,7 @@ print(main.get_team({TEAM!r})['id'], main.get_team('Other')['id'])
 from pathlib import Path
 def fetch(pipe, **kw):
     import meerschaum as mrsm
-    path = mrsm.get_team_secret_path('earth_engine')
+    path = mrsm.get_team_secret_path({NAME!r})
     for inaccessible in ({str(foreign_file)!r}, {str(master_key)!r}):
         try:
             Path(inaccessible).read_bytes()
@@ -84,6 +86,22 @@ def fetch(pipe, **kw):
             continue
         raise AssertionError('The Team profile exposed a restricted file.')
     return [{{'digest': hashlib.sha256(path.read_bytes()).hexdigest()}}]
+""")
+    # The shared host never receives the runtime directory, even while both teams have credentials.
+    (server.plugins / 'credential_probe.py').write_text(f"""
+import os
+from meerschaum.plugins import api_plugin
+
+@api_plugin
+def routes(app):
+    @app.get('/credential-probe')
+    def probe():
+        import meerschaum as mrsm
+        try:
+            mrsm.get_team_secret_path({NAME!r})
+        except RuntimeError as error:
+            return ['MRSM_TEAM_SECRET_DIR' in os.environ, str(error)]
+        return False
 """)
     registered = server.python(f"""
 import meerschaum as mrsm
@@ -199,11 +217,14 @@ def test_isolated_team_secret_lifecycle(context, member_context, credential_serv
     assert record.is_file() and FIRST not in record.read_bytes()
 
     url = server.base_url + '/teams/' + TEAM + '/secrets/'
-    headers = {}
-    for user in (MEMBER, OTHER, USERNAME):
+
+    def login_headers(user):
         login = context.request.post(server.base_url + '/login', form={'username': user, 'password': PASSWORD})
         assert login.ok
-        headers[user] = {'Authorization': 'Bearer ' + login.json()['access_token']}
+        return {'Authorization': 'Bearer ' + login.json()['access_token']}
+
+    headers = {user: login_headers(user) for user in (MEMBER, OTHER, USERNAME)}
+    for user in headers:
         denied = context.request.delete(url + NAME, headers=headers[user])
         assert denied.status in (403, 404)
     read_only = server.python(f"""
@@ -222,16 +243,17 @@ print(token.get_api_key())
     other_url = server.base_url + '/teams/Other/secrets/'
     other_response = context.request.put(
         other_url + NAME, headers={**headers[OTHER], 'Content-Type': 'application/octet-stream'},
-        data=b'other synthetic credential',
+        data=OTHER_VALUE,
     )
     assert other_response.ok, other_response.text()
     assert context.request.delete(url + NAME).status == 403
 
-    def run_job(name, expected=True):
-        result = context.request.post(server.base_url + '/jobs/' + name, headers=headers[MEMBER], data=ARGS)
+    def run_job(name, expected=True, *, user=MEMBER, team=TEAM, scope=team_id, args=ARGS):
+        result = context.request.post(server.base_url + '/jobs/' + name, headers=headers[user], data=args)
         assert result.ok and result.json()[0], result.text()
         props = _job_result(server, name)
-        assert (props['owner'], props['team_scope']) == (MEMBER, team_id)
+        assert (props['owner'], props['team'], props['team_scope']) == (user, team, scope)
+        assert props['mrsm_team_execution'] is True
         logs = [path.read_text(errors='replace') for path in (server.root / 'logs').glob(name + '.log*')]
         assert props['result'][0] is expected, (
             props['result'][1], [log[-2500:] for log in logs]
@@ -255,9 +277,7 @@ print(token.get_api_key())
     switched = tuple('MRSM_SQL_W7CONSOLE=sqlite:///' + str(foreign)
                      if entry.startswith('MRSM_SQL_W7CONSOLE=') else entry for entry in launcher)
     server.start(switched, prepare=False)
-    login = context.request.post(server.base_url + '/login', form={'username': MANAGER, 'password': PASSWORD})
-    assert login.ok
-    wrong_catalog = {'Authorization': 'Bearer ' + login.json()['access_token']}
+    wrong_catalog = login_headers(MANAGER)
     assert context.request.get(url.rstrip('/'), headers=wrong_catalog).status == 503
     assert context.request.delete(url + NAME, headers=wrong_catalog).status == 503
     assert record.exists() and record.with_name(other_id).exists()
@@ -268,9 +288,7 @@ print(token.get_api_key())
     remote_only = tuple('MRSM_CONFIG=' + json.dumps(config) if entry.startswith('MRSM_CONFIG=')
                         else entry for entry in launcher)
     server.start(remote_only, prepare=False)
-    login = context.request.post(server.base_url + '/login', form={'username': MANAGER, 'password': PASSWORD})
-    assert login.ok
-    manager_headers = {'Authorization': 'Bearer ' + login.json()['access_token']}
+    manager_headers = login_headers(MANAGER)
     before_refusal = record.read_bytes()
     refused = context.request.put(url + NAME, headers={
         **manager_headers, 'Content-Type': 'application/octet-stream',
@@ -282,15 +300,27 @@ print(token.get_api_key())
     assert _cli(server, 'show').decode().count(NAME) == 1
     server.stop_process()
     server.start(launcher, prepare=False)
-    for user in (MEMBER, USERNAME):
-        login = context.request.post(server.base_url + '/login', form={'username': user, 'password': PASSWORD})
-        assert login.ok
-        headers[user] = {'Authorization': 'Bearer ' + login.json()['access_token']}
+    headers = {user: login_headers(user) for user in headers}
     run_job('first-credential-read')
     with sqlite3.connect(db) as conn:
         assert conn.execute('SELECT digest FROM checks').fetchall() == [(hashlib.sha256(FIRST).hexdigest(),)]
+
+    # Native consumers read the same name through the directory granted to their own job.
+    def check_other_digest(job, team):
+        command = f'sha256sum < "$MRSM_TEAM_SECRET_DIR/{NAME}" > "$XDG_CACHE_HOME/{job}"'
+        run_job(job, user=OTHER, team=team, scope=other_id, args=['sh', 'eval', command])
+        output = server.root / 'team_scopes' / other_id / 'cache' / job
+        assert output.read_text().split()[0] == hashlib.sha256(OTHER_VALUE).hexdigest()
+
+    check_other_digest('other-credential-read', 'Other')
     page = member_context.new_page()
     Tab(page, server.base_url).login(MEMBER, PASSWORD, path='/dash')
+    # An isolated member cannot fall through to a shared host route.
+    probe = server.base_url + '/credential-probe'
+    assert member_context.request.get(probe, headers=headers[MEMBER]).status == 404
+    shared = context.request.get(probe, headers=headers[USERNAME])
+    assert shared.ok, shared.text()
+    assert shared.json() == [False, 'Team credential unavailable in this process.']
     session = next(c['value'] for c in member_context.cookies() if c['name'] == 'mrsm-session-id')
     terminal = _open_terminal(page, server.base_url, '/webterm/' + session)
     _focus_terminal(terminal)
@@ -331,17 +361,38 @@ print(token.get_api_key())
             catalog.commit()
         _wait_for(lambda: not deleted_scope(), 'The restored team was not readmitted.')
     run_job('restored-credential-read')
+    teams = server.base_url + '/teams/'
+    renamed = context.request.post(teams + 'Other/rename', headers=headers[USERNAME],
+                                   data={'name': 'Stations'})
+    assert renamed.ok, renamed.text()
+    assert renamed.json()['team']['id'] == other_id
+    check_other_digest('renamed-credential-read', 'Stations')
+
+    # Reuse the old name while the original team's credential is still published.
+    created = context.request.post(teams + 'Other/register', headers=headers[USERNAME], data={
+        'managers': [NEW_MANAGER], 'attributes': {'isolated': True, 'plugins_write': True},
+    })
+    assert created.ok, created.text()
+    new_id = created.json()['team']['id']
+    assert new_id not in (team_id, other_id)
+    scope = server.root / 'team_scopes' / new_id / 'scope.json'
+    _wait_for(scope.is_file, 'The new team did not receive its own scope.')
+    headers[NEW_MANAGER] = login_headers(NEW_MANAGER)
+    check_empty = f'test -d "$MRSM_TEAM_SECRET_DIR" && test ! -e "$MRSM_TEAM_SECRET_DIR/{NAME}"'
+    run_job('reused-name-credential-check', user=NEW_MANAGER, team='Other', scope=new_id,
+            args=['sh', 'eval', check_empty])
+
     _cli(server, 'delete', NAME)
     assert NAME.encode() not in _cli(server, 'show')
     run_job('deleted-credential-read', expected=False)
     assert not record.exists()
     other_record = record.with_name(other_id)
     assert other_record.is_file()
-    retired = context.request.delete(server.base_url + '/teams/Other/delete', headers=headers[USERNAME])
+    retired = context.request.delete(teams + 'Stations/delete', headers=headers[USERNAME])
     assert retired.ok, retired.text()
     assert not other_record.exists()
     audit_log = server.log_path.read_bytes()
-    assert all(value not in audit_log for value in (FIRST, FROM_FILE, ROTATED))
+    assert all(value not in audit_log for value in (FIRST, FROM_FILE, ROTATED, OTHER_VALUE))
     events = [json.loads(line.split('Team credential audit ', 1)[1]) for line in
               audit_log.decode(errors='replace').splitlines() if 'Team credential audit ' in line]
     assert any(e['actor'] == MANAGER and e['operation'] == 'replace' and e['name'] == NAME
