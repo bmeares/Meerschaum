@@ -797,14 +797,14 @@ def _problem_message(state: _InstanceResolution) -> Optional[str]:
     return f"Instance '{state.refused}' is not available."
 
 
-def get_instance(instance_keys: Optional[str] = None, strict: bool = False):
+def get_instance(instance_keys: Optional[str] = None, strict: bool = False, viewer: Any = None):
     """
     The instance connector: `instance_keys` (a `?instance=` deep link), else the console's global
     instance, else the viewer's team instance or the API's. A refused instance is never used: a
     fallback is returned instead (`instance_problem` says so), or with `strict` (the instance of a
     member or a run, where another instance would be the wrong data) a `PermissionError` is raised.
     """
-    state = _resolve_instance_state(instance_keys)
+    state = _resolve_instance_state(instance_keys, viewer=viewer)
     if state.refused and strict:
         raise PermissionError(_strict_refusal_message(state))
     return state.instance

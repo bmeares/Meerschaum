@@ -548,7 +548,7 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
         _fact('Instance', html.Code(str(pipe.instance_keys))),
     ]
     declared_precision = (named.get_parameters(apply_symlinks=False) or {}).get('precision', None)
-    precision = named.precision if declared_precision else None
+    precision = editors.shown_precision(access.current_viewer(), pipe) if declared_precision else None
     if precision:
         facts.append(_fact('Precision', f"{precision.get('interval', 1)} {precision.get('unit', '')}".strip()))
     if named.tags:
@@ -791,6 +791,11 @@ def copy_destination(
     )
     if same_keys and instance_keys == str(pipe.instance_keys):
         return None, "Change the keys or the instance to copy this pipe."
+    from meerschaum.api.dash import access
+    viewer = access.current_viewer()
+    keys = connector_keys, metric_key, location_key, instance_keys
+    if not (viewer.no_auth or viewer.is_admin) and access.visible_pipe(*keys, viewer=viewer) is None:
+        return None, "That pipe or instance is not available to you."
     new_pipe = mrsm.Pipe(connector_keys, metric_key, location_key, instance=instance_keys)
     registered, problem = registration(new_pipe)
     if registered is None:

@@ -212,7 +212,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 ### and they may add only pipes they can see.
                 kept_hidden = access.hidden_members(selected, instance, viewer=viewer) if selected else []
                 for ref in draft.get('targets', []):
-                    new = ref in (draft.get('new_pipes') or {}) and make_pipe(ref).get_id() is None
+                    new = ref in (draft.get('new_pipes') or {}) and access.is_new_ref(viewer, ref)
                     if not new and not access.ref_is_visible(viewer, ref):
                         raise PermissionError(f'{engine.ref_label(ref)} is not available.')
                 shown_draft = dict(draft)

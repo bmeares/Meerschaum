@@ -15,7 +15,7 @@ from datetime import timedelta
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional
-from meerschaum.api.dash import ui
+from meerschaum.api.dash import access, editors, ui
 from meerschaum.api.dash.pipe_data import (
     ROW_CAP, DEFAULT_COLUMNS, _EPOCH, _axis_bound, _chosen, _number, axis_number, check_params,
     read_facts, resolve_range,
@@ -136,7 +136,7 @@ def read_csv(pipe: mrsm.Pipe, query: Dict[str, Any]) -> Dict[str, Any]:
         )
     return {
         'content': docs_to_csv(docs, columns=table['columns']),
-        'filename': f'{pipe.target}.csv',
+        'filename': f'{editors.shown(access.current_viewer(), pipe).target}.csv',
         'rows': len(docs),
         'notice': notice,
     }

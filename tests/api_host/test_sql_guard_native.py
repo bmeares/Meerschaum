@@ -197,7 +197,7 @@ pipes = {
     'keys': {'columns': {key: 'id'}, 'dtypes': {key: 'int'}},
     'both': {'columns': {key: 'id'}, 'note': [key], 'tags': [key], 'indices': {'x': [key]}, 'dtypes': {'id': key}},
     'inherits': {'reference': "Pipe('refs', 'both')"},
-    'plain': {'target': "{{ Pipe('refs', 'both').target }}"},
+    'plain': {'target': "{{ Pipe('refs', 'both').target }}", 'precision': {'interval': 5, 'unit': key}},
 }
 pipes = {name: mrsm.Pipe('refs', name, instance=conn, parameters=p) for name, p in pipes.items()}
 for pipe in pipes.values():
@@ -208,7 +208,7 @@ def views(viewer):
     rows = {row['mk']: row['tags'] for row in pipes_table._read_listing(str(conn), viewer, False)}
     return rows, {name: str([
         editors.shown(viewer, pipe).parameters, pipe_detail.overview_tab(pipe),
-        *dash_pipes.accordion_items_from_pipe(pipe, active_items=['overview']),
+        *dash_pipes.accordion_items_from_pipe(pipe, active_items=['overview', 'stats']),
     ]) for name, pipe in pipes.items()}
 option = {'connector_keys': 'refs', 'metric_key': 'both', 'lookback': 1, 'role': 'x'}
 print('JSON:' + json.dumps({
@@ -225,3 +225,40 @@ print('JSON:' + json.dumps({
     assert rows['both'] == ['hunter2'] and 'hunter2' in shown['both'] and 'hunter2' in shown['inherits'], out
     assert 'MRSM{env:HOST_SECRET}' in out['eddie'][1]['inherits'], out
     assert out['option'] == ['sql:apihosttest|refs|both|None'], out
+
+
+def test_the_console_registers_only_what_the_api_would(sandbox):
+    """No internal pipes, and none on an instance reserved for another team."""
+    root, plugins = sandbox
+    out = extract_json(run_python(root, plugins, '''
+import json, os
+os.environ['MRSM_SQL_RESERVED'] = json.dumps({
+    'flavor': 'sqlite', 'database': os.path.join(os.environ['MRSM_ROOT_DIR'], 'reserved.db'), 'teams': ['ops'],
+})
+import meerschaum as mrsm
+from meerschaum.api.dash import access, pipe_writes
+viewers = {
+    'eddie': access.make_viewer('eddie', role='editor'), 'admin': access.make_viewer('root', admin=True),
+}
+def register(viewer, instance, *keys, **parameters):
+    pipe = mrsm.Pipe(*keys, instance=instance)
+    success, message = pipe_writes.register_pipe(pipe, parameters, viewer=viewers[viewer])
+    return success, message, pipe.get_id() is not None
+main = 'sql:apihosttest'
+print('JSON:' + json.dumps({
+    'pipeline': register('eddie', main, 'mrsm', 'pipeline', 'x', target='t1', pipeline={'targets': [f'{main}|a|b|None']}),
+    'users': register('eddie', main, 'mrsm', 'users', target='t2'),
+    'reserved': register('eddie', 'sql:reserved', 'plugin:x', 'mine'),
+    'new': [access.is_new_ref(viewers['eddie'], ref) for ref in (
+        f'{main}|mrsm|pipeline|x', 'sql:reserved|plugin:x|mine|None', f'{main}|plugin:x|mine|None',
+    )],
+    'ordinary': register('eddie', main, 'plugin:x', 'mine'),
+    'registered': access.is_new_ref(viewers['eddie'], f'{main}|plugin:x|mine|None'),
+    'admin': register('admin', main, 'mrsm', 'notes', target='t3'),
+}))
+'''))
+    for name in ('pipeline', 'users', 'reserved'):
+        success, message, registered = out[name]
+        assert not success and not registered and 'may not register' in message, out
+    assert out['new'] == [False, False, True] and out['registered'] is False, out
+    assert out['ordinary'][0] and out['admin'][0], out

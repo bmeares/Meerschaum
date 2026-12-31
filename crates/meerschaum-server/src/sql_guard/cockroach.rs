@@ -55,43 +55,105 @@ const SYSTEM_TABLES: &[&str] = &[
 
 /// The words of CockroachDB's `SHOW` that show other sessions' SQL and values of columns.
 const SHOW_ROWS: &[&str] = &[
+    "backup",
+    "backups",
     "cluster",
+    "external",
     "histogram",
     "job",
     "jobs",
     "local",
     "queries",
+    "range",
+    "ranges",
+    "schedules",
     "sessions",
     "statements",
     "trace",
     "transactions",
 ];
 
-/// CockroachDB's `[107 AS t]` is the table with that number, `[SHOW QUERIES]` a statement's rows.
-/// Most of these are read as one quoted name.
+/// `sql` with `[...]` as `:(...)`, which every reading takes for SQL and never for a quoted name
+/// or a call: `[107 AS t]` becomes `:(107 AS t)`. A number right after `[` is written plainly.
+pub(super) fn open_brackets(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut rest = sql;
+    while let Some(at) = rest.find(['[', ']']) {
+        out.push_str(&rest[..at]);
+        let opens = rest[at..].starts_with('[');
+        rest = &rest[at + 1..];
+        out.push_str(if opens { ":(" } else { ")" });
+        if opens {
+            let spaces = rest.len() - rest.trim_start().len();
+            out.push_str(&rest[..spaces]);
+            rest = &rest[spaces..];
+            if let Some((plain, end)) = plain_number(rest) {
+                out.push_str(plain);
+                rest = &rest[end..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What stands for the number that `text` starts with, and where it ends. The lexer reads the
+/// letters in `1e3`, `1_000` and `0x1F` as a name, as if a table had that number.
+fn plain_number(text: &str) -> Option<(&'static str, usize)> {
+    let end = text
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(text.len());
+    let word = text[..end].to_ascii_lowercase();
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit() || c == '_');
+    let based = ["0x", "0o", "0b"]
+        .iter()
+        .find_map(|prefix| word.strip_prefix(prefix))
+        .is_some_and(|s| s.chars().all(|c| c.is_ascii_hexdigit() || c == '_'));
+    if !word.starts_with(|c: char| c.is_ascii_digit()) {
+        None
+    } else if based || digits(&word) {
+        Some(("1", end))
+    } else {
+        let (whole, power) = word.split_once('e')?;
+        (digits(whole) && digits(power)).then_some(("1.0", end))
+    }
+}
+
+/// Whether SQL from [`open_brackets`] reads a table by its number (`[107 AS t]`) or the rows of a
+/// `SHOW` (`[SHOW QUERIES]`, `WITH q AS (SHOW QUERIES)`).
 pub(super) fn reads_unnamed_rows(tokens: &[Token]) -> bool {
-    let shows = is_word(tokens, Some(0), &["show"])
-        && (1..tokens.len()).any(|index| is_word(tokens, Some(index), SHOW_ROWS));
-    shows
-        || (0..tokens.len()).any(|index| match &tokens[index] {
-            Token::Ident { name, quoted: true } => {
-                let (first, rest) = name.trim().split_once(' ').unwrap_or_default();
-                first.eq_ignore_ascii_case("show")
-                    || first.starts_with(|c: char| c.is_ascii_digit())
-                        && first.chars().all(char::is_alphanumeric)
-                        && rest
-                            .trim()
-                            .starts_with(|c: char| c.is_alphabetic() || c == '_')
-            }
-            Token::Punct('[') => {
-                let digits = tokens[index + 1..]
-                    .iter()
-                    .take_while(|token| matches!(token, Token::Punct(c) if c.is_ascii_digit()))
-                    .count();
-                let next = tokens.get(index + 1 + digits);
-                is_word(tokens, Some(index + 1), &["show"])
-                    || digits > 0 && matches!(next, Some(Token::Ident { .. } | Token::Punct('(')))
-            }
-            _ => false,
-        })
+    (0..tokens.len()).any(|index| {
+        let name_follows = |i: usize| matches!(tokens.get(i), Some(Token::Ident { .. }));
+        if is_word(tokens, Some(index), &["show"]) {
+            let before = tokens[..index]
+                .iter()
+                .rposition(|token| *token != Token::Punct('('));
+            return match before.map(|i| &tokens[i]) {
+                None => (index + 1..tokens.len()).any(|i| is_word(tokens, Some(i), SHOW_ROWS)),
+                Some(Token::Punct(':')) => name_follows(index + 1),
+                Some(_) => {
+                    before.is_some_and(|i| i + 1 < index)
+                        && is_word(tokens, before, &["as", "materialized"])
+                        && name_follows(index + 1)
+                }
+            };
+        }
+        if !matches!(
+            tokens[index..],
+            [
+                Token::Punct(':'),
+                Token::Punct('('),
+                Token::Punct('0'..='9'),
+                ..
+            ]
+        ) {
+            return false;
+        }
+        let digits = tokens[index + 2..]
+            .iter()
+            .take_while(|token| matches!(token, Token::Punct('0'..='9')))
+            .count();
+        let next = index + 2 + digits;
+        name_follows(next) || tokens.get(next) == Some(&Token::Punct('('))
+    })
 }

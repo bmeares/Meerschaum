@@ -526,7 +526,7 @@ def build_stats_body(pipe: mrsm.Pipe) -> Any:
     if newest_time is not None:
         stats_rows.append(html.Tr([html.Td("Newest time"), html.Td(str(newest_time))]))
 
-    precision = pipe.precision
+    precision = editors.shown_precision(access.current_viewer(), pipe)
     if precision:
         stats_rows.append(
             html.Tr([

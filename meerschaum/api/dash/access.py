@@ -61,7 +61,7 @@ __all__ = (
     # Pipes and their locks.
     'EDIT_MODES', 'HIDDEN_LABEL', 'LOCKS', 'PIPE_ACTION_LOCK_OPS', 'PIPE_ACTION_PERMISSIONS',
     'REFS_TTL_SECONDS', 'VISIBILITIES', 'access_fields', 'assignable_teams', 'can_edit_pipe',
-    'can_lock', 'can_manage_access', 'can_see_pipe', 'check_parameters_change', 'hidden_label',
+    'can_lock', 'can_manage_access', 'can_see_pipe', 'check_parameters_change', 'hidden_label', 'is_new_ref',
     'lock_refusal', 'may_run_pipe_action', 'new_pipe_access', 'partition_refs', 'pipe_access',
     'pipe_locks', 'pipe_ref', 'pipe_visibility', 'ref_is_visible', 'registered_pipes', 'resolve_visible_pipe',
     'sql_definition_changed', 'visible_pipe', 'visible_pipe_from_meta', 'visible_pipes',
@@ -746,7 +746,8 @@ def resolve_visible_pipe(
     if str(connector_keys) == 'mrsm' and not (viewer.no_auth or viewer.is_admin):
         return None, None
     try:
-        instance = get_instance((None if instance_keys in (None, '') else str(instance_keys)), strict=True)
+        instance_keys = None if instance_keys in (None, '') else str(instance_keys)
+        instance = get_instance(instance_keys, strict=True, viewer=viewer)
         location_key = None if location_key in (None, 'None', '[None]') else str(location_key)
         pipe = mrsm.Pipe(str(connector_keys), str(metric_key), location_key, instance=instance)
     except Exception:
@@ -791,6 +792,14 @@ def ref_is_visible(viewer: Viewer, ref: str) -> bool:
     except Exception:
         return False
     return refs is None or ref in refs
+
+
+def is_new_ref(viewer: Viewer, ref: str) -> bool:
+    """Whether `ref` names a pipe that is not registered, on an instance the viewer may use."""
+    from meerschaum.api.dash.engine import split_ref
+    instance_keys, *keys = split_ref(ref)
+    pipe = visible_pipe(*keys, instance_keys, viewer=viewer)
+    return pipe is not None and pipe.get_id() is None
 
 
 #: How a pipe the viewer may not see is named (a graph's node, a run's stage).

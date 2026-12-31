@@ -401,7 +401,7 @@ pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     check_text(sql, policy)?;
     // CockroachDB reads the rows of the statement in `FROM [SELECT ...]`.
     if cockroach::is_possible(policy.flavor()) && sql.contains('[') {
-        check_text(&sql.replace('[', "(").replace(']', ")"), policy)?;
+        check_text(&cockroach::open_brackets(sql), policy)?;
     }
     if matches!(policy, SqlPolicy::PipeDefinition { .. }) {
         for rewritten in rewritten_definitions(sql) {

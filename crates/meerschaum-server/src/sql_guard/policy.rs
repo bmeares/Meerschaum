@@ -190,6 +190,7 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
 const ROW_CATALOG: &[&str] = &[
     "aud$",
     "citus_lock_waits",
+    "citus_stats",
     "duckdb_logs",
     "duckdb_logs_parsed",
     "duckdb_prepared_statements",
@@ -253,6 +254,7 @@ const ROW_CATALOG_PREFIXES: &[&str] = &[
     "pg_get_backend_memory_",
     "pg_get_wal_",
     "pg_largeobject",
+    "pg_qualstats",
     "pg_stat_activity",
     "pg_stat_get_",
     "pg_stat_statements",
@@ -399,6 +401,7 @@ const SERVER_FUNCTIONS: &[&str] = &[
     "fn_ledger_retrieve_digests_from_url",
     "fn_msxe_read_event_stream",
     "fn_sqlagent_job_history",
+    "fn_sqlagent_jobs",
     "fn_sqlagent_jobsteps",
     "fn_sqlagent_jobsteps_logs",
     "fn_trace_gettable",
@@ -1043,7 +1046,7 @@ fn writes(tokens: &[Token]) -> bool {
                 next == "into"
                     || next == "or" && matches!(word(Some(i + 2)).as_str(), "replace" | "ignore")
             }
-            "merge" => next == "into",
+            "merge" | "upsert" => next == "into",
             "delete" => next == "from",
             "truncate" => names_a_table,
             "update" => names_a_table && last_set > Some(i + 1),

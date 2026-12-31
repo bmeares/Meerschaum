@@ -343,6 +343,11 @@ def register_pipe(
         return False, "This server does not allow registering pipes (`api:permissions:registration:pipes`)."
     if not viewer.can('pipes:register'):
         return False, "Your account may not register pipes."
+    ### As the API server: no internal (`mrsm`) pipes, and only instances the viewer may use.
+    if not (viewer.no_auth or viewer.is_admin) and access.visible_pipe(
+        pipe.connector_keys, pipe.metric_key, pipe.location_key, pipe.instance_keys, viewer=viewer,
+    ) is None:
+        return False, f"You may not register {pipe} on '{pipe.instance_keys}'."
     team = str(team).strip() if team else None
     if team and team != access.EVERYONE and team not in access.assignable_teams(viewer):
         return False, f"You are not a member of the team '{team}'."

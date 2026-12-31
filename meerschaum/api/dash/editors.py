@@ -77,6 +77,14 @@ def shown(viewer: Any, pipe: mrsm.Pipe) -> mrsm.Pipe:
     return pipe
 
 
+def shown_precision(viewer: Any, pipe: mrsm.Pipe) -> Optional[Dict[str, Any]]:
+    """The pipe's precision, or `None` when it has a reference that the viewer may not follow."""
+    try:
+        return shown(viewer, pipe).precision
+    except ValueError:
+        return None
+
+
 def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, show):
     """
     `(text, read only, draft)` of an editor whose **Show resolved** switch changed: what `show`

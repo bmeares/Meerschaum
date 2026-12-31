@@ -504,8 +504,27 @@ fn cockroach_reads_no_table_by_its_number() {
             ("SELECT * FROM [DELETE FROM t RETURNING *]", true),
             ("SELECT * FROM [DELETE FROM t RETURNING a]", true),
             ("SELECT * FROM [SELECT a FROM secret_counts]", true),
+            ("WITH q AS (SHOW SESSIONS) SELECT * FROM q", true),
+            ("WITH q AS MATERIALIZED (SHOW JOBS) TABLE q", true),
+            ("SELECT * FROM [WITH q AS (SHOW JOBS) TABLE q]", true),
+            ("SELECT * FROM [SELECT * FROM [1_07 AS t]]", true),
+            ("SELECT * FROM [UPSERT INTO t VALUES (1) RETURNING *]", true),
+            ("SHOW SCHEDULES", true),
+            ("SELECT most_common_vals FROM citus_stats", true),
             (
                 "SELECT ARRAY[1, 2], ARRAY[[1], [2]], a[1] AS b, system FROM t",
+                false,
+            ),
+            (
+                "SELECT count(*) AS \"24 hour count\", v AS \"Show Name\", a[1] AS show FROM t",
+                false,
+            ),
+            (
+                "SELECT ARRAY[1e0, 1e-3], ARRAY[ 1_000, 0x1F], query[1], glob['a'], topology[1:2] FROM t",
+                false,
+            ),
+            (
+                "SELECT count(show), max((show)) FROM citus_stations WHERE v ~ '^[0-9 a]+$'",
                 false,
             ),
         ] {
