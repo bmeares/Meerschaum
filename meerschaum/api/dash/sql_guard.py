@@ -135,7 +135,7 @@ def check_parameters(
         from meerschaum.api.dash import access, engine, pipe_writes
         source_keys = pipe_metadata(candidate)['definition_instance_keys']
         try:
-            source = engine.get_instance(source_keys, strict=True)
+            source = engine.get_instance(source_keys, strict=True, viewer=viewer)
             if not admin and not any(
                 pipe_writes.connector_allows(viewer, str(source), team)[0]
                 for team in access.assignable_teams(viewer)

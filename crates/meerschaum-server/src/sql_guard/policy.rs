@@ -1017,8 +1017,8 @@ fn statements(tokens: &[Token]) -> impl Iterator<Item = &[Token]> {
         .filter(|stmt| !stmt.is_empty())
 }
 
-/// Whether a statement of one reading inserts, updates, deletes, merges, truncates or copies,
-/// which PostgreSQL and DuckDB 2 also do inside a `WITH` query. Columns and tables may have the
+/// Whether a statement of one reading inserts, updates, deletes, merges, truncates, copies or
+/// runs a job, which PostgreSQL, CockroachDB and DuckDB 2 also do inside a `WITH` query. Columns and tables may have the
 /// names of those statements, so only the places where a statement can start count.
 fn writes(tokens: &[Token]) -> bool {
     let word = |i: Option<usize>| match i.and_then(|i| tokens.get(i)) {
@@ -1054,7 +1054,7 @@ fn writes(tokens: &[Token]) -> bool {
                 (names_a_table || tokens.get(i + 1) == Some(&Token::Punct('(')))
                     && last_to > Some(i + 1)
             }
-            _ => false,
+            _ => cockroach::is_job(tokens, i),
         };
         if starts && statement {
             return true;
@@ -1197,6 +1197,12 @@ fn check_statement(tokens: &[Token]) -> Result<(), SqlError> {
                  reachable from `read_sql`."
             )));
         }
+    }
+    if writes(tokens) {
+        return Err(SqlError::invalid_query(
+            "Refusing to execute a query that writes or runs a job. `read_sql` only accepts \
+             read-only queries.",
+        ));
     }
     Ok(())
 }

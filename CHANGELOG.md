@@ -25,8 +25,8 @@ Fixes security issues with DuckDB connectors and with the SQL definitions and ta
     ```
 
     Leave it off for an API whose users you do not trust.
-- **A pipe's SQL definition must be a single query** when someone other than an administrator saves or syncs it through the API: one statement that does not write, with no `)` that closes nothing and no string, quoted name or comment left open.
-- **The API refuses a few unusual but valid forms of SQL** in `read_sql` and in those definitions, because databases disagree on how to read them: a string continued on another line, `E'\x41'`, a `;` inside `$$...$$`, and `histogram(x, [1, 2, 3])` or `histogram(x, 0, 1e3, 5)`.
+- **A pipe's SQL definition must be a single query** when someone other than an administrator saves or syncs it through the API: one statement that does not write or start a job (such as CockroachDB's `BACKUP`), with no `)` that closes nothing and no string, quoted name or comment left open.
+- **The API refuses a few unusual but valid forms of SQL** in `read_sql` and in those definitions, because databases disagree on how to read them: a string continued on another line, `E'\x41'`, a `;` inside `$$...$$`, and `histogram(x, [1, 2, 3])` or `histogram(x, 0, 1e3, 5)`. On CockroachDB, a definition cannot be a `SHOW` statement.
 - **A definition can only take the table of another pipe**, unless an administrator saves it. `{{ Pipe('a', 'b') }}` and `{{ self.parameters['c'] }}` still work. These are refused:
     - anything after the pipe: `{{ Pipe('a', 'b').columns['datetime'] }}`, `.target` or `.parameters['c']`
     - parameters inside it: `{{ Pipe('a', 'b', target='c') }}`
@@ -40,7 +40,7 @@ Fixes security issues with DuckDB connectors and with the SQL definitions and ta
 - **`Pipe(...)` can only name a pipe by its keys** in any parameter, also in `reference`, `parents` and `children`, unless an administrator saves it: `{{ Pipe('a', 'b', parameters={...}) }}` is refused.
 - **Only administrators can set a target, `reference` or definition on a Pipeline** through the API. A Pipeline needs none of them.
 - **A parent or child that comes from a template or a `reference` is only a name.** Parameters written with it are ignored; the ones it is registered with are used.
-- **The API refuses tables that show other people's data or queries**, also in an administrator's `read_sql`: PostgreSQL's `pg_stats` and `pg_stat_activity`, MySQL's `mysql`, `performance_schema` and `innodb_trx`, Oracle's `user_tab_columns`, SQL Server's `msdb`, CockroachDB's `crdb_internal`, TimescaleDB's own chunk tables and similar ones on other databases, and MySQL's `SHOW GRANTS`, `SHOW ENGINE` and `SHOW BINLOG EVENTS`. Query them with a database client or `mrsm sql`.
+- **The API refuses tables that show other people's data or queries**, also in an administrator's `read_sql`: PostgreSQL's `pg_stats` and `pg_stat_activity`, MySQL's `mysql`, `performance_schema` and `innodb_trx`, Oracle's `user_tab_columns`, SQL Server's `msdb`, CockroachDB's `crdb_internal`, TimescaleDB's own chunk tables and similar ones on other databases, MySQL's `SHOW GRANTS`, `SHOW ENGINE` and `SHOW BINLOG EVENTS`, and CockroachDB's `SHOW JOBS`, `SHOW SCHEDULES` and `SHOW STATEMENTS`. Query them with a database client or `mrsm sql`.
 - **The API refuses PostgreSQL functions that run SQL held in text or change the database**, in `read_sql` and in definitions:
     - functions that start with `pg_`, except those that show types, sizes, names and settings
     - PostGIS's `ST_FindExtent()`, `ST_MapAlgebra()`, `AddGeometryColumn()`, `ST_EstimatedExtent()` and the topology functions

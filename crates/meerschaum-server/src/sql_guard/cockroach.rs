@@ -60,17 +60,23 @@ const SHOW_ROWS: &[&str] = &[
     "cluster",
     "external",
     "histogram",
+    "inspect",
     "job",
     "jobs",
     "local",
     "queries",
     "range",
     "ranges",
+    // `SHOW FULL TABLE SCANS`.
+    "scans",
+    "schedule",
     "schedules",
     "sessions",
     "statements",
     "trace",
     "transactions",
+    // `SHOW TRANSFER STATE` gives a token that logs in.
+    "transfer",
 ];
 
 /// `sql` with `[...]` as `:(...)`, which every reading takes for SQL and never for a quoted name
@@ -119,11 +125,80 @@ fn plain_number(text: &str) -> Option<(&'static str, usize)> {
     }
 }
 
+/// Whether the statement at `index` is one of those besides `INSERT` and the like that CockroachDB
+/// also runs inside a `WITH` query and that do more than read: `WITH q AS (BACKUP INTO ...)`.
+/// Columns and tables may have the names of most of them.
+pub(super) fn is_job(tokens: &[Token], index: usize) -> bool {
+    let next = |words| is_word(tokens, Some(index + 1), words);
+    // A word of the same statement, not of a query inside or around it.
+    let later = |word| {
+        let mut depth = 0i32;
+        (index + 1..tokens.len())
+            .take_while(|&i| {
+                depth += match tokens[i] {
+                    Token::Punct('(') => 1,
+                    Token::Punct(')') => -1,
+                    _ => 0,
+                };
+                depth >= 0
+            })
+            .any(|i| is_word(tokens, Some(i), &[word]))
+    };
+    let Some(Token::Ident {
+        name,
+        quoted: false,
+    }) = tokens.get(index)
+    else {
+        return false;
+    };
+    match name.to_ascii_lowercase().as_str() {
+        "alter" => next(&[
+            "backup",
+            "changefeed",
+            "database",
+            "index",
+            "partition",
+            "range",
+            "table",
+        ]),
+        "backup" => later("into"),
+        "check" => next(&["external"]),
+        // `CREATE SCHEDULE`, `CREATE CHANGEFEED`. Every database reserves the word.
+        "create" => matches!(tokens.get(index + 1), Some(Token::Ident { .. })),
+        "experimental" => next(&["changefeed", "scrub"]),
+        "export" => next(&["into"]),
+        "import" => next(&["into", "table", "pgdump", "mysqldump"]),
+        "inspect" => next(&["database", "table"]),
+        // Not `trim(restore FROM x)` or `(restore IS DISTINCT FROM x)`.
+        "restore" if next(&["from"]) => {
+            matches!(tokens.get(index + 2), Some(Token::Str(_))) || later("in")
+        }
+        "restore" => {
+            matches!(
+                tokens.get(index + 1),
+                Some(Token::Ident { .. } | Token::Punct('*'))
+            ) && !next(OPERATORS)
+                && later("from")
+        }
+        _ => false,
+    }
+}
+
+/// Words that follow a value and that CockroachDB takes for no name.
+const OPERATORS: &[&str] = &[
+    "and", "collate", "ilike", "in", "is", "isnull", "like", "not", "notnull", "or", "overlaps",
+    "similar",
+];
+
 /// Whether SQL from [`open_brackets`] reads a table by its number (`[107 AS t]`) or the rows of a
 /// `SHOW` (`[SHOW QUERIES]`, `WITH q AS (SHOW QUERIES)`).
 pub(super) fn reads_unnamed_rows(tokens: &[Token]) -> bool {
     (0..tokens.len()).any(|index| {
-        let name_follows = |i: usize| matches!(tokens.get(i), Some(Token::Ident { .. }));
+        // `ARRAY[1 IS NULL]` names nothing.
+        let name_follows = |i: usize| {
+            matches!(tokens.get(i), Some(Token::Ident { .. }))
+                && !is_word(tokens, Some(i), OPERATORS)
+        };
         if is_word(tokens, Some(index), &["show"]) {
             let before = tokens[..index]
                 .iter()

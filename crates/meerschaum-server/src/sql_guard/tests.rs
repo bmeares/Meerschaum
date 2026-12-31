@@ -510,6 +510,45 @@ fn cockroach_reads_no_table_by_its_number() {
             ("SELECT * FROM [SELECT * FROM [1_07 AS t]]", true),
             ("SELECT * FROM [UPSERT INTO t VALUES (1) RETURNING *]", true),
             ("SHOW SCHEDULES", true),
+            (
+                "WITH q AS (BACKUP DATABASE a INTO 'nodelocal://1/x' WITH detached) TABLE q",
+                true,
+            ),
+            ("WITH q AS (BACKUP INTO 'nodelocal://1/x') TABLE q", true),
+            (
+                "WITH q AS (RESTORE DATABASE a FROM LATEST IN 'x' WITH new_db_name = 'b') TABLE q",
+                true,
+            ),
+            ("WITH q AS (RESTORE FROM LATEST IN 'x') TABLE q", true),
+            ("WITH q AS (RESTORE * FROM LATEST IN 'x') TABLE q", true),
+            (
+                "WITH q AS (EXPORT INTO CSV 'x' FROM SELECT 1) TABLE q",
+                true,
+            ),
+            ("WITH q AS (IMPORT INTO t CSV DATA ('x')) TABLE q", true),
+            (
+                "WITH q AS (CREATE SCHEDULE s FOR BACKUP INTO 'x' RECURRING '@daily') TABLE q",
+                true,
+            ),
+            (
+                "SELECT * FROM [CREATE CHANGEFEED FOR TABLE t INTO 'x']",
+                true,
+            ),
+            ("SELECT * FROM [EXPERIMENTAL CHANGEFEED FOR t]", true),
+            ("SELECT * FROM [ALTER TABLE t SPLIT AT VALUES (5)]", true),
+            (
+                "WITH q AS (ALTER RANGE 5 RELOCATE LEASE TO 1) TABLE q",
+                true,
+            ),
+            ("SELECT * FROM [CHECK EXTERNAL CONNECTION 'x']", true),
+            ("SELECT * FROM [INSPECT TABLE t]", true),
+            ("SHOW SCHEDULE 1", true),
+            ("SHOW FULL TABLE SCANS", true),
+            ("SHOW TRANSFER STATE WITH 'x'", true),
+            (
+                "SELECT ARRAY[1 IS NULL, true], ARRAY[1 IN (1)], ARRAY[show IS NOT NULL] FROM t",
+                false,
+            ),
             ("SELECT most_common_vals FROM citus_stats", true),
             (
                 "SELECT ARRAY[1, 2], ARRAY[[1], [2]], a[1] AS b, system FROM t",
@@ -536,6 +575,15 @@ fn cockroach_reads_no_table_by_its_number() {
             };
             assert_eq!(check_sql(sql, &query).is_err(), refused, "{sql}");
         }
+    }
+    let none = HiddenTables::default();
+    for sql in [
+        "WITH backup AS (SELECT 1 AS export) SELECT (export), max(export) AS import FROM backup",
+        "SELECT (restore), trim(restore FROM b), (restore IS DISTINCT FROM b) FROM restore",
+        "SELECT (backup + 1), (alter), (inspect), (experimental), (import * 2) FROM backup",
+        "SELECT * FROM json_to_record(j) AS (backup text, restore int, alter text, import int)",
+    ] {
+        assert_eq!(definition(sql, &none), Ok(()), "{sql}");
     }
     assert_eq!(api_query("SELECT [2024 Sales] FROM [1 t]"), Ok(()));
 }
