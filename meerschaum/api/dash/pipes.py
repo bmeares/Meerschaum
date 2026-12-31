@@ -35,7 +35,7 @@ from meerschaum.api.dash.components import (
 from meerschaum.api.dash.sessions import is_session_authenticated
 from meerschaum.config import get_config
 import meerschaum as mrsm
-from meerschaum.api.dash import ui
+from meerschaum.api.dash import access, editors, ui
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dash_ace = attempt_import('dash_ace', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -358,7 +358,7 @@ def accordion_items_from_pipe(
         _ = items_titles.pop(item, None)
 
     builders = {
-        'overview': lambda: build_keys_body(pipe),
+        'overview': lambda: build_keys_body(editors.shown(access.current_viewer(), pipe)),
         'stats': lambda: build_stats_body(pipe),
         'columns': lambda: build_columns_body(pipe),
         'parameters': lambda: build_parameters_body(
@@ -411,7 +411,7 @@ def indices_rows(pipe: mrsm.Pipe) -> List[Any]:
     """A table row per index of the pipe: its key, columns, name and whether it identifies rows."""
     columns = pipe.columns
     try:
-        index_names = pipe.get_indices()
+        index_names = {} if 'MRSM{' in f"{pipe.target} {pipe.indices}" else pipe.get_indices()
     except Exception:
         index_names = {}
     rows = []

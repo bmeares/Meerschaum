@@ -7,6 +7,7 @@ What the parameters and SQL editors of a pipe show, and what saving one does.
 
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 
 import meerschaum as mrsm
@@ -61,15 +62,19 @@ def save_parameters_text(
     return (True, message), shown, shown
 
 
-def may_resolve(viewer: Any, pipe: mrsm.Pipe) -> bool:
+def shown(viewer: Any, pipe: mrsm.Pipe) -> mrsm.Pipe:
     """
-    Whether the viewer may see the pipe's parameters resolved: what a config reference stands for
-    may be a password, which only administrators see.
+    The pipe as the viewer may see it. What a config reference stands for may be a password, so only
+    administrators see it: for others the references stay as they are written.
     """
-    saved = pipe.get_parameters(apply_symlinks=False) or {}
-    return viewer.no_auth or viewer.is_admin or not (
-        'MRSM{' in str(saved) or saved.get('reference') or saved.get('references')
+    if viewer.no_auth or viewer.is_admin:
+        return pipe
+    pipe = mrsm.Pipe(
+        pipe.connector_keys, pipe.metric_key, pipe.location_key, instance=pipe.instance_keys,
+        parameters=deepcopy(pipe.get_parameters(apply_symlinks=False) or {}),
     )
+    pipe._follows_config = False
+    return pipe
 
 
 def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, show):
@@ -87,4 +92,4 @@ def resolved_view(resolved, text, read_only, draft, pipe, session_store_data, sh
     viewer = access.resolve_viewer(session_store_data)
     if pipe is None or draft or not viewer.can_read_pipes:
         raise PreventUpdate
-    return show(pipe, may_resolve(viewer, pipe)), True, {'text': text, 'read_only': bool(read_only)}
+    return show(shown(viewer, pipe)), True, {'text': text, 'read_only': bool(read_only)}

@@ -562,7 +562,8 @@ def review(draft, registry) -> Dict[str, Any]:
     viewer = access.current_viewer()
     new_pipes = draft.get('new_pipes') or {}
     members = list(draft.get('members') or [])
-    existing = [ref for ref in members if ref not in new_pipes]
+    ### The browser says which pipes are new.
+    existing = [ref for ref in members if ref not in new_pipes or make_pipe(ref).get_id() is not None]
     problems = []
     ### A member the viewer may not see reads as missing (its keys came from the browser).
     missing = [

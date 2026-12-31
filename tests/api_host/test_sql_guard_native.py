@@ -189,13 +189,13 @@ def test_config_references_stay_hidden_from_viewers(sandbox):
     out = extract_json(run_python(root, plugins, '''
 import json, os
 import meerschaum as mrsm
-from meerschaum.api.dash import access, editors
+from meerschaum.api.dash import access, editors, pipe_detail, pipe_writes, pipes as dash_pipes, pipes_table
 os.environ['HOST_SECRET'] = 'hunter2'
 conn = mrsm.get_connector('sql:apihosttest')
 key = 'MRSM{env:HOST_SECRET}'
 pipes = {
     'keys': {'columns': {key: 'id'}, 'dtypes': {key: 'int'}},
-    'both': {'columns': {key: 'id'}, 'note': [key]},
+    'both': {'columns': {key: 'id'}, 'note': [key], 'tags': [key], 'indices': {'x': [key]}, 'dtypes': {'id': key}},
     'inherits': {'reference': "Pipe('refs', 'both')"},
     'plain': {'target': "{{ Pipe('refs', 'both').target }}"},
 }
@@ -203,13 +203,25 @@ pipes = {name: mrsm.Pipe('refs', name, instance=conn, parameters=p) for name, p 
 for pipe in pipes.values():
     assert pipe.register()[0]
 eddie, admin = access.make_viewer('eddie', role='editor'), access.make_viewer('root', admin=True)
+def views(viewer):
+    access.current_viewer = lambda: viewer
+    rows = {row['mk']: row['tags'] for row in pipes_table._read_listing(str(conn), viewer, False)}
+    return rows, {name: str([
+        editors.shown(viewer, pipe).parameters, pipe_detail.overview_tab(pipe),
+        *dash_pipes.accordion_items_from_pipe(pipe, active_items=['overview']),
+    ]) for name, pipe in pipes.items()}
+option = {'connector_keys': 'refs', 'metric_key': 'both', 'lookback': 1, 'role': 'x'}
 print('JSON:' + json.dumps({
     'keys': [list(p.columns) + list(p.get_dtypes(infer=False)) for n, p in pipes.items() if n in ('keys', 'both')],
     'note': pipes['both'].parameters['note'],
-    'eddie': {name: editors.may_resolve(eddie, pipe) for name, pipe in pipes.items()},
-    'admin': editors.may_resolve(admin, pipes['both']),
+    'eddie': views(eddie),
+    'admin': views(admin),
+    'option': pipe_writes.referenced_refs(pipes['keys'], {'parents': [option]}),
 }))
 '''))
     assert 'hunter2' not in str(out['keys']), out
-    assert out['note'] == ['hunter2'] and out['admin'] is True, out
-    assert out['eddie'] == {'keys': False, 'both': False, 'inherits': False, 'plain': True}
+    assert out['note'] == ['hunter2'] and 'hunter2' not in str(out['eddie']), out
+    rows, shown = out['admin']
+    assert rows['both'] == ['hunter2'] and 'hunter2' in shown['both'] and 'hunter2' in shown['inherits'], out
+    assert 'MRSM{env:HOST_SECRET}' in out['eddie'][1]['inherits'], out
+    assert out['option'] == ['sql:apihosttest|refs|both|None'], out

@@ -192,7 +192,7 @@ def get_parameters(
     ### `meerschaum_core`; the Rust call also returns the `_symlinks` v4 records on the pipe.
     resolution_token = _PARAMETER_RESOLUTION_STACK.set((*resolution_stack, resolution_key))
     try:
-        resolved_parameters, self._symlinks = _core.get_parameters(self)
+        resolved_parameters, self._symlinks = _core.get_parameters(self, self.__dict__.get('_follows_config', True))
     finally:
         _PARAMETER_RESOLUTION_STACK.reset(resolution_token)
 

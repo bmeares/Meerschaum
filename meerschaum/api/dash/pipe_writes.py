@@ -120,6 +120,10 @@ def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
         value = next((parameters[key] for key in keys if key in (parameters or {})), None) or []
         values.extend(value if isinstance(value, list) else [value])
     for value in values:
+        if isinstance(value, dict):
+            ### The options of a dependency, which are not about the pipe.
+            options = ('lookback', 'lookahead', 'axis', 'role')
+            value = {key: item for key, item in value.items() if not str(key).startswith(options)}
         try:
             other = get_pipe_from_value(value, _pipe=pipe)
         except Exception:

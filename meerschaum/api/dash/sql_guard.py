@@ -60,6 +60,7 @@ def check_target(target: str, hidden: Iterable[str]) -> Optional[str]:
     from meerschaum import _core
     return _core.access_sql_guard(
         str(target or ''), list(hidden), getattr(hidden, 'identifier_byte_limit', None), target=True,
+        flavor=getattr(hidden, 'flavor', None),
     )
 
 

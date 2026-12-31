@@ -55,7 +55,7 @@ pub(super) struct Dialect {
     /// `q'[...]'` is a string that ends at `]'`, with any character for the brackets (Oracle).
     alternative_quotes: bool,
     /// The flavors that read SQL this way unless the server's settings say otherwise.
-    flavors: &'static [&'static str],
+    pub(super) flavors: &'static [&'static str],
 }
 
 /// The readings every SQL text must pass.

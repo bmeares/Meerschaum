@@ -956,7 +956,7 @@ def toggle_sql_symlinks(resolved, text, read_only, draft, session_store_data):
     return editors.resolved_view(
         resolved, text, read_only, draft,
         pipe_from_ctx(dash.callback_context.triggered, 'value'), session_store_data,
-        lambda pipe, resolve: get_pipe_query(pipe, apply_symlinks=resolve),
+        lambda pipe: get_pipe_query(pipe, apply_symlinks=True),
     )
 
 
@@ -1199,8 +1199,8 @@ def toggle_parameters_symlinks(resolved, text, read_only, draft, session_store_d
     """Show the pipe's saved parameters with their references resolved, or the editor's text."""
     as_json = str(text or '').lstrip().startswith('{')
 
-    def show(pipe, resolve):
-        parameters = dict(pipe.get_parameters(apply_symlinks=resolve, refresh=True))
+    def show(pipe):
+        parameters = dict(pipe.get_parameters(apply_symlinks=True, refresh=True))
         ### Where the references were: not a parameter.
         parameters.pop('_symlinks', None)
         return editors.parameters_text(parameters, as_json)

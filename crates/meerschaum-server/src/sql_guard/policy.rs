@@ -3,6 +3,7 @@
 //! config references, the tables of hidden pipes and the catalog, and the source broker's
 //! function allowlist; with the keyword and catalog lists they read.
 
+use super::cockroach;
 use super::lexer::{
     Readings, Token, ascii_word_spans, contains_word, identifier_chains, opens_call, plain_spaces,
     unquoted_words,
@@ -81,10 +82,7 @@ const CATALOG_NAMES: &[&str] = &[
     "duckdb_databases",
     "duckdb_dependencies",
     "duckdb_indexes",
-    "duckdb_logs",
-    "duckdb_logs_parsed",
     "duckdb_schemas",
-    "duckdb_secrets",
     "duckdb_sequences",
     "duckdb_tables",
     "duckdb_triggers",
@@ -190,15 +188,25 @@ const TEXT_QUERY_FUNCTIONS: &[&str] = &[
 /// other sessions: planner statistics (`pg_stats` has samples of every column, so the password
 /// hashes of `mrsm_users`), statement histories, page readers and the database's own accounts.
 const ROW_CATALOG: &[&str] = &[
+    "aud$",
     "citus_lock_waits",
+    "duckdb_logs",
+    "duckdb_logs_parsed",
+    "duckdb_prepared_statements",
+    "duckdb_secrets",
+    "fga_log$",
+    "flashback_transaction_query",
     "fn_get_sql",
     "get_raw_page",
     "hist_head$",
     "histgrm$",
+    "link$",
     "performance_schema",
     "pg_authid",
     "pg_backend_memory_contexts",
     "pg_cursors",
+    "pg_dist_authinfo",
+    "pg_dist_poolinfo",
     "pg_prepared_statements",
     "pg_shadow",
     "pg_statistic",
@@ -217,7 +225,9 @@ const ROW_CATALOG: &[&str] = &[
     "syscacheobjects",
     "syslogins",
     "sysprocesses",
+    "unified_audit_trail",
     "user$",
+    "user_history$",
 ];
 
 /// The beginnings of such names, those of TimescaleDB's chunks among them.
@@ -227,14 +237,19 @@ const ROW_CATALOG_PREFIXES: &[&str] = &[
     "citus_dist_stat_",
     "citus_stat_",
     "compress_hyper_",
+    "crdb_",
     "dm_db_stats_",
+    "dm_dist_requests",
     "dm_exec_",
     "dm_fts_index_keywords",
+    "dm_pdw_",
+    "dm_tran_persistent_version_store",
     "dm_tran_version_store",
     "dm_xe_",
     "fn_dblog",
     "fn_dump_dblog",
     "fn_full_dblog",
+    "pg_dist_background_",
     "pg_get_backend_memory_",
     "pg_get_wal_",
     "pg_largeobject",
@@ -242,6 +257,9 @@ const ROW_CATALOG_PREFIXES: &[&str] = &[
     "pg_stat_get_",
     "pg_stat_statements",
     "pg_toast",
+    "wrh$_",
+    "wri$_",
+    "wrr$_",
 ];
 
 /// Such views of `information_schema` and MySQL's `sys`, whose names alone are ordinary.
@@ -261,15 +279,29 @@ const ROW_VIEWS: &[&str] = &[
 /// Oracle's views of such data, behind `all_`, `cdb_`, `dba_` and `user_`. Those of columns have
 /// their lowest and highest values.
 const ORACLE_ROW_VIEWS: &[&str] = &[
+    "audit_object",
+    "audit_session",
+    "audit_statement",
+    "audit_trail",
+    "col_pending_stats",
+    "common_audit_trail",
+    "fga_audit_trail",
+    "hist_sql_plan",
     "hist_sqlbind",
     "hist_sqltext",
     "part_col_statistics",
     "part_histograms",
+    "sql_plan_baselines",
+    "sql_profiles",
+    "sqlset_binds",
+    "sqlset_plans",
+    "sqlset_statements",
     "subpart_col_statistics",
     "subpart_histograms",
     "tab_col_statistics",
     "tab_cols",
     "tab_columns",
+    "tab_histgrm_pending_stats",
     "tab_histograms",
 ];
 
@@ -285,10 +317,16 @@ pub(super) fn is_row_catalog(lower: &str) -> bool {
         })
 }
 
-/// [`is_row_catalog`] for a name behind a schema: see [`ROW_VIEWS`].
-pub(super) fn is_row_view(schema: &str, name: &str) -> bool {
+/// [`is_row_catalog`] for a name behind a schema: see [`ROW_VIEWS`]. SQL Server has the SQL of
+/// jobs in `msdb` and changed rows in `cdc`, `pg_cron` the SQL of its jobs, and Citus the lowest
+/// and highest values of columns.
+pub(super) fn is_row_view(schema: &str, name: &str, flavor: Option<&str>) -> bool {
     let (schema, name) = (schema.to_ascii_lowercase(), name.to_ascii_lowercase());
     schema == "mysql"
+        || schema == "system" && cockroach::is_system_table(&name, flavor)
+        || schema == "cdc" && (name.ends_with("_ct") || name.starts_with("fn_cdc_get_"))
+        || schema == "cron" && ["job", "job_run_details"].contains(&name.as_str())
+        || schema.starts_with("columnar") && name == "chunk"
         || ["information_schema", "sys"].contains(&schema.as_str())
             && (ROW_VIEWS.contains(&name.as_str()) || name.starts_with("statements_with_"))
 }
@@ -344,17 +382,30 @@ const DUCKDB_FUNCTIONS: &[&str] = &[
     "sniff_csv",
     "storage_info",
     "truncate_duckdb_logs",
+    "write_log",
 ];
 
 /// What a query may not call, besides [`MUTATING_FUNCTIONS`]: functions that read the
 /// server's files, reach other servers, change the session of a pooled connection or write.
 const SERVER_FUNCTIONS: &[&str] = &[
     "bfilename",
+    "dm_os_enumerate_filesystem",
+    "dm_os_file_exists",
+    "dm_xcs_enumerate_blobdirectory",
+    "fn_dbslog",
+    "fn_filelog",
     "fn_get_audit_file",
+    "fn_get_audit_file_v2",
+    "fn_ledger_retrieve_digests_from_url",
+    "fn_msxe_read_event_stream",
+    "fn_sqlagent_job_history",
+    "fn_sqlagent_jobsteps",
+    "fn_sqlagent_jobsteps_logs",
     "fn_trace_gettable",
+    "fn_xcs_get_file_rowcount",
     "fn_xe_file_target_read_file",
-    "lo_create",
     "lo_creat",
+    "lo_create",
     "lo_from_bytea",
     "lo_put",
     "lo_truncate",
@@ -460,19 +511,32 @@ const EXTENSION_FUNCTIONS: &[&str] = &[
     "addoverviewconstraints",
     "addrasterconstraints",
     "addtosearchpath",
+    "alter_columnar_table_reset",
+    "alter_columnar_table_set",
     "alter_job",
+    "alter_old_partitions_set_access_method",
     "alter_policies",
+    "alter_role_if_exists",
+    "alter_table_set_access_method",
     "asgml",
+    "assign_distributed_transaction_id",
     "attach_tablespace",
+    "broadcast_intermediate_result",
+    "check_distributed_deadlocks",
     "chunk_statistics_reset",
+    "columnar_finish_pg_upgrade",
     "compact_chunk",
     "compress_chunk",
     "connectby",
     "convert_to_columnstore",
     "convert_to_rowstore",
     "create_census_base_tables",
+    "create_distributed_function",
+    "create_distributed_table_concurrently",
     "create_hypertable",
+    "create_intermediate_result",
     "create_reference_table",
+    "create_time_partitions",
     "debug_standardize_address",
     "decompress_chunk",
     "delete_job",
@@ -480,13 +544,20 @@ const EXTENSION_FUNCTIONS: &[&str] = &[
     "detach_tablespaces",
     "disable_chunk_skipping",
     "drop_chunks",
+    "drop_old_time_partitions",
     "dropgeometrycolumn",
     "dropgeometrytable",
     "dropoverviewconstraints",
     "droprasterconstraints",
     "enable_chunk_skipping",
+    "fetch_intermediate_results",
     "findlayer",
     "findvertexsegmentpairsbelowdistance",
+    "fix_all_partition_shard_index_names",
+    "fix_partition_shard_index_names",
+    "fix_pre_citus10_partitioned_table_constraint_names",
+    "fix_pre_citus14_colocation_group_collation_mismatches",
+    "get_snapshot_based_node_split_plan",
     "get_tract",
     "getedgebypoint",
     "getfacebypoint",
@@ -497,23 +568,35 @@ const EXTENSION_FUNCTIONS: &[&str] = &[
     "install_geocode_settings",
     "install_missing_indexes",
     "install_pagc_tables",
+    "isolate_tenant_to_new_shard",
     "loader_load_staged_data",
+    "lock_relation_if_exists",
+    "lock_shard_metadata",
+    "lock_shard_resources",
     "move_chunk",
+    "notify_constraint_dropped",
     "pgrowlocks",
     "polygonize",
     "populate_geometry_columns",
     "postgis_extensions_upgrade",
     "postgres_fdw_disconnect",
     "postgres_fdw_disconnect_all",
+    "read_intermediate_result",
+    "read_intermediate_results",
+    "rebalance_table_shards",
+    "recover_prepared_transactions",
     "remove_columnstore_policy",
     "remove_compaction_policy",
     "remove_compression_policy",
     "remove_continuous_aggregate_policy",
+    "remove_local_tables_from_metadata",
     "remove_policies",
     "remove_reorder_policy",
     "remove_retention_policy",
     "removeunusedprimitives",
     "reorder_chunk",
+    "replicate_reference_tables",
+    "replicate_table_shards",
     "set_adaptive_chunking",
     "set_chunk_time_interval",
     "set_geocode_setting",
@@ -547,9 +630,14 @@ const EXTENSION_FUNCTIONS: &[&str] = &[
     "st_valuecount",
     "st_valuepercent",
     "standardize_address",
+    "start_metadata_sync_to_all_nodes",
+    "start_metadata_sync_to_node",
+    "stop_metadata_sync_to_node",
     "timescaledb_post_restore",
     "timescaledb_pre_restore",
+    "truncate_local_data_after_distributing_table",
     "undistribute_table",
+    "update_distributed_table_colocation",
     "updategeometrysrid",
     "updaterastersrid",
     "verify_heapam",
@@ -589,6 +677,8 @@ const EXTENSION_FUNCTION_PREFIXES: &[&str] = &[
 const EXTENSION_SCHEMAS: &[&str] = &[
     "_timescaledb_functions",
     "_timescaledb_internal",
+    "citus_internal",
+    "columnar_internal",
     "cron",
     "partman",
     "pgq",
@@ -806,10 +896,10 @@ impl SqlPolicy<'_> {
         use Step::*;
         match self {
             SqlPolicy::ReadOnlyStdioQuery => &[ReadOnly, ProtectedTables],
-            SqlPolicy::ReadOnlyApiQuery { hidden: None } => {
-                &[ReadOnly, ProtectedTables, InternalTables]
+            SqlPolicy::ReadOnlyApiQuery { hidden: None, .. } => {
+                &[ReadOnly, ProtectedTables, InternalTables, ServerFunctions]
             }
-            SqlPolicy::ReadOnlyApiQuery { hidden: Some(_) } => &[
+            SqlPolicy::ReadOnlyApiQuery { .. } => &[
                 ReadOnly,
                 ProtectedTables,
                 InternalTables,
@@ -846,11 +936,19 @@ impl SqlPolicy<'_> {
     pub(super) fn hidden(&self) -> Option<&HiddenTables> {
         match *self {
             SqlPolicy::ReadOnlyStdioQuery => None,
-            SqlPolicy::ReadOnlyApiQuery { hidden } => hidden,
+            SqlPolicy::ReadOnlyApiQuery { hidden, .. } => hidden,
             SqlPolicy::ReadOnlyHostQuery { hidden }
             | SqlPolicy::PipeDefinition { hidden }
             | SqlPolicy::SourceBrokerQuery { hidden }
             | SqlPolicy::RawExec { hidden } => Some(hidden),
+        }
+    }
+
+    /// The SQL flavor of the database, if it is known.
+    pub(super) fn flavor(&self) -> Option<&str> {
+        match self {
+            SqlPolicy::ReadOnlyApiQuery { flavor, .. } => *flavor,
+            _ => self.hidden().and_then(|hidden| hidden.flavor.as_deref()),
         }
     }
 
@@ -1238,6 +1336,7 @@ fn check_glob(tokens: &[Token], context: &str) -> Result<(), SqlError> {
 pub(super) fn check_internal_tables(
     sql: &str,
     readings: &Readings,
+    flavor: Option<&str>,
     context: &str,
 ) -> Result<(), SqlError> {
     let lower = sql.to_ascii_lowercase();
@@ -1264,6 +1363,12 @@ pub(super) fn check_internal_tables(
                 "Refusing a statement that shows accounts or other sessions' SQL {context}."
             )));
         }
+        if cockroach::is_possible(flavor) && cockroach::reads_unnamed_rows(tokens) {
+            return Err(SqlError::forbidden(format!(
+                "Refusing SQL that reads a table by its number or shows other sessions' SQL \
+                 {context}."
+            )));
+        }
         for (idx, token) in tokens.iter().enumerate() {
             // DuckDB 1 reads the table a string names, which an escape can hide from the text.
             if let Token::Str(text) = token {
@@ -1283,7 +1388,8 @@ pub(super) fn check_internal_tables(
                 };
                 let lower = name.to_ascii_lowercase();
                 if lower.contains('$') && is_row_catalog(&lower)
-                    || member.is_some_and(|member| is_row_view(&lower, member))
+                    || member.is_some_and(|member| is_row_view(&lower, member, flavor))
+                    || lower == "msdb" && tokens.get(idx + 1) == Some(&Token::Punct('.'))
                 {
                     return Err(SqlError::forbidden(format!(
                         "Refusing SQL that names '{name}' {context}: it can show rows of tables \
@@ -1363,7 +1469,7 @@ fn shows_the_catalog(tokens: &[Token], flavor: Option<&str>) -> bool {
 }
 
 /// Whether the token at `index` is one of these unquoted words.
-fn is_word(tokens: &[Token], index: Option<usize>, words: &[&str]) -> bool {
+pub(super) fn is_word(tokens: &[Token], index: Option<usize>, words: &[&str]) -> bool {
     matches!(
         index.and_then(|i| tokens.get(i)),
         Some(Token::Ident { name, quoted: false })

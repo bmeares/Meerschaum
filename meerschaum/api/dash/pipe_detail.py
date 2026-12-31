@@ -512,7 +512,8 @@ def columns_table(pipe: mrsm.Pipe) -> Any:
 def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False) -> Any:
     """The last sync, then the rows, times, target, tags and jobs, then the columns and indices."""
     from meerschaum.api.dash.pipes import build_indices_table, build_rowcount_button, get_target_label
-    ref = pipe_ref(pipe)
+    from meerschaum.api.dash import access, editors
+    ref, named = pipe_ref(pipe), editors.shown(access.current_viewer(), pipe)
     try:
         exists = pipe.exists()
     except Exception:
@@ -530,7 +531,7 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
         newest, oldest = None, None
     time_text = lambda value: pipes_table.sync_time_text(pipes_table._sync_time_fields(value, pipe=pipe))
     try:
-        jobs = pipes_table.get_jobs_index(str(pipe.instance_keys), [pipes_table._row_from_pipe(pipe)]).get(ref, [])
+        jobs = pipes_table.get_jobs_index(str(pipe.instance_keys), [pipes_table._row_from_pipe(named)]).get(ref, [])
     except Exception:
         jobs = []
 
@@ -543,23 +544,23 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
     if oldest is not None:
         facts.append(_fact('Oldest', time_text(oldest), title=str(oldest)))
     facts += [
-        _fact('Target', html.Code(get_target_label(pipe))),
+        _fact('Target', html.Code(get_target_label(named))),
         _fact('Instance', html.Code(str(pipe.instance_keys))),
     ]
-    declared_precision = (pipe.get_parameters(apply_symlinks=False) or {}).get('precision', None)
-    precision = pipe.precision if declared_precision else None
+    declared_precision = (named.get_parameters(apply_symlinks=False) or {}).get('precision', None)
+    precision = named.precision if declared_precision else None
     if precision:
         facts.append(_fact('Precision', f"{precision.get('interval', 1)} {precision.get('unit', '')}".strip()))
-    if pipe.tags:
-        facts.append(_fact('Tags', html.Div([ui.tag(tag) for tag in pipe.tags], className='pipe-fact-list')))
+    if named.tags:
+        facts.append(_fact('Tags', html.Div([ui.tag(tag) for tag in named.tags], className='pipe-fact-list')))
     if jobs:
         facts.append(_fact('Jobs', html.Div(pipes_table.job_badges(jobs), className='pipe-fact-list')))
     sections = [
         last_sync(pipes_table.get_sync_status(pipe), has_data=bool(rows) or newest is not None, can_sync=can_sync),
         html.Dl(facts, className='mrsm-panel pipe-facts'),
-        ui.section('Columns', columns_table(pipe)),
+        ui.section('Columns', columns_table(named)),
     ]
-    indices = build_indices_table(pipe)
+    indices = build_indices_table(named)
     if indices is not None:
         sections.append(ui.section('Indices', indices))
     return html.Div(sections, id='pipe-overview')

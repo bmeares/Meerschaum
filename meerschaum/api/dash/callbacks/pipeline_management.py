@@ -197,7 +197,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 for key, value in (('parents', parents), ('children', children)):
                     if value is not ... and bool(value) != bool(draft.get(key)):
                         draft[key] = value or None
-                from meerschaum.api.dash.pipeline_editing import apply_edits
+                from meerschaum.api.dash.pipeline_editing import apply_edits, make_pipe
                 from meerschaum.api.dash import access
                 edits = draft.get('pipe_edits') or {}
                 definitions = list_pipelines(instance)
@@ -212,7 +212,8 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 ### and they may add only pipes they can see.
                 kept_hidden = access.hidden_members(selected, instance, viewer=viewer) if selected else []
                 for ref in draft.get('targets', []):
-                    if ref not in (draft.get('new_pipes') or {}) and not access.ref_is_visible(viewer, ref):
+                    new = ref in (draft.get('new_pipes') or {}) and make_pipe(ref).get_id() is None
+                    if not new and not access.ref_is_visible(viewer, ref):
                         raise PermissionError(f'{engine.ref_label(ref)} is not available.')
                 draft['targets'] = list(draft.get('targets', [])) + [
                     ref for ref in kept_hidden if ref not in draft.get('targets', [])
@@ -223,7 +224,6 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 for ref, parameters in sorted((draft.get('new_pipes') or {}).items()):
                     if ref not in draft.get('targets', []):
                         continue
-                    from meerschaum.api.dash.pipeline_editing import make_pipe
                     from meerschaum.api.dash import pipe_writes
                     pipe = make_pipe(ref, parameters)
                     if pipe.get_id() is None:
@@ -238,7 +238,10 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 if results:
                     remaining = {ref: edit for ref, edit in edits.items()
                                  if not any(saved_ref == ref and success for saved_ref, success, _ in results)}
-                    dash.set_props('pipeline-draft', {'data': {**draft, 'pipe_edits': remaining, 'undo': [], 'redo': []}})
+                    dash.set_props('pipeline-draft', {'data': {
+                        **draft, 'pipe_edits': remaining, 'undo': [], 'redo': [],
+                        'targets': [ref for ref in draft['targets'] if ref not in kept_hidden],
+                    }})
                 failed = [f'{ref}: {message}' for ref, success, message in results if not success]
                 if failed:
                     return alert_from_success_tuple((False, 'Partial shared Pipe edit results: ' + '; '.join(
@@ -249,7 +252,10 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                     layout=_clean_layout(layout) if layout else None,
                     access=(access.new_pipe_access(viewer) if not selected else None))
                 result = True, f"Saved Pipeline('{name}')."
-                dash.set_props('pipeline-definition', {'data': definition})
+                visible, hidden = access.partition_refs(viewer, definition['targets'])
+                dash.set_props('pipeline-definition', {
+                    'data': {**definition, 'targets': visible, 'hidden_members': hidden},
+                })
                 dash.set_props('pipeline-layout-draft', {'data': None})
                 dash.set_props('pipeline-draft-editor', {'open': False})
                 dash.set_props('pipeline-edit-mode', {'data': False})

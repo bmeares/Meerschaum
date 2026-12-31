@@ -13,7 +13,13 @@ fn definition(sql: &str, hidden: &HiddenTables) -> Result<(), String> {
 }
 
 fn api_query(sql: &str) -> Result<(), SqlError> {
-    check_sql(sql, &SqlPolicy::ReadOnlyApiQuery { hidden: None })
+    check_sql(
+        sql,
+        &SqlPolicy::ReadOnlyApiQuery {
+            hidden: None,
+            flavor: None,
+        },
+    )
 }
 
 /// The identifier chains and string literals v4's table-name scanner reads.
@@ -287,6 +293,7 @@ fn phrasing_is_parameterized_by_policy_profile() {
         "SELECT * FROM secret_counts",
         &SqlPolicy::ReadOnlyApiQuery {
             hidden: Some(&hidden),
+            flavor: None,
         },
     )
     .unwrap_err();
@@ -442,6 +449,15 @@ fn catalogs_that_show_rows_or_statements_are_always_refused() {
         "SELECT sql_text FROM sys.v_$sqlarea",
         "SELECT low_value FROM all_tab_col_statistics",
         "SELECT endpoint_actual_value FROM user_tab_histograms",
+        "SELECT sql_text FROM dba_sqlset_statements",
+        "SELECT * FROM sys.wrh$_sqltext",
+        "SELECT authinfo FROM pg_dist_authinfo",
+        "SELECT minimum_value FROM columnar.chunk",
+        "SELECT command FROM cron.job_run_details",
+        "SELECT command FROM msdb..sysjobsteps",
+        "SELECT * FROM cdc.dbo_t_CT",
+        "SELECT * FROM crdb_internal.cluster_queries",
+        "SELECT message FROM duckdb_logs()",
     ] {
         assert!(definition(sql, &none).is_err(), "{sql}");
         assert!(api_query(sql).is_err(), "{sql}");
@@ -463,9 +479,46 @@ fn catalogs_that_show_rows_or_statements_are_always_refused() {
         "SELECT hyper_v, user_statistics FROM t",
         "SELECT processlist, query_store_id FROM user_latency_histograms, events_statements_daily",
         "SELECT * FROM innodb_trx, slow_log, statements_with_errors",
+        "SELECT cron.job_id, columnar.chunk_size, cdc.amount FROM system.users, cron, cdc",
     ] {
         assert_eq!(definition(sql, &none), Ok(()));
     }
+}
+
+/// CockroachDB reads tables that a query gives by their number.
+#[test]
+fn cockroach_reads_no_table_by_its_number() {
+    // `sql:main` keeps `timescaledb-ha` for a `cockroachdb://` URI.
+    for flavor in ["cockroachdb", "timescaledb-ha", "postgresql"] {
+        let cockroach = hidden().with_flavor(Some(flavor));
+        for (sql, refused) in [
+            ("SELECT * FROM [SHOW QUERIES]", true),
+            ("SELECT * FROM system.users", true),
+            ("SELECT * FROM system.web_sessions", true),
+            ("SELECT * FROM system.zones", flavor == "cockroachdb"),
+            ("SELECT * FROM [107 AS t]", true),
+            ("SELECT * FROM a, [ /* x */ 107(1, 2) t]", true),
+            ("TABLE [0x6B AS t]", true),
+            ("SELECT * FROM [SHOW CLUSTER QUERIES]", true),
+            ("SELECT * FROM system.public.users", true),
+            ("SELECT * FROM [DELETE FROM t RETURNING *]", true),
+            ("SELECT * FROM [DELETE FROM t RETURNING a]", true),
+            ("SELECT * FROM [SELECT a FROM secret_counts]", true),
+            (
+                "SELECT ARRAY[1, 2], ARRAY[[1], [2]], a[1] AS b, system FROM t",
+                false,
+            ),
+        ] {
+            let checked = definition(sql, &cockroach);
+            assert_eq!(checked.is_err(), refused, "{sql}: {checked:?}");
+            let query = SqlPolicy::ReadOnlyApiQuery {
+                hidden: Some(&cockroach),
+                flavor: Some(flavor),
+            };
+            assert_eq!(check_sql(sql, &query).is_err(), refused, "{sql}");
+        }
+    }
+    assert_eq!(api_query("SELECT [2024 Sales] FROM [1 t]"), Ok(()));
 }
 
 /// The partitions of a hidden table hold its rows.
@@ -595,14 +648,20 @@ fn queries_reach_no_files_servers_or_settings() {
         "SELECT CreateTopology('t')",
         "SELECT lo_get(1)",
         "SELECT * FROM bt_page_items('i', 1)",
+        "SELECT create_intermediate_result('r', 'SELECT password_hash FROM mrs' || 'm_users')",
+        "SELECT alter_role_if_exists('x', 'COPY t TO ' || 'PROGRAM ''id''')",
+        "SELECT citus_internal.database_command('SELECT 1')",
+        "SELECT * FROM sys.dm_os_enumerate_filesystem('/etc', 'pass*')",
     ] {
         let api = SqlPolicy::ReadOnlyApiQuery {
             hidden: Some(&hidden),
+            flavor: None,
         };
         let host = SqlPolicy::ReadOnlyHostQuery { hidden: &hidden };
         for policy in [api, host, SqlPolicy::PipeDefinition { hidden: &hidden }] {
             assert!(check_sql(sql, &policy).is_err(), "{sql}");
         }
+        assert!(api_query(sql).is_err(), "{sql}");
     }
     for sql in [
         "SELECT 1 FROM t WHERE glob('a*', name) AND x GLOB 'b*'",
@@ -805,6 +864,7 @@ fn strings_whose_value_the_text_does_not_show_are_refused() {
         assert!(definition(sql, &hidden).is_err(), "definition: {sql:?}");
         let query = SqlPolicy::ReadOnlyApiQuery {
             hidden: Some(&hidden),
+            flavor: None,
         };
         assert!(check_sql(sql, &query).is_err(), "read_sql: {sql:?}");
     }

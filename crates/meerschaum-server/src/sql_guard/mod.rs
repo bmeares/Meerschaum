@@ -35,6 +35,7 @@
 //! The submodules are private: `lexer` reads a text the way each SQL dialect does, `policy`
 //! holds the checks each [`SqlPolicy`] runs, and this module exposes the interface.
 
+mod cockroach;
 mod lexer;
 mod policy;
 #[cfg(test)]
@@ -229,9 +230,11 @@ pub enum SqlPolicy<'a> {
     /// for administrators and `Some(...)` for non-administrators; keeps v4 MCP's protected-table
     /// refusal wording.
     ReadOnlyApiQuery {
-        /// Hidden tables for non-administrators (`None` skips hidden-table / catalog / `MRSM{}`
-        /// checks while still enforcing read-only, protected tables, and internal tables).
+        /// Hidden tables for non-administrators (`None` skips only the hidden-table, catalog and
+        /// `MRSM{}` checks).
         hidden: Option<&'a HiddenTables>,
+        /// The SQL flavor of the database.
+        flavor: Option<&'a str>,
     },
     /// A read-only SQL query from a native plugin host call (`read_sql` / `read_sql_with` /
     /// `tx_read_sql`) for an API caller.
@@ -396,6 +399,10 @@ impl HiddenTables {
 /// Check `sql` against a [`SqlPolicy`]. A definition must also pass as a sync rewrites it.
 pub fn check_sql(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     check_text(sql, policy)?;
+    // CockroachDB reads the rows of the statement in `FROM [SELECT ...]`.
+    if cockroach::is_possible(policy.flavor()) && sql.contains('[') {
+        check_text(&sql.replace('[', "(").replace(']', ")"), policy)?;
+    }
     if matches!(policy, SqlPolicy::PipeDefinition { .. }) {
         for rewritten in rewritten_definitions(sql) {
             check_text(&rewritten, policy)?;
@@ -423,6 +430,7 @@ fn rewritten_definitions(sql: &str) -> Vec<String> {
 fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
     let readings = Readings::new(sql);
     let phrasing = policy.phrasing();
+    let flavor = policy.flavor();
     for step in policy.steps() {
         match step {
             Step::Lexing => {
@@ -433,14 +441,11 @@ fn check_text(sql: &str, policy: &SqlPolicy<'_>) -> Result<(), SqlError> {
                     )));
                 }
             }
-            Step::Enclosed => {
-                let flavor = policy.hidden().and_then(|hidden| hidden.flavor.as_deref());
-                check_enclosed(&readings, flavor, phrasing)?;
-            }
+            Step::Enclosed => check_enclosed(&readings, flavor, phrasing)?,
             Step::ReadOnly => check_read_only(sql, &readings)?,
             Step::ProtectedTables => check_protected_tables(&readings)?,
             Step::InternalTables => {
-                check_internal_tables(sql, &readings, phrasing.internal_context)?;
+                check_internal_tables(sql, &readings, flavor, phrasing.internal_context)?;
             }
             Step::ServerFunctions => check_server_functions(&readings, phrasing)?,
             Step::ConfigReference => check_config_reference(sql, phrasing)?,
@@ -537,7 +542,7 @@ pub fn check_target(target: &str, hidden: &HiddenTables) -> Result<(), String> {
             "Refusing to target '{target}': it is one of Meerschaum's internal tables."
         ));
     }
-    if policy::is_row_catalog(last) || policy::is_row_view(schema, last) {
+    if policy::is_row_catalog(last) || policy::is_row_view(schema, last, hidden.flavor.as_deref()) {
         return Err(format!(
             "Refusing to target '{target}': it can show rows of other tables."
         ));

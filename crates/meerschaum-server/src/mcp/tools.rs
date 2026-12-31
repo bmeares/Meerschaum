@@ -1362,7 +1362,7 @@ async fn read_sql(args: &Map, cx: &ToolCx<'_>) -> Result<Value, ToolError> {
         let caller = caller_access(cx).await?;
         // A named SQL backend must be one of the instances this API serves, even for an
         // administrator. Its own registrations determine the hidden tables, not the default's.
-        connector(cx, Some(&ck))?;
+        let served = connector(cx, Some(&ck))?;
         access::guard::check_connector_teams(cx.state, &caller, &ck)
             .map_err(|e| ToolError::permission(e.detail_text()))?;
         let hidden = if caller.is_admin() {
@@ -1377,6 +1377,7 @@ async fn read_sql(args: &Map, cx: &ToolCx<'_>) -> Result<Value, ToolError> {
             &query,
             &SqlPolicy::ReadOnlyApiQuery {
                 hidden: hidden.as_ref(),
+                flavor: served.sql_flavor(),
             },
         )
         .map_err(map_sql_err)?;

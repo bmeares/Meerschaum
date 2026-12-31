@@ -506,6 +506,14 @@ def visible_registrations(
     """Read an instance's registrations and apply its reservation to the batch."""
     visible = pipe_visibility(viewer, instance)
     rows = [row for row in registered_pipes(instance, **filters) if visible(row[3])]
+    if not (viewer.no_auth or viewer.is_admin):
+        from meerschaum.api.dash.sql_guard import TARGET_KEYS, check_target
+        ### `_can_see()` checked the others' targets.
+        rows = [
+            row for row in rows
+            if any((row[3] or {}).get(key) for key in TARGET_KEYS)
+            or not check_target('_'.join([row[0].replace(':', '_'), *map(str, filter(None, row[1:3]))]), ())
+        ]
     shared = _shared_pipes(viewer, instance) if rows else ()
     return [row for row in rows if _keys_ref(*row[:3]) not in shared]
 
