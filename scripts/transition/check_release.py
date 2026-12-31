@@ -20,9 +20,10 @@ def seed():
 
 
 def compare():
-    from common import HERE, Run, SCRATCH
+    from common import HERE, Run, SCRATCH, prepare_v4
     from stage_v5 import Findings, snapshots
     (SCRATCH / 'tmp').mkdir(parents=True, exist_ok=True)
+    prepare_v4()
     run = Run(SCRATCH / 'work' / 'run-release')
     (run.work / 'spec_pipes.json').write_text(json.dumps({
         'pipes': [{'instance': 'sql:trn', 'ck': 'sql:trn', 'mk': 'upgrade', 'lk': None}],

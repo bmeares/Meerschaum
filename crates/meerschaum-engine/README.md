@@ -209,9 +209,6 @@ carry each node's window in words
 | `tests/planner_graph_suite/chunk_pipelining.rs` | `--chunk-pipelining`: a child pre-syncs a running parent's committed windows (extra `node_started`), tables identical to a sequential run, cursors advance exactly. |
 | `tests/planner_graph_suite/date_bounds.rs` | v4's `parse_date_bounds` on the fetch path: UTC-aware, naive and epoch-integer bounds. |
 
-Regenerate the v4 fixture with
-`scripts/parity/run.sh crates/meerschaum-engine/tests/fixtures/v4_sync/gen_v4_sync.py`.
-
 ## Worker integration
 
 `python::PythonRegistry::new(native, pool, manifest, config)` adds Python sources, custom

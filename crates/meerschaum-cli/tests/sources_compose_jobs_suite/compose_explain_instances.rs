@@ -1,7 +1,6 @@
 //! `mrsm compose explain` / `up --dry` over the REAL instance connectors.
 //!
-//! The expected output is recorded from the released v4.1.4 by
-//! `scripts/parity/gen_w9_compose_instance.py` (`scripts/parity/run.sh`) against a real SQLite
+//! The expected output was recorded from released v4.1.4 against a real SQLite
 //! instance, into `tests/fixtures/w9_compose_instance/expected.json`. The synthetic project
 //! (`projects/main`) has five registered or unregistered pipes (up to date, parameters added,
 //! outdated, not registered, temporary), `{{ Pipe() }}` references to a registered pipe with an

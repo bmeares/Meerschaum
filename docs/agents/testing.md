@@ -15,8 +15,8 @@ What the test harnesses need that their errors do not tell you. The isolation ru
   `MRSM_TEST_TIMESCALE_HA_URI` (`timescaledb-ha://`), `MRSM_TEST_MYSQL_URI`,
   `MRSM_TEST_MARIADB_URI`, `MRSM_TEST_MSSQL_URI`, `MRSM_TEST_ORACLE_URI` (`--features oracle`,
   needs Instant Client), `MRSM_TEST_GPKG_DIR`, `MRSM_TEST_DUCKDB_PATH` / `MRSM_TEST_DUCKDB_LIB`,
-  `MRSM_TEST_VALKEY_URI`, `MRSM_TEST_MQTT_URI`. `MRSM_TEST_PYTHON` picks the reference interpreter
-  for cross-implementation tests; `MRSM_TEST_KEEP=1` keeps their scratch state.
+  `MRSM_TEST_VALKEY_URI`, `MRSM_TEST_MQTT_URI`. The native worker uses `MRSM_PYTHON`.
+  The ignored team namespace test requires an explicit `MRSM_TEST_TEAM_PYTHON` with the current SDK.
 - The databases come from `tests/docker-compose.yaml`; host ports are in `tests/connectors.py` and
   `crates/meerschaum-connector-sql/README.md`.
 - `MRSM_DUCKDB_LIB` pins the native DuckDB library for a process (otherwise it is found in

@@ -215,6 +215,7 @@ step_guardrails() {
   log "Architectural guardrails"
   python3 -I "$REPO/scripts/check_architecture.py"
   local files=() scanner="scripts/check_fixture_hygiene.sh" path
+  "$REPO/$scanner"
   if [ -n "${MRSM_CI_HYGIENE_FILES:-}" ]; then
     mapfile -t files < "$MRSM_CI_HYGIENE_FILES"
   else
@@ -402,7 +403,7 @@ step_native_api_venv() {
   python="$(command -v "${PYTHON_BIN:-python3}")"
   uv="$("$REPO/scripts/ci/uv.sh")"
   local requirements=(requirements/api.txt requirements/dash.txt requirements/sql.txt requirements/pandas.txt requirements/polars.txt)
-  key="$({ cat "${requirements[@]}"
+  key="$({ echo uv; cat "${requirements[@]}"
            "$python" -c 'import sys; print(sys.version, sys.abiflags, sys.implementation.cache_tag)'
            date -u +%G-W%V; } | sha256sum | cut -c1-16)"
   mkdir -p "$CI_CACHE"
@@ -416,7 +417,7 @@ step_native_api_venv() {
       "$python" -m venv --without-pip "$venv"
       args=()
       for requirement in "$@"; do args+=(-r "$requirement"); done
-      "$uv" pip install --python "$venv/bin/python" pip "${args[@]}"
+      "$uv" pip install --python "$venv/bin/python" pip uv "${args[@]}"
       touch "$venv/.complete"
     fi
     # Older keys: two weeks after their creation no job can still use them.

@@ -250,7 +250,7 @@ impl PyValue {
         }
     }
 
-    /// Encode as tagged JSON, mirroring `enc()` in `tests/fixtures/gen_args.py`.
+    /// Encode as tagged JSON, matching `tests/fixtures/args.json`.
     pub fn to_fixture_json(&self) -> Value {
         fn tagged(kind: &str, fields: Vec<(&str, Value)>) -> Value {
             let mut map = Map::new();

@@ -1,5 +1,5 @@
 //! MCP contract tests (§7.2, §14): replay the JSON-RPC exchanges recorded from the Python v4 API
-//! server (`tests/fixtures/mcp.json`, from `gen_mcp.py`) against the Rust MCP server, backed by
+//! server (`tests/fixtures/mcp.json`) against the Rust MCP server, backed by
 //! the in-memory instance seeded identically, and compare statuses and normalized bodies.
 //!
 //! Normalization is `contract.rs`'s (credentials become `{slot}`s, volatile keys `<volatile>`,

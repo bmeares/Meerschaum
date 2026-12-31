@@ -1,4 +1,4 @@
-//! An upgraded v4.1.4 root (`fixtures/v4_root.json`, recorded by `fixtures/gen_v4_root.py`):
+//! An upgraded v4.1.4 root (`fixtures/v4_root.json`):
 //! v4's `meerschaum.yaml`, `stack.yaml` and `system.json`, and what v4's own `mrsm stack` does
 //! with them. v5's commands must leave the files as they are and generate the `db` service v4
 //! generates: no v5 default may be filled into a key the user's files have.

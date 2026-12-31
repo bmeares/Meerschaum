@@ -1,5 +1,4 @@
-//! Formatting parity: every case in `tests/fixtures/format.json` (recorded from v4 by
-//! `gen_format.py`) must render byte for byte the same in Rust.
+//! Formatting parity: every case in `tests/fixtures/format.json` (recorded from v4) must render byte for byte the same in Rust.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

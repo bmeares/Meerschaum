@@ -1,6 +1,6 @@
 //! Shared harness for the end-to-end worker tests: a temporary root directory and a temporary
 //! plugins directory populated with the synthetic plugins in `tests/plugins/`. Workers run the
-//! repository's SDK; comparisons run the released v4.1.4 package from the reference environment.
+//! repository's SDK and read back the synced rows against frozen v4.1.4 results.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -21,20 +21,6 @@ pub fn repo_root() -> PathBuf {
 /// The interpreter for the tests.
 pub fn python() -> PathBuf {
     meerschaum_worker::worker::default_python()
-}
-
-/// `major.minor` of an interpreter, or `None` when it cannot run.
-fn python_minor(python: &Path) -> Option<String> {
-    Command::new(python)
-        .args([
-            "-I",
-            "-c",
-            "import sys; print('%d.%d' % sys.version_info[:2])",
-        ])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 /// Whether Python with `pyarrow` and `pandas` is available (tests skip otherwise).
@@ -105,17 +91,6 @@ impl TestEnv {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plugins"),
             plugins.path(),
         );
-        // v4 imports pandas / pyarrow / SQLAlchemy from `<root>/venvs/mrsm`; reuse the repo's
-        // test venv so nothing is installed per test.
-        let shared_venv = repo_root().join("test_root/venvs/mrsm");
-        #[cfg(unix)]
-        if shared_venv.is_dir() {
-            let venvs = root.path().join("venvs");
-            std::fs::create_dir_all(&venvs).unwrap();
-            std::os::unix::fs::symlink(&shared_venv, venvs.join("mrsm")).unwrap();
-        }
-        #[cfg(not(unix))]
-        let _ = shared_venv;
         TestEnv {
             root,
             plugins,
@@ -160,7 +135,7 @@ impl TestEnv {
                 self.plugins.path().to_string_lossy().into_owned(),
             ),
             // Fetch-only tests use sql:main as an inert pipe key. Always resolve it to this
-            // test's disposable SQLite file if v4 consults its instance capabilities.
+            // test's disposable SQLite file.
             (
                 "MRSM_SQL_MAIN".to_string(),
                 format!(
@@ -192,48 +167,7 @@ impl TestEnv {
         cmd
     }
 
-    /// The released reference, outside the source tree and isolated from Python import overrides.
-    pub fn reference_command(&self, code: &str) -> Command {
-        let python = std::env::var_os("MRSM_TEST_PYTHON")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| repo_root().join(".venv-ref/bin/python"));
-        let guard = "import meerschaum as _reference\n\
-            assert _reference.__version__ == '4.1.4', \
-            f'Expected released Meerschaum 4.1.4, imported {_reference.__version__} from {_reference.__file__}'\n";
-        let mut cmd = Command::new(&python);
-        cmd.args(["-s", "-E", "-c", &format!("{guard}{code}")])
-            .current_dir(self.root.path())
-            .env_remove("PYTHONPATH")
-            .env_remove("PYTHONHOME")
-            .env_remove("TMUX")
-            .env_remove("TMUX_PANE");
-        for (key, value) in self.env() {
-            if key != "PYTHONPATH" {
-                cmd.env(key, value);
-            }
-        }
-        // v4 and the worker share this root, and so its plugin environments, only when they run
-        // the same Python: v4 imports a plugin only from `venvs/<plugin>/lib/python3.X/site-packages`
-        // for its own 3.X (otherwise it reports the plugin's connector as invalid). Give it
-        // separate, empty plugin environments; its packages come from the reference venv itself.
-        if let Some(reference_minor) = python_minor(&python)
-            .filter(|minor| Some(minor) != python_minor(&self::python()).as_ref())
-        {
-            let venvs = self.root.path().join("venvs_reference");
-            let site = format!("lib/python{}/site-packages", reference_minor);
-            for entry in std::fs::read_dir(self.plugins.path()).unwrap().flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let name = name.strip_suffix(".py").unwrap_or(&name);
-                if !name.starts_with(['.', '_']) {
-                    std::fs::create_dir_all(venvs.join(name).join(&site)).unwrap();
-                }
-            }
-            cmd.env("MRSM_VENVS_DIR", venvs);
-        }
-        cmd
-    }
-
-    /// Run Python and return stdout (panicking with stderr on failure).
+    /// Run a script with the current SDK.
     pub fn run_python(&self, code: &str) -> String {
         let out = self.python_command(code).output().expect("python runs");
         assert!(
@@ -274,88 +208,53 @@ impl TestEnv {
     }
 }
 
-/// Sync with v4 into `v4_instance`, then dump both instances' `get_data()` through v4.
-pub const V4_COMPARE: &str = r#"
+/// Read back the worker's output through the SDK, including dtypes and registered columns.
+pub fn assert_recording(env: &TestEnv, case: &str, connector: &str, instance: &str) {
+    let mut recordings: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/worker_results.json")).unwrap();
+    // The SDK preserves object columns from custom connectors. The v4 pandas
+    // reader inferred a string dtype for this plugin's labels.
+    if case == "custom" {
+        for result in recordings[case].as_object_mut().unwrap().values_mut() {
+            assert_eq!(result["dtypes"]["label"], "str");
+            result["dtypes"]["label"] = "object".into();
+        }
+    }
+    let expected = &recordings[case];
+    let metrics = expected.as_object().unwrap().keys().collect::<Vec<_>>();
+    let mut cmd = env.python_command(
+        r#"
 import json, sys
 import meerschaum as mrsm
 from meerschaum.utils.dtypes import json_serialize_value
-shapes = json.loads(sys.argv[1])
-connector = sys.argv[2]
-syncs = int(sys.argv[3])
-v4_instance, rs_instance = sys.argv[4], sys.argv[5]
-out = {'v4_sync': {}, 'data': {}}
-for shape in shapes:
-    pipe = mrsm.Pipe(connector, shape, instance=v4_instance)
-    for _ in range(syncs):
-        out['v4_sync'][shape] = list(pipe.sync())
-for shape in shapes:
-    out['data'][shape] = {}
-    for inst in (v4_instance, rs_instance):
-        pipe = mrsm.Pipe(connector, shape, instance=inst)
-        df = pipe.get_data()
-        if df is None:
-            out['data'][shape][inst] = None
-            continue
-        out['data'][shape][inst] = {
-            'columns': sorted(df.columns),
-            'dtypes': {c: str(t) for c, t in sorted(df.dtypes.items())},
-            'records': json.loads(json.dumps(
-                [dict(sorted(r.items())) for r in df.to_dict(orient='records')],
-                default=json_serialize_value,
-            )),
-            'parameters_columns': pipe.columns,
-        }
-print('\n@@JSON@@' + json.dumps(out))
-"#;
-
-/// Sync `connector`'s `metrics` with v4 into `v4_instance` (`syncs` times each), then read
-/// both `v4_instance` and `rs_instance` back through v4's `get_data()`.
-pub fn v4_compare(
-    env: &TestEnv,
-    connector: &str,
-    metrics: &[&str],
-    syncs: usize,
-    v4_instance: &str,
-    rs_instance: &str,
-) -> serde_json::Value {
-    let mut cmd = env.reference_command(V4_COMPARE);
-    cmd.arg(serde_json::to_string(metrics).unwrap())
+out = {}
+for metric in json.loads(sys.argv[1]):
+    pipe = mrsm.Pipe(sys.argv[2], metric, instance=sys.argv[3])
+    df = pipe.get_data()
+    out[metric] = {
+        'columns': sorted(df.columns),
+        'dtypes': {c: str(t) for c, t in df.dtypes.items()},
+        'records': df.to_dict(orient='records'),
+        'parameters_columns': dict(pipe.columns),
+    }
+print('\n@@JSON@@' + json.dumps(out, default=json_serialize_value))
+"#,
+    );
+    let out = cmd
+        .arg(serde_json::to_string(&metrics).unwrap())
         .arg(connector)
-        .arg(syncs.to_string())
-        .arg(v4_instance)
-        .arg(rs_instance);
-    let out = cmd.output().expect("python runs");
+        .arg(instance)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success(),
-        "v4 comparison failed:\n{stdout}\n{}",
+        "{stdout}\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let json = stdout.rsplit("@@JSON@@").next().unwrap();
-    serde_json::from_str(json).expect("valid JSON")
-}
-
-/// Assert that every metric synced with v4 and that both instances hold the same data.
-pub fn assert_same_data(
-    result: &serde_json::Value,
-    metrics: &[&str],
-    v4_instance: &str,
-    rs_instance: &str,
-) {
-    let mut failures = Vec::new();
-    for shape in metrics {
-        let v4_sync = &result["v4_sync"][shape];
-        assert_eq!(v4_sync[0], true, "v4 failed to sync {shape}: {v4_sync}");
-        let data = &result["data"][shape];
-        let v4 = &data[v4_instance];
-        let rs = &data[rs_instance];
-        if v4 != rs {
-            failures.push(format!(
-                "{shape}:\n  v4: {}\n  rs: {}",
-                serde_json::to_string(v4).unwrap(),
-                serde_json::to_string(rs).unwrap()
-            ));
-        }
+    let actual: serde_json::Value =
+        serde_json::from_str(stdout.rsplit("@@JSON@@").next().unwrap()).unwrap();
+    for metric in metrics {
+        assert_eq!(actual[metric], expected[metric], "{case}: {metric}");
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

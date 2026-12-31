@@ -352,12 +352,8 @@ def api(run, F, flavor):
     for which in ('v4', 'v5'):
         env = run.env(v5=(which != 'v4'))
         argv = run.argv(which)
-        if which == 'v4':
-            # The v4 baseline server runs in the pinned oracle venv (a fresh PyPI install lacks a working
-            # python-multipart/fastapi pairing: its `POST /login` answers 400). Same root, same instance.
-            ref = os.environ.get('MRSM_TRANSITION_V4_API_PY') or str(REPO / '.venv-ref' / 'bin' / 'python')
-            if not os.path.exists(ref):
-                ref = str(V4_PY)
+        if which == 'v4' and os.environ.get('MRSM_TRANSITION_V4_API_PY'):
+            ref = os.environ['MRSM_TRANSITION_V4_API_PY']
             argv = [ref, '-s', '-E', '-m', 'meerschaum']
             env['UV_PYTHON'] = ref
         try:
@@ -671,10 +667,8 @@ def dash(run, F, flavor):
     for which, base_paths in (('v4', ('/dash/counts', '/dash/_dash-update-component')), ('v5', ('/dash/counts', '/dash/_dash-update-component'))):
         env = run.env(v5=(which != 'v4'))
         argv = run.argv(which)
-        if which == 'v4':
-            ref = os.environ.get('MRSM_TRANSITION_V4_API_PY') or str(REPO / '.venv-ref' / 'bin' / 'python')
-            if not os.path.exists(ref):
-                ref = str(V4_PY)
+        if which == 'v4' and os.environ.get('MRSM_TRANSITION_V4_API_PY'):
+            ref = os.environ['MRSM_TRANSITION_V4_API_PY']
             argv = [ref, '-s', '-E', '-m', 'meerschaum']
             env['UV_PYTHON'] = ref
         try:

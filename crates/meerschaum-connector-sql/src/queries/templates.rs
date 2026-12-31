@@ -1,5 +1,4 @@
-//! SQL templates copied verbatim from `meerschaum/utils/sql.py` by a generator script
-//! (see `tests/fixtures/gen_queries.py`, which re-checks them). Do not edit by hand.
+//! SQL templates from v4's `meerschaum/utils/sql.py`, checked by the golden query tests.
 #![allow(missing_docs)]
 
 /// `UPDATE_QUERIES` (`utils/sql.py:74`): key → list of templates.

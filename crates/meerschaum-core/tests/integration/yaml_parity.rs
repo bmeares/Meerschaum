@@ -1,5 +1,5 @@
 //! Parity: the lossless YAML codec behaves like released v4.1.4 (PyYAML) on the corpus in
-//! `fixtures/yaml_corpus.py`, recorded by `fixtures/gen_yaml.py` into `fixtures/yaml_parity.json`.
+//! `fixtures/yaml_corpus.py`, recorded in `fixtures/yaml_parity.json`.
 //!
 //! - `load` / `safe_load` build the same typed tree (or fail with the same exception class and
 //!   message) for every YAML text.
@@ -26,7 +26,7 @@ use serde_json::Value as J;
 
 fn fixture() -> J {
     let text = std::fs::read_to_string(common::fixtures().join("yaml_parity.json"))
-        .expect("yaml_parity.json (run scripts/parity/run.sh crates/meerschaum-core/tests/fixtures/gen_yaml.py)");
+        .expect("yaml_parity.json");
     serde_json::from_str(&text).expect("valid fixture")
 }
 

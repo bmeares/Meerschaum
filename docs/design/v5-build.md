@@ -1,6 +1,6 @@
 # Meerschaum v5: build, CI and Docker
 
-Companion to `docs/design/v5.0.0.md` (§10.2 reference harness, §12.1 size gate, §13 milestones, §15 risks).
+Companion to `docs/design/v5.0.0.md` (§10.2 compatibility fixtures, §12.1 size gate, §13 milestones, §15 risks).
 Coding conventions are in `CODING_STANDARDS.md`; crate layering and crates.io publishing in `crates/README.md`.
 
 ## Build matrix
@@ -221,7 +221,7 @@ tested and promoted is in "Docker publication" below.
 
 Each runner keeps its own physical Cargo target; no targets or build locks are merged. Hosted
 caches remain keyed by target/profile and save on `main` only. Self-hosted runners preserve
-`target`, `.venv-ref` and `.venv-test`; sccache adds a bounded shared dependency cache. The disk
+`target` and `.venv-test`; sccache adds a bounded shared dependency cache. The disk
 guard measures the resolved target filesystem and its actual size, including symlinked targets.
 `cargo-nextest` still runs all selected Rust tests, followed by doctests. Tool downloads remain
 version/checksum pinned; mold remains opt-in.
@@ -237,7 +237,7 @@ cached and record the tested commit, profile and binary hashes. Runner targets r
 One runner serializes every job; three runner instances on this host let `clippy`, `test` and `pytest` run side by side.
 Do not register or start them from CI or from an agent: the maintainer applies this once.
 
-Layout. Each runner has its own directory and therefore its own workspace, `target/`, `.venv-ref`, `.venv-test` and `test_root`
+Layout. Each runner has its own directory and therefore its own workspace, `target/`, `.venv-test` and `test_root`
 (nothing is shared between workspaces except what is listed below). Keep them on the big disk: the root filesystem may have
 little free space and one workspace's `target/` is about 50 GB. `BIG` below is a directory there.
 
@@ -301,7 +301,7 @@ Isolation between concurrent jobs:
 | Shared resource | Handling |
 |---|---|
 | Backend containers and API processes | Each Python lane owns a unique Compose project, volumes, random loopback database ports, API port and scratch configuration. Ownership checks protect cleanup. The deployed Stack and fixed service ports are untouched. |
-| `target/`, `.venv-ref`, `.venv-test`, `test_root`, the build lock `target/.build-py.lock` | per workspace (per runner): no sharing, no locking between runners |
+| `target/`, `.venv-test`, `test_root`, the build lock `target/.build-py.lock` | per workspace (per runner): no sharing, no locking between runners |
 | the compile work of dependencies | shared through sccache (one server per user, same `SCCACHE_DIR`): a second runner's cold build is mostly cache hits |
 | `~/.cargo` (registry, git checkouts), the `rustup` toolchain | cargo and rustup take their own locks; safe |
 | `${MRSM_CI_CACHE}/duckdb`, `/bin`, `/sccache` | written by atomic `mv` (`duckdb_lib.sh`, `ci_tools.sh`); sccache is concurrent by design |
@@ -323,7 +323,6 @@ scripts/rust/ci.sh guardrails     # architecture rules + hygiene scan of tracked
 scripts/rust/ci.sh fmt clippy     # any subset, in order (fmt also runs scripts/check_packaging.py)
 scripts/rust/ci.sh check          # the hosted legs
 scripts/rust/ci.sh disk-guard     # cargo clean if < MRSM_CI_MIN_FREE_GB (default 10) GiB free
-scripts/rust/ci.sh parity         # reference harness (below)
 ```
 
 CI also sets `CARGO_INCREMENTAL=0`, which only changes how workspace crates are cached, not the results.
@@ -337,45 +336,24 @@ step reaps its own detached children on exit or cancellation and fails if any su
 A runner (`~/actions-runner`, workspace `_work/<repo>/<repo>`) is persistent, so its `target/` is the build cache; sccache adds a
 host-wide dependency cache on top (see "CI: what runs when"). There is no `actions/cache` on the self-hosted legs and no second
 target directory. Self-hosted checkouts use `clean: false` followed by
-`git clean -ffdx -e /target -e /.venv-ref -e /.venv-test`; **neither `rust.yaml` nor `pytest.yaml` wipes `target/`**. Expect a
+`git clean -ffdx -e /target -e /.venv-test`; **neither `rust.yaml` nor `pytest.yaml` wipes `target/`**. Expect a
 runner's `target/` to hold debug, clippy, `ci` and release artifacts for the whole graph (tens of GB once Polars and Arrow are in the
 graph; the `ci` layer is about 2 GB, the dispatch-only release layer the largest), in addition to the development checkout's own
 `target/`. `disk-guard` runs before the clippy, test, frontcrate and test-artifact jobs: below 10 GB free it first drops the `release` and `ci`
 layers (`cargo clean --release`, `cargo clean --profile ci`) and only then runs a full `cargo clean`. `pytest.yaml` preserves the same
-`target/`, `.venv-ref/` and `.venv-test/` caches and builds the native extension with the interpreter used by its test script (the
+`target/` and `.venv-test/` caches and builds the native extension with the interpreter used by its test script (the
 test venv is only reinstalled when its dependency hash changes). Maturin runs from an isolated tool environment under `RUNNER_TEMP`.
 The hosted legs use `Swatinem/rust-cache`, which stores its cache with GitHub, not on this host.
 
-## Reference harness (§10.2)
+## Compatibility recordings (§10.2)
 
-Golden fixtures are generated by the **released** `meerschaum==4.1.4`, never by the working tree.
+Rust tests replay the frozen v4.1.4 fixtures. Python tests replay the connector recordings and
+the separate Python-mode results in `tests/oracle/`. See [ADR 0018](../adr/0018-frozen-compatibility-fixtures.md).
 
-```bash
-scripts/parity/setup_reference.sh            # .venv-ref/: uv venv --seed (Python 3.14) + meerschaum[core,formatting]==4.1.4
-                                             # + pinned data libraries from scripts/parity/requirements.txt
-scripts/parity/run.sh crates/meerschaum-kernel/tests/fixtures/gen_dtypes.py
-scripts/rust/ci.sh parity                    # all generators, then fails on any diff or untracked file in the fixture dirs
-```
-
-`run.sh` never uses the ambient interpreter. It starts `.venv-ref/bin/python -s -E`, so the stale
-`~/.local` install and `PYTHONPATH` are both ignored. It imports `meerschaum` from `.venv-ref` and
-asserts the version is 4.1.4 *before* the generator runs. The generator then runs as `__main__` from
-the repository root, the same as `python gen_x.py`. Because the reference package is already in
-`sys.modules`, a generator that adds the repository to `sys.path` still gets 4.1.4.
-
-`run.sh` also sets these variables:
-
-- `MRSM_ROOT_DIR=.venv-ref/mrsm_root`, so v4's own venvs stay separate from `test_root`.
-- `MRSM_PLUGINS_DIR=tests/plugins`.
-- `UV_PYTHON` points at the reference interpreter. v4 creates venvs with a bare `uv venv`, which
-  would otherwise pick uv's preferred Python.
-- `MRSM_PARITY_REFERENCE=4.1.4`. A generator that asserts it imported the repository's `meerschaum`
-  must accept the reference when this variable is set.
-
-The data libraries (pandas, numpy, pyarrow, shapely, pyproj, geopandas, pyogrio, geoarrow-types, polars,
-pytz) are pinned in `scripts/parity/requirements.txt` to the versions the committed fixtures were made
-with. Change a pin only together with regenerating every fixture. `.venv-ref/` takes about 750 MB, is
-git-ignored, and persists on the runner.
+On release runs the core pytest shard runs `scripts/transition/check_release.py` with the installed
+wheel. The transition harness uses `uv venv --seed` and installs `meerschaum==4.1.4` under
+`MRSM_TRANSITION_DIR/venv-v4`. The local `scripts/transition/run.sh` uses the same setup.
+An explicit `MRSM_TRANSITION_V4_PY` selects an existing installation and bypasses setup.
 
 ## Python packaging (D8, D9, D20)
 
@@ -577,18 +555,15 @@ against crates.io. Because it is one of the sealed checks, the real `cargo publi
 
 ## Fixture hygiene
 
-Recorded fixtures are scanned by `scripts/check_fixture_hygiene.sh` (run by the parity job after
-the reference regeneration, by the `guardrails` job over changed files, and by hand before any commit
+Recorded fixtures are scanned by `scripts/check_fixture_hygiene.sh` (run by the `guardrails` job over changed files, and by hand before any commit
 that touches `crates/*/tests/fixtures`). It fails on captured process environments, Claude Code or
 desktop session variables, home directories, the maintainer's handle in a path or e-mail, private
-project names and credential shapes. By default it skips `*.py` (generators name what they scrub) and
+project names and credential shapes. By default it skips `*.py` and
 `*.md`. `--public [PATH ...]` (default: every tracked file) scans docs and code, Markdown and Python
 included, with every pattern except the captured-environment variable names, which code and docs
 mention legitimately. Each allowed exception is one pattern in one file, listed in the script.
-Generators that start
-a Python reference server or daemon must do so with `env -i` plus only `PATH`, a temporary `HOME`,
-`MRSM_ROOT_DIR`, `MRSM_PLUGINS_DIR` and `PYTHONHASHSEED=0`, and must replace minted credentials, pids,
-timestamps and absolute paths with placeholders before writing.
+Use synthetic data and replace minted credentials, pids, timestamps and absolute paths with
+placeholders before writing new cases.
 
 ## Intentional changes to v4 behavior
 

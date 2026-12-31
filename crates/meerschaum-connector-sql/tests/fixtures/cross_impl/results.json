@@ -1,0 +1,261 @@
+{
+  "0": [
+    [
+      true,
+      "Inserted 2, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 2, updated 0 rows."
+    ],
+    [
+      true,
+      "Upserted 1 row."
+    ],
+    [
+      true,
+      "Inserted 1, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 2, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 2, updated 0 rows."
+    ]
+  ],
+  "1": [
+    [
+      true,
+      "Inserted 1, updated 1 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 1 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 1 rows."
+    ],
+    [
+      true,
+      "Upserted 2 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 1 rows."
+    ],
+    [
+      true,
+      "Inserted 0, updated 1 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 1 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 1 rows."
+    ]
+  ],
+  "read": {
+    "xi:basic:None": [
+      {
+        "dt": "2024-01-01 00:00:00+00:00",
+        "id": "1",
+        "val": "1.5"
+      },
+      {
+        "dt": "2024-01-02 00:00:00+00:00",
+        "id": "2",
+        "val": "3.5"
+      },
+      {
+        "dt": "2024-01-03 00:00:00+00:00",
+        "id": "3",
+        "val": "4.0"
+      }
+    ],
+    "xi:basic:None:sync_time": "2024-01-03 00:00:00+00:00",
+    "xi:basic:None:rowcount": 3,
+    "xi:basic:None:columns_types": {
+      "dt": "TIMESTAMP",
+      "id": "BIGINT",
+      "val": "FLOAT"
+    },
+    "xi:types:loc": [
+      {
+        "dt": "2024-01-01 00:00:00+00:00",
+        "id": "1",
+        "j": "{'a': [1, 2], 'b': 1}",
+        "n": "1.23",
+        "u": "00000000-0000-0000-0000-000000000005",
+        "by": "b'abc'",
+        "b": "True",
+        "i": "3",
+        "f": "2.5",
+        "s": "updated",
+        "d": "2024-01-02",
+        "n2": "3.14"
+      },
+      {
+        "dt": "2024-01-05 12:30:00+00:00",
+        "id": "2",
+        "j": "{'a': None, 'z': [1, 'two']}",
+        "n": "-10.5",
+        "u": "deadbeef-abba-babe-cafe-decafc0ffee5",
+        "by": "b'\\x00\\xff'",
+        "b": "False",
+        "i": "-7",
+        "f": "-0.25",
+        "s": "x",
+        "d": "2023-12-31",
+        "n2": "2.00"
+      }
+    ],
+    "xi:types:loc:sync_time": "2024-01-05 12:30:00+00:00",
+    "xi:types:loc:rowcount": 2,
+    "xi:types:loc:columns_types": {
+      "dt": "TIMESTAMP",
+      "id": "BIGINT",
+      "j": "TEXT",
+      "n": "TEXT",
+      "u": "TEXT",
+      "by": "BLOB",
+      "b": "FLOAT",
+      "i": "BIGINT",
+      "f": "FLOAT",
+      "s": "TEXT",
+      "d": "DATE",
+      "n2": "TEXT(10) COLLATE \"2\""
+    },
+    "xi:intaxis:None": [
+      {
+        "ts": "1",
+        "v": "10"
+      },
+      {
+        "ts": "2",
+        "v": "21"
+      },
+      {
+        "ts": "3",
+        "v": "30"
+      }
+    ],
+    "xi:intaxis:None:sync_time": "3",
+    "xi:intaxis:None:rowcount": 3,
+    "xi:intaxis:None:columns_types": {
+      "ts": "BIGINT",
+      "v": "BIGINT"
+    },
+    "xi:upsert:None": [
+      {
+        "pk": "1",
+        "dt": "2024-02-01 00:00:00+00:00",
+        "v": "b"
+      },
+      {
+        "pk": "2",
+        "dt": "2024-02-02 00:00:00+00:00",
+        "v": "c"
+      }
+    ],
+    "xi:upsert:None:sync_time": "2024-02-02 00:00:00+00:00",
+    "xi:upsert:None:rowcount": 2,
+    "xi:upsert:None:columns_types": {
+      "pk": "BIGINT",
+      "dt": "TIMESTAMP",
+      "v": "TEXT"
+    },
+    "xi:nodt:None": [
+      {
+        "id": "1",
+        "a": "2"
+      },
+      {
+        "id": "2",
+        "a": "3"
+      }
+    ],
+    "xi:nodt:None:sync_time": null,
+    "xi:nodt:None:rowcount": 2,
+    "xi:nodt:None:columns_types": {
+      "id": "BIGINT",
+      "a": "BIGINT"
+    },
+    "xi:newcols:None": [
+      {
+        "dt": "2024-03-01 00:00:00+00:00",
+        "id": "1",
+        "a": "1",
+        "b": "new"
+      }
+    ],
+    "xi:newcols:None:sync_time": "2024-03-01 00:00:00+00:00",
+    "xi:newcols:None:rowcount": 1,
+    "xi:newcols:None:columns_types": {
+      "dt": "TIMESTAMP",
+      "id": "BIGINT",
+      "a": "BIGINT",
+      "b": "TEXT"
+    },
+    "sql:xi:inplace:None": [
+      {
+        "dt": "2024-01-01 00:00:00+00:00",
+        "id": "1",
+        "val": "1.5"
+      },
+      {
+        "dt": "2024-01-02 00:00:00+00:00",
+        "id": "2",
+        "val": "3.5"
+      },
+      {
+        "dt": "2024-01-03 00:00:00+00:00",
+        "id": "3",
+        "val": "4.0"
+      }
+    ],
+    "sql:xi:inplace:None:sync_time": "2024-01-03 00:00:00+00:00",
+    "sql:xi:inplace:None:rowcount": 3,
+    "sql:xi:inplace:None:columns_types": {
+      "dt": "NUMERIC",
+      "id": "INTEGER",
+      "val": "REAL"
+    },
+    "sql:xi:templated:None": [
+      {
+        "dt": "2024-01-01 00:00:00+00:00",
+        "id": "1",
+        "val2": "3.0"
+      },
+      {
+        "dt": "2024-01-02 00:00:00+00:00",
+        "id": "2",
+        "val2": "7.0"
+      },
+      {
+        "dt": "2024-01-03 00:00:00+00:00",
+        "id": "3",
+        "val2": "8.0"
+      }
+    ],
+    "sql:xi:templated:None:sync_time": "2024-01-03 00:00:00+00:00",
+    "sql:xi:templated:None:rowcount": 3,
+    "sql:xi:templated:None:columns_types": {
+      "dt": "NUMERIC",
+      "id": "INTEGER",
+      "val2": "NULL"
+    }
+  }
+}

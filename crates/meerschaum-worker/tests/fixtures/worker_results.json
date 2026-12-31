@@ -1,0 +1,598 @@
+{
+  "shapes": {
+    "docs": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "label": "row-2",
+          "val": 1.0
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "docs_strdates": {
+      "columns": [
+        "dt",
+        "id",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "val": "int64[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "val": 0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 1,
+          "val": 1
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "val": 2
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "columns": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "label": "row-2",
+          "val": 1.0
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "df": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "label": "row-2",
+          "val": 1.0
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "polars": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "label": "row-2",
+          "val": 1.0
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "json": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "label": "row-2",
+          "val": 1.0
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "lines": {
+      "columns": [
+        "dt",
+        "id",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "val": "int64[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "val": 1
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "val": 2
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "generator": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:10:00+00:00",
+          "id": 1,
+          "label": "row-10",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:11:00+00:00",
+          "id": 2,
+          "label": "row-11",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:20:00+00:00",
+          "id": 1,
+          "label": "row-20",
+          "val": 9.5
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "special": {
+      "columns": [
+        "amount",
+        "dt",
+        "id",
+        "meta",
+        "raw",
+        "uid"
+      ],
+      "dtypes": {
+        "amount": "object",
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "meta": "object",
+        "raw": "object",
+        "uid": "object"
+      },
+      "records": [
+        {
+          "amount": "1.10",
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "meta": {
+            "a": 1,
+            "b": [
+              1,
+              2
+            ]
+          },
+          "raw": "AAE=",
+          "uid": "12345678-1234-5678-1234-567812345678"
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "bounds": {
+      "columns": [
+        "begin",
+        "dt",
+        "end",
+        "id"
+      ],
+      "dtypes": {
+        "begin": "string",
+        "dt": "datetime64[us, UTC]",
+        "end": "string",
+        "id": "int64[pyarrow]"
+      },
+      "records": [
+        {
+          "begin": "None",
+          "dt": "2024-01-01T00:00:00+00:00",
+          "end": "None",
+          "id": 1
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "hooked": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "label": "string",
+        "val": "double[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:30:00+00:00",
+          "id": 1,
+          "label": "row-30",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:31:00+00:00",
+          "id": 2,
+          "label": "row-31",
+          "val": 0.5
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    }
+  },
+  "incremental": {
+    "bounds": {
+      "columns": [
+        "begin",
+        "dt",
+        "end",
+        "id"
+      ],
+      "dtypes": {
+        "begin": "string",
+        "dt": "datetime64[us, UTC]",
+        "end": "string",
+        "id": "int64[pyarrow]"
+      },
+      "records": [
+        {
+          "begin": "2023-12-31 23:30:00+00:00",
+          "dt": "2024-01-01T00:00:00+00:00",
+          "end": null,
+          "id": 1
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    }
+  },
+  "custom": {
+    "docs": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "timestamp[us, tz=UTC][pyarrow]",
+        "id": "int64",
+        "label": "str",
+        "val": "float64"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:02:00+00:00",
+          "id": 1,
+          "label": "row-2",
+          "val": 1.0
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    },
+    "generator": {
+      "columns": [
+        "dt",
+        "id",
+        "label",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "timestamp[us, tz=UTC][pyarrow]",
+        "id": "int64",
+        "label": "str",
+        "val": "float64"
+      },
+      "records": [
+        {
+          "dt": "2024-01-01T00:00:00+00:00",
+          "id": 1,
+          "label": "row-0",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:01:00+00:00",
+          "id": 2,
+          "label": "row-1",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:10:00+00:00",
+          "id": 1,
+          "label": "row-10",
+          "val": 0.0
+        },
+        {
+          "dt": "2024-01-01T00:11:00+00:00",
+          "id": 2,
+          "label": "row-11",
+          "val": 0.5
+        },
+        {
+          "dt": "2024-01-01T00:20:00+00:00",
+          "id": 1,
+          "label": "row-20",
+          "val": 9.5
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    }
+  },
+  "batches": {
+    "batches": {
+      "columns": [
+        "dt",
+        "id",
+        "val"
+      ],
+      "dtypes": {
+        "dt": "datetime64[us, UTC]",
+        "id": "int64[pyarrow]",
+        "val": "int64[pyarrow]"
+      },
+      "records": [
+        {
+          "dt": "2024-02-01T00:00:00+00:00",
+          "id": 1,
+          "val": 1
+        },
+        {
+          "dt": "2024-02-01T00:01:00+00:00",
+          "id": 1,
+          "val": 2
+        }
+      ],
+      "parameters_columns": {
+        "datetime": "dt",
+        "id": "id"
+      }
+    }
+  },
+  "feed": {
+    "readings": {
+      "columns": [
+        "reading",
+        "sensor",
+        "ts"
+      ],
+      "dtypes": {
+        "reading": "int64[pyarrow]",
+        "sensor": "string",
+        "ts": "datetime64[us]"
+      },
+      "records": [
+        {
+          "reading": 0,
+          "sensor": "alpha",
+          "ts": "2024-04-01T00:00:00Z"
+        },
+        {
+          "reading": 10,
+          "sensor": "alpha",
+          "ts": "2024-04-01T01:00:00Z"
+        },
+        {
+          "reading": 20,
+          "sensor": "alpha",
+          "ts": "2024-04-01T02:00:00Z"
+        },
+        {
+          "reading": 30,
+          "sensor": "alpha",
+          "ts": "2024-04-01T03:00:00Z"
+        }
+      ],
+      "parameters_columns": {}
+    }
+  }
+}

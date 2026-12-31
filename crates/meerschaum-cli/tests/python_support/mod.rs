@@ -1,4 +1,4 @@
-//! The current Python worker's interpreter; `.venv-ref` belongs to released-v4 comparisons.
+//! The current Python worker's interpreter.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

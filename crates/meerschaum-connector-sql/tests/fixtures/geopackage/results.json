@@ -1,0 +1,82 @@
+{
+  "sync": [
+    [
+      true,
+      "Inserted 2, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 3, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 1, updated 0 rows."
+    ],
+    [
+      true,
+      "Inserted 2, updated 0 rows."
+    ]
+  ],
+  "read": {
+    "geo_parcels": {
+      "rows": [
+        {
+          "dt": "2024-01-01 00:00:00+00:00",
+          "id": "1",
+          "name": "a",
+          "area": "1.5",
+          "geometry": "MULTIPOLYGON (((0 0, 1 0, 1 1, 0 1, 0 0)))"
+        },
+        {
+          "dt": "2024-01-02 00:00:00+00:00",
+          "id": "2",
+          "name": "b",
+          "area": "2.5",
+          "geometry": "MULTIPOLYGON (((10 10, 12 10, 12 13, 10 13, 10 10)), ((20 20, 21 20, 21 21, 20 21, 20 20)))"
+        }
+      ]
+    },
+    "geo_points": {
+      "rows": [
+        {
+          "dt": "2024-01-01 00:00:00+00:00",
+          "id": "1",
+          "v": "1",
+          "geom": "POINT (-82.4 34.85)"
+        },
+        {
+          "dt": "2024-01-02 00:00:00+00:00",
+          "id": "2",
+          "v": "2",
+          "geom": "POINT (-82.39 34.86)"
+        },
+        {
+          "dt": "2024-01-03 00:00:00+00:00",
+          "id": "3",
+          "v": "3",
+          "geom": null
+        }
+      ]
+    },
+    "geo_albers": {
+      "rows": [
+        {
+          "id": "1",
+          "g": "LINESTRING (100 200, 300 400.5)"
+        }
+      ]
+    },
+    "geo_nosrid": {
+      "rows": [
+        {
+          "id": "1",
+          "shape": "POINT (1 1)"
+        },
+        {
+          "id": "2",
+          "shape": "POLYGON ((0 0, 2 0, 2 2, 0 0))"
+        }
+      ]
+    }
+  }
+}

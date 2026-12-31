@@ -11,7 +11,7 @@ use meerschaum_kernel::value::{Value as KValue, parse_datetime_value};
 use meerschaum_worker::PythonConnector;
 use meerschaum_worker::sync::{PythonSyncOptions, sync_python_pipe};
 
-use crate::common::{TestEnv, assert_same_data, v4_compare};
+use crate::common::{TestEnv, assert_recording};
 
 fn pipe(ck: &str, mk: &str, instance: &str, params: &str) -> Pipe {
     Pipe::builder(ck, mk)
@@ -26,13 +26,7 @@ async fn plain_custom_connector_fetch_matches_v4() {
     require_python!();
     let dir = tempfile::tempdir().unwrap();
     let rs_uri = format!("sqlite:///{}", dir.path().join("rs.db").display());
-    let env = TestEnv::with_env(vec![
-        ("MRSM_SQL_RS".into(), rs_uri.clone()),
-        (
-            "MRSM_SQL_V4REF".into(),
-            format!("sqlite:///{}", dir.path().join("v4.db").display()),
-        ),
-    ]);
+    let env = TestEnv::with_env(vec![("MRSM_SQL_RS".into(), rs_uri.clone())]);
     let pool = env.pool(1);
     let source = PythonConnector::connect("wkfeed:alpha", pool.clone())
         .await
@@ -48,19 +42,7 @@ async fn plain_custom_connector_fetch_matches_v4() {
     let st = sync_python_pipe(&source, instance, &mut p, &PythonSyncOptions::default()).await;
     assert!(st.success, "{}", st.message);
 
-    let result = v4_compare(
-        &env,
-        "wkfeed:alpha",
-        &["readings"],
-        1,
-        "sql:v4ref",
-        "sql:rs",
-    );
-    assert_same_data(&result, &["readings"], "sql:v4ref", "sql:rs");
-    assert_eq!(
-        result["data"]["readings"]["sql:rs"]["records"][0]["sensor"],
-        "alpha"
-    );
+    assert_recording(&env, "feed", "wkfeed:alpha", "sql:rs");
     pool.shutdown().await;
 }
 
@@ -251,14 +233,6 @@ async fn plugin_source_into_custom_instance_matches_v4() {
         .await;
         assert!(st.success, "{metric}: {}", st.message);
     }
-    let result = v4_compare(
-        &env,
-        "plugin:wk_shapes",
-        &metrics,
-        1,
-        "wkmem:v4",
-        "wkmem:rs",
-    );
-    assert_same_data(&result, &metrics, "wkmem:v4", "wkmem:rs");
+    assert_recording(&env, "custom", "plugin:wk_shapes", "wkmem:rs");
     pool.shutdown().await;
 }

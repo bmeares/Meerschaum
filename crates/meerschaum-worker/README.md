@@ -213,11 +213,9 @@ PYTHONPATH=$(pwd) MRSM_ROOT_DIR=./test_root MRSM_PLUGINS_DIR=./tests/plugins \
 ```
 
 The integration tests (`tests/*.rs`) copy the synthetic plugins in `tests/plugins/` into a
-temporary plugins directory, use a temporary root (with `venvs/mrsm` linked to the repo's
-`test_root/venvs/mrsm` so v4 finds pandas and SQLAlchemy without installing), and compare results
-with v4: every fetch shape, a plain and an instance custom connector, a plugin `sync()` with
-callbacks and plugin actions are synced or run both ways and read back through v4's `get_data()`.
-They skip when `python3` lacks `pyarrow` and `pandas`.
+temporary plugins directory and use a fresh root. The SDK reads back worker writes for each
+fetch shape, custom connector and sync callback. Tests compare the results to the frozen
+`tests/fixtures/worker_results.json` and skip when worker Python lacks `pyarrow` or `pandas`.
 
 ## Known gaps
 

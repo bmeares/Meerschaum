@@ -5,7 +5,7 @@
 A job written by Meerschaum 4 keeps its command. v4 stored a job's sysargs only in its
 `pickle.pkl` and left the label empty for jobs created through the API, so 5.0.0 showed such jobs
 with no command. The pickles come from Meerschaum 4.1.4
-(`crates/meerschaum-jobs/tests/fixtures/gen_v4_pickles.py`).
+(`crates/meerschaum-jobs/tests/fixtures/v4_pickles.json`).
 """
 
 import json

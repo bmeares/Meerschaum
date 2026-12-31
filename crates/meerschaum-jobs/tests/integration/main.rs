@@ -17,8 +17,6 @@ mod layout;
 mod metadata_deadline;
 #[cfg(target_os = "linux")]
 mod metadata_result_process;
-#[cfg(unix)]
-mod python_interop;
 mod remote_executor;
 #[cfg(target_os = "linux")]
 mod restart_monitor;

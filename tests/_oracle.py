@@ -15,8 +15,7 @@ assert actual == expected
 
 These are recordings of that Python mode (the v4 code path of the parity-phase tree), **not**
 output of the released v4.1.4, and they cannot be re-recorded: the code that produced them is
-gone. The released v4.1.4 remains the reference for the golden fixtures of the crates
-(`scripts/parity/run.sh`).
+gone. The crate fixtures independently preserve released v4.1.4 results.
 
 Recordings live in `tests/oracle/<module>.json`, one file per test module, as type-tagged JSON
 (read without `pickle`): `{"format": 1, "recorded_with": {"pandas": "3.0.6"},
@@ -75,12 +74,6 @@ REPLAYS = {
 }
 #: The cases of `test_get_data` a pull request keeps.
 GET_DATA_SMOKE = ('all', 'begin_end', 'desc_limit', 'docs_select', 'params_negated', 'select_and_omit')
-
-
-def beside_v4(group: str):
-    """Mark a test that runs the released v4.1.4; a pull request that touches the `group` runs it."""
-    return pytest.mark.deferred(
-        to='release', group=group, reason='runs the released v4.1.4 beside this version')
 
 
 def is_replay(item) -> bool:

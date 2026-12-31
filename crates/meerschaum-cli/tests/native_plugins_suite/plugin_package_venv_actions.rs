@@ -5,7 +5,7 @@
 //!
 //! Every test uses a temporary root, plugins directory and offline installer (a local wheel), and
 //! a plugin repository on `127.0.0.1` where one is needed. The expected messages are the ones
-//! released v4.1.4 prints for the same inputs (compared by hand against `.venv-ref`, see
+//! released v4.1.4 prints for the same inputs (see
 //! `crates/meerschaum-py/PARITY.md`, the residual `core_action` fall-throughs, group B). The
 //! forms that need no Python plugin also run with `MRSM_PYTHON` pointing at nothing: they must
 //! never start the worker.

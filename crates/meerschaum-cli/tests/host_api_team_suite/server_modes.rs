@@ -277,7 +277,7 @@ fn api_host_proxies_plugin_routes_and_federates_mcp_tools() {
         .unwrap();
     let python = std::env::var_os("MRSM_PYTHON")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| repository.join(".venv-ref/bin/python"));
+        .unwrap_or_else(meerschaum_worker::worker::default_python);
     let available = Command::new(&python)
         .args(["-c", "import pyarrow, fastapi, uvicorn"])
         .env_clear()

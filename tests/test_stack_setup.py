@@ -126,8 +126,7 @@ def test_the_test_stack_runs_the_same_setup():
 
 def test_an_upgraded_v4_root_gets_no_v5_defaults_merged(tmp_path):
     """
-    W17K1-006: on a root v4.1.4 wrote (`v4_root.json`, recorded by
-    `crates/meerschaum-core/tests/fixtures/gen_v4_root.py`), looking up the v5-only
+    W17K1-006: on a root v4.1.4 wrote (`crates/meerschaum-core/tests/fixtures/v4_root.json`), looking up the v5-only
     `system:engine` defaults merges nothing into the loaded config: `stack.yaml`'s compose section
     (with `retries` deleted by the user in the `edited` case) stays as written.
     """

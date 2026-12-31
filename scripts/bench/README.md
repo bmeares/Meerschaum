@@ -1,8 +1,8 @@
 # Release performance checks
 
 Run this harness on a quiet machine after the correctness gates pass. It compares released
-v4.1.4 in `.venv-ref` with the installed v5 wheel and the standalone release binary. Existing
-results remain the historical baseline; the runner never changes `.venv-ref` or its venvs.
+v4.1.4 in a dedicated benchmark environment with the installed v5 wheel and the standalone release binary. Existing
+results remain the historical baseline; pass its interpreter with `--v4-python` for pipe registration and comparisons.
 
 Prepare the release binary and a wheel from the same source revision. Install that wheel into
 a dedicated environment below `~/.cache`, with the data and SQL extras available. Pass that
@@ -32,7 +32,8 @@ recorded separately; an installed artifact is identified by its own hash.
 
 ```bash
 python scripts/bench/run.py --plan --label rc1
-python scripts/bench/run.py --label rc1 --v5-python "$HOME/.cache/mrsm-bench-wheel/bin/python" \
+python scripts/bench/run.py --label rc1 --v4-python "$HOME/.cache/mrsm-bench-v345/venv-v4/bin/python" \
+    --v5-python "$HOME/.cache/mrsm-bench-wheel/bin/python" \
     --backends sqlite,postgis,timescaledb --sizes 10k,100k,1M \
     --cases sync,inc,filter_existing,get_data,chain,latency,startup --repeats 3
 ```
@@ -46,8 +47,8 @@ The five implementation columns have these meanings:
 
 | Column | Execution |
 |---|---|
-| `v4py` | `.venv-ref` Python API, time around the call |
-| `v4cli` | `.venv-ref` `python -m meerschaum`, whole process |
+| `v4py` | v4.1.4 Python API, time around the call |
+| `v4cli` | v4.1.4 `python -m meerschaum`, whole process |
 | `v5py` | Installed wheel Python API, time around the call |
 | `v5cli` | Installed wheel `mrsm` console script, whole process |
 | `v5bin` | Snapshot of `target/release/mrsm`, whole process |

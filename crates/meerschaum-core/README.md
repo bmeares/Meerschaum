@@ -40,9 +40,8 @@ files. Initialization retains Python's URI-first order and its historical replac
 config with only `meerschaum` when applying each URI. Compose instead replaces `MRSM_CONFIG`
 with its project block, applies `MRSM_PATCH`, then URI connectors and file connector overrides.
 
-Tests must run with fresh `MRSM_ROOT_DIR` and empty `MRSM_PLUGINS_DIR`. Generate the parameter
-matrix using `scripts/parity/run.sh crates/meerschaum-core/tests/fixtures/gen_parameter_resolution.py`.
-It uses in-memory instance stubs and never connects to a database. See `PARAMETER_CALL_SITES.md`
+Tests must run with fresh `MRSM_ROOT_DIR` and empty `MRSM_PLUGINS_DIR`. The parameter
+resolution matrix is frozen in `tests/fixtures/parameter_resolution.json`. See `PARAMETER_CALL_SITES.md`
 for which consumers read raw parameters and which read resolved ones.
 
 `debug::dprint!` prints debug output: a `tracing` `DEBUG` event targeted at the caller's module,

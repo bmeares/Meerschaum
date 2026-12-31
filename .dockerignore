@@ -9,7 +9,6 @@ docs/
 .git/
 .github/
 target/
-.venv-ref/
 meerschaum/_core/_native*.so
 meerschaum/_core/_native*.pyd
 meerschaum/_core/_core*.so

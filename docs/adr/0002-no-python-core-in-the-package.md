@@ -1,6 +1,6 @@
 # 0002. No Python core in the package; released v4 is the parity oracle
 
-Status: accepted (5.0). Source: [`docs/design/v5.0.0.md`](../design/v5.0.0.md) §3 D14, §10.2.
+Status: accepted (5.0). The parity oracle is superseded by [ADR 0018](0018-frozen-compatibility-fixtures.md). Source: [`docs/design/v5.0.0.md`](../design/v5.0.0.md) §3 D14, §10.2.
 
 ## Context
 
@@ -10,7 +10,7 @@ fallback and an in-package oracle, at the cost of two implementations of every b
 ## Decision
 
 The Python core is removed in 5.0. Parity is measured against released `meerschaum==4.1.4`
-installed in a separate venv (`.venv-ref`, built by `scripts/parity/setup_reference.sh`), which
+installed in a separate environment, which
 generates the fixtures under `crates/*/tests/fixtures/`.
 
 ## Consequences

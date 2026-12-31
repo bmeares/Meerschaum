@@ -1,5 +1,5 @@
 //! Plugin `fetch()` through the worker, for every result shape v4 accepts, synced natively into
-//! SQLite and compared with what v4 syncs for the same plugin.
+//! SQLite and compared with what v4 synced for the same plugin.
 
 use std::sync::Arc;
 
@@ -11,10 +11,7 @@ use meerschaum_worker::connector::FetchOptions;
 use meerschaum_worker::sync::{PythonSyncOptions, sync_python_pipe};
 use meerschaum_worker::{PythonConnector, WorkerError};
 
-use crate::common::{TestEnv, assert_same_data, v4_compare};
-
-const V4: &str = "sql:v4ref";
-const RS: &str = "sql:rs";
+use crate::common::{TestEnv, assert_recording};
 
 /// Every shape the `wk_shapes` plugin returns that v4 syncs successfully.
 const SHAPES: &[&str] = &[
@@ -43,11 +40,7 @@ fn dbs() -> Dbs {
         .tempdir()
         .unwrap();
     let rs_uri = format!("sqlite:///{}", dir.path().join("rs.db").display());
-    let v4_uri = format!("sqlite:///{}", dir.path().join("v4.db").display());
-    let env = TestEnv::with_env(vec![
-        ("MRSM_SQL_RS".into(), rs_uri.clone()),
-        ("MRSM_SQL_V4REF".into(), v4_uri),
-    ]);
+    let env = TestEnv::with_env(vec![("MRSM_SQL_RS".into(), rs_uri.clone())]);
     Dbs {
         _dir: dir,
         rs_uri,
@@ -116,8 +109,7 @@ async fn every_fetch_shape_matches_v4() {
         "{attrs:?}"
     );
 
-    let result = v4_compare(&d.env, "plugin:wk_shapes", SHAPES, 1, V4, RS);
-    assert_same_data(&result, SHAPES, V4, RS);
+    assert_recording(&d.env, "shapes", "plugin:wk_shapes", "sql:rs");
     pool.shutdown().await;
 }
 
@@ -140,13 +132,7 @@ async fn incremental_bounds_match_v4() {
         2,
     )
     .await;
-    let result = v4_compare(&d.env, "plugin:wk_shapes", &["bounds"], 2, V4, RS);
-    assert_same_data(&result, &["bounds"], V4, RS);
-    let records = &result["data"]["bounds"]["sql:rs"]["records"];
-    assert_eq!(
-        records[0]["begin"], "2023-12-31 23:30:00+00:00",
-        "{records}"
-    );
+    assert_recording(&d.env, "incremental", "plugin:wk_shapes", "sql:rs");
     pool.shutdown().await;
 }
 

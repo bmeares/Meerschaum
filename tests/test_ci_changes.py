@@ -2,8 +2,8 @@
 Which CI jobs a change needs (`scripts/ci/changes.py`, the `changes` job of rust.yaml and pytest.yaml).
 
 The classifier is the one place that decides what a push runs, so the cases that matter are pinned
-here: a docs-only change runs nothing heavy, a Python-only change skips Rust, parity follows only its
-inputs, and anything unknown runs the safe default.
+here: a docs-only change runs nothing heavy, a Python-only change skips Rust, and
+anything unknown runs the safe default.
 """
 
 import importlib.util
@@ -58,26 +58,15 @@ def test_python_the_cargo_tests_read_runs_the_rust_tests(changes):
         assert 'rust' not in on, f'{path}: nothing to format or lint'
 
 
-def test_a_rust_change_runs_rust_and_the_python_suite_but_not_parity(changes):
+def test_a_rust_change_runs_rust_and_the_python_suite(changes):
     on = _on(changes, 'crates/meerschaum-kernel/src/enforce.rs')
     assert {'rust', 'rust_test', 'pytest'} <= on
-    assert on.isdisjoint({'parity', 'frontcrate', 'package', 'duckdb'}), on
+    assert on.isdisjoint({'frontcrate', 'package', 'duckdb'}), on
 
 
-def test_parity_follows_the_generators_and_fixtures_only(changes):
-    # v4.1.4 produces the fixtures: the Rust sources cannot change the result.
-    assert 'parity' not in _on(changes, 'crates/meerschaum-core/src/lib.rs')
-    assert 'parity' not in _on(changes, 'crates/meerschaum-connector-sql/src/lib.rs')
-    for path in ('crates/meerschaum-core/tests/fixtures/gen_dtypes.py',
-                 'crates/meerschaum-core/tests/fixtures/dtypes.json',
-                 'crates/meerschaum-worker/tests/plugins/wk_custom/wk_custom.py',
-                 'scripts/parity/requirements.txt', 'scripts/parity/run.sh'):
-        assert 'parity' in _on(changes, path), path
-
-
-def test_fixture_data_skips_lint_but_keeps_test_and_reference_validation(changes):
+def test_fixture_data_skips_lint_but_keeps_tests(changes):
     on = _on(changes, 'crates/meerschaum-core/tests/fixtures/dtypes.json')
-    assert {'rust_test', 'pytest', 'parity'} <= on
+    assert {'rust_test', 'pytest'} <= on
     assert 'rust' not in on
     # Embedded source assets remain compile inputs, even without an .rs suffix.
     assert 'rust' in _on(changes, 'crates/meerschaum-cli/src/native/bootstrap_templates.json')
@@ -100,7 +89,7 @@ def test_the_workflows_and_ci_scripts_are_inputs(changes):
     assert 'pytest' in _on(changes, '.github/workflows/wheels.yaml')  # tests/test_workflows_packaging.py
     assert 'rust' not in _on(changes, '.github/workflows/wheels.yaml')
     assert _on(changes, 'scripts/ci/release_matrix.py') == {'pytest'}
-    assert {'rust', 'parity'} <= _on(changes, '.github/workflows/rust.yaml')
+    assert 'rust' in _on(changes, '.github/workflows/rust.yaml')
 
 
 def test_the_version_file_is_a_packaging_input(changes):
@@ -322,8 +311,6 @@ def test_a_push_runs_only_what_the_pull_request_run_did_not(changes, capsys, tmp
     assert on == {'pytest', 'duckdb'} and platforms == ['macos-latest']
     partial = [job for job in PASSED if job != 'clippy']
     assert 'rust' in _passed(changes, capsys, json.dumps(partial), *files, tmp_path=tmp_path)[0]
-    parity = _passed(changes, capsys, json.dumps(PASSED), 'scripts/parity/run.sh', tmp_path=tmp_path)[0]
-    assert 'parity' in parity, 'the pull request run skipped it'
 
 
 @pytest.mark.parametrize('event,passed', [

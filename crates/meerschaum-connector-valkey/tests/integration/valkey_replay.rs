@@ -1,5 +1,5 @@
 //! Replays the connector-call trace recorded from the Python `ValkeyConnector`
-//! (`fixtures/valkey_sequence.json`, from `fixtures/gen_valkey.py`) and compares every return
+//! (`fixtures/valkey_sequence.json`) and compares every return
 //! value and the full key/value state after each step.
 //!
 //! - `replay_in_memory` runs offline against the in-memory backend.

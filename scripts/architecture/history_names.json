@@ -1,7 +1,6 @@
 {
  "_about": "files and directories named after development history (w<N>_, rc<N>_, fx<N>, wave). This list may only shrink: lower a number or drop an entry.",
  "crates/meerschaum-cli/tests/fixtures/w9_compose_instance": 1,
- "scripts/parity/gen_w9_compose_instance.py": 1,
  "tests/oracle/test_w9_filter_unseen_dtypes.json": 1,
  "tests/oracle/test_w9_get_config.json": 1,
  "tests/oracle/test_w9_verify.json": 1,

@@ -1,4 +1,4 @@
-//! Jobs created by Python 4.1 (`tests/fixtures/jobs.json`, from `gen_jobs.py`) are read by Rust
+//! Jobs created by Python 4.1 (`tests/fixtures/jobs.json`) are read by Rust
 //! with the same state, and the `RotatingFile`, interceptor and systemd outputs match.
 
 use crate::common;

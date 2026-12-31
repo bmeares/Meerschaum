@@ -1,6 +1,5 @@
 //! Screen parity for the interactive shell: drive `mrsm` in a pseudo-terminal with the
-//! keystroke scripts recorded from v4.1.4 in `fixtures/shell_screens.json` (by
-//! `fixtures/gen_shell_screens.py` with `pexpect` + `pyte`), render the output with `vt100`,
+//! keystroke scripts recorded from v4.1.4 in `fixtures/shell_screens.json` (with `pexpect` + `pyte`), render the output with `vt100`,
 //! and compare every snapshot cell by cell: text, cursor and styles (foreground, background,
 //! bold, reverse, underline), in pyte's color vocabulary.
 //!

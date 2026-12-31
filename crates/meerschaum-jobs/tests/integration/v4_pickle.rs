@@ -1,6 +1,6 @@
 //! A job written by Meerschaum 4 keeps its command: v4 stored the sysargs only in `pickle.pkl`
 //! (with an empty label for jobs created through the API), which `v4_pickle` reads as data.
-//! Fixture: `fixtures/v4_pickles.json` (`gen_v4_pickles.py`, run by Meerschaum 4.1.4).
+//! Fixture: `fixtures/v4_pickles.json` (Meerschaum 4.1.4).
 
 use crate::common;
 use meerschaum_core::value::Value;

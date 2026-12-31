@@ -1,12 +1,11 @@
-//! HTTP contract tests for the `APIConnector`, against `fixtures/api_sequence.json` (recorded by
-//! `fixtures/gen_api.py` from the Python client talking to the Python API server).
+//! HTTP contract tests for the `APIConnector`, against `fixtures/api_sequence.json` (recorded
+//! from the Python client talking to the Python API server).
 //!
 //! - `contract_replay_mock` (offline): a scripted server answers with the recorded responses;
 //!   every request the Rust client sends must equal the Python client's (method, path, query,
 //!   `Content-Type`, presence of `Authorization`, body), and every parsed result must equal the
 //!   Python method's return value.
-//! - `contract_replay_live`: when `MRSM_API_CONTRACT_URL` points at a fresh server started with
-//!   `gen_api.py --serve`, the same sequence runs through a recording proxy to the real server.
+//! - `contract_replay_live`: when `MRSM_API_CONTRACT_URL` points at a fresh test server, the same sequence runs through a recording proxy to the real server.
 //!   Requests are compared exactly; results are compared where they do not depend on state the
 //!   Python sequence created outside the client (the directly registered token). Skipped with a
 //!   message otherwise.
@@ -1130,9 +1129,7 @@ async fn contract_replay_mock() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn contract_replay_live() {
     let Ok(url) = std::env::var("MRSM_API_CONTRACT_URL") else {
-        eprintln!(
-            "SKIPPED contract_replay_live: set MRSM_API_CONTRACT_URL (see fixtures/gen_api.py --serve)"
-        );
+        eprintln!("SKIPPED contract_replay_live: set MRSM_API_CONTRACT_URL");
         return;
     };
     let upstream = url

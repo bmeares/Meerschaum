@@ -1,4 +1,4 @@
-"""Write v4 config. Run with the reference interpreter: `.venv-ref/bin/python -s -E v4_build.py <spec.json>`."""
+"""Write v4 config. Run with the transition interpreter: `python -s -E v4_config.py <spec.json>`."""
 import json
 import os
 import pathlib

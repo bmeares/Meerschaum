@@ -169,51 +169,14 @@ tags, so `enforce_dtypes` reads the declared dtypes instead of detecting them.
 
 ## Golden fixtures
 
-`tests/fixtures/queries.json` (about 21k cases: every flavor and pipe shape, replayed byte for
-byte by `tests/queries_drivers_suite/golden.rs`) and `tests/fixtures/uris.json` are generated from the Python implementation in this repository:
+The Rust tests replay the frozen v4.1.4 recordings under `tests/fixtures/`. The query and URI
+fixtures cover each flavor and pipe shape. `instance_queries.json` covers instance queries and
+table DDL with database reads mocked.
 
-```bash
-PYTHONPATH=$(pwd) MRSM_ROOT_DIR="$(mktemp -d)" MRSM_PLUGINS_DIR="$(mktemp -d)" \
-    ~/.config/meerschaum/venvs/mrsm/bin/python crates/meerschaum-connector-sql/tests/fixtures/gen_queries.py
-PYTHONPATH=$(pwd) MRSM_ROOT_DIR="$(mktemp -d)" MRSM_PLUGINS_DIR="$(mktemp -d)" \
-    ~/.config/meerschaum/venvs/mrsm/bin/python crates/meerschaum-connector-sql/tests/fixtures/gen_uris.py
-```
-
-`tests/fixtures/instance_queries.json` (the instance methods' query text: `get_pipe_data_query`,
-the `get_sync_time` / `get_pipe_rowcount` / `clear_pipe` queries, `get_add_columns_queries`,
-`get_alter_columns_queries` and the instance tables' DDL, replayed by `tests/instance_suite/instance_golden.rs`)
-is generated with every database read mocked, so no connection is needed:
-
-```bash
-PYTHONPATH=$(pwd) MRSM_ROOT_DIR="$(mktemp -d)" MRSM_PLUGINS_DIR="$(mktemp -d)" \
-    ~/.config/meerschaum/venvs/mrsm/bin/python crates/meerschaum-connector-sql/tests/fixtures/gen_instance_queries.py
-```
-
-Use empty temporary directories for `MRSM_ROOT_DIR` and `MRSM_PLUGINS_DIR` so no plugins or
-real configuration are loaded; all fixture inputs are synthetic. The generators also run under
-`scripts/parity/run.sh` and regenerate byte for byte.
-
-## Cross-implementation test
-
-`tests/instance_suite/instance_cross_impl.rs` syncs the pipes of `tests/fixtures/cross_impl/scenario.json` with
-the Python implementation (`tests/fixtures/cross_impl/cross_impl.py`, run as a subprocess with
-`PYTHONPATH` set to this repository) into one SQLite file and with Rust into another, then
-compares `sqlite_master` DDL, `PRAGMA table_info`, row counts and stored values (with storage
-classes), and has each implementation sync into and read the other's database. It uses
-`MRSM_TEST_PYTHON` (default `.venv-ref/bin/python`, the released v4.1.4 reference; it runs with `-E`, so the interpreter itself must have `meerschaum` installed) and skips when the
-interpreter is missing; `MRSM_TEST_KEEP=1` keeps the databases for inspection.
-
-The MSSQL variant (`cross_implementation_mssql`, with `MRSM_TEST_MSSQL_URI`) syncs the same
-pipes (except the in-place one) into four fresh `w4sql_xi_*` schemas and compares
-`information_schema` dumps (column types, rows, indices) and both implementations' reads; it
-drops the schemas afterwards.
-
-`tests/instance_suite/instance_geopackage.rs` checks the GeoPackage metadata, binary geometries and R-tree
-maintenance, and syncs the pipes of `tests/fixtures/geopackage/scenario.json` through v4
-(`tests/fixtures/geopackage/gpkg_parity.py`) and through Rust into two GeoPackages. Both files
-must read the same through GDAL (geopandas / pyogrio: layers, CRS, column dtypes, geometries)
-and through each implementation's `get_data`. The Python half needs geopandas and pyogrio in
-the reference interpreter (`MRSM_TEST_PYTHON`).
+`tests/instance_suite/instance_cross_impl.rs` runs two SQLite sync phases and compares messages,
+rows, row counts, sync times and column types with the recorded results.
+`tests/instance_suite/instance_geopackage.rs` checks metadata, binary geometries and R-tree
+maintenance, then compares the geometry scenarios with recorded messages and rows.
 
 ## Running the integration tests
 
@@ -365,7 +328,7 @@ in a separate run.
 - `cargo fmt -p meerschaum-connector-sql` and `cargo fmt -p meerschaum-py` completed.
 - Default `cargo clippy -p meerschaum-connector-sql --all-targets -- -D warnings` passed; the release
   `duckdb,oracle` feature combination also passed Clippy with all targets and denied warnings.
-- Default SQL suite: 845 passed, including `instance_cross_impl` against released v4.1.4.
+- Default SQL suite: 845 passed, including the historical comparison with v4.1.4.
 - Separate PostgreSQL, PostGIS, TimescaleDB, TimescaleDB-HA, MariaDB, MySQL, MSSQL, and GeoPackage
   full runs: 844 passed each before the final mixed-storage document regression was added.
   MSSQL also passed the server cross-implementation scenario. The strengthened

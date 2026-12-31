@@ -122,10 +122,10 @@ print(root / 'lib' / version / 'site-packages')
 }
 
 #[test]
-#[ignore = "requires an explicitly selected owned MRSM_TEST_PYTHON and freshly built same-release SDK"]
+#[ignore = "requires an explicitly selected owned MRSM_TEST_TEAM_PYTHON and freshly built same-release SDK"]
 fn native_team_sources_survive_site_mutation_and_reload_without_moving_durable_state() {
-    let python = PathBuf::from(std::env::var_os("MRSM_TEST_PYTHON").expect(
-        "Set MRSM_TEST_PYTHON to the owned same-release SDK interpreter; no ambient fallback.",
+    let python = PathBuf::from(std::env::var_os("MRSM_TEST_TEAM_PYTHON").expect(
+        "Set MRSM_TEST_TEAM_PYTHON to the owned same-release SDK interpreter; no ambient fallback.",
     ));
     assert!(python.is_absolute() && python.is_file());
     let binary = PathBuf::from(env!("CARGO_BIN_EXE_mrsm-cli"))

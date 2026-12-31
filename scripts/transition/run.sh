@@ -14,7 +14,7 @@
 #   MRSM_TRANSITION_DIR     scratch directory (default ~/.cache/mrsm-transition); never inside the repository
 #   MRSM_TRANSITION_V4_PY   interpreter for v4 (default: <scratch>/venv-v4, created here with
 #                           `pip install meerschaum==4.1.4`, so v4 installs its dependencies like a user's)
-#   MRSM_TRANSITION_V4_API_PY  interpreter for the v4 API baseline (default: .venv-ref/bin/python when present)
+#   MRSM_TRANSITION_V4_API_PY  interpreter for the v4 API baseline (default: the transition v4 interpreter)
 # Needs: uv, network access (PyPI), the built extension (scripts/rust/build_py.sh) and, for the standalone binary
 # checks, target/debug/mrsm. Every process gets an explicit scratch MRSM_ROOT_DIR / MRSM_PLUGINS_DIR and a scratch
 # sqlite default instance; v4 runs under `env -i`-style clean environments.
@@ -41,12 +41,8 @@ case "$SCRATCH" in "$REPO"*) echo "run.sh: the scratch directory must be outside
 mkdir -p "$SCRATCH/tmp"
 export TMPDIR="$SCRATCH/tmp"
 
-# the user's interpreter: a venv with only `meerschaum==4.1.4` from PyPI
-if [ -z "${MRSM_TRANSITION_V4_PY:-}" ] && [ ! -x "$SCRATCH/venv-v4/bin/python" ]; then
-  uv venv --seed --python python3 "$SCRATCH/venv-v4"
-  uv pip install --python "$SCRATCH/venv-v4/bin/python" 'meerschaum==4.1.4'
-fi
 PY="${PYTHON:-python3}"
+"$PY" "$HERE/common.py"
 failed=0
 first=1
 for f in ${flavors//,/ }; do

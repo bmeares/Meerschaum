@@ -219,7 +219,6 @@ jobs:
         if: inputs.profile == 'release' && matrix.shard == 'core'
         env:
           MRSM_TRANSITION_DIR: ${{ runner.temp }}/mrsm-upgrade-${{ github.run_id }}-${{ github.run_attempt }}
-          MRSM_TRANSITION_V4_PY: ${{ github.workspace }}/.venv-ref/bin/python
           MRSM_TRANSITION_V5_PY: ${{ github.workspace }}/.venv-test/bin/python
           MRSM_TRANSITION_V5_NO_AUTO_INSTALL: '1'
           MRSM_TRANSITION_V5_WHEEL: '1'

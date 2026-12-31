@@ -116,7 +116,7 @@ def test_a_profile_in_use_is_left_alone(tmp_path):
 
 
 def test_leaked_temporary_directories_go_after_two_days(tmp_path):
-    for name, mtime in (('parity-logs.old', NOW - 3 * 86400), ('build_py_wheel.new', RECENT), ('doc', OLD)):
+    for name, mtime in (('build_py_wheel.old', NOW - 3 * 86400), ('build_py_wheel.new', RECENT), ('doc', OLD)):
         (tmp_path / name).mkdir()
         os.utime(tmp_path / name, (mtime, mtime))
     prune_target.prune(tmp_path, now=NOW)

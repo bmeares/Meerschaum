@@ -1,0 +1,436 @@
+{
+  "uris": {
+    "uri": [
+      "valkey://u:p%40ss@h:6380/2",
+      "valkey://h",
+      "valkey://x:y@h2:1/3"
+    ],
+    "quote": [
+      "a",
+      "'a b'",
+      "'it'\"'\"'s'",
+      "''",
+      "x/y:z"
+    ],
+    "counter": "'a b':counter",
+    "dt_key": "'a b':datetime_column",
+    "entity": "a:b:c",
+    "user": [
+      "mrsm_user:user_id:abc:attributes",
+      "mrsm_user:username:u:user_id"
+    ],
+    "plugin": "mrsm_plugin:p:version",
+    "docs": [
+      "dt-_1,id-_a-_b",
+      "t t:indices:dt-_1,id-_a-_b,val-_2.5"
+    ]
+  },
+  "calls": {
+    "get_0": null,
+    "set": true,
+    "get": "v",
+    "get_raw": "v",
+    "set_ex": true,
+    "get_ex": "5",
+    "test_connection": true,
+    "push_docs": 5,
+    "push_docs_again": 0,
+    "dt_key": "dt",
+    "read_docs": [
+      {
+        "a": 0,
+        "b": "x0",
+        "dt": 0
+      },
+      {
+        "a": 1,
+        "b": "x1",
+        "dt": 10
+      },
+      {
+        "a": 2,
+        "b": "x2",
+        "dt": 20
+      },
+      {
+        "a": 3,
+        "b": "x3",
+        "dt": 30
+      },
+      {
+        "a": 4,
+        "b": "x4",
+        "dt": 40
+      }
+    ],
+    "read_docs_range": [
+      1,
+      2,
+      3
+    ],
+    "read": {
+      "df": {
+        "a": "int",
+        "b": "other",
+        "dt": "int"
+      },
+      "rows": [
+        [
+          0,
+          "x0",
+          0
+        ],
+        [
+          1,
+          "x1",
+          10
+        ],
+        [
+          2,
+          "x2",
+          20
+        ],
+        [
+          3,
+          "x3",
+          30
+        ],
+        [
+          4,
+          "x4",
+          40
+        ]
+      ]
+    },
+    "read_params": {
+      "df": {
+        "a": "int",
+        "b": "other"
+      },
+      "rows": [
+        [
+          2,
+          "x2"
+        ]
+      ]
+    },
+    "read_omit": {
+      "df": {
+        "a": "int",
+        "dt": "int"
+      },
+      "rows": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          10
+        ],
+        [
+          2,
+          20
+        ],
+        [
+          3,
+          30
+        ],
+        [
+          4,
+          40
+        ]
+      ]
+    },
+    "drop_table": null,
+    "read_docs_dropped": [],
+    "exists_0": false,
+    "id_0": null,
+    "attributes_0": {},
+    "data_0": null,
+    "rowcount_0": 0,
+    "sync_time_0": null,
+    "types_0": {},
+    "register": [
+      true,
+      "Success"
+    ],
+    "register_again": [
+      false,
+      "Pipe('w16s', 'or{tag}', instance='valkey:w16sor{tag}') is already registered."
+    ],
+    "id_type": "int",
+    "attributes": {
+      "columns": {
+        "datetime": "dt",
+        "id": "id"
+      },
+      "dtypes": {
+        "dt": "datetime",
+        "id": "int",
+        "val": "float",
+        "name": "str"
+      }
+    },
+    "sync": [
+      true,
+      "Inserted 5, updated 0 rows."
+    ],
+    "sync_again": [
+      true,
+      "Inserted 0, updated 0 rows."
+    ],
+    "exists": true,
+    "rowcount": 5,
+    "rowcount_begin": 3,
+    "data": {
+      "df": {
+        "dt": "other",
+        "id": "int",
+        "name": "other",
+        "val": "other"
+      },
+      "rows": [
+        [
+          "2024-01-01T00:00:00+00:00",
+          0,
+          "n0",
+          0.0
+        ],
+        [
+          "2024-01-02T00:00:00+00:00",
+          1,
+          "n1",
+          0.5
+        ],
+        [
+          "2024-01-03T00:00:00+00:00",
+          2,
+          "n2",
+          1.0
+        ],
+        [
+          "2024-01-04T00:00:00+00:00",
+          3,
+          "n3",
+          1.5
+        ],
+        [
+          "2024-01-05T00:00:00+00:00",
+          4,
+          "n4",
+          2.0
+        ]
+      ]
+    },
+    "data_select": {
+      "df": {
+        "id": "int",
+        "val": "other"
+      },
+      "rows": [
+        [
+          1,
+          0.5
+        ],
+        [
+          2,
+          1.0
+        ]
+      ]
+    },
+    "data_omit": {
+      "df": {
+        "dt": "other",
+        "id": "int",
+        "val": "other"
+      },
+      "rows": [
+        [
+          "2024-01-01T00:00:00+00:00",
+          0,
+          0.0
+        ],
+        [
+          "2024-01-02T00:00:00+00:00",
+          1,
+          0.5
+        ],
+        [
+          "2024-01-03T00:00:00+00:00",
+          2,
+          1.0
+        ],
+        [
+          "2024-01-04T00:00:00+00:00",
+          3,
+          1.5
+        ],
+        [
+          "2024-01-05T00:00:00+00:00",
+          4,
+          2.0
+        ]
+      ]
+    },
+    "data_params": {
+      "df": {
+        "dt": "other",
+        "id": "int",
+        "name": "other",
+        "val": "other"
+      },
+      "rows": [
+        [
+          "2024-01-04T00:00:00+00:00",
+          3,
+          "n3",
+          1.5
+        ]
+      ]
+    },
+    "sync_time": "dt:2024-01-05T00:00:00+00:00",
+    "sync_time_oldest": "dt:2024-01-01T00:00:00+00:00",
+    "types": {
+      "dt": "TIMESTAMP(6)",
+      "id": "BIGINT",
+      "val": "DOUBLE PRECISION",
+      "name": "TEXT"
+    },
+    "keys": [
+      [
+        "w16s",
+        "or{tag}",
+        "None"
+      ]
+    ],
+    "clear": [
+      true,
+      "Deleted 2 rows."
+    ],
+    "rowcount_after_clear": 5,
+    "drop": [
+      true,
+      "Success"
+    ],
+    "exists_after_drop": false,
+    "edit": [
+      true,
+      "Success"
+    ],
+    "delete": [
+      true,
+      "Success"
+    ],
+    "id_after_delete": null,
+    "user_id_0": null,
+    "register_user": [
+      true,
+      "Success"
+    ],
+    "user_id_len": 12,
+    "users": true,
+    "user_attributes": {},
+    "user_type": "user",
+    "user_hash_type": "str",
+    "edit_user": [
+      true,
+      "Success"
+    ],
+    "delete_user": [
+      true,
+      "Success"
+    ],
+    "users_after": {
+      "raised": "KeyError"
+    },
+    "plugin_id_0": null,
+    "register_plugin": [
+      true,
+      "Success"
+    ],
+    "plugin_version": "1.2.3",
+    "plugin_attributes": {
+      "description": "x"
+    },
+    "plugin_user_id": null,
+    "plugin_username": null,
+    "delete_plugin": [
+      true,
+      "Success"
+    ],
+    "plugin_version_after": null,
+    "fetch": [
+      {
+        "a": 1,
+        "dt": 1
+      },
+      {
+        "a": 2,
+        "dt": 2
+      }
+    ],
+    "fetch_begin": [
+      2
+    ],
+    "fetch_nokey": []
+  },
+  "dtypes": {
+    "declared_pipe_dtypes": {
+      "dt": "datetime",
+      "id": "int",
+      "val": "float",
+      "n": "int",
+      "name": "str",
+      "b": "bool"
+    },
+    "declared_df": {
+      "b": "bool[pyarrow]",
+      "dt": "datetime",
+      "id": "int64[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "large_string[pyarrow]",
+      "val": "double[pyarrow]"
+    },
+    "declared_select": {
+      "id": "int64[pyarrow]",
+      "val": "double[pyarrow]"
+    },
+    "declared_chunks": {
+      "b": "bool[pyarrow]",
+      "dt": "datetime",
+      "id": "int64[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "large_string[pyarrow]",
+      "val": "double[pyarrow]"
+    },
+    "inferred_pipe_dtypes": {
+      "dt": "datetime",
+      "id": "int64[pyarrow]",
+      "val": "double[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "string[pyarrow]",
+      "b": "bool"
+    },
+    "inferred_df": {
+      "b": "boolean",
+      "dt": "datetime",
+      "id": "Int64",
+      "n": "Int64",
+      "name": "string",
+      "val": "Float64"
+    },
+    "inferred_select": {
+      "id": "Int64",
+      "val": "Float64"
+    },
+    "inferred_chunks": {
+      "b": "boolean",
+      "dt": "datetime",
+      "id": "Int64",
+      "n": "Int64",
+      "name": "string",
+      "val": "Float64"
+    }
+  }
+}

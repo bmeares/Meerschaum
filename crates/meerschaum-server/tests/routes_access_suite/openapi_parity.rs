@@ -1,5 +1,4 @@
-//! Diff the Rust OpenAPI document against the Python v4 server's (`fixtures/openapi.json`, from
-//! `gen_openapi.py`): every Python path and method must exist with the same tags, parameters
+//! Diff the Rust OpenAPI document against the Python v4 server's (`fixtures/openapi.json`): every Python path and method must exist with the same tags, parameters
 //! (name, location, requiredness, type) and request bodies, `/mcp` included.
 
 use crate::common;

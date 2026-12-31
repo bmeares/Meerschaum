@@ -66,8 +66,7 @@ use lossless::{
     json_loads, map_contains_text, py_str, restore_placeholders,
 };
 
-/// The embedded default configuration with machine-dependent markers (see
-/// `tests/fixtures/gen_default_config.py`).
+/// The embedded default configuration with machine-dependent markers.
 pub const DEFAULT_CONFIG_JSON: &str = include_str!("default_config.json");
 
 /// The marker substring replaced by the root directory in [`DEFAULT_CONFIG_JSON`].

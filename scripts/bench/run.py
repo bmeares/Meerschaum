@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fixed sync benchmark set: Meerschaum v4.1.4 (the reference venv, `scripts/parity/setup_reference.sh`)
+Fixed sync benchmark set: Meerschaum v4.1.4 (supplied via `--v4-python`)
 against v5 (the installed wheel's Python API and console script, and the release `mrsm` binary).
 Not part of CI. Spec §14 "Benchmarks": regressions block the RC.
 
@@ -68,7 +68,7 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import defs  # noqa: E402
 
-REF_PY = REPO / '.venv-ref' / 'bin' / 'python'
+REF_PY = Path.home() / '.cache' / 'mrsm-bench-v345' / 'venv-v4' / 'bin' / 'python'
 MRSM_BIN = REPO / 'target' / 'release' / 'mrsm'
 V5_PY = Path(sys.executable)
 #: Released 3.x environment (`--v3-python`); the default is only a conventional location.
@@ -213,7 +213,7 @@ class Impl:
         if self.name.startswith('v3') and not V3_PY.exists():
             return 'missing --v3-python (a venv with the released meerschaum 3.x)'
         if self.name.startswith('v4') and not REF_PY.exists():
-            return 'missing .venv-ref (run scripts/parity/setup_reference.sh)'
+            return 'missing benchmark interpreter (pass --v4-python)'
         if self.name == 'v5bin' and not self.mrsm_bin().exists():
             return 'missing target/release/mrsm (cargo build --release -p meerschaum --bin mrsm)'
         if self.name.startswith('v5') and not V5_PY.exists():
@@ -1020,7 +1020,7 @@ def main() -> int:
                    help='Python in a dedicated environment holding the released meerschaum 3.x '
                         '(needed by the v3py / v3cli implementations).')
     p.add_argument('--v4-python', default=str(REF_PY),
-                   help='Python of the released meerschaum 4.1.4 environment (default: .venv-ref).')
+                   help='Python of the released meerschaum 4.1.4 benchmark environment.')
     p.add_argument('--v5-binary', default=str(MRSM_BIN),
                    help='The standalone mrsm binary measured as v5bin (default: target/release/mrsm).')
     p.add_argument('--startup-only-impls', default='',
