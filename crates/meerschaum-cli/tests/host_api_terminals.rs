@@ -712,6 +712,12 @@ mod fixture {
         let secret: Vec<u8> = serde_json::from_value(ready["secret"].clone()).unwrap();
         let tmux_socket = PathBuf::from(ready["socket"].as_str().unwrap());
         owner.socket = Some(tmux_socket.clone());
+        let team_dir = root
+            .join("api/team-secret-runtime")
+            .join(team.id.as_ref().unwrap());
+        std::fs::create_dir_all(&team_dir).unwrap();
+        let credential = team_dir.join("earth_engine");
+        std::fs::write(&credential, b"synthetic team credential").unwrap();
         let plugin = format!(
             r#"
 import errno,os,pathlib
@@ -720,18 +726,28 @@ assert os.environ.get('MRSM_API_EXECUTION')=='1','Granted terminal sources must 
 assert 'DB_PASSWORD' not in os.environ,'Main environment secret reached the terminal'
 @make_action
 def terminal_probe(action=None,**kw):
+    import meerschaum as mrsm
     state=pathlib.Path(os.environ['MRSM_ROOT_DIR'])
     assert state.name=='state'
+    assert 'MRSM_TEAM_SECRET_DIR' not in os.environ
     try:
-        open({database}).read(1)
-    except OSError as error:
-        assert error.errno in (errno.EACCES,errno.EPERM)
+        mrsm.get_team_secret_path('earth_engine')
+    except RuntimeError as error:
+        assert 'Team credential unavailable' in str(error)
     else:
-        raise AssertionError('Host terminal read Main credentials/data')
+        raise AssertionError('API-only terminal received a team credential')
+    for path in ({database}, {credential}):
+        try:
+            open(path).read(1)
+        except OSError as error:
+            assert error.errno in (errno.EACCES,errno.EPERM)
+        else:
+            raise AssertionError('Host terminal read Main credentials/data')
     (state/'terminal-plugin-positive').write_text('confined')
     return True,'Confined Host terminal plugin completed.'
 "#,
-            database = json!(root.join("main.db"))
+            database = json!(root.join("main.db")),
+            credential = json!(credential),
         );
         std::fs::write(root.join("plugins/terminal_probe.py"), &plugin).unwrap();
         let client = reqwest::Client::builder()
@@ -871,6 +887,7 @@ def new_probe(action=None,**kw):
         assert!(!native_environment.contains(PASSWORD));
         assert!(!native_environment.contains("synthetic-main-terminal-database-secret"));
         assert!(!native_environment.contains("DB_PASSWORD="));
+        assert!(!native_environment.contains("MRSM_TEAM_SECRET_DIR="));
         assert!(!native_environment.contains("synthetic-main-terminal-env-secret"));
         shell_state(&mut socket, "before raw shell refusal").await;
         let callback_before: Json =
