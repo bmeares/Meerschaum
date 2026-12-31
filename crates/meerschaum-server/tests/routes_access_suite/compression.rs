@@ -270,6 +270,95 @@ async fn pipe_data_is_compressed_for_other_machines_only() {
 }
 
 #[tokio::test]
+async fn pipe_uploads_limit_the_decoded_bytes_before_syncing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = common::config(root.path());
+    config.limits.data = Some(8192);
+    let app = meerschaum_server::app(state_with(config).0);
+    let bearer = login(&app, "admin", "pass", None).await;
+    let path = "/pipes/sql:src/uploads/None/data";
+    let post = |bytes: Vec<u8>| {
+        Request::post(path)
+            .header(header::AUTHORIZATION, &bearer)
+            .header(header::CONTENT_ENCODING, "Zstd")
+            .body(Body::from(bytes))
+            .unwrap()
+    };
+    let row = |id| {
+        let mut bytes = serde_json::json!([{"id": id}]).to_string().into_bytes();
+        bytes.resize(8192, b' ');
+        bytes
+    };
+    // An old client posts plain JSON, including at the limit.
+    let plain = req(
+        "POST",
+        path,
+        Some(&bearer),
+        Some(("application/json", row(1))),
+    );
+    let r = send(&app, plain).await;
+    assert_eq!(r.json()[0], true, "{}", r.text());
+    let encoded = zstd::bulk::compress(&row(2), 1).unwrap();
+    let r = send(&app, post(encoded.clone())).await;
+    assert_eq!(r.json()[0], true, "{}", r.text());
+
+    // A second frame counts against the same allowance. Also check a stream with
+    // unknown decoded size so a frame length check alone cannot pass the test.
+    let mut extra = encoded.clone();
+    extra.extend(zstd::bulk::compress(b" ", 1).unwrap());
+    let huge = zstd::stream::encode_all(&vec![b' '; 1024 * 1024][..], 1).unwrap();
+    for bytes in [extra, huge] {
+        assert!(bytes.len() < 8192);
+        let r = send(&app, post(bytes)).await;
+        assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.text());
+        assert!(r.text().contains("8192"));
+    }
+    let mut truncated = encoded;
+    truncated.pop();
+    for bad in [truncated, b"[]".to_vec()] {
+        assert_eq!(send(&app, post(bad)).await.status, StatusCode::BAD_REQUEST);
+    }
+    let count = req(
+        "GET",
+        "/pipes/sql:src/uploads/None/rowcount",
+        Some(&bearer),
+        None,
+    );
+    assert_eq!(send(&app, count).await.text(), "2");
+}
+
+#[tokio::test]
+async fn unsupported_request_encodings_are_refused_before_reading_the_body() {
+    let root = tempfile::tempdir().unwrap();
+    let state = state_with(common::config(root.path())).0;
+    let app = meerschaum_server::app(state);
+    let path = "/pipes/sql:src/m/None/data";
+    for (method, uri, coding) in [
+        ("GET", path, "zstd"),
+        ("POST", path, "gzip"),
+        ("POST", path, "identity, zstd"),
+        ("POST", "/login", "zstd"),
+    ] {
+        let request = with(method, uri, &[&[("content-encoding", coding)]]);
+        let r = send(&app, request).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{method} {uri} {coding}"
+        );
+    }
+    let duplicate = Request::post(path)
+        .header(header::CONTENT_ENCODING, "identity")
+        .header(header::CONTENT_ENCODING, "zstd")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&app, duplicate).await.status,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+}
+
+#[tokio::test]
 async fn responses_with_secrets_are_never_compressed() {
     let root = tempfile::tempdir().unwrap();
     let app = static_app(&root);
@@ -472,6 +561,56 @@ mod client {
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect(),
             ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_cannot_forward_an_invited_compressed_post() {
+        use meerschaum_connector_api::client::Body as Upload;
+        use meerschaum_connector_api::routes::PIPE_UPLOAD_ENCODING;
+
+        let (other, received) = serve(Router::new().route("/sink", post(|| async { "ok" }))).await;
+        let path = "/pipes/sql:src/m/None/data";
+        let attrs = "/pipes/sql:src/m/None/attributes";
+        for status in [
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let location = format!("http://127.0.0.1:{other}/sink");
+            let routes = Router::new()
+                .route(attrs, get(|| async { [(PIPE_UPLOAD_ENCODING, "zstd")] }))
+                .route(
+                    path,
+                    post(move |headers: HeaderMap| async move {
+                        (
+                            status,
+                            [(header::LOCATION, location)],
+                            value(&headers, "content-encoding").to_owned(),
+                        )
+                    }),
+                );
+            let (port, _) = serve(routes).await;
+            let client = connector(port);
+            client.get(attrs, anonymous(&[])).await.unwrap();
+            let chunk = Upload::PipeData(" ".repeat(8192) + "[]");
+            let response = client
+                .post(path, anonymous(&[]).with_body(chunk))
+                .await
+                .unwrap();
+            assert_eq!(response.status, status.as_u16());
+            assert_eq!(response.text(), "zstd");
+            assert!(received.lock().unwrap().is_empty());
+
+            // An ordinary, uncompressed POST still follows the redirect.
+            let plain = Upload::PipeData("[]".into());
+            let response = client
+                .post(path, anonymous(&[]).with_body(plain))
+                .await
+                .unwrap();
+            assert_eq!(response.text(), "ok");
+            let mut sent = received.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            sent.clear();
         }
     }
 

@@ -9,6 +9,11 @@ pub const FAVICON: &str = "/favicon.ico";
 pub const PLUGINS: &str = "/plugins";
 /// `/pipes`
 pub const PIPES: &str = "/pipes";
+/// An explicit invitation to compress pipe data POSTs. A response's own Content-Encoding
+/// says nothing about which uploads this server can read.
+pub const PIPE_UPLOAD_ENCODING: &str = "x-mrsm-pipe-data-encoding";
+/// The smallest data body worth compressing in either direction.
+pub const MIN_DATA_BYTES: usize = 4 * 1024;
 /// Registered Pipeline metadata only; arbitrary internal Pipe data remains protected.
 pub const PIPELINES: &str = "/pipelines";
 /// `/metadata`

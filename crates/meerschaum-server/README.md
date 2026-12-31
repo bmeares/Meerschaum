@@ -56,6 +56,14 @@ are compressed per response for clients on other machines, and everything else (
 tokens, users, connectors, plugin routes, the console's callbacks) is never touched. A new route that can put
 a secret next to text its caller chose must stay off that list.
 
+For remote clients the server advertises `X-MRSM-Pipe-Data-Encoding: zstd` on successful pipe
+attribute reads and data POSTs. The client sends `Content-Encoding: zstd` only for pipe data chunks
+of at least 4 KiB that shrink. Without the invitation it sends plain JSON. The server applies
+`api:limits:data_bytes` to both the incoming body and the decoded bytes before parsing the rows.
+Setting `data_bytes: null` disables both limits for ordinary uploads. Built-in API routes reject
+unsupported request encodings with `415`. Plugin routes and proxied requests retain their original
+content encoding and body for the receiving handler.
+
 HTTPS is native (`tls`): with a key and a certificate (`start api --keyfile/--certfile`,
 `api:server:ssl_keyfile` / `ssl_certfile`, 4.1's `api:uvicorn:ssl_*`) the listener terminates TLS
 with rustls (aws-lc-rs) and serves HTTP/2 or HTTP/1.1 by ALPN, with upgrades (websockets use

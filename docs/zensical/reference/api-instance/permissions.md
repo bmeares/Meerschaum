@@ -134,7 +134,7 @@ Keys match route groups (`login`, `docs`, `mcp`, `webterm`, `other`), globs, or 
 
 ## Request size limits
 
-Oversized payloads are rejected with `413` before buffering (set any limit to `null` to disable):
+The server rejects oversized requests with `413`. Set a limit to `null` to disable it.
 
 ```yaml
 # mrsm edit config api
@@ -148,4 +148,6 @@ api:
     response_seconds: 300       # Timeout waiting for host response start (504)
 ```
 
-Responses, SSE streams, and WebSockets are unlimited; engine routes (64 MiB) and plugin uploads (128 MiB) keep their own caps.
+Remote clients can compress pipe data with zstd when the server offers it. `data_bytes` limits both the upload and the decompressed JSON. Setting `data_bytes: null` disables both checks, so even a small upload can consume a large amount of memory.
+
+Responses, SSE streams, and WebSockets are unlimited. Engine routes (64 MiB) and plugin uploads (128 MiB) keep their own caps.

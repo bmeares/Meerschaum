@@ -97,11 +97,11 @@ impl NativeBatch {
     }
 }
 
-/// Maximum raw request body accepted for a single native batch.
+/// Maximum wire and decoded body size for a single native batch.
 pub const MAX_NATIVE_BATCH_BODY: usize = 64 * 1024 * 1024;
 
-/// Pure request identity, not execution authority. Both sides hash the ACTUAL
-/// decoded query pairs (including repeats/order) and exact raw body bytes.
+/// Pure request identity, not execution authority. Both sides hash the decoded
+/// query pairs (including repeats and order) and exact body bytes after content decoding.
 pub fn request_digest(
     reference: &str,
     operation: &str,

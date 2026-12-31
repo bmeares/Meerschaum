@@ -33,6 +33,7 @@ pub mod retry;
 mod sync_metrics;
 mod sync_status;
 mod tokens;
+mod upload;
 pub mod uri;
 mod users;
 pub mod warnings;
@@ -122,6 +123,8 @@ pub struct APIConnector {
     /// `protocol://host[:port]`.
     pub url: String,
     pub(crate) http: reqwest::Client,
+    /// The server URL that invited zstd pipe uploads, shared by clones of this client.
+    upload_url: Arc<Mutex<Option<String>>>,
     pub(crate) request_authentication: Option<Arc<dyn authentication::RequestAuthentication>>,
     pub(crate) response_limit: Option<usize>,
     /// `false` when the `verify` attribute is `false` (HTTP and websocket TLS accept any certificate).
@@ -262,6 +265,7 @@ impl APIConnector {
             attributes,
             url,
             http,
+            upload_url: Arc::default(),
             request_authentication: None,
             response_limit: None,
             verify,

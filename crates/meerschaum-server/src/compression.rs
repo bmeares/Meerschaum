@@ -32,8 +32,11 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header, response};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use indexmap::IndexMap;
+use meerschaum_connector_api::routes::MIN_DATA_BYTES;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::OnceCell;
+
+pub(crate) mod upload;
 
 /// The smallest asset worth compressing.
 const MIN_ASSET_BYTES: usize = 1024;
@@ -41,8 +44,6 @@ const MIN_ASSET_BYTES: usize = 1024;
 const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 /// The compressed assets kept in memory, all together.
 const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
-/// The smallest data response worth compressing: below it the bytes fit a few packets.
-const MIN_DATA_BYTES: usize = 4 * 1024;
 
 /// A content coding this server writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

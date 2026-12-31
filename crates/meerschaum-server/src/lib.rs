@@ -12,7 +12,7 @@
 //!
 //! | Module | What it does |
 //! |---|---|
-//! | [`compression`] | zstd / gzip responses, content `ETag`s and the static files' cache policy |
+//! | [`compression`] | zstd pipe uploads, zstd / gzip responses, content `ETag`s and static asset caching |
 //! | [`config`] | `api:*` config keys, `start api` flags, `api:uvicorn` → `api:server` renames |
 //! | [`auth`] | Secret key file, HS256 JWTs, API keys, `ScopedAuth`, `CurrentScopes` |
 //! | [`access`] | Who may see and do what: effective permissions, teams, pipes' visibility |

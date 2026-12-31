@@ -88,6 +88,8 @@ pub enum Body {
     Json(String),
     /// `data='...'`: a string body without a `Content-Type`.
     Text(String),
+    /// A JSON chunk for the pipe data route, eligible for negotiated compression.
+    PipeData(String),
     /// `data={...}`: `application/x-www-form-urlencoded` (`None` values already dropped).
     Form(Vec<(String, String)>),
     /// `files={name: file}`: one multipart file part.
@@ -408,6 +410,7 @@ impl APIConnector {
             Body::None => req,
             Body::Json(s) => req.header("Content-Type", "application/json").body(s),
             Body::Text(s) => req.body(s),
+            Body::PipeData(s) => self.pipe_upload(req, s).await?,
             Body::Form(fields) => {
                 let pairs: Vec<(&str, &str)> = fields
                     .iter()
@@ -473,6 +476,7 @@ impl APIConnector {
             }
             ConnectorError::Backend(msg)
         })?;
+        self.observe_upload_encoding(method, r_url, &url, &response);
         let status = response.status().as_u16();
         let content_type = response
             .headers()

@@ -747,7 +747,7 @@ pub(super) async fn sync_pipe(ctx: Ctx, Path((ck, mk, lk)): Keys3, body: Body) -
     } else {
         limit
     };
-    let body = body_bytes(body, limit).await?;
+    let body = crate::compression::upload::read(&ctx.headers, body, limit).await?;
     let (payload, no_rows) = match parse_sync_body(&body)? {
         Some(payload) => (payload, false),
         None if replace => (SyncPayload::Json(Json::Array(Vec::new())), true),

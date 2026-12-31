@@ -378,6 +378,10 @@ pub fn router_with_mcp(state: AppState, mcp: std::sync::Arc<crate::mcp::McpServe
             state.clone(),
             limit_body,
         ));
+        // Plugin and proxy routes handle their own content encodings.
+        app = app.route_layer(axum::middleware::from_fn(
+            crate::compression::upload::negotiate,
+        ));
     }
     // The host mounts `/static` too (`meerschaum.api`, and the Dash console's own files): when a
     // host runs, its mount answers it (the server never shadows it); else the server serves the
