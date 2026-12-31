@@ -21,7 +21,7 @@ use crate::driver::{SqlParam, SqlTransaction};
 use crate::flavor::{DriverFamily, Flavor};
 use crate::ident::{sql_item_name, truncate_item_name};
 use crate::instance::data::{DataQueryOptions, PipeState, columns_map, pipe_dtypes};
-use crate::instance::reflect::sqlite_reflected_type;
+use crate::instance::reflect::{sqlite_reflected_type, type_rows};
 use crate::instance::values::{
     ColumnEncoding, encode_copy_field, encode_param, numeric_precision_scale,
 };
@@ -29,7 +29,7 @@ use crate::instance::{frame_docs, kv_int, kv_str};
 use crate::pipe::SqlPipe;
 use crate::queries::index::{IndexState, get_create_index_queries};
 use crate::queries::table::{
-    ColumnTypeRow, CreateTableOptions, QueryOrDtypes, cols_types_from_rows,
+    CreateTableOptions, QueryOrDtypes, cols_types_from_rows,
     get_create_schema_if_not_exists_queries, get_create_table_queries, get_max_id_query,
     get_reset_autoincrement_queries, get_table_cols_types_query, get_table_exists_query,
     introspection_schema,
@@ -88,22 +88,6 @@ fn sqlite_datetimes_as_text(mut df: Frame) -> Result<Frame, String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(df)
-}
-
-fn type_rows(docs: &[IndexMap<String, KValue>]) -> Vec<ColumnTypeRow> {
-    docs.iter()
-        .filter_map(|d| {
-            Some(ColumnTypeRow {
-                database: kv_str(d.get("database")),
-                schema: kv_str(d.get("schema")),
-                table: kv_str(d.get("table")),
-                column: kv_str(d.get("column"))?,
-                type_: kv_str(d.get("type")).unwrap_or_default(),
-                numeric_precision: kv_int(d.get("numeric_precision")),
-                numeric_scale: kv_int(d.get("numeric_scale")),
-            })
-        })
-        .collect()
 }
 
 fn parse_registered_params(value: Option<&KValue>) -> ConnectorResult<Map> {

@@ -41,7 +41,7 @@ Python package (D21).
 | `meerschaum-connector-valkey` | 5 | connector, connector-api, core, kernel | connector-api for its wire helpers only (no default features) |
 | `meerschaum-engine` | 5 | connector, core, kernel, worker | worker: Python sync hooks and callbacks; dev: connector-sql, connector-valkey |
 | `meerschaum-server` | 5 | connector, connector-api, core, jobs, kernel | jobs: the webterm's guardian and job supervisor helpers; the jobs routes' backend is injected by the CLI |
-| `meerschaum-connector-sql` | 4 | connector, core, kernel | |
+| `meerschaum-connector-sql` | 4 | connector, core, kernel | Reflection and transaction-bound sync share `instance::reflect::type_rows` for column metadata. |
 | `meerschaum-connector-api` | 4 | connector, core, kernel | |
 | `meerschaum-plugin` | 4 | connector, core, kernel | |
 | `meerschaum-worker` | 4 | connector, core, kernel | dev: connector-sql |
