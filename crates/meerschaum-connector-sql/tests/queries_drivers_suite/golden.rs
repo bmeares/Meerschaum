@@ -1,13 +1,4 @@
-//! Golden SQL tests (design doc §10.2): replay every case recorded by
-//! `tests/fixtures/gen_queries.py` from the Python implementation and require byte-for-byte
-//! identical output from the Rust port.
-//!
-//! Regenerate the fixtures with:
-//!
-//! ```bash
-//! PYTHONPATH=$(pwd) MRSM_ROOT_DIR="$(mktemp -d)" MRSM_PLUGINS_DIR="$(mktemp -d)" \
-//!     ~/.config/meerschaum/venvs/mrsm/bin/python crates/meerschaum-connector-sql/tests/fixtures/gen_queries.py
-//! ```
+//! Golden SQL tests (§10.2) require byte-for-byte agreement with the v4 query recordings.
 
 use std::collections::BTreeMap;
 

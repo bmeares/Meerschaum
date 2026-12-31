@@ -21,7 +21,7 @@ import time
 UNIT = re.compile(r'[0-9a-f]{16}')
 HASH = re.compile(r'-([0-9a-f]{16})(\.|$)')
 LOCKS = ('.cargo-lock', '.cargo-build-lock', '.cargo-artifact-lock')
-LEAKED = ('parity-logs.*', 'build_py_wheel.*')
+LEAKED = ('build_py_wheel.*',)
 
 
 def unit_hash(path):

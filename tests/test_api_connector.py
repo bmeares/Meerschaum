@@ -6,8 +6,7 @@
 (`meerschaum._core.ApiConnector`).
 
 The server tests run against a loopback `mrsm start api` (random port, temporary root, a SQLite
-instance and an admin user; never 8989). The v4 oracle is the released 4.1.4 in `.venv-ref` (the
-tests which compare with it skip when it is not built).
+instance and an admin user; never 8989).
 """
 
 from __future__ import annotations
@@ -25,37 +24,16 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tests import _oracle as oracle
-from tests._binary import skip_or_fail
 import meerschaum as mrsm
 from meerschaum.connectors.api import APIConnector
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-REF_PYTHON = REPO / '.venv-ref' / 'bin' / 'python'
+RECORDING = REPO / 'tests/fixtures/api_connector.json'
 
 
-def _v4(code: str) -> str:
-    """Run `code` with the released 4.1.4 outside the repo; returns its stdout."""
-    if not REF_PYTHON.exists():
-        skip_or_fail("the 4.1.4 reference is not built (scripts/parity/setup_reference.sh)")
-    root = tempfile.mkdtemp(prefix='mrsm-w16s-ref-', dir=_scratch())
-    env = {
-        key: val for key, val in os.environ.items()
-        if not key.startswith('MRSM_') and key not in ('PYTHONPATH', 'TMUX', 'TMUX_PANE')
-    }
-    env.update({
-        'MRSM_ROOT_DIR': root,
-        'MRSM_PLUGINS_DIR': str(pathlib.Path(root) / 'plugins'),
-        'MRSM_NO_AUTO_INSTALL': '1',
-        'MRSM_NO_UPDATE_CHECK': '1',
-    })
-    ### The packages the v4 client needs (`more_itertools`, pandas, ...) are in `.venv-ref`.
-    result = subprocess.run(
-        [str(REF_PYTHON), '-s', '-E', '-c', code],
-        env=env, cwd=root, capture_output=True, text=True, timeout=180,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    return result.stdout
+def _recording(case, tag=''):
+    """Replay v4.1.4 with the unique names used by this test."""
+    return json.loads(RECORDING.read_text().replace('{tag}', tag))[case]
 
 
 def _scratch() -> str:
@@ -106,21 +84,12 @@ def test_base_path_imports_no_http_client():
     assert result.stdout.strip().splitlines()[-1] == '[]', result.stdout
 
 
-@pytest.mark.parametrize('uri', [
+@pytest.mark.parametrize('uri, ref', list(zip([
     'http://localhost:8989',
     'https://User:p%40ss@Example.com:8443',
     'http://alice@10.0.0.5',
-])
-@oracle.beside_v4('api')
-def test_from_uri_and_properties_match_v4(uri):
-    ref = json.loads(_v4(
-        "import json\n"
-        "from meerschaum.connectors.api import APIConnector\n"
-        f"params = APIConnector.from_uri({uri!r}, as_dict=True)\n"
-        f"c = APIConnector.from_uri({uri!r})\n"
-        "print(json.dumps({'params': params, 'url': c.url, 'URI': c.URI, "
-        "'scheme': c.login_scheme, 'label': c.label}))\n"
-    ).strip().splitlines()[-1])
+], _recording('uris'), strict=True)))
+def test_from_uri_and_properties_match_v4(uri, ref):
     params = APIConnector.from_uri(uri, as_dict=True)
     conn = APIConnector.from_uri(uri)
     assert params == ref['params']
@@ -717,50 +686,43 @@ def test_a_pipe_whose_instance_is_the_connector_reads_and_syncs(conn):
 
 
 # ---------------------------------------------------------------------------------------------
-# The released 4.1.4 client against the same server is the oracle
+# Calls recorded from the released 4.1.4 connector.
 
-BATTERY = r'''
-import json, re, uuid, time, sys
-from datetime import datetime
-import meerschaum as mrsm
-from meerschaum.connectors.api import APIConnector
+def _recorded_calls(host, port, username, password, tag):
+    import re
 
+    def family(dtype):
+        text = str(dtype).lower()
+        for key in ('datetime', 'int', 'float', 'bool'):
+            if key in text:
+                return key
+        return 'object'
 
-def family(dtype):
-    text = str(dtype).lower()
-    for key in ('datetime', 'int', 'float', 'bool'):
-        if key in text:
-            return key
-    return 'object'
+    def norm(x):
+        if isinstance(x, datetime):
+            return 'dt:' + x.isoformat()
+        if isinstance(x, (list, tuple)):
+            return [norm(i) for i in x]
+        if isinstance(x, dict):
+            return {str(k): norm(v) for k, v in x.items()}
+        if isinstance(x, str):
+            if x.startswith('Failed to post a chunk'):
+                ### The transport's error text (`requests` / `reqwest`) is its own.
+                x = x.split('\n')[0]
+            return re.sub(r'It took [^ ]+( [^ ]+)? to sync', 'It took X to sync', x)
+        if hasattr(x, 'columns') and hasattr(x, 'dtypes'):
+            return {
+                'df': {c: family(x[c].dtype) for c in x.columns},
+                'rows': [
+                    [norm(None if v != v else v.isoformat() if hasattr(v, 'isoformat') else v)
+                     for v in row]
+                    for row in x.astype(object).values.tolist()
+                ],
+            }
+        if x is None or isinstance(x, (bool, int, float)):
+            return x
+        return repr(x)
 
-
-def norm(x):
-    if isinstance(x, datetime):
-        return 'dt:' + x.isoformat()
-    if isinstance(x, (list, tuple)):
-        return [norm(i) for i in x]
-    if isinstance(x, dict):
-        return {str(k): norm(v) for k, v in x.items()}
-    if isinstance(x, str):
-        if x.startswith('Failed to post a chunk'):
-            ### The transport's error text (`requests` / `reqwest`) is its own.
-            x = x.split('\n')[0]
-        return re.sub(r'It took [^ ]+( [^ ]+)? to sync', 'It took X to sync', x)
-    if hasattr(x, 'columns') and hasattr(x, 'dtypes'):
-        return {
-            'df': {c: family(x[c].dtype) for c in x.columns},
-            'rows': [
-                [norm(None if v != v else v.isoformat() if hasattr(v, 'isoformat') else v)
-                 for v in row]
-                for row in x.astype(object).values.tolist()
-            ],
-        }
-    if x is None or isinstance(x, (bool, int, float)):
-        return x
-    return repr(x)
-
-
-def run(host, port, username, password, tag):
     out = {}
     conn = APIConnector(
         'oracle' + tag, host=host, port=port, protocol='http',
@@ -884,64 +846,32 @@ def run(host, port, username, password, tag):
     rec('dead_chaining', lambda: dead.get_chaining_status())
     rec('dead_test', lambda: dead.test_connection())
     return out
-'''
 
 
-def _battery(server, runner):
-    from tests.console.conftest import USERNAME, PASSWORD
-    return runner(
-        '127.0.0.1', server.port, USERNAME, PASSWORD, uuid.uuid4().hex[:6],
-    )
-
-
-@oracle.beside_v4('api')
-def test_every_call_matches_the_v4_client_against_the_same_server(server):
+def test_every_call_matches_the_v4_client(server):
     from tests.console.conftest import USERNAME, PASSWORD
     tag = uuid.uuid4().hex[:6]
-    if not REF_PYTHON.exists():
-        skip_or_fail("the 4.1.4 reference is not built (scripts/parity/setup_reference.sh)")
-    ref = json.loads(_v4(
-        BATTERY
-        + f"\nprint('RESULT' + json.dumps(run('127.0.0.1', {server.port}, {USERNAME!r}, "
-        + f"{PASSWORD!r}, {tag!r}), default=str))\n"
-    ).split('RESULT')[-1])
-    namespace = {}
-    exec(BATTERY, namespace)
-    ours = json.loads(json.dumps(
-        namespace['run']('127.0.0.1', server.port, USERNAME, PASSWORD, tag), default=str,
-    ))
-    differences = {
-        key: (ref.get(key), ours.get(key))
-        for key in sorted(set(ref) | set(ours))
-        if ref.get(key) != ours.get(key)
-    }
-    assert not differences, json.dumps(differences, indent=1, default=str)
+    ref = _recording('calls', tag)
+    ours = json.loads(json.dumps(_recorded_calls('127.0.0.1', server.port, USERNAME, PASSWORD, tag), default=str))
+    assert ours == ref
 
 
-BATTERY_ACCOUNTS = r"""
-import json, re, uuid, tarfile, tempfile, pathlib
-from datetime import datetime
-from types import SimpleNamespace
-import meerschaum as mrsm
-from meerschaum.connectors.api import APIConnector
-from meerschaum.core import User, Token
+def _recorded_accounts(host, port, username, password, tag):
+    from meerschaum.core import User, Token
 
+    def norm(x):
+        if isinstance(x, datetime):
+            return 'dt'
+        if isinstance(x, (list, tuple)):
+            return [norm(i) for i in x]
+        if isinstance(x, dict):
+            return {str(k): norm(v) for k, v in x.items()}
+        if hasattr(x, 'label') and hasattr(x, 'scopes'):
+            return {'label': x.label, 'scopes': list(x.scopes), 'is_valid': x.is_valid}
+        if x is None or isinstance(x, (bool, int, float, str)):
+            return x
+        return repr(x)
 
-def norm(x):
-    if isinstance(x, datetime):
-        return 'dt'
-    if isinstance(x, (list, tuple)):
-        return [norm(i) for i in x]
-    if isinstance(x, dict):
-        return {str(k): norm(v) for k, v in x.items()}
-    if hasattr(x, 'label') and hasattr(x, 'scopes'):
-        return {'label': x.label, 'scopes': list(x.scopes), 'is_valid': x.is_valid}
-    if x is None or isinstance(x, (bool, int, float, str)):
-        return x
-    return repr(x)
-
-
-def run(host, port, username, password, tag):
     out = {}
     conn = APIConnector(
         'acc' + tag, host=host, port=port, protocol='http', username=username, password=password,
@@ -1022,35 +952,18 @@ def run(host, port, username, password, tag):
     rec('token_delete', lambda: conn.delete_token(token))
     rec('token_exists_after', lambda: conn.token_exists(token))
     return out
-"""
 
 
 def test_users_plugins_and_tokens_match_the_v4_client(server):
     from tests.console.conftest import USERNAME, PASSWORD
     tag = uuid.uuid4().hex[:6]
-    if not REF_PYTHON.exists():
-        skip_or_fail("the 4.1.4 reference is not built (scripts/parity/setup_reference.sh)")
-    ref = json.loads(_v4(
-        BATTERY_ACCOUNTS
-        + f"\nprint('RESULT' + json.dumps(run('127.0.0.1', {server.port}, {USERNAME!r}, "
-        + f"{PASSWORD!r}, {tag!r}), default=str))\n"
-    ).split('RESULT')[-1])
-    namespace = {}
-    exec(BATTERY_ACCOUNTS, namespace)
-    ours = json.loads(json.dumps(
-        namespace['run']('127.0.0.1', server.port, USERNAME, PASSWORD, tag), default=str,
-    ))
-    ### PARITY W17T-004, the one intentional deviation: v4's `get_token_scopes()` returned `[]` for an
-    ### existing token; v5 returns its real scopes. Every other key stays strict.
+    ref = _recording('accounts', tag)
+    ours = json.loads(json.dumps(_recorded_accounts('127.0.0.1', server.port, USERNAME, PASSWORD, tag), default=str))
+    # W17T-004: v5 returns the actual scopes of an existing token.
     from meerschaum._internal.static import STATIC_CONFIG
-    assert ref.get('token_scopes') == []
-    assert ours.get('token_scopes') == list(STATIC_CONFIG['tokens']['scopes'])
-    differences = {
-        key: (ref.get(key), ours.get(key))
-        for key in sorted(set(ref) | set(ours))
-        if key != 'token_scopes' and ref.get(key) != ours.get(key)
-    }
-    assert not differences, json.dumps(differences, indent=1, default=str)
+    assert ref['token_scopes'] == []
+    ref['token_scopes'] = list(STATIC_CONFIG['tokens']['scopes'])
+    assert ours == ref
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1171,7 +1084,7 @@ def test_a_pipe_on_a_connector_with_other_attributes_gets_its_own_client(fake_ap
 
 
 # ---------------------------------------------------------------------------------------------
-# `Pipe.get_data()` dtypes against the v4 oracle
+# `Pipe.get_data()` dtypes against recorded v4 results
 
 PIPE_BATTERY = r"""
 import json
@@ -1219,37 +1132,20 @@ def run(host, port, username, password, tag):
 """
 
 
-@oracle.beside_v4('api')
 def test_get_data_dtypes_match_the_v4_client(server):
-    """
-    The dtype names depend on the pandas major: the reference runs the pandas of `.venv-ref` (3.x)
-    and the façade runs in a child of the test interpreter, whose pandas must be 3.x too (the
-    `pandas` extra). Neither needs a prepared `test_root/venvs`: both find their packages in
-    their own interpreter.
-    """
     from tests.console.conftest import USERNAME, PASSWORD
-    if not REF_PYTHON.exists():
-        skip_or_fail("the 4.1.4 reference is not built (scripts/parity/setup_reference.sh)")
-    pandas = pytest.importorskip('pandas')
-    if int(pandas.__version__.split('.')[0]) < 3:
-        pytest.skip(f"the reference runs pandas 3 (pandas {pandas.__version__} is installed)")
+    pytest.importorskip('pandas', minversion='3')
     tag = uuid.uuid4().hex[:6]
     code = (
         PIPE_BATTERY
         + f"\nprint('RESULT' + json.dumps(run('127.0.0.1', {server.port}, {USERNAME!r}, "
         + f"{PASSWORD!r}, {tag!r})))\n"
     )
-    ref = json.loads(_v4(code).split('RESULT')[-1])
-    # Compare pandas dtype names with v4, independently of new-root defaults.
-    result = _run_child(code.replace(f"{tag!r}", repr(tag + 'x')), dataframe='pandas')
+    ref = _recording('dtypes')
+    result = _run_child(code, dataframe='pandas')
     assert 'RESULT' in result.stdout, result.stderr[-3000:]
     ours = json.loads(result.stdout.split('RESULT')[-1])
-    differences = {
-        key: (ref.get(key), ours.get(key))
-        for key in sorted(set(ref) | set(ours))
-        if ref.get(key) != ours.get(key)
-    }
-    assert not differences, json.dumps(differences, indent=1)
+    assert ours == ref
 
 
 def test_changing_the_credentials_of_a_live_connector_logs_in_again(fake_api):

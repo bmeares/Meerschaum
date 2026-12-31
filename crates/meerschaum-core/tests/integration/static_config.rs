@@ -1,4 +1,4 @@
-//! Parity: `static.toml` equals the Python `STATIC_CONFIG` (dumped by `fixtures/gen_static.py`).
+//! Parity: `static.toml` equals the Python `STATIC_CONFIG`.
 
 use crate::common;
 use meerschaum_core::static_config::{STATIC_TOML, StaticConfig, parse_static_toml};

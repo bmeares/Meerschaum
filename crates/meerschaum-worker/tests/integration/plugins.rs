@@ -12,74 +12,20 @@ use meerschaum_worker::plugins::{
 use meerschaum_worker::sync::{PythonSyncOptions, sync_python_pipe};
 use meerschaum_worker::{CallOptions, PythonConnector};
 
-use crate::common::{TestEnv, assert_same_data, v4_compare};
-
-/// The `SuccessTuple` v4's CLI (`python -m meerschaum <sysargs>`) prints, each case in a fresh
-/// interpreter.
-///
-/// PARITY (deliberate deviation): v4's CLI runs a module-named plugin action
-/// (`def <plugin_name>()` in the plugin, registered by `load_plugins`) only while the plugin's
-/// venv does not exist yet; once it exists, `mrsm wk hooks` falls through to `sh` (exit code
-/// 127). The worker always runs the action; those cases are asserted separately below.
-fn v4_entry(env: &TestEnv, cases: &[Vec<&str>]) -> Vec<SuccessTuple> {
-    let code = r#"
-import json, sys
-import meerschaum.__main__ as cli
-captured = []
-cli._print_tuple = lambda t, **kw: captured.append(t)
-try:
-    cli.main(json.loads(sys.argv[1]))
-except SystemExit:
-    pass
-success, msg = captured[0]
-print('\n@@JSON@@' + json.dumps([success, msg]))
-"#;
-    cases
-        .iter()
-        .map(|case| {
-            // The reference is the released v4 (`.venv-ref`), run outside the repository: the
-            // tree's Python CLI is the native binary now.
-            let mut cmd = env.reference_command(code);
-            cmd.arg(serde_json::to_string(case).unwrap());
-            let out = cmd.output().unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success(),
-                "{stdout}\n{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let (success, message): (bool, String) =
-                serde_json::from_str(stdout.rsplit("@@JSON@@").next().unwrap()).unwrap();
-            SuccessTuple { success, message }
-        })
-        .collect()
-}
+use crate::common::{TestEnv, assert_recording};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plugin_actions_match_v4() {
     require_python!();
     let env = TestEnv::new();
     let pool = env.pool(1);
-    let cases: Vec<Vec<&str>> = vec![
-        vec!["wk", "hello"],
-        vec!["wk", "hello", "there", "--wk-flag", "5"],
-        vec!["wk", "hello", "--debug"],
-    ];
-    let expected = v4_entry(&env, &cases);
-    for (case, want) in cases.iter().zip(expected) {
-        let got = run_action(
-            &pool,
-            &ActionRequest::Sysargs(case.iter().map(|s| s.to_string()).collect()),
-            None,
-            CallOptions::default(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(got, want, "{case:?}");
-    }
-
-    // Module-named actions (see `v4_entry`).
     for (case, want) in [
+        (vec!["wk", "hello"], "hello [] None"),
+        (
+            vec!["wk", "hello", "there", "--wk-flag", "5"],
+            "hello ['there'] 5",
+        ),
+        (vec!["wk", "hello", "--debug"], "hello [] None"),
         (vec!["wk", "hooks"], "module action"),
         (vec!["wk", "hooks", "sub"], "module action"),
     ] {
@@ -129,7 +75,7 @@ async fn plugin_actions_match_v4() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn setup_matches_v4() {
+async fn setup_matches_sdk() {
     require_python!();
     let env = TestEnv::new();
     let pool = env.pool(1);
@@ -146,7 +92,7 @@ async fn setup_matches_v4() {
     );
     assert!(
         want == got_repr || (want == "True" && got.success),
-        "v4: {want}, worker: {got:?}"
+        "SDK: {want}, worker: {got:?}"
     );
     pool.shutdown().await;
 }
@@ -232,13 +178,7 @@ async fn plugin_sync_callbacks_match_v4() {
     require_python!();
     let dir = tempfile::tempdir().unwrap();
     let rs_uri = format!("sqlite:///{}", dir.path().join("rs.db").display());
-    let env = TestEnv::with_env(vec![
-        ("MRSM_SQL_RS".into(), rs_uri.clone()),
-        (
-            "MRSM_SQL_V4REF".into(),
-            format!("sqlite:///{}", dir.path().join("v4.db").display()),
-        ),
-    ]);
+    let env = TestEnv::with_env(vec![("MRSM_SQL_RS".into(), rs_uri.clone())]);
     let pool = env.pool(1);
     let source = PythonConnector::connect("plugin:wk_syncer", pool.clone())
         .await
@@ -254,22 +194,7 @@ async fn plugin_sync_callbacks_match_v4() {
     assert!(st.success, "{}", st.message);
     assert!(st.message.starts_with("synced twice: "), "{}", st.message);
 
-    let result = v4_compare(
-        &env,
-        "plugin:wk_syncer",
-        &["batches"],
-        1,
-        "sql:v4ref",
-        "sql:rs",
-    );
-    assert_same_data(&result, &["batches"], "sql:v4ref", "sql:rs");
-    assert_eq!(
-        result["data"]["batches"]["sql:rs"]["records"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    assert_recording(&env, "batches", "plugin:wk_syncer", "sql:rs");
     pool.shutdown().await;
 }
 

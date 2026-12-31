@@ -1,0 +1,527 @@
+{
+  "uris": [
+    {
+      "params": {
+        "host": "localhost",
+        "port": 8989,
+        "protocol": "http",
+        "label": "localhost"
+      },
+      "url": "http://localhost:8989",
+      "URI": "http://localhost:8989",
+      "scheme": "password",
+      "label": "localhost"
+    },
+    {
+      "params": {
+        "host": "Example.com",
+        "username": "User",
+        "password": "p@ss",
+        "port": 8443,
+        "protocol": "https",
+        "label": "user@example.com"
+      },
+      "url": "https://Example.com:8443",
+      "URI": "https://User:p@ss@Example.com:8443",
+      "scheme": "password",
+      "label": "user@example.com"
+    },
+    {
+      "params": {
+        "host": "10.0.0.5",
+        "username": "alice",
+        "protocol": "http",
+        "label": "alice@10.0.0.5"
+      },
+      "url": "http://10.0.0.5",
+      "URI": "http://10.0.0.5",
+      "scheme": "password",
+      "label": "alice@10.0.0.5"
+    }
+  ],
+  "calls": {
+    "exists_0": false,
+    "id_0": null,
+    "attributes_0": {
+      "connector_keys": "w16s",
+      "metric_key": "oracle{tag}",
+      "location_key": null,
+      "parameters": {}
+    },
+    "data_0": null,
+    "docs_0": [],
+    "rowcount_0": 0,
+    "sync_time_0": null,
+    "types_0": {},
+    "register": [
+      true,
+      "Successfully registered Pipe('w16s', 'oracle{tag}')."
+    ],
+    "register_again": [
+      false,
+      "{\"detail\":\"Pipe('w16s', 'oracle{tag}') already registered.\"}"
+    ],
+    "id_type": "int",
+    "attributes": {
+      "columns": {
+        "datetime": "dt",
+        "id": "id"
+      },
+      "dtypes": {
+        "dt": "datetime",
+        "id": "int",
+        "val": "float",
+        "name": "str"
+      },
+      "access": {
+        "owner": "alice",
+        "team": null,
+        "visibility": "team",
+        "edit": "team"
+      }
+    },
+    "sync": [
+      true,
+      "It took X to sync 5 rows across 1 chunk to Pipe('w16s', 'oracle{tag}', instance='api:oracle{tag}')."
+    ],
+    "sync_again": [
+      true,
+      "It took X to sync 5 rows across 1 chunk to Pipe('w16s', 'oracle{tag}', instance='api:oracle{tag}')."
+    ],
+    "sync_chunks": [
+      true,
+      "It took X to sync 5 rows across 3 chunks to Pipe('w16s', 'oracle{tag}', instance='api:oracle{tag}')."
+    ],
+    "sync_none": [
+      false,
+      "DataFrame is `None`. Cannot sync Pipe('w16s', 'oracle{tag}', instance='api:oracle{tag}')."
+    ],
+    "exists": true,
+    "rowcount": 5,
+    "rowcount_begin": 3,
+    "rowcount_end": 2,
+    "rowcount_params": 2,
+    "data": {
+      "df": {
+        "dt": "datetime",
+        "id": "int",
+        "val": "float",
+        "name": "object"
+      },
+      "rows": [
+        [
+          "2024-01-01T00:00:00+00:00",
+          0,
+          0.0,
+          "n0"
+        ],
+        [
+          "2024-01-02T00:00:00+00:00",
+          1,
+          0.5,
+          "n1"
+        ],
+        [
+          "2024-01-03T00:00:00+00:00",
+          2,
+          1.0,
+          "n2"
+        ],
+        [
+          "2024-01-04T00:00:00+00:00",
+          3,
+          1.5,
+          "n3"
+        ],
+        [
+          "2024-01-05T00:00:00+00:00",
+          4,
+          2.0,
+          "n4"
+        ]
+      ]
+    },
+    "data_select": {
+      "df": {
+        "id": "int",
+        "val": "float"
+      },
+      "rows": [
+        [
+          3,
+          1.5
+        ]
+      ]
+    },
+    "data_omit": {
+      "df": {
+        "dt": "datetime",
+        "id": "int",
+        "val": "float"
+      },
+      "rows": [
+        [
+          "2024-01-01T00:00:00+00:00",
+          0,
+          0.0
+        ],
+        [
+          "2024-01-02T00:00:00+00:00",
+          1,
+          0.5
+        ]
+      ]
+    },
+    "data_missing_params": {
+      "df": {
+        "dt": "datetime",
+        "id": "int",
+        "val": "float",
+        "name": "object"
+      },
+      "rows": []
+    },
+    "docs": [
+      {
+        "dt": "2024-01-01 00:00:00.000000",
+        "id": 0,
+        "val": 0.0,
+        "name": "n0"
+      },
+      {
+        "dt": "2024-01-02 00:00:00.000000",
+        "id": 1,
+        "val": 0.5,
+        "name": "n1"
+      },
+      {
+        "dt": "2024-01-03 00:00:00.000000",
+        "id": 2,
+        "val": 1.0,
+        "name": "n2"
+      },
+      {
+        "dt": "2024-01-04 00:00:00.000000",
+        "id": 3,
+        "val": 1.5,
+        "name": "n3"
+      },
+      {
+        "dt": "2024-01-05 00:00:00.000000",
+        "id": 4,
+        "val": 2.0,
+        "name": "n4"
+      }
+    ],
+    "docs_desc": [
+      {
+        "dt": "2024-01-05 00:00:00.000000",
+        "id": 4,
+        "val": 2.0,
+        "name": "n4"
+      },
+      {
+        "dt": "2024-01-04 00:00:00.000000",
+        "id": 3,
+        "val": 1.5,
+        "name": "n3"
+      }
+    ],
+    "docs_params": [],
+    "sync_time": "dt:2024-01-05T00:00:00+00:00",
+    "sync_time_oldest": "dt:2024-01-01T00:00:00+00:00",
+    "sync_time_params": "dt:2024-01-02T00:00:00+00:00",
+    "types": {
+      "dt": "TIMESTAMP",
+      "id": "BIGINT",
+      "val": "FLOAT",
+      "name": "TEXT"
+    },
+    "indices_keys": [
+      "dt",
+      "id"
+    ],
+    "index_names_type": "dict",
+    "size_type": "int",
+    "keys": [
+      [
+        "w16s",
+        "oracle{tag}",
+        null
+      ]
+    ],
+    "keys_none": {},
+    "clear_params": [
+      true,
+      "Success"
+    ],
+    "rowcount_after_clear": 4,
+    "clear_range": [
+      true,
+      "Success"
+    ],
+    "rowcount_after_range": 3,
+    "delete_cache": [
+      true,
+      "Success"
+    ],
+    "drop": [
+      true,
+      "Success"
+    ],
+    "exists_after_drop": false,
+    "edit": [
+      true,
+      "Successfully edited Pipe('w16s', 'oracle{tag}')."
+    ],
+    "delete": [
+      true,
+      "Success"
+    ],
+    "id_after_delete": null,
+    "attributes_after_delete": {
+      "connector_keys": "w16s",
+      "metric_key": "oracle{tag}",
+      "location_key": null,
+      "parameters": {}
+    },
+    "vacuum_pipe": [
+      false,
+      "The pipe changed during mutation preparation; retry the request."
+    ],
+    "analyze_pipe": [
+      false,
+      "The pipe changed during mutation preparation; retry the request."
+    ],
+    "compress_pipe": [
+      false,
+      "The pipe changed during mutation preparation; retry the request."
+    ],
+    "decompress_pipe": [
+      false,
+      "The pipe changed during mutation preparation; retry the request."
+    ],
+    "partition_pipe": [
+      false,
+      "The pipe changed during mutation preparation; retry the request."
+    ],
+    "actions": [
+      "show",
+      "start",
+      "sync"
+    ],
+    "version": "str",
+    "chaining": false,
+    "login": true,
+    "test_connection": true,
+    "users_has_admin": true,
+    "plugins_type": "list",
+    "job_exists_0": false,
+    "job_metadata_0": {},
+    "job_status_0": "stopped",
+    "job_logs_0": {
+      "raised": "ValueError"
+    },
+    "job_create": [
+      true,
+      "Started Job(\"w16s-or-{tag}\", \"show version\")."
+    ],
+    "job_exists": true,
+    "job_delete": [
+      true,
+      "Deleted Job(\"w16s-or-{tag}\", \"show version\")."
+    ],
+    "job_delete_again": true,
+    "job_stop_missing": [
+      false,
+      "Job(\"w16s-or-{tag}\") does not exist."
+    ],
+    "bad_login": [
+      false,
+      "Failed to log into 'api:oraclebad{tag}'.\n    Please verify login details for connector 'api:oraclebad{tag}'."
+    ],
+    "bad_exists": false,
+    "bad_keys": {
+      "raised": "Exception"
+    },
+    "dead_exists": {
+      "raised": "ConnectionError"
+    },
+    "dead_attributes": {
+      "raised": "ConnectionError"
+    },
+    "dead_rowcount": {
+      "raised": "ConnectionError"
+    },
+    "dead_sync": [
+      false,
+      "Failed to post a chunk to Pipe('w16s', 'oracle{tag}', instance='api:oracle{tag}'):"
+    ],
+    "dead_version": null,
+    "dead_chaining": null,
+    "dead_test": false
+  },
+  "accounts": {
+    "users_0": false,
+    "user_id_0": "None",
+    "register_user": [
+      true,
+      "Successfully registered user 'w16sacc{tag}'."
+    ],
+    "register_user_again": false,
+    "users_1": true,
+    "user_id_type": "int",
+    "user_attributes": {},
+    "user_type": null,
+    "user_hash_type": "NoneType",
+    "edit_user": [
+      true,
+      "Successfully edited user 'w16sacc{tag}'."
+    ],
+    "delete_user": [
+      true,
+      "Successfully deleted user 'w16sacc{tag}'"
+    ],
+    "users_2": false,
+    "delete_user_again": false,
+    "plugins_0": false,
+    "plugin_version_0": null,
+    "plugin_attributes_0": {},
+    "register_plugin": [
+      true,
+      "Successfully registered plugin 'w16sp{tag}'."
+    ],
+    "register_plugin_again": false,
+    "plugins_1": true,
+    "plugins_search": true,
+    "plugins_search_no": false,
+    "plugin_version": "0.0.1",
+    "plugin_attributes": {
+      "description": "w16s"
+    },
+    "delete_plugin": [
+      true,
+      "Successfully deleted plugin 'w16sp{tag}'."
+    ],
+    "plugins_2": false,
+    "delete_plugin_again": false,
+    "token_register": [
+      true,
+      "Registered token 'w16s-{tag}'."
+    ],
+    "token_has_secret": true,
+    "token_exists": true,
+    "token_model": "w16s-{tag}",
+    "tokens": true,
+    "tokens_filtered": [
+      "w16s-{tag}"
+    ],
+    "token_scopes": [],
+    "token_edit": [
+      true,
+      "Success"
+    ],
+    "token_scopes_model": [
+      "pipes:read"
+    ],
+    "token_invalidate": [
+      true,
+      "Success"
+    ],
+    "token_delete": [
+      true,
+      "Success"
+    ],
+    "token_exists_after": false
+  },
+  "dtypes": {
+    "declared_pipe_dtypes": {
+      "dt": "datetime",
+      "id": "int",
+      "val": "float",
+      "n": "int",
+      "name": "str",
+      "b": "bool",
+      "js": "json",
+      "num": "numeric"
+    },
+    "declared_df": {
+      "dt": "timestamp[us, tz=UTC][pyarrow]",
+      "id": "int64[pyarrow]",
+      "val": "double[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "large_string[pyarrow]",
+      "b": "bool[pyarrow]",
+      "js": "object",
+      "num": "object"
+    },
+    "declared_select": {
+      "id": "int64[pyarrow]",
+      "val": "double[pyarrow]"
+    },
+    "declared_params": {
+      "dt": "timestamp[us, tz=UTC][pyarrow]",
+      "id": "int64[pyarrow]",
+      "val": "double[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "large_string[pyarrow]",
+      "b": "bool[pyarrow]",
+      "js": "object",
+      "num": "object"
+    },
+    "declared_chunks": {
+      "dt": "timestamp[us, tz=UTC][pyarrow]",
+      "id": "int64[pyarrow]",
+      "val": "double[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "large_string[pyarrow]",
+      "b": "bool[pyarrow]",
+      "js": "object",
+      "num": "object"
+    },
+    "inferred_pipe_dtypes": {
+      "dt": "datetime",
+      "id": "int64[pyarrow]",
+      "val": "float64[pyarrow]",
+      "n": "int64[pyarrow]",
+      "name": "string[pyarrow]",
+      "b": "bool",
+      "js": "json",
+      "num": "numeric"
+    },
+    "inferred_df": {
+      "dt": "datetime64[us, UTC]",
+      "id": "Int64",
+      "val": "Float64",
+      "n": "Int64",
+      "name": "string",
+      "b": "boolean",
+      "js": "object",
+      "num": "object"
+    },
+    "inferred_select": {
+      "id": "Int64",
+      "val": "Float64"
+    },
+    "inferred_params": {
+      "dt": "datetime64[us, UTC]",
+      "id": "Int64",
+      "val": "Float64",
+      "n": "Int64",
+      "name": "string",
+      "b": "boolean",
+      "js": "object",
+      "num": "object"
+    },
+    "inferred_chunks": {
+      "dt": "datetime64[us, UTC]",
+      "id": "Int64",
+      "val": "Float64",
+      "n": "Int64",
+      "name": "string",
+      "b": "boolean",
+      "js": "object",
+      "num": "object"
+    }
+  }
+}

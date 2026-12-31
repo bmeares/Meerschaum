@@ -2,15 +2,8 @@
 //! virtual environment in a temporary root.
 //!
 //! The test builds three tiny pure-Python wheels, installs them into `venvs/w9t_demo` of a
-//! temporary `MRSM_ROOT_DIR` (offline, with `uv pip`), records who requested what with v4's own
-//! `record_request` (the code `attempt_import` calls), and runs the `mrsm` binary against it.
-//! Nothing outside the temporary root is written: the root, its empty plugins directory and the
-//! worker environment are explicit, `venvs/mrsm` is a symlink to the reference environment
-//! (`.venv-ref`, only when it runs the same Python as `python3`) that is only read, and every run
-//! prunes the named throwaway environment only.
-//!
-//! The tests skip (with a message) when `uv`, `python3`, the `uv` Python package or the reference
-//! environment is missing, and on non-Unix platforms.
+//! temporary `MRSM_ROOT_DIR` (offline, with `uv pip`), records requests through the SDK,
+//! and runs the CLI against that root with the same Python worker.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -58,22 +51,11 @@ fn repo_root() -> PathBuf {
     repo.canonicalize().unwrap_or(repo)
 }
 
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(program))
-            .find(|candidate| candidate.is_file())
-    })
-}
-
 /// The temporary root and the facts the assertions need.
 struct Fixture {
     _tmp: tempfile::TempDir,
     root: PathBuf,
     python: PathBuf,
-    reference: PathBuf,
-    /// Whether `venvs/mrsm` links the reference (both run the same Python).
-    linked: bool,
 }
 
 impl Fixture {
@@ -128,6 +110,7 @@ impl Fixture {
         command
             .env("MRSM_ROOT_DIR", &self.root)
             .env("MRSM_PLUGINS_DIR", self.root.join("plugins"))
+            .env("MRSM_PYTHON", &self.python)
             .env("PYTHONPATH", repo_root())
             .env("PYTHONDONTWRITEBYTECODE", "1");
         command
@@ -161,39 +144,6 @@ impl Fixture {
     }
 }
 
-/// The names (not the contents) of the reference environment's top level, its `pyvenv.cfg`
-/// (which changes if the environment is recreated), and whether it grew a requests ledger: the one
-/// thing a worker could write there.
-fn reference_snapshot(reference: &Path) -> (Vec<String>, String, bool) {
-    let mut names: Vec<String> = std::fs::read_dir(reference)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    (
-        names,
-        std::fs::read_to_string(reference.join("pyvenv.cfg")).unwrap_or_default(),
-        reference.join(".mrsm_requests.json").exists(),
-    )
-}
-
-/// `major.minor` of an interpreter, or `None` when it cannot run.
-fn python_minor(python: &Path) -> Option<String> {
-    let output = Command::new(python)
-        .args([
-            "-I",
-            "-c",
-            "import sys; print('%d.%d' % sys.version_info[:2])",
-        ])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
 fn skip(reason: &str) -> Option<Fixture> {
     eprintln!("skipping: {reason}");
     None
@@ -201,36 +151,17 @@ fn skip(reason: &str) -> Option<Fixture> {
 
 /// Build the throwaway environment, or `None` (with a message) when the tools are missing.
 fn fixture() -> Option<Fixture> {
-    let Some(uv) = on_path("uv") else {
-        return skip("`uv` is not on PATH");
+    let Some(python) = crate::python_support::current("MRSM_PYTHON") else {
+        return skip("the worker interpreter is unavailable");
     };
-    let Some(python) = on_path("python3") else {
-        return skip("`python3` is not on PATH");
-    };
-    let reference = repo_root().join(".venv-ref");
-    if !reference.is_dir() {
-        return skip(".venv-ref is missing (run scripts/parity/setup_reference.sh)");
-    }
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("root");
     std::fs::create_dir_all(root.join("plugins")).unwrap();
     std::fs::create_dir_all(root.join("venvs")).unwrap();
-    // The worker imports Meerschaum from this repository, whose own dependencies live in the
-    // `mrsm` environment; point it at the reference environment (read only) instead of letting
-    // the first import install them from the network. Only when both run the same Python: the
-    // worker recreates an `mrsm` environment built for another interpreter, which through the
-    // symlink would wipe `.venv-ref` for every later test on the runner.
-    let reference_minor = python_minor(&reference.join("bin").join("python"));
-    let linked = reference_minor.is_some() && reference_minor == python_minor(&python);
-    if linked {
-        std::os::unix::fs::symlink(&reference, root.join("venvs").join("mrsm")).unwrap();
-    }
     let fixture = Fixture {
         _tmp: tmp,
         root,
         python,
-        reference,
-        linked,
     };
 
     // The worker's `uninstall packages` uses the `uv` Python package for `uv pip`.
@@ -254,8 +185,8 @@ fn fixture() -> Option<Fixture> {
         .unwrap();
     assert!(built.success(), "building the wheels");
     // The venv uses the interpreter the worker runs, so `uv` finds its `site-packages`.
-    let made = Command::new(&uv)
-        .args(["venv", "--quiet", "--python"])
+    let made = Command::new(&fixture.python)
+        .args(["-m", "uv", "venv", "--quiet", "--python"])
         .arg(&fixture.python)
         .arg(fixture.venv())
         .output()
@@ -265,9 +196,11 @@ fn fixture() -> Option<Fixture> {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let mut install = Command::new(&uv);
+    let mut install = Command::new(&fixture.python);
     install
         .args([
+            "-m",
+            "uv",
             "pip",
             "install",
             "--quiet",
@@ -306,12 +239,10 @@ fn fixture() -> Option<Fixture> {
 #[test]
 fn prune_venvs_uninstalls_unrequested_packages_and_keeps_the_rest() {
     let Some(fixture) = fixture() else { return };
-    let before = reference_snapshot(&fixture.reference);
     let ledger_before = std::fs::read_to_string(fixture.ledger_path()).unwrap();
     let everything: Vec<String> = fixture.installed();
 
-    // Dry run: the plan names the package nobody wants; nothing changes. With no venv named the
-    // reference environment (`mrsm`) is scanned too, and has nothing recorded, so nothing to prune.
+    // Dry run names the package nobody wants and leaves the environment untouched.
     let (code, out) = fixture.mrsm(&["prune", "venvs", "--dry"], "");
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -383,21 +314,6 @@ fn prune_venvs_uninstalls_unrequested_packages_and_keeps_the_rest() {
     let (code, out) = fixture.mrsm(&["prune", "venvs", VENV, "-y"], "");
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("No packages to prune."), "{out}");
-
-    // Nothing outside the temporary root changed: the reference environment is only read.
-    assert_eq!(reference_snapshot(&fixture.reference), before);
-    if fixture.linked {
-        assert!(
-            fixture
-                .root
-                .join("venvs")
-                .join("mrsm")
-                .symlink_metadata()
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-    }
 }
 
 #[test]

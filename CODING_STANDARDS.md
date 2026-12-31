@@ -13,7 +13,7 @@ no check can decide. Terms follow [`GLOSSARY.md`](GLOSSARY.md); decisions follow
 - `scripts/rust/ci.sh doc`: rustdoc with `-D warnings`.
 - `scripts/check_architecture.py` (runs in `ci.sh guardrails`): its docstring lists each rule.
 - `scripts/check_packaging.py`: versions, lockstep pins, console scripts, extras.
-- `scripts/parity/check_fixture_hygiene.sh [PATH ...]`: private names, captured environments and
+- `scripts/check_fixture_hygiene.sh [PATH ...]`: private names, captured environments and
   credential shapes in recorded fixtures (it skips `*.md` and `*.py`). `--public PATH ...` scans docs
   and code, Markdown and Python included, for private names, home directories and credential shapes.
 
@@ -69,6 +69,8 @@ no check can decide. Terms follow [`GLOSSARY.md`](GLOSSARY.md); decisions follow
 
 ## Tests
 
+- Keep historical v4 recordings frozen ([ADR 0018](docs/adr/0018-frozen-compatibility-fixtures.md)).
+  Add independent regression cases for changes in behavior.
 - **A behavior fix comes with a test that fails without it.** Say in the PR how you saw it fail.
 - **Tests isolate themselves**: a temporary `MRSM_ROOT_DIR`, an empty `MRSM_PLUGINS_DIR`, unique
   table prefixes (`_mrsm_rs_test_*`, random connector labels), cleanup afterwards. They never

@@ -41,7 +41,7 @@ def in_ci() -> bool:
 
 def skip_or_fail(message: str) -> None:
     """
-    For a dependency CI is supposed to provide (the package index, `.venv-ref`): fail the test in
+    For a dependency CI is supposed to provide (the package index): fail the test in
     CI, where a silent skip would hide a broken setup, and skip it on a developer's machine.
     """
     import pytest

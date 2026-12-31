@@ -3,8 +3,8 @@
 # Port of `meerschaum/_internal/static.py` (`STATIC_CONFIG`). Rust embeds this file with
 # `include_str!` (`meerschaum_core::static_config`); the Python façade reads the same file.
 # Every key name and the key order match the Python dictionary exactly. The parity test
-# `tests/static_config.rs` compares this file with `tests/fixtures/static_config.json`,
-# which `tests/fixtures/gen_static.py` dumps from the Python module.
+# `tests/integration/static_config.rs` compares this file with `tests/fixtures/static_config.json`,
+# recorded from the v4 Python module.
 #
 # TOML cannot express every Python value, so two markers are used:
 #   { __null__ = true }        Python `None`.

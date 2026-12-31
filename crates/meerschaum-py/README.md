@@ -233,7 +233,7 @@ library `libclntsh` missing, a failed pool). The extension is loaded lazily, on 
 attribute read of `meerschaum._core`; a missing file is an `ImportError` (`CoreNotBuiltError`) at
 `import meerschaum`. The results the parity tests compare against are recorded in
 `tests/oracle/*.json` (`tests/_oracle.py`; recordings of the parity-phase Python mode, not v4.1.4
-output, not re-recordable); the parity oracle itself is v4.1.x in a separate venv (§10.2).
+output, not re-recordable). The crate fixtures separately preserve v4.1.4 results (§10.2).
 
 ## The 5.0 wheels
 

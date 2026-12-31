@@ -212,7 +212,7 @@ def test_a_failed_wait_falls_back_to_the_ordinary_checks(monkeypatch, tmp_path):
 TREE = 'c' * 40
 PR_RUN = {'id': 50, 'status': 'completed', 'conclusion': 'success', 'event': 'pull_request',
           'path': '.github/workflows/rust.yaml@refs/pull/9/merge', 'head_repository': {'full_name': REPO}}
-JOBS = [{'name': 'test', 'conclusion': 'success'}, {'name': 'parity', 'conclusion': 'skipped'},
+JOBS = [{'name': 'test', 'conclusion': 'success'}, {'name': 'frontcrate', 'conclusion': 'skipped'},
         {'name': 'duckdb (windows-11-arm)', 'conclusion': 'failure'}]
 
 

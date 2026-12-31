@@ -145,7 +145,7 @@ jobs:
           clean: false
 
       - name: Clean the build context, preserving other CI caches
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+        run: git clean -ffdx -e /target -e /.venv-test
 
       - name: Isolate Docker configuration
         run: |
@@ -331,7 +331,7 @@ jobs:
           clean: false
 
       - name: Clean the checkout, preserving other CI caches
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+        run: git clean -ffdx -e /target -e /.venv-test
 
       - name: Isolate Docker configuration
         run: |

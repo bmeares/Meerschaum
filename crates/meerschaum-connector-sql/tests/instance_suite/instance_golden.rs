@@ -1,5 +1,5 @@
 //! Golden tests for the instance-method query text: replays `fixtures/instance_queries.json`
-//! (generated from the v4 Python implementation by `fixtures/gen_instance_queries.py`, with every
+//! (recorded from v4, with every
 //! database read mocked) through the Rust builders and compares byte for byte.
 
 use std::collections::BTreeMap;

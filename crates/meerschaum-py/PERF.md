@@ -10,7 +10,7 @@ The tables below are a record of the parity phase. `bench/bench_boundary.py` and
 `bench/bench_sync.py` timed the v4 Python bodies (`MRSM_CORE=python`) against the Rust bindings in
 one process; both scripts were removed in 5.0 with the Python core, so the "python" columns cannot
 be reproduced from this tree. The benchmark that remains is `scripts/bench/run.py` (the released
-v4.1.4 in `.venv-ref` against this tree's release extension and `mrsm` binary, results in
+v4.1.4 in a dedicated benchmark environment against this tree's release extension and `mrsm` binary, results in
 `scripts/bench/results/`). Per-stage timings of the boundary go to stderr with
 `MRSM_CORE_TRACE=1` (see `src/trace.rs`).
 

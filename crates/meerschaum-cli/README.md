@@ -217,15 +217,7 @@ Integration tests are suite binaries: `cargo test -p meerschaum-cli --test <suit
   with the menu opening above the prompt, Ctrl-L, reverse-i-search, a trailing backslash, `daemon`,
   no ANSI, the update message, and the toolbar disabled.
 
-Regenerate both fixtures with the reference harness (`pexpect`, `pyte` and `prompt-toolkit` are
-pinned in `scripts/parity/requirements.txt`):
-
-```bash
-scripts/parity/run.sh crates/meerschaum-cli/tests/fixtures/gen_shell_screens.py [scenario ...]
-scripts/parity/check_fixture_hygiene.sh crates/meerschaum-cli/tests/fixtures
-```
-
-Both the generator and the tests run every process with `MRSM_ROOT_DIR` and `HOME` in a fresh
+The shell tests run every process with `MRSM_ROOT_DIR` and `HOME` in a fresh
 temporary directory, an empty temporary `MRSM_PLUGINS_DIR`, SQLite connectors only (`sql:main` is
 pointed at a temporary SQLite file too) and no update checks, and assert that the root is under the
 temporary directory before spawning anything.
@@ -270,7 +262,6 @@ both shells are measured against the same terminal model.
 ### Wiring regression tests
 
 `tests/shell_cli_suite/wiring_parity.rs` compares plugin actions, custom flags, fetch results, callback writes,
-and a parent graph run against `tests/fixtures/wiring_transcript.json`. Regenerate it with
-`scripts/parity/run.sh crates/meerschaum-cli/tests/fixtures/gen_actions.py --wiring-only`.
+and a parent graph run against `tests/fixtures/wiring_transcript.json`.
 The original actions transcript remains a separate unchanged fixture. `tests/host_api_team_suite/server_modes.rs`
 checks API startup on a disposable port and MCP stdout isolation with temporary SQLite roots.

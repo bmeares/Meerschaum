@@ -1,11 +1,10 @@
-//! The `-s` grammar reproduces Python's fire times (`tests/fixtures/schedule.json`, from
-//! `gen_schedule.py`), except at the clock changes listed in `CLOCK_CHANGE_DEVIATIONS`.
+//! The `-s` grammar reproduces Python's fire times (`tests/fixtures/schedule.json`), except at the clock changes listed in `CLOCK_CHANGE_DEVIATIONS`.
 
 use crate::common;
 use meerschaum_core::value::Value;
 use meerschaum_jobs::schedule::{Fire, ParseEnv, isoformat, parse_schedule_in};
 
-/// The zone of the cases that name none: the generator runs them under `TZ=UTC`.
+/// The zone of the cases that name none: they were recorded under `TZ=UTC`.
 const DEFAULT_TZ: &str = "UTC";
 
 /// Cases where v5 deliberately differs from v4 at a clock change (`PARITY.md`

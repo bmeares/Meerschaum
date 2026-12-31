@@ -1,9 +1,6 @@
 //! The shell's completion candidates match v4.1.4's `ShellCompleter.get_completions` for every
 //! input in `fixtures/shell_completions.json` (text, start position, display and the highlighted
 //! prefix), against a temporary root with the same connectors and two stopped jobs.
-//!
-//! Regenerate the fixture with
-//! `scripts/parity/run.sh crates/meerschaum-cli/tests/fixtures/gen_shell_screens.py`.
 
 use meerschaum_cli::dispatch::Runtime;
 use meerschaum_cli::shell::{self, ShellState};

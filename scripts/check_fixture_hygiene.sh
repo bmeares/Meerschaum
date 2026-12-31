@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Usage: scripts/parity/check_fixture_hygiene.sh [PATH ...]
-#        scripts/parity/check_fixture_hygiene.sh --public [PATH ...]
+# Usage: scripts/check_fixture_hygiene.sh [PATH ...]
+#        scripts/check_fixture_hygiene.sh --public [PATH ...]
 #
-# Fails if any committed fixture under crates/*/tests/fixtures (or the given paths) contains
+# Fails if any committed fixture under crates/*/tests/fixtures, tests/fixtures or tests/oracle (or the given paths) contains
 # machine-specific or sensitive content: process environments captured from v4 job metadata,
 # Claude Code session variables, home directories, hostnames, private repository names, or
-# anything that looks like a credential. Run by the Rust CI parity and guardrails jobs and before every commit
-# that touches fixtures. Fixture generators must scrub these at the source (docs/design/v5-build.md
+# anything that looks like a credential. Run by the Rust CI guardrails job and before every commit
+# that touches fixtures. Scrub these at the source (docs/design/v5-build.md
 # "Fixture hygiene").
 #
 # --public scans docs and code (Markdown and Python included; default: every tracked file) for the
 # private names, home directories, e-mail handle and credential shapes. It skips the captured-
 # environment variable names, which docs and code legitimately mention (`claude_code_command`,
-# the variables a fixture generator scrubs); only recorded data must never contain them.
+# the variables a test scrubs); only recorded data must never contain them.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 public=0
 if [ "${1:-}" = --public ]; then
@@ -27,12 +27,11 @@ if [ ${#paths[@]} -eq 0 ] && [ $public -eq 1 ]; then
   # Tracked files that still exist: grep exits 2, hiding its matches, when one path is missing.
   mapfile -t paths < <(git ls-files | while IFS= read -r path; do [ -e "$path" ] && printf '%s\n' "$path"; done)
 elif [ ${#paths[@]} -eq 0 ]; then
-  mapfile -t paths < <(ls -d crates/*/tests/fixtures 2>/dev/null || true)
+  mapfile -t paths < <(ls -d crates/*/tests/fixtures tests/fixtures tests/oracle 2>/dev/null || true)
 fi
 [ ${#paths[@]} -eq 0 ] && { echo "check_fixture_hygiene: no fixture directories found"; exit 0; }
 
-# Three pattern sets. In the default mode, Python helpers under fixtures/ (generators and their
-# support modules) and Markdown are excluded because they legitimately name the things they scrub;
+# In fixture mode skip Python and Markdown, which may name the variables they scrub.
 # only recorded data is scanned. Keep the private-name rule in sync with CODING_STANDARDS.md.
 env_patterns=(           # case-insensitive; captured process environments (default mode only)
   'CLAUDE_CODE'
@@ -49,8 +48,8 @@ ci_patterns=(            # case-insensitive
   'BEGIN (RSA|OPENSSH|EC|PGP) PRIVATE KEY'
 )
 # JWT shapes are deliberately not scanned: auth fixtures carry deterministic test vectors signed
-# with a fixture-owned secret, and a shape match cannot tell those from a real token. Generators
-# must replace credentials minted during a run with placeholders (see gen_contract.py).
+# with a fixture-owned secret, and a shape match cannot tell those from a real token. Replace
+# credentials minted during a run with placeholders.
 cs_patterns=(            # case-sensitive (paths, handles, token shapes)
   '/home/bmeares'
   'bmeares@'
@@ -106,7 +105,7 @@ if [ $status -ne 0 ]; then
   if [ $public -eq 1 ]; then
     echo "check_fixture_hygiene: FAILED. Remove these from the public files."
   else
-    echo "check_fixture_hygiene: FAILED. Scrub the generator, regenerate, and never commit these."
+    echo "check_fixture_hygiene: FAILED. Remove captured data before committing fixtures."
   fi
   exit 1
 fi

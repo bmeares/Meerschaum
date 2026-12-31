@@ -149,8 +149,6 @@ dmypy.json
 !.claude/skills/
 target/
 
-# v5 parity harness reference interpreter (scripts/parity/setup_reference.sh)
-.venv-ref/
 /.venv-test/
 
 # Benchmark checkpoints (scripts/bench/run.py writes one per stage; the final results are committed)

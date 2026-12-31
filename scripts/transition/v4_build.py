@@ -1,4 +1,4 @@
-"""Build v4.1.4 state. Run with the reference interpreter: `.venv-ref/bin/python -s -E v4_build.py <spec.json>`."""
+"""Build v4.1.4 state. Run with the transition interpreter: `python -s -E v4_build.py <spec.json>`."""
 import json
 import os
 import pathlib

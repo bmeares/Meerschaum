@@ -1,8 +1,8 @@
 //! Server contract tests (§14): replay the request/response pairs recorded from the Python v4
-//! server (`tests/fixtures/contract.json`, from `gen_contract.py`) against the axum app backed by
+//! server (`tests/fixtures/contract.json`) against the axum app backed by
 //! the in-memory instance seeded identically, and compare statuses and normalized bodies.
 //!
-//! Normalization mirrors `gen_contract.py`: credentials minted during the run become `{slot}`
+//! Normalization follows the recorded contract: credentials minted during the run become `{slot}`
 //! placeholders, `access_token` / `expires` / `creation` / `secret` / `api_key` values become
 //! `<volatile>`, ISO timestamps are rewritten to one canonical form, the server version becomes
 //! `<version>`. JSON objects compare without regard to key order.
@@ -30,7 +30,7 @@ static ISO_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("regex")
 });
 
-/// `canonical_datetime()` of `gen_contract.py`.
+/// Canonicalize timestamps as in the recorded contract.
 fn canonical_datetime(s: &str) -> Option<String> {
     let c = ISO_RE.captures(s)?;
     let frac = c.get(3).map(|m| &m.as_str()[1..]).unwrap_or("0");

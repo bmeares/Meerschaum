@@ -84,7 +84,7 @@ fn stack_writes_the_setup_file_it_mounts_before_running_compose() {
 }
 
 /// `mrsm stack` (twice) on an upgraded v4.1.4 root: v4's `meerschaum.yaml`, `stack.yaml` and
-/// `system.json` (recorded by the core crate's `tests/fixtures/gen_v4_root.py`, with v4's own
+/// `system.json` (in the core crate's `tests/fixtures/v4_root.json`, with v4's own
 /// result of `mrsm stack config` on them). The files stay byte-identical, and the compose `db`
 /// service is the one v4 generates: the v4 directory mount and healthcheck, no `start_period`, and
 /// no key the user removed comes back (`edited`: `retries` deleted). v4's `system.json` lacks the

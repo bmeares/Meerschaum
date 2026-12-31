@@ -693,7 +693,7 @@ _NESTED_SCRIPT = (
 )
 
 
-def _nested_run(python_args, cwd, tmp_path, tree: bool):
+def _nested_run(tmp_path):
     import re
     plugins = tmp_path / 'plugins'
     plugins.mkdir(parents=True, exist_ok=True)
@@ -709,11 +709,10 @@ def _nested_run(python_args, cwd, tmp_path, tree: bool):
         'MRSM_PLUGINS_DIR': str(plugins),
         'MRSM_SQL_W16': f"sqlite:///{tmp_path / 'w16.db'}",
     })
-    if tree:
-        env['PYTHONPATH'] = str(REPO)
+    env['PYTHONPATH'] = str(REPO)
     result = subprocess.run(
-        [*python_args, '-c', _NESTED_SCRIPT],
-        capture_output=True, text=True, env=env, cwd=cwd, timeout=600,
+        [sys.executable, '-c', _NESTED_SCRIPT],
+        capture_output=True, text=True, env=env, cwd=REPO, timeout=600,
     )
     assert result.returncode == 0, result.stderr[-3000:]
     ansi = re.compile(r'\x1b\[[0-9;]*m')
@@ -725,7 +724,7 @@ def _nested_run(python_args, cwd, tmp_path, tree: bool):
     return lines, result
 
 
-### What the released v4.1.4 returns for `_NESTED_SCRIPT` (recorded with `.venv-ref`; the digits are
+### What the released v4.1.4 returns for `_NESTED_SCRIPT` (the digits are
 ### masked, and `seconds` is `second` for a sync under one second).
 _V4_NESTED = {
     'OUTER': "OUTER (True, 'other plugin ran')",
@@ -746,21 +745,9 @@ def test_a_plugin_action_can_run_another_plugin_action_and_sync_a_plugin_source(
     imported is): a plugin action runs another plugin's action and `sync pipes -c plugin:<src>`,
     with the results the released v4.1.4 gives.
     """
-    lines, result = _nested_run([sys.executable], REPO, tmp_path, tree=True)
+    lines, result = _nested_run(tmp_path)
     assert 'not starting a Python worker' not in result.stderr
     _same_as_v4(lines)
-
-
-@pytest.mark.skipif(
-    not os.environ.get('MRSM_TEST_V4_LIVE'),
-    reason="Set MRSM_TEST_V4_LIVE=1 to re-record the v4.1.4 results with `.venv-ref` (minutes).",
-)
-def test_the_recorded_v4_results_are_current(tmp_path):
-    reference = REPO / '.venv-ref' / 'bin' / 'python'
-    if not reference.exists():
-        pytest.skip("No reference interpreter (scripts/parity/setup_reference.sh).")
-    lines, _ = _nested_run([str(reference), '-s', '-E'], tmp_path, tmp_path, tree=False)
-    _same_as_v4({**lines, 'SYNC': lines['SYNC'].replace('second ', 'seconds ')})
 
 
 def _marked_pids(marker: str):

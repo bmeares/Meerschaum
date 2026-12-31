@@ -1,18 +1,9 @@
 //! The `geopackage` flavor: GeoPackage metadata, binary geometry encoding and R-tree spatial
-//! indices (`instance/geopackage.rs`), plus a parity check against v4: the pipes of
-//! `tests/fixtures/geopackage/scenario.json` are synced by v4 (`gpkg_parity.py`, run as a
-//! subprocess with `PYTHONPATH` set to this repository) into one GeoPackage and by Rust into
-//! another; both files are then read with GDAL (geopandas / pyogrio) and with each
-//! implementation's `get_data`, and the geometries, CRS and column dtypes must match.
-//!
-//! The v4 half needs the Python reference environment (`MRSM_TEST_PYTHON`, default
-//! `.venv-ref/bin/python` from `scripts/parity/setup_reference.sh`, which pins geopandas and
-//! pyogrio) and skips without it. `MRSM_TEST_KEEP=1` keeps the files.
+//! indices, plus a round trip of the recorded v4.1.4 geometry scenarios.
 
 #[allow(unused_imports)]
 use crate::common;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::common::*;
 use meerschaum_connector::{DataQuery, SyncOptions};
@@ -299,60 +290,8 @@ async fn geopackage_metadata_and_rtree() {
 // Parity with v4.
 // ------------------------------------------------------------------------------------------
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/geopackage")
-}
-
-fn python() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MRSM_TEST_PYTHON") {
-        return Some(PathBuf::from(p));
-    }
-    // Never the home root's `mrsm` venv: its interpreter follows the system Python, so an OS
-    // upgrade leaves it on a new minor version without the geometry stack.
-    let p = repo_root().join(".venv-ref/bin/python");
-    p.exists().then_some(p)
-}
-
-fn run_py(exe: &Path, work: &Path, args: &[&str]) -> J {
-    let root = work.join("mrsm_root");
-    let plugins = work.join("mrsm_plugins");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::create_dir_all(&plugins).unwrap();
-    let mut cmd = Command::new(exe);
-    cmd.arg(fixtures().join("gpkg_parity.py"))
-        .args(args)
-        .current_dir(repo_root())
-        .env("PYTHONPATH", repo_root())
-        // This is the pandas/GeoPandas parity contract, independent of the fresh-root default.
-        .env("MRSM_DATAFRAME", "pandas")
-        .env("MRSM_ROOT_DIR", &root)
-        .env("MRSM_PLUGINS_DIR", &plugins);
-    // The geometry stack (shapely, geopandas) lives in the reference interpreter's own venv.
-    if let Some(venvs) = exe.parent().and_then(Path::parent).and_then(Path::parent)
-        && venvs.ends_with("venvs")
-    {
-        cmd.env("MRSM_VENVS_DIR", venvs);
-    }
-    let out = cmd.output().expect("python runs");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let last = stdout
-        .lines()
-        .rev()
-        .find(|l| l.trim_start().starts_with(['[', '{']));
-    match last {
-        Some(l) => serde_json::from_str(l).expect("JSON output"),
-        None => panic!(
-            "python {args:?} failed:\nstdout:\n{stdout}\nstderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ),
-    }
 }
 
 fn scenario() -> J {
@@ -433,21 +372,11 @@ async fn rust_read(db: &Path) -> J {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn geopackage_v4_parity() {
-    let Some(exe) = python() else {
-        eprintln!("Skipping: no Python reference environment (set MRSM_TEST_PYTHON).");
-        return;
-    };
-    let work =
-        std::env::temp_dir().join(format!("_mrsm_rs_gpkg_{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&work).unwrap();
-    let sc = fixtures().join("scenario.json");
-    let sc = sc.to_str().unwrap();
-    let py_db = work.join("py.gpkg");
-    let rs_db = work.join("rs.gpkg");
-    let s = |p: &Path| p.to_str().unwrap().to_string();
-
-    // v4 syncs into one file, Rust into the other.
-    let py_res = run_py(&exe, &work, &["sync", &s(&py_db), sc]);
+    let work = tempfile::tempdir().unwrap();
+    let rs_db = work.path().join("scenario.gpkg");
+    let expected: J =
+        serde_json::from_str(include_str!("../fixtures/geopackage/results.json")).unwrap();
+    let py_res = &expected["sync"];
     let conn = SqlConnector::from_uri(
         "gpkg_parity_rs",
         &format!("geopackage:///{}", rs_db.display()),
@@ -486,59 +415,5 @@ async fn geopackage_v4_parity() {
     }
     conn.driver().close().await;
 
-    let mut failures = Vec::new();
-    let mut check = |label: &str, a: &J, b: &J| {
-        if a != b {
-            failures.push(format!("{label}:\n    v4:   {a}\n    rust: {b}"));
-        }
-    };
-    // GDAL reads both files the same (layers, CRS, column dtypes, geometries, values).
-    let py_ogr = run_py(&exe, &work, &["ogr", &s(&py_db), sc]);
-    let rs_ogr = run_py(&exe, &work, &["ogr", &s(&rs_db), sc]);
-    check("GDAL", &py_ogr, &rs_ogr);
-    // v4 reads both files the same.
-    let py_read_py = run_py(&exe, &work, &["read", &s(&py_db), sc]);
-    let py_read_rs = run_py(&exe, &work, &["read", &s(&rs_db), sc]);
-    check("v4 get_data", &py_read_py, &py_read_rs);
-    // Rust reads both files the same, with v4's geometries.
-    let rs_read_py = rust_read(&py_db).await;
-    let rs_read_rs = rust_read(&rs_db).await;
-    check("rust get_data", &rs_read_py, &rs_read_rs);
-    for (table, v) in py_read_py.as_object().unwrap() {
-        let geoms = |rows: &J| -> Vec<J> {
-            rows["rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|r| {
-                    J::Array(
-                        r.as_object()
-                            .unwrap()
-                            .iter()
-                            .filter(|(k, _)| {
-                                ["geometry", "geom", "g", "shape"].contains(&k.as_str())
-                            })
-                            .map(|(_, v)| v.clone())
-                            .collect(),
-                    )
-                })
-                .collect()
-        };
-        check(
-            &format!("{table} geometries (v4 vs rust get_data)"),
-            &J::Array(geoms(v)),
-            &J::Array(geoms(&rs_read_rs[table])),
-        );
-    }
-
-    let report = failures.join("\n");
-    if failures.is_empty() && std::env::var("MRSM_TEST_KEEP").is_err() {
-        let _ = std::fs::remove_dir_all(&work);
-    }
-    eprintln!("geopackage parity artifacts: {}", work.display());
-    assert!(
-        failures.is_empty(),
-        "{} difference(s):\n{report}",
-        failures.len()
-    );
+    assert_eq!(rust_read(&rs_db).await, expected["read"]);
 }

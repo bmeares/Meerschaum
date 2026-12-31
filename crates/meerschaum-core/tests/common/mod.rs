@@ -26,15 +26,6 @@ pub fn assert_same(actual: &Value, expected: &Value, context: &str) {
     assert_eq!(a, e, "mismatch for {context}");
 }
 
-/// The repository root (for running the Python side).
-pub fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .canonicalize()
-        .expect("repo root")
-}
-
 /// The stack defaults v5 changed on purpose, mapped back to v4.1.4's values in serialized text
 /// (PARITY.md W17K1-002..004): the `db` service mounts the setup FILE into the image's directory
 /// instead of the directory over it, its healthcheck asks the TCP socket and has a `start_period`,

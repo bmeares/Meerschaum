@@ -1,8 +1,7 @@
 //! The live-system operations compose needs: the instance connector (pipe registrations), the
 //! job supervisor, and the interactive prompt. Subactions take them through these traits.
 //!
-//! The in-memory fakes reproduce the semantics the parity fixtures were recorded with (see
-//! `tests/fixtures/gen_compose.py`): a registry of pipes with parameters, `edit`/`delete` events,
+//! The in-memory fakes reproduce the semantics the parity fixtures were recorded with: a registry of pipes with parameters, `edit`/`delete` events,
 //! and a fixed set of jobs. The CLI implements [`InstanceOps`] over the Rust instance connectors
 //! (`meerschaum_cli::native::compose_instance::ComposeInstance`); the CLI's `JobOps` reads
 //! the native supervisor under the same project configuration.

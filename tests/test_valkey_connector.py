@@ -5,15 +5,13 @@
 `meerschaum.connectors.valkey.ValkeyConnector` is a façade over the Rust client
 (`meerschaum._core.ValkeyConnector`).
 
-The key helpers and URIs are compared with the released 4.1.4 (`.venv-ref`; it needs no `valkey`
-package for them). The commands run against the disposable container on port 6399 when the
+The commands run against the disposable container on port 6399 when the
 `valkey` flavor is selected (`MRSM_TEST_FLAVORS=...,valkey`); every key a test writes starts with
 `w16s` and is deleted afterwards (no `FLUSHDB`).
 """
 
 from __future__ import annotations
 
-from tests import _oracle as oracle
 from tests._ports import service_port
 
 import os
@@ -31,10 +29,9 @@ import pytest
 
 import meerschaum as mrsm
 from meerschaum.connectors.valkey import ValkeyConnector
-from tests._binary import skip_or_fail
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-REF_PYTHON = REPO / '.venv-ref' / 'bin' / 'python'
+RECORDING = REPO / 'tests/fixtures/valkey_connector.json'
 PORT = service_port('valkey')
 FLAVOR_SELECTED = 'valkey' in os.environ.get('MRSM_TEST_FLAVORS', 'sqlite').split(',')
 
@@ -55,69 +52,13 @@ def _scratch() -> str:
     return str(base)
 
 
-def _v4(code: str) -> str:
-    if not REF_PYTHON.exists():
-        skip_or_fail("the 4.1.4 reference is not built (scripts/parity/setup_reference.sh)")
-    root = tempfile.mkdtemp(prefix='mrsm-w16s-ref-', dir=_scratch())
-    env = {
-        key: val for key, val in os.environ.items()
-        if not key.startswith('MRSM_') and key not in ('PYTHONPATH', 'TMUX', 'TMUX_PANE')
-    }
-    env.update({
-        'MRSM_ROOT_DIR': root,
-        'MRSM_PLUGINS_DIR': str(pathlib.Path(root) / 'plugins'),
-        'MRSM_NO_AUTO_INSTALL': '1',
-        'MRSM_NO_UPDATE_CHECK': '1',
-    })
-    result = subprocess.run(
-        [str(REF_PYTHON), '-s', '-E', '-c', code],
-        env=env, cwd=root, capture_output=True, text=True, timeout=180,
-    )
-    assert result.returncode == 0, result.stderr[-3000:]
-    return result.stdout
+def _recording(case, tag=''):
+    """Replay v4.1.4 with the unique names used by this test."""
+    return json.loads(RECORDING.read_text().replace('{tag}', tag))[case]
 
 
-def _require_reference_valkey_client() -> None:
-    """
-    v4's connector needs the `valkey` client (and pandas for `get_data`) inside the reference
-    interpreter itself (`-s -E`: never a developer's venv); v5 needs neither `valkey` nor a venv.
-    """
-    probe = None
-    if REF_PYTHON.exists():
-        probe = subprocess.run(
-            [str(REF_PYTHON), '-s', '-E', '-c', 'import valkey, pandas'], capture_output=True,
-        )
-    if probe is None or probe.returncode != 0:
-        skip_or_fail(
-            "the 4.1.4 reference has no `valkey` client or pandas "
-            "(scripts/parity/requirements.txt; rebuild with scripts/parity/setup_reference.sh)"
-        )
-
-
-# ---------------------------------------------------------------------------------------------
-# No server
-
-
-@oracle.beside_v4('valkey')
 def test_keys_and_uris_match_v4():
-    ref = json.loads(_v4(
-        "import json\n"
-        "from meerschaum.connectors.valkey import ValkeyConnector as V\n"
-        "c = V(label='w16s', host='h', port=6380, username='u', password='p@ss', db=2)\n"
-        "d = V(label='w16s2', host='h')\n"
-        "e = V(label='w16s3', uri='valkey://x:y@h2:1/3')\n"
-        "doc = {'dt': 1, 'id': 'a:b', 'val': 2.5}\n"
-        "print(json.dumps({\n"
-        "  'uri': [c.URI, d.URI, e.URI],\n"
-        "  'quote': [V.quote_table(t) for t in ('a', 'a b', \"it's\", '', 'x/y:z')],\n"
-        "  'counter': V.get_counter_key('a b'),\n"
-        "  'dt_key': c.get_datetime_column_key('a b'),\n"
-        "  'entity': V.get_entity_key('a', 'b', 'c'),\n"
-        "  'user': [V.get_user_key('abc', 'attributes'), V.get_user_key('u', 'user_id', True)],\n"
-        "  'plugin': V.get_plugin_key('p', 'version'),\n"
-        "  'docs': [V.get_document_key(doc, ['id', 'dt']), V.get_document_key(doc, [], 't t')],\n"
-        "}))\n"
-    ).strip().splitlines()[-1])
+    ref = _recording('uris')
     c = ValkeyConnector(label='w16s', host='h', port=6380, username='u', password='p@ss', db=2)
     d = ValkeyConnector(label='w16s2', host='h')
     e = ValkeyConnector(label='w16s3', uri='valkey://x:y@h2:1/3')
@@ -228,7 +169,7 @@ def conn():
     if not FLAVOR_SELECTED:
         pytest.skip("set MRSM_TEST_FLAVORS to include valkey")
     from meerschaum.utils.locks import InterProcessLock
-    ### These tests clear a shared namespace, including between v4 and v5 comparisons.
+    ### These tests clear a shared namespace, including recorded cases.
     ### Hold the lock through teardown so another xdist worker cannot delete active test data.
     with InterProcessLock(pathlib.Path(_scratch()) / 'valkey-tests.lock'):
         connection = _valkey('w16s_valkey', host='localhost', port=PORT)
@@ -526,53 +467,45 @@ def test_the_built_in_client_runs_the_raw_commands_plugins_use(conn):
 
 
 # ---------------------------------------------------------------------------------------------
-# The released 4.1.4 connector (with the `valkey` package of the shared test venv) is the oracle
+# Calls recorded from the released 4.1.4 connector.
 
-BATTERY = r'''
-import json, re, uuid, sys
-from datetime import datetime
-import meerschaum as mrsm
-from meerschaum.connectors.valkey import ValkeyConnector
-from meerschaum.core import User
+def _recorded_calls(port, tag):
+    from meerschaum.core import User
 
+    def family(dtype):
+        text = str(dtype).lower()
+        ### A Valkey frame has `object` columns in v4 (the documents' values) where the Rust
+        ### connector builds typed ones (`Pipe.get_data()` enforces the dtypes in both).
+        for key in ('int', 'bool'):
+            if key in text:
+                return key
+        return 'other'
 
-def family(dtype):
-    text = str(dtype).lower()
-    ### A Valkey frame has `object` columns in v4 (the documents' values) where the Rust
-    ### connector builds typed ones (`Pipe.get_data()` enforces the dtypes in both).
-    for key in ('int', 'bool'):
-        if key in text:
-            return key
-    return 'other'
+    def norm(x):
+        if isinstance(x, datetime):
+            return 'dt:' + x.isoformat()
+        if isinstance(x, bytes):
+            return x.decode()
+        if isinstance(x, (list, tuple)):
+            return [norm(i) for i in x]
+        if isinstance(x, dict):
+            return {str(k): norm(v) for k, v in x.items()}
+        if hasattr(x, 'columns') and hasattr(x, 'dtypes'):
+            return {
+                'df': {c: family(x[c].dtype) for c in x.columns},
+                'rows': sorted(
+                    [
+                        [norm(None if v != v else v.isoformat() if hasattr(v, 'isoformat') else v)
+                         for v in row]
+                        for row in x.astype(object).values.tolist()
+                    ],
+                    key=repr,
+                ),
+            }
+        if x is None or isinstance(x, (bool, int, float, str)):
+            return x
+        return repr(x)
 
-
-def norm(x):
-    if isinstance(x, datetime):
-        return 'dt:' + x.isoformat()
-    if isinstance(x, bytes):
-        return x.decode()
-    if isinstance(x, (list, tuple)):
-        return [norm(i) for i in x]
-    if isinstance(x, dict):
-        return {str(k): norm(v) for k, v in x.items()}
-    if hasattr(x, 'columns') and hasattr(x, 'dtypes'):
-        return {
-            'df': {c: family(x[c].dtype) for c in x.columns},
-            'rows': sorted(
-                [
-                    [norm(None if v != v else v.isoformat() if hasattr(v, 'isoformat') else v)
-                     for v in row]
-                    for row in x.astype(object).values.tolist()
-                ],
-                key=repr,
-            ),
-        }
-    if x is None or isinstance(x, (bool, int, float, str)):
-        return x
-    return repr(x)
-
-
-def run(port, tag):
     out = {}
     conn = mrsm.get_connector('valkey', 'w16sor' + tag, host='localhost', port=port)
 
@@ -689,31 +622,17 @@ def run(port, tag):
     rec('fetch_begin', lambda: [d['a'] for d in conn.fetch(spipe, begin=2)])
     rec('fetch_nokey', lambda: conn.fetch(pipe))
     return out
-'''
 
 
-@oracle.beside_v4('valkey')
 def test_every_call_matches_the_v4_connector(conn):
-    _require_reference_valkey_client()
     tag = uuid.uuid4().hex[:6]
-
-    def clean():
-        _delete('w16s*', 'mrsm_pipe:w16s:*', 'mrsm_user:*w16s*', 'mrsm_plugin:w16s*')
-
-    clean()
-    ref = json.loads(_v4(
-        BATTERY + f"\nprint('RESULT' + json.dumps(run({PORT}, {tag!r}), default=str))\n",
-    ).split('RESULT')[-1])
-    clean()
-    namespace = {}
-    exec(BATTERY, namespace)
-    ours = json.loads(json.dumps(namespace['run'](PORT, tag), default=str))
-    differences = {
-        key: (ref.get(key), ours.get(key))
-        for key in sorted(set(ref) | set(ours))
-        if ref.get(key) != ours.get(key)
-    }
-    assert not differences, json.dumps(differences, indent=1, default=str)
+    _delete('w16s*', 'mrsm_pipe:w16s:*', 'mrsm_user:*w16s*', 'mrsm_plugin:w16s*')
+    ref = _recording('calls', tag)
+    # v4 indexed the missing username column after deleting the last user.
+    assert ref['users_after'] == {'raised': 'KeyError'}
+    ref['users_after'] = False
+    ours = json.loads(json.dumps(_recorded_calls(PORT, tag), default=str))
+    assert ours == ref
 
 
 class _CountingProxy:
@@ -816,16 +735,12 @@ def run(port, tag):
 """
 
 
-@oracle.beside_v4('valkey')
 def test_pipe_get_data_dtypes_match_the_v4_connector(conn):
-    _require_reference_valkey_client()
+    pytest.importorskip('pandas', minversion='3')
     tag = uuid.uuid4().hex[:6]
     _delete('w16s*', 'mrsm_pipe:w16s:*')
-    code = lambda t: (  # noqa: E731
-        PIPE_BATTERY + f"\nprint('RESULT' + json.dumps(run({PORT}, {t!r})))\n"
-    )
-    ref = json.loads(_v4(code(tag)).split('RESULT')[-1])
-    _delete('w16s*', 'mrsm_pipe:w16s:*')
+    code = PIPE_BATTERY + f"\nprint('RESULT' + json.dumps(run({PORT}, {tag!r})))\n"
+    ref = _recording('dtypes')
     root = tempfile.mkdtemp(prefix='mrsm-w16s-child-', dir=_scratch())
     env = {
         key: val for key, val in os.environ.items()
@@ -839,14 +754,9 @@ def test_pipe_get_data_dtypes_match_the_v4_connector(conn):
         'MRSM_DATAFRAME': 'pandas',
     })
     result = subprocess.run(
-        [sys.executable, '-c', code(tag + 'x')], env=env, cwd=root,
+        [sys.executable, '-c', code], env=env, cwd=root,
         capture_output=True, text=True, timeout=180,
     )
     assert 'RESULT' in result.stdout, result.stderr[-3000:]
     ours = json.loads(result.stdout.split('RESULT')[-1])
-    differences = {
-        key: (ref.get(key), ours.get(key))
-        for key in sorted(set(ref) | set(ours))
-        if ref.get(key) != ours.get(key)
-    }
-    assert not differences, json.dumps(differences, indent=1)
+    assert ours == ref

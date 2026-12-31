@@ -3,9 +3,7 @@
 """
 The synthetic corpus of the YAML codec parity fixture (`yaml_parity.json`).
 
-Pure data plus the typed projection helpers: no `meerschaum` import at module level, so the
-generator (`gen_yaml.py`, run with the released reference through `scripts/parity/run.sh`), the
-Rust tests and `tests/test_yaml.py` all read the same cases.
+The Rust tests replay the recorded cases. `tests/test_yaml.py` uses these projection helpers.
 
 The typed projection is `{"t": "int", "v": "12"}`, `{"t": "dict", "v": [[key, value], ...]}`, ...;
 keep `tag` / `untag` in step with `crates/meerschaum-core/src/yaml/node.rs::tagged_json`.

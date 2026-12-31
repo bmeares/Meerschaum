@@ -1,6 +1,4 @@
-//! Shared helpers for the parity tests: load the JSON fixtures produced by
-//! `tests/fixtures/gen_*.py`, decode tagged values and frames, and compare kernel output
-//! against v4 output.
+//! Decode tagged values and frames and compare kernel output with the frozen v4 recordings.
 #![allow(dead_code)]
 
 use std::path::PathBuf;

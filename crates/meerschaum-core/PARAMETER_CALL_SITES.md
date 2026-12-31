@@ -24,4 +24,4 @@ Rules for consumers:
 - **The kernel receives dtype contexts**, never a pipe's metadata.
 
 List the consumers with `rg 'raw_parameters\(\)|\.parameters\(\)' crates/*/src`. The matrix of
-resolution cases is `tests/fixtures/gen_parameter_resolution.py` in this crate.
+resolution cases is `tests/fixtures/parameter_resolution.json` in this crate.

@@ -1,8 +1,8 @@
 //! Meerschaum's Model Context Protocol server (§7.2), the port of `meerschaum/mcp` and
 //! `meerschaum/api/routes/_mcp.py`.
 //!
-//! The tools, resources and prompts are v4's, exported once as data (`registry.json`, written by
-//! `tests/fixtures/gen_mcp_registry.py` from 4.1.4) so their names, descriptions, JSON schemas,
+//! The tools, resources and prompts are v4's, exported once as data (`registry.json`, recorded
+//! from 4.1.4) so their names, descriptions, JSON schemas,
 //! scopes and annotations cannot drift. The handlers are Rust ([`tools`], [`resources`],
 //! [`prompts`]). Two transports share one dispatcher ([`McpServer::handle_payload`]):
 //!

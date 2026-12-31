@@ -1,5 +1,4 @@
-//! The `systemd` executor against the released `SystemdExecutor` (`systemd_executor.json`, from
-//! `tests/fixtures/gen_systemd_units.py`) with a fake `systemctl`: command traces, files, status,
+//! The `systemd` executor against the released `SystemdExecutor` (`systemd_executor.json`) with a fake `systemctl`: command traces, files, status,
 //! PID, timestamps, results, plus the behavior v4 has no fixture for (listing, ownership, logs).
 //!
 //! Nothing here runs `systemctl`: the context's process runner is [`FakeSystemctl`]. The one real

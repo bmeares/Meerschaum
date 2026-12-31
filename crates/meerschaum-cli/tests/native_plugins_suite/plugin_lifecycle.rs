@@ -4,7 +4,7 @@
 //! Every test uses synthetic plugins, a temporary root and plugins directory, an offline installer
 //! (a local wheel, `UV_OFFLINE`) and, for `install plugins`, a repository on `127.0.0.1`. The
 //! expected messages are the ones released v4.1.4 prints for the same plugins and repository
-//! (compared by hand against `.venv-ref`; see `crates/meerschaum-cli/README.md`).
+//! (see `crates/meerschaum-cli/README.md`).
 
 #[allow(unused_imports)]
 use crate::plugin_lifecycle_support;

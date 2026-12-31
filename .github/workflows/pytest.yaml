@@ -133,7 +133,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {clean: false, persist-credentials: false, ref: '${{ github.sha }}'}
       - name: Clean the runner checkout, preserving build and dependency caches
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Rust toolchain
         run: scripts/rust/ci.sh setup
       - name: Disk guard
@@ -186,7 +186,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {clean: false, persist-credentials: false, ref: '${{ github.sha }}'}
       - name: Clean the runner checkout, preserving build and dependency caches
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Take the verified artifacts from this host
         if: ${{ vars.CI_LOCAL_ARTIFACTS == 'true' && !inputs.artifacts_run_id && inputs.profile != 'release' }}
         env:
@@ -219,7 +219,6 @@ jobs:
         if: inputs.profile == 'release' && matrix.shard == 'core'
         env:
           MRSM_TRANSITION_DIR: ${{ runner.temp }}/mrsm-upgrade-${{ github.run_id }}-${{ github.run_attempt }}
-          MRSM_TRANSITION_V4_PY: ${{ github.workspace }}/.venv-ref/bin/python
           MRSM_TRANSITION_V5_PY: ${{ github.workspace }}/.venv-test/bin/python
           MRSM_TRANSITION_V5_NO_AUTO_INSTALL: '1'
           MRSM_TRANSITION_V5_WHEEL: '1'

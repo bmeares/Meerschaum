@@ -488,7 +488,7 @@ fn other_keys_and_disabled_writes_touch_nothing() {
     assert_eq!(std::fs::read_dir(off.path()).unwrap().count(), 0);
 }
 
-/// The `stack.yaml` v4.1.4 wrote (recorded in `fixtures/yaml_parity.json` by `gen_yaml.py`).
+/// The `stack.yaml` v4.1.4 wrote (recorded in `fixtures/yaml_parity.json`).
 fn v4_stack_yaml() -> String {
     fn find(value: &serde_json::Value) -> Option<String> {
         match value {

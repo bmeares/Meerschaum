@@ -13,12 +13,24 @@ REPO = pathlib.Path(os.environ.get('MRSM_TRANSITION_REPO', str(HERE.parent.paren
 SCRATCH = pathlib.Path(os.environ.get('MRSM_TRANSITION_DIR', os.path.expanduser('~/.cache/mrsm-transition')))
 # The "user" venv: `pip install meerschaum==4.1.4` from PyPI (no dependencies: v4 installs the rest into
 # <root>/venvs/mrsm on first use). v5 runs from the same venv with PYTHONPATH=<repo> standing in for
-# `pip install -U <v5 wheel>`. MRSM_TRANSITION_V4_PY=.venv-ref/bin/python selects the parity oracle venv instead.
+# `pip install -U <v5 wheel>`.
 V4_PY = pathlib.Path(os.environ.get('MRSM_TRANSITION_V4_PY', str(SCRATCH / 'venv-v4' / 'bin' / 'python')))
 V5_PY = pathlib.Path(os.environ.get('MRSM_TRANSITION_V5_PY', str(V4_PY)))
 V5_NO_AUTO_INSTALL = os.environ.get('MRSM_TRANSITION_V5_NO_AUTO_INSTALL', '0') == '1'
 V5_VERSION = None  # the exact v5 version under test (set by the harness); None: no CLI version classification
 V5_BIN = REPO / 'target' / 'debug' / 'mrsm'
+
+
+def prepare_v4():
+    """Install the released package only in the transition harness's own environment."""
+    if os.environ.get('MRSM_TRANSITION_V4_PY'):
+        return
+    uv = pathlib.Path(sys.executable).with_name('uv')
+    uv = str(uv) if uv.is_file() else 'uv'
+    if not V4_PY.is_file():
+        subprocess.run([uv, 'venv', '--seed', '--python', sys.executable, SCRATCH / 'venv-v4'],
+                       check=True)
+    subprocess.run([uv, 'pip', 'install', '--python', V4_PY, 'meerschaum==4.1.4'], check=True)
 
 
 class Run:
@@ -229,3 +241,7 @@ def job_tag(flavor: str) -> str:
     """Short flavor tag in job names (the jobs table wraps long names, and v4 finds running daemons by scanning
     the process table, so concurrent runs must not share names)."""
     return JOB_TAGS.get(flavor, flavor[:3])
+
+
+if __name__ == '__main__':
+    prepare_v4()

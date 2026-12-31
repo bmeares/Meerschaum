@@ -530,8 +530,7 @@ def test_fork_prs_cannot_run_any_self_hosted_job(rust, pytest_workflow):
                 'github.event_name': 'pull_request',
                 'github.event.pull_request.head.repo.full_name': 'outside/fork',
                 'github.repository': 'project/repo',
-                'inputs.full': True, 'inputs.profile': 'ci', 'inputs.parity': True,
-                'vars.MRSM_SKIP_PARITY': 'false',
+                'inputs.full': True, 'inputs.profile': 'ci',
             }
             assert _evaluate_actions(job['if'], values) is False, name
             values['github.event.pull_request.head.repo.full_name'] = 'project/repo'
@@ -605,8 +604,6 @@ def test_a_dispatch_or_push_does_not_cancel_the_other(rust, pytest_workflow):
 def test_shared_rust_state_is_locked_and_pytest_shards_are_isolated(rust, pytest_workflow):
     ### Every waiting run keeps its place: by default GitHub cancels all but the newest.
     assert rust['jobs']['test']['concurrency'] == {'group': 'mrsm-rust-test', 'queue': 'max'}
-    ### Parity runs on a hosted runner with its own Valkey: there is nothing to take turns for.
-    assert 'concurrency' not in rust['jobs']['parity'] and rust['jobs']['parity']['runs-on'] == 'ubuntu-latest'
     tests = pytest_workflow['jobs']['tests']
     assert 'concurrency' not in tests, 'isolated service projects can run concurrently'
 

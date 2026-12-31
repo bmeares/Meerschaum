@@ -1,6 +1,6 @@
 //! Instance and job actions against recorded v4.1.4 transcripts (milestone 5.0.0b1).
 //!
-//! `tests/fixtures/actions_transcript.json` is recorded by `gen_actions.py` (see that script):
+//! `tests/fixtures/actions_transcript.json` records
 //! a scripted sequence of `mrsm` commands on a SQLite instance (`sql:local`) in a temporary
 //! root, interleaved with SQL seeding and job waits. This test replays the same sequence with
 //! the `mrsm` binary in a fresh root, normalizes the output the same way, and compares stdout,
@@ -22,7 +22,7 @@ fn fixture() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("JSON")
 }
 
-/// `normalize()` in `gen_actions.py`.
+/// Mask volatile fields in the command output.
 fn normalize(text: &str, root: &str) -> String {
     let text = text.replace(root, "<ROOT>");
     let text = Regex::new(r"It took .+? to sync")
@@ -66,7 +66,7 @@ fn run_sql(root: &Path, queries: &[String]) {
     });
 }
 
-/// `wait_jobs()` in `gen_actions.py`.
+/// Wait for the jobs in this step before continuing.
 fn wait_jobs(root: &Path, names: &[String]) {
     let deadline = Instant::now() + Duration::from_secs(60);
     for name in names {
