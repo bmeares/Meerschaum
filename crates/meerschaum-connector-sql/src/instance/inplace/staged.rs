@@ -12,9 +12,10 @@ use crate::dtypes::get_db_type_from_pd_type;
 use crate::flavor::{DriverFamily, Flavor};
 use crate::ident::sql_item_name;
 use crate::pipe::SqlPipe;
-use crate::queries::table::{ColumnTypeRow, cols_types_from_rows, get_table_cols_types_query};
+use crate::queries::table::{cols_types_from_rows, get_table_cols_types_query};
 
 use super::super::data::PipeState;
+use super::super::reflect::type_rows;
 use super::super::sync::schema::{explicit_declared_dtypes, pg_explicit_using_expr};
 use super::super::{SqlConnector, frame_docs, kv_int, kv_str};
 
@@ -347,20 +348,7 @@ impl SqlConnector {
         let Ok(df) = t.read_frame(&query).await else {
             return IndexMap::new();
         };
-        let rows: Vec<ColumnTypeRow> = frame_docs(&df)
-            .iter()
-            .filter_map(|d| {
-                Some(ColumnTypeRow {
-                    database: kv_str(d.get("database")),
-                    schema: kv_str(d.get("schema")),
-                    table: kv_str(d.get("table")),
-                    column: kv_str(d.get("column"))?,
-                    type_: kv_str(d.get("type")).unwrap_or_default(),
-                    numeric_precision: kv_int(d.get("numeric_precision")),
-                    numeric_scale: kv_int(d.get("numeric_scale")),
-                })
-            })
-            .collect();
+        let rows = type_rows(&frame_docs(&df));
         let database = match self.flavor {
             Flavor::Sqlite | Flavor::Geopackage | Flavor::Duckdb | Flavor::Oracle => None,
             _ => self.database(),
