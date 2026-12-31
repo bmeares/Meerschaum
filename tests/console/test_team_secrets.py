@@ -87,7 +87,7 @@ def fetch(pipe, **kw):
         raise AssertionError('The Team profile exposed a restricted file.')
     return [{{'digest': hashlib.sha256(path.read_bytes()).hexdigest()}}]
 """)
-    # This route runs in the shared Python host, even for a member of the owning team.
+    # The shared host never receives the runtime directory, even while both teams have credentials.
     (server.plugins / 'credential_probe.py').write_text(f"""
 import os
 from meerschaum.plugins import api_plugin
@@ -97,11 +97,10 @@ def routes(app):
     @app.get('/credential-probe')
     def probe():
         import meerschaum as mrsm
-        from meerschaum._internal.team_scope import current
         try:
             mrsm.get_team_secret_path({NAME!r})
         except RuntimeError as error:
-            return [current().team, 'MRSM_TEAM_SECRET_DIR' in os.environ, str(error)]
+            return ['MRSM_TEAM_SECRET_DIR' in os.environ, str(error)]
         return False
 """)
     registered = server.python(f"""
@@ -316,9 +315,12 @@ print(token.get_api_key())
     check_other_digest('other-credential-read', 'Other')
     page = member_context.new_page()
     Tab(page, server.base_url).login(MEMBER, PASSWORD, path='/dash')
-    shared = member_context.request.get(server.base_url + '/credential-probe')
+    # An isolated member cannot fall through to a shared host route.
+    probe = server.base_url + '/credential-probe'
+    assert member_context.request.get(probe, headers=headers[MEMBER]).status == 404
+    shared = context.request.get(probe, headers=headers[USERNAME])
     assert shared.ok, shared.text()
-    assert shared.json() == [TEAM, False, 'Team credential unavailable in this process.']
+    assert shared.json() == [False, 'Team credential unavailable in this process.']
     session = next(c['value'] for c in member_context.cookies() if c['name'] == 'mrsm-session-id')
     terminal = _open_terminal(page, server.base_url, '/webterm/' + session)
     _focus_terminal(terminal)
