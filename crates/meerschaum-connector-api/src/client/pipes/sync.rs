@@ -209,7 +209,7 @@ impl APIConnector {
                     return SuccessTuple::fail(msg).into();
                 }
             };
-            if !response.ok() {
+            if !(200..300).contains(&response.status) {
                 return SuccessTuple::fail(format!("Failed to sync a chunk:\n{}", response.text()))
                     .into();
             }

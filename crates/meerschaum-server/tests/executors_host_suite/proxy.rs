@@ -34,10 +34,11 @@ fn host_app(generation: usize) -> Router {
                 (
                     [("x-host-generation", generation.to_string())],
                     format!(
-                        "{method} {uri} cookie={} x-custom={} connection={} body={}",
+                        "{method} {uri} cookie={} x-custom={} connection={} encoding={} body={}",
                         h("cookie"),
                         h("x-custom"),
                         h("connection"),
+                        h("content-encoding"),
                         String::from_utf8_lossy(&body)
                     ),
                 )
@@ -99,6 +100,7 @@ async fn forwards_unmatched_requests_unchanged() {
             .uri("/plugin/echo?a=1&b=%20x")
             .header("cookie", "mrsm-session-id=abc")
             .header("x-custom", "yes")
+            .header("content-encoding", "x-plugin")
             .header("connection", "keep-alive")
             .body(Body::from("payload"))
             .unwrap(),
@@ -107,7 +109,7 @@ async fn forwards_unmatched_requests_unchanged() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(
         r.text(),
-        "PATCH /plugin/echo?a=1&b=%20x cookie=mrsm-session-id=abc x-custom=yes connection= body=payload"
+        "PATCH /plugin/echo?a=1&b=%20x cookie=mrsm-session-id=abc x-custom=yes connection= encoding=x-plugin body=payload"
     );
     assert_eq!(r.headers["x-host-generation"], "1");
 

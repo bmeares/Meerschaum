@@ -1,5 +1,5 @@
-//! Only a pipe data POST may carry compressed content. Decide this on the matched route,
-//! including when the fallback would otherwise forward the request to the API host.
+//! Of the built-in API routes, only pipe data POSTs accept compressed content.
+//! Requests forwarded to the API host keep their original encoding.
 
 use std::io::Read as _;
 
@@ -72,15 +72,24 @@ fn decode(bytes: Bytes, limit: usize) -> Result<Bytes, ApiError> {
     // Bound decoder workspace independently of the frame header (8 MiB HTTP zstd window).
     decoder.window_log_max(23).map_err(invalid)?;
     let mut plain = Vec::new();
-    // Count all frames together. At exactly the limit probe for EOF separately so a
-    // single excess byte cannot force the output buffer to double in size.
-    decoder
-        .by_ref()
-        .take(limit as u64)
-        .read_to_end(&mut plain)
-        .map_err(invalid)?;
-    if decoder.read(&mut [0]).map_err(invalid)? != 0 {
-        return Err(body_too_large(limit));
+    // Count all frames together. Read at most one excess byte into scratch space,
+    // without growing the output buffer past the allowance to check for EOF.
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        let remaining = limit - plain.len();
+        let size = chunk.len().min(remaining.saturating_add(1));
+        let n = decoder.read(&mut chunk[..size]).map_err(invalid)?;
+        if n == 0 {
+            break;
+        }
+        if n > remaining {
+            return Err(body_too_large(limit));
+        }
+        if n > plain.capacity() - plain.len() {
+            let growth = plain.len().max(n).min(remaining);
+            plain.reserve_exact(growth);
+        }
+        plain.extend_from_slice(&chunk[..n]);
     }
     Ok(plain.into())
 }

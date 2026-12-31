@@ -331,16 +331,13 @@ async fn pipe_uploads_limit_the_decoded_bytes_before_syncing() {
 async fn unsupported_request_encodings_are_refused_before_reading_the_body() {
     let root = tempfile::tempdir().unwrap();
     let state = state_with(common::config(root.path())).0;
-    let console = Router::new().route("/console-callback", post(|| async { "ok" }));
-    let app = meerschaum_server::app_with_console(state, console);
+    let app = meerschaum_server::app(state);
     let path = "/pipes/sql:src/m/None/data";
     for (method, uri, coding) in [
         ("GET", path, "zstd"),
         ("POST", path, "gzip"),
         ("POST", path, "identity, zstd"),
         ("POST", "/login", "zstd"),
-        ("POST", "/console-callback", "zstd"),
-        ("POST", "/unmatched", "zstd"),
     ] {
         let request = with(method, uri, &[&[("content-encoding", coding)]]);
         let r = send(&app, request).await;
@@ -564,6 +561,56 @@ mod client {
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect(),
             ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_redirect_cannot_forward_an_invited_compressed_post() {
+        use meerschaum_connector_api::client::Body as Upload;
+        use meerschaum_connector_api::routes::PIPE_UPLOAD_ENCODING;
+
+        let (other, received) = serve(Router::new().route("/sink", post(|| async { "ok" }))).await;
+        let path = "/pipes/sql:src/m/None/data";
+        let attrs = "/pipes/sql:src/m/None/attributes";
+        for status in [
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let location = format!("http://127.0.0.1:{other}/sink");
+            let routes = Router::new()
+                .route(attrs, get(|| async { [(PIPE_UPLOAD_ENCODING, "zstd")] }))
+                .route(
+                    path,
+                    post(move |headers: HeaderMap| async move {
+                        (
+                            status,
+                            [(header::LOCATION, location)],
+                            value(&headers, "content-encoding").to_owned(),
+                        )
+                    }),
+                );
+            let (port, _) = serve(routes).await;
+            let client = connector(port);
+            client.get(attrs, anonymous(&[])).await.unwrap();
+            let chunk = Upload::PipeData(" ".repeat(8192) + "[]");
+            let response = client
+                .post(path, anonymous(&[]).with_body(chunk))
+                .await
+                .unwrap();
+            assert_eq!(response.status, status.as_u16());
+            assert_eq!(response.text(), "zstd");
+            assert!(received.lock().unwrap().is_empty());
+
+            // An ordinary, uncompressed POST still follows the redirect.
+            let plain = Upload::PipeData("[]".into());
+            let response = client
+                .post(path, anonymous(&[]).with_body(plain))
+                .await
+                .unwrap();
+            assert_eq!(response.text(), "ok");
+            let mut sent = received.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            sent.clear();
         }
     }
 

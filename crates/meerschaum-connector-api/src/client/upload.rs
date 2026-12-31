@@ -16,6 +16,7 @@ impl APIConnector {
         response: &Response,
     ) {
         if !path.starts_with("/pipes/")
+            || path.split('/').count() != 6
             || !matches!(
                 (method, path.rsplit('/').next()),
                 (Method::Get, Some("attributes")) | (Method::Post, Some("data"))
@@ -54,11 +55,18 @@ impl APIConnector {
             })
             .await
             .map_err(|e| ConnectorError::Backend(format!("Failed to compress pipe data: {e}")))?;
-        let request = if compressed {
-            request.header(header::CONTENT_ENCODING, "zstd")
+        if !compressed {
+            return Ok(request.body(body));
+        }
+        let request = request.header(header::CONTENT_ENCODING, "zstd");
+        // Signed transports already forbid redirects and need the bytes for authentication.
+        // Otherwise a one-shot body retains its length but prevents reqwest replaying a POST
+        // on a 307 or 308 to a server that never offered compression.
+        let body = reqwest::Body::from(body);
+        Ok(if self.request_authentication.is_some() {
+            request.body(body)
         } else {
-            request
-        };
-        Ok(request.body(body))
+            request.body(reqwest::Body::wrap(body))
+        })
     }
 }

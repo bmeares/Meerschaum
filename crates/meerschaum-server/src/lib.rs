@@ -176,16 +176,10 @@ pub async fn serve_with_tls(
 /// They must not install a fallback (`/dash/*` is the server's: proxied to the host or the
 /// pointer page).
 pub fn app_with_console(state: AppState, console: axum::Router) -> axum::Router {
-    app(state.clone()).merge(console_routes(state, console))
-}
-
-fn console_routes(state: AppState, console: axum::Router) -> axum::Router {
-    console
-        .layer(axum::middleware::from_fn(compression::upload::negotiate))
-        .layer(axum::middleware::from_fn_with_state(
-            state,
-            executor::callbacks::guard,
-        ))
+    app(state.clone()).merge(console.layer(axum::middleware::from_fn_with_state(
+        state,
+        executor::callbacks::guard,
+    )))
 }
 
 /// [`app_with_mcp`] plus an optional router of `meerschaum-web`'s exact routes (it must not
@@ -197,7 +191,10 @@ pub fn app_with_mcp_and_console(
 ) -> axum::Router {
     let app = app_with_mcp(state.clone(), mcp);
     match console {
-        Some(console) => app.merge(console_routes(state, console)),
+        Some(console) => app.merge(console.layer(axum::middleware::from_fn_with_state(
+            state,
+            executor::callbacks::guard,
+        ))),
         None => app,
     }
 }
