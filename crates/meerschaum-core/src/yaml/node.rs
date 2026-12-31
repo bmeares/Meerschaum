@@ -15,7 +15,7 @@ use num_traits::{FromPrimitive, ToPrimitive};
 use regex::Regex;
 use std::sync::LazyLock;
 
-use crate::pyfmt::float_repr;
+use crate::pyfmt::{float_repr, timedelta_repr};
 
 /// A shared node.
 pub type NodeRef = Rc<Node>;
@@ -121,27 +121,6 @@ impl Date {
         }
         Ok(())
     }
-}
-
-/// `repr(datetime.timedelta(microseconds=us))`.
-fn timedelta_repr(us: i64) -> String {
-    let days = us.div_euclid(86_400_000_000);
-    let rest = us.rem_euclid(86_400_000_000);
-    let (seconds, micro) = (rest / 1_000_000, rest % 1_000_000);
-    let mut parts: Vec<String> = Vec::new();
-    if days != 0 {
-        parts.push(format!("days={days}"));
-    }
-    if seconds != 0 {
-        parts.push(format!("seconds={seconds}"));
-    }
-    if micro != 0 {
-        parts.push(format!("microseconds={micro}"));
-    }
-    if parts.is_empty() {
-        parts.push("0".to_string());
-    }
-    format!("datetime.timedelta({})", parts.join(", "))
 }
 
 fn is_leap(year: i32) -> bool {

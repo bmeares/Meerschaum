@@ -51,8 +51,9 @@ Python package (D21).
 | `meerschaum-compose` | 2 | core | |
 | `meerschaum-core` | 1 | none | |
 
-Shared Python-behavior helpers (`pyfmt`, `Value`, dtype vocabulary, `shlex`) belong in `meerschaum-core`;
-a copy in another crate is a bug to file, not a pattern to follow.
+Shared Python-behavior helpers (`pyfmt`, `Value`, dtype vocabulary, `shlex`) belong in `meerschaum-core`.
+Both config datetime representations and YAML offset errors use
+[`pyfmt::timedelta_repr`](meerschaum-core/src/pyfmt.rs). Report duplicate helpers as bugs.
 
 ### Job executors: client injection (`jobs -> api` is not an edge)
 

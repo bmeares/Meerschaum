@@ -33,6 +33,10 @@ A `{{ Pipe(...) }}` or `{{ self.parameters[...] }}` expression inside parameters
 table reference or a value; `MRSM{a:b}` is the config-reference counterpart.
 Owner: `crates/meerschaum-core/src/template.rs`.
 
+**UTC offset**:
+The difference between local time and UTC, stored in microseconds for YAML and config datetimes.
+Both use `crates/meerschaum-core/src/pyfmt.rs` (`timedelta_repr`) for Python's `datetime.timedelta` representation.
+
 **Sync**:
 One fetch-and-write of new rows into a pipe: fetch, enforce dtypes, filter rows already present,
 write to the instance. A bare `pipe.sync()` keeps v4 semantics; a graph sync goes through the

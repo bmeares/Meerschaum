@@ -1075,6 +1075,27 @@ pub fn py_format(template: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
+/// `repr(datetime.timedelta(microseconds=us))`.
+pub(crate) fn timedelta_repr(us: i64) -> String {
+    let days = us.div_euclid(86_400_000_000);
+    let rest = us.rem_euclid(86_400_000_000);
+    let (seconds, micro) = (rest / 1_000_000, rest % 1_000_000);
+    let mut parts: Vec<String> = Vec::new();
+    if days != 0 {
+        parts.push(format!("days={days}"));
+    }
+    if seconds != 0 {
+        parts.push(format!("seconds={seconds}"));
+    }
+    if micro != 0 {
+        parts.push(format!("microseconds={micro}"));
+    }
+    if parts.is_empty() {
+        parts.push("0".to_string());
+    }
+    format!("datetime.timedelta({})", parts.join(", "))
+}
+
 /// A Python `datetime.datetime`: naive or with a fixed UTC offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PyDateTime {

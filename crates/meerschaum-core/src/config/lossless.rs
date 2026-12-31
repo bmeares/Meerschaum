@@ -27,7 +27,9 @@ use indexmap::IndexMap;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-use crate::pyfmt::{JsonStyle, bytes_repr, float_repr, json_dumps_str, json_float, str_repr};
+use crate::pyfmt::{
+    JsonStyle, bytes_repr, float_repr, json_dumps_str, json_float, str_repr, timedelta_repr,
+};
 use crate::value::{Map, Value};
 use crate::yaml::dumper::value_from_node;
 use crate::yaml::node::{Date, DateTime, Node, NodeRef, PyKey, py_key};
@@ -424,26 +426,6 @@ pub fn apply_patch_maps(config: &ConfigMap, patch: &ConfigMap) -> ConfigMap {
 // ---------------------------------------------------------------------------------------------
 // repr / str
 // ---------------------------------------------------------------------------------------------
-
-fn timedelta_repr(us: i64) -> String {
-    let days = us.div_euclid(86_400_000_000);
-    let rest = us.rem_euclid(86_400_000_000);
-    let (seconds, micro) = (rest / 1_000_000, rest % 1_000_000);
-    let mut parts: Vec<String> = Vec::new();
-    if days != 0 {
-        parts.push(format!("days={days}"));
-    }
-    if seconds != 0 {
-        parts.push(format!("seconds={seconds}"));
-    }
-    if micro != 0 {
-        parts.push(format!("microseconds={micro}"));
-    }
-    if parts.is_empty() {
-        parts.push("0".to_string());
-    }
-    format!("datetime.timedelta({})", parts.join(", "))
-}
 
 /// Python's `repr()` of a lossless value.
 pub fn py_repr(value: &ConfigValue) -> String {
@@ -1181,7 +1163,7 @@ mod tests {
         });
         assert_eq!(py_str(&date), "2024-01-01");
         assert_eq!(py_repr(&date), "datetime.date(2024, 1, 1)");
-        let dt = ConfigValue::DateTime(DateTime {
+        let datetime = |offset| DateTime {
             date: Date {
                 year: 2024,
                 month: 1,
@@ -1191,12 +1173,20 @@ mod tests {
             minute: 30,
             second: 0,
             microsecond: 0,
-            utc_offset_us: Some(0),
-        });
+            utc_offset_us: Some(offset),
+        };
+        let dt = ConfigValue::DateTime(datetime(0));
         assert_eq!(py_str(&dt), "2024-01-01 12:30:00+00:00");
         assert_eq!(
             py_repr(&dt),
             "datetime.datetime(2024, 1, 1, 12, 30, tzinfo=datetime.timezone.utc)"
+        );
+        assert_eq!(
+            py_repr(&ConfigValue::DateTime(datetime(-1))),
+            concat!(
+                "datetime.datetime(2024, 1, 1, 12, 30, tzinfo=datetime.timezone(",
+                "datetime.timedelta(days=-1, seconds=86399, microseconds=999999)))"
+            )
         );
         assert_eq!(
             py_repr(&ConfigValue::Tuple(vec![ConfigValue::Int(1)])),
