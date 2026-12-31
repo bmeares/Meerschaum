@@ -82,6 +82,13 @@ Python extension (`meerschaum-py/src/config_api.rs`) owns the one live `dict` (`
 Python code mutates the dictionaries `get_config` returns; each call loads the keys it needs into a throwaway
 `ConfigState`, runs the rule, and writes back only the changed top-level keys. Never add a second config store.
 
+### SQL column types
+
+Reflection, transaction-bound sync and in-place sync use
+[`instance::reflect::type_rows`](meerschaum-connector-sql/src/instance/reflect.rs)
+to decode rows from `get_table_cols_types_query`. Each caller runs the query on its own
+connection or transaction.
+
 ## Publishing (crates.io)
 
 Every crate except `meerschaum-py` (`publish = false`: the PyO3 extension ships in the `meerschaum`

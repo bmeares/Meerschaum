@@ -15,6 +15,8 @@ Owner: `crates/meerschaum-core/src/pipe/`; Python façade `meerschaum/core/Pipe/
 The connector that stores pipes' metadata, data and internal state (users, tokens, plugins, engine
 state). A pipe's instance is where it lives, distinct from the connector it fetches from.
 Owner: `crates/meerschaum-connector/src/traits/mod.rs` (`InstanceConnector`).
+The SQL helper `type_rows` in `crates/meerschaum-connector-sql/src/instance/reflect.rs` decodes
+column metadata from `get_table_cols_types_query`.
 _Avoid_: database, backend (for the instance role).
 
 **Connector** / **connector keys**:

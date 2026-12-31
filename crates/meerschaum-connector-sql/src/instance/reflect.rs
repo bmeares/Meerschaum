@@ -362,7 +362,7 @@ pub fn oracle_reflected_type(
     }
 }
 
-fn type_rows(docs: &[IndexMap<String, KValue>]) -> Vec<ColumnTypeRow> {
+pub(super) fn type_rows(docs: &[IndexMap<String, KValue>]) -> Vec<ColumnTypeRow> {
     docs.iter()
         .filter_map(|d| {
             Some(ColumnTypeRow {

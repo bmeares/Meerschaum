@@ -200,6 +200,8 @@ SINGLE_HOME_DEFINITIONS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
      'comparing, timezone-coercing and offsetting date bounds'),
     ('rs', ('fn from_attribute_map', 'fn sql_attributes'), 'crates/meerschaum-connector-sql/src/uri.rs',
      "reading a SQL connector's attributes from a map"),
+    ('rs', ('fn type_rows',), 'crates/meerschaum-connector-sql/src/instance/reflect.rs',
+     'decoding SQL column type metadata'),
 )
 
 
