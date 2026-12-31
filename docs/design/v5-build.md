@@ -45,7 +45,7 @@ nightly/release calls cannot select a partial matrix. `rust / summary`, `pytest 
 `docs / summary` cover failures and cancellations; self-hosted jobs refuse fork PR code.
 
 `rust.yaml`'s hosted `guardrails` job runs on every push and pull request whatever changed:
-`scripts/check_architecture.py`, then `scripts/parity/check_fixture_hygiene.sh` over the changed
+`scripts/check_architecture.py`, then `scripts/check_fixture_hygiene.sh` over the changed
 tracked files (every tracked file for a dispatch or an unknown diff). Locally:
 `scripts/rust/ci.sh guardrails`.
 
@@ -577,7 +577,7 @@ against crates.io. Because it is one of the sealed checks, the real `cargo publi
 
 ## Fixture hygiene
 
-Recorded fixtures are scanned by `scripts/parity/check_fixture_hygiene.sh` (run by the parity job after
+Recorded fixtures are scanned by `scripts/check_fixture_hygiene.sh` (run by the parity job after
 the reference regeneration, by the `guardrails` job over changed files, and by hand before any commit
 that touches `crates/*/tests/fixtures`). It fails on captured process environments, Claude Code or
 desktop session variables, home directories, the maintainer's handle in a path or e-mail, private

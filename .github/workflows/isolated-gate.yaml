@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@v7
         with: {clean: false, persist-credentials: false, ref: '${{ github.sha }}'}
       - name: Clean the runner checkout, preserving build and dependency caches
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Name the candidate's artifacts
         id: names
         run: python3 scripts/ci/test_plan.py --event workflow_call --profile "$PYTEST_WHEEL_PROFILE" --after "$GITHUB_SHA"

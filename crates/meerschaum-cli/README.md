@@ -222,7 +222,7 @@ pinned in `scripts/parity/requirements.txt`):
 
 ```bash
 scripts/parity/run.sh crates/meerschaum-cli/tests/fixtures/gen_shell_screens.py [scenario ...]
-scripts/parity/check_fixture_hygiene.sh crates/meerschaum-cli/tests/fixtures
+scripts/check_fixture_hygiene.sh crates/meerschaum-cli/tests/fixtures
 ```
 
 Both the generator and the tests run every process with `MRSM_ROOT_DIR` and `HOME` in a fresh

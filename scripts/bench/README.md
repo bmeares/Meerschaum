@@ -103,5 +103,5 @@ Static harness checks require only the standard library and do not run benchmark
 ```bash
 python -m unittest discover -s scripts/bench -p test_harness.py
 python -m py_compile scripts/bench/defs.py scripts/bench/run.py scripts/bench/worker.py
-scripts/parity/check_fixture_hygiene.sh scripts/bench
+scripts/check_fixture_hygiene.sh scripts/bench
 ```

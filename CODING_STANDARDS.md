@@ -13,7 +13,7 @@ no check can decide. Terms follow [`GLOSSARY.md`](GLOSSARY.md); decisions follow
 - `scripts/rust/ci.sh doc`: rustdoc with `-D warnings`.
 - `scripts/check_architecture.py` (runs in `ci.sh guardrails`): its docstring lists each rule.
 - `scripts/check_packaging.py`: versions, lockstep pins, console scripts, extras.
-- `scripts/parity/check_fixture_hygiene.sh [PATH ...]`: private names, captured environments and
+- `scripts/check_fixture_hygiene.sh [PATH ...]`: private names, captured environments and
   credential shapes in recorded fixtures (it skips `*.md` and `*.py`). `--public PATH ...` scans docs
   and code, Markdown and Python included, for private names, home directories and credential shapes.
 

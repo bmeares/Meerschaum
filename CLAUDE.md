@@ -91,7 +91,7 @@ toolchain.
 | `cargo test -p <crate> --test <suite> -- <module>::` | one module of a crate's integration suite (`ls crates/<crate>/tests` lists the suites) |
 | `scripts/rust/ci.sh parity` | regenerates every `crates/*/tests/fixtures/gen_*.py` with v4.1.4 and fails on any diff |
 | `python scripts/check_packaging.py --write` | regenerates `requirements/<extra>.txt` and `crates/meerschaum-cli/src/extras.rs` |
-| `scripts/parity/check_fixture_hygiene.sh [--public] [PATH ...]` | before committing fixtures; `--public PATH ...` for docs and code (it also scans `*.md` and `*.py`) |
+| `scripts/check_fixture_hygiene.sh [--public] [PATH ...]` | before committing fixtures; `--public PATH ...` for docs and code (it also scans `*.md` and `*.py`) |
 
 Python tests need the built extension and an existing root (use absolute paths: compose and spawned
 processes change directory); `MRSM_PLUGINS_DIR` must be `./tests/plugins`:
@@ -182,6 +182,6 @@ not bind. A result that differs from v4 is a parity bug: fix it at the boundary
 
 Emoji + imperative summary, as in `git log --oneline` (`🦀` release commits, `💚` CI/harness, `📝` docs,
 `🧪` tests, `🐛` fixes, `✨` features, `🛡️` / `🔒` safety and security). Run
-`scripts/parity/check_fixture_hygiene.sh` on any fixture directory, and with `--public` on any other file you touched: code,
+`scripts/check_fixture_hygiene.sh` on any fixture directory, and with `--public` on any other file you touched: code,
 fixtures and docs must never name private deployments, their organizations, people, home directories,
 hostnames or credentials. Host-specific release settings live in the gitignored `.env`.

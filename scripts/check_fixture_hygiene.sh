@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Usage: scripts/parity/check_fixture_hygiene.sh [PATH ...]
-#        scripts/parity/check_fixture_hygiene.sh --public [PATH ...]
+# Usage: scripts/check_fixture_hygiene.sh [PATH ...]
+#        scripts/check_fixture_hygiene.sh --public [PATH ...]
 #
 # Fails if any committed fixture under crates/*/tests/fixtures (or the given paths) contains
 # machine-specific or sensitive content: process environments captured from v4 job metadata,
 # Claude Code session variables, home directories, hostnames, private repository names, or
-# anything that looks like a credential. Run by the Rust CI parity and guardrails jobs and before every commit
+# anything that looks like a credential. Run by the Rust CI guardrails job and before every commit
 # that touches fixtures. Fixture generators must scrub these at the source (docs/design/v5-build.md
 # "Fixture hygiene").
 #
@@ -15,7 +15,7 @@
 # the variables a fixture generator scrubs); only recorded data must never contain them.
 set -euo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 public=0
 if [ "${1:-}" = --public ]; then

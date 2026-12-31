@@ -378,7 +378,7 @@ in a separate run.
   shortening that test target, `test_autoincrement_primary_key::oracle` passed. Lease renewal,
   concurrent expiry takeover, internal primary/composite upserts, and inferred identities pass.
 - Rust-mode SQLite pytest: 606 passed, 2 skipped, 3 deselected, with the documented exclusions.
-- `scripts/parity/check_fixture_hygiene.sh crates/meerschaum-connector-sql/tests/fixtures`: clean.
+- `scripts/check_fixture_hygiene.sh crates/meerschaum-connector-sql/tests/fixtures`: clean.
 
 Six Oracle cases remain unresolved (the full Oracle suite is **not** green):
 `test_infer_numeric_from_mixed_types`, `test_sync_uuids_simple_upsert`,

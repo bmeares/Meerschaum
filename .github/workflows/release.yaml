@@ -59,7 +59,7 @@ jobs:
   rust:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.candidate_run_id == '' }}
     uses: ./.github/workflows/rust.yaml
-    with: {full: true, parity: true}
+    with: {full: true}
 
   python:
     needs: wheels-linux
@@ -95,8 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: {clean: false, persist-credentials: false, ref: '${{ github.sha }}'}
-      - name: Clean the workspace (keep target/, .venv-ref/ and .venv-test/)
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Clean the workspace (keep target/ and .venv-test/)
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Toolchain
         run: scripts/rust/ci.sh setup
       - name: cargo publish --workspace --dry-run

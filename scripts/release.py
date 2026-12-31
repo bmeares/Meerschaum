@@ -384,7 +384,7 @@ class Release:
         run(sys.executable, 'scripts/check_packaging.py', cwd=self.tree, env=env)
         run('cargo', 'metadata', '--locked', '--format-version', '1', cwd=self.tree, env=env, stdout=subprocess.DEVNULL)
         changed = output('git', 'diff', '--name-only', cwd=self.tree).splitlines()
-        run('scripts/parity/check_fixture_hygiene.sh', '--public', *changed, cwd=self.tree, env=env)
+        run('scripts/check_fixture_hygiene.sh', '--public', *changed, cwd=self.tree, env=env)
         subject = f'🦀 {self.tag}: {title}'
         run('git', 'commit', '--quiet', '--all', '-m', subject, cwd=self.tree)
         run('git', 'push', '--quiet', '--force', 'origin', f'HEAD:refs/heads/{self.branch}', cwd=self.tree)

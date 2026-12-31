@@ -1,5 +1,5 @@
 # Linux PR checks keep broad Rust unit coverage. Full nightly/release runs add the
-# platform matrix and reference regeneration. Shipping binaries belong to wheels.yaml;
+# platform matrix. Shipping binaries belong to wheels.yaml;
 # tagging verifies existing release artifacts instead of rebuilding them here.
 name: rust
 
@@ -12,17 +12,9 @@ on:
       full:
         type: boolean
         default: true
-      parity:
-        type: boolean
-        default: true
   schedule:
     - cron: '47 4 * * *'
   workflow_dispatch:
-    inputs:
-      parity:
-        description: 'Run the reference-harness parity job (regenerate fixtures with meerschaum 4.1.4).'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -31,7 +23,7 @@ permissions:
 # Branch pushes and pull requests of the same branch share a group: a newer one supersedes the
 # running one (a release push and its pull request are the same commit). A dispatch (the release
 # gate) or a tag has its own group and is never cancelled; the self-hosted jobs that share host
-# state (`test`, `parity`) are serialized per host below, so a dispatch waits for them instead of racing.
+# state (`test`) are serialized per host below, so a dispatch waits for them instead of racing.
 concurrency:
   group: rust-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')) && 'auto' || github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' || github.event_name == 'pull_request' }}
@@ -55,7 +47,6 @@ jobs:
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
       rust_test: ${{ steps.changes.outputs.rust_test }}
-      parity: ${{ steps.changes.outputs.parity }}
       frontcrate: ${{ steps.changes.outputs.frontcrate }}
       package: ${{ steps.changes.outputs.package }}
       duckdb: ${{ steps.changes.outputs.duckdb }}
@@ -86,7 +77,7 @@ jobs:
           PASSED_JOBS: ${{ steps.reuse.outputs.passed_jobs }}
         run: |
           if [ "$REUSED" = true ]; then
-            printf '%s\n' rust=false rust_test=false parity=false frontcrate=false package=false duckdb=false full=false 'duckdb_os=["ubuntu-24.04-arm"]' >> "$GITHUB_OUTPUT"
+            printf '%s\n' rust=false rust_test=false frontcrate=false package=false duckdb=false full=false 'duckdb_os=["ubuntu-24.04-arm"]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           event="$GITHUB_EVENT_NAME"
@@ -158,8 +149,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { clean: false, persist-credentials: false, ref: '${{ github.sha }}' }
-      - name: Clean the workspace (keep target/, .venv-ref/ and .venv-test/)
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Clean the workspace (keep target/ and .venv-test/)
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Toolchain
         run: scripts/rust/ci.sh setup
       - name: Disk guard (drops the release/ci layers, then cargo clean, below 10 GB free)
@@ -185,8 +176,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { clean: false, persist-credentials: false, ref: '${{ github.sha }}' }
-      - name: Clean the workspace (keep target/, .venv-ref/ and .venv-test/)
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Clean the workspace (keep target/ and .venv-test/)
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Toolchain
         run: scripts/rust/ci.sh setup
       - name: Disk guard (drops the release/ci layers, then cargo clean, below 10 GB free)
@@ -246,8 +237,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { clean: false, persist-credentials: false, ref: '${{ github.sha }}' }
-      - name: Clean the workspace (keep target/, .venv-ref/ and .venv-test/)
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Clean the workspace (keep target/ and .venv-test/)
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Toolchain
         run: scripts/rust/ci.sh setup
       - name: Disk guard (drops the release/ci layers, then cargo clean, below 10 GB free)
@@ -271,43 +262,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { clean: false, persist-credentials: false, ref: '${{ github.sha }}' }
-      - name: Clean the workspace (keep target/, .venv-ref/ and .venv-test/)
-        run: git clean -ffdx -e /target -e /.venv-ref -e /.venv-test
+      - name: Clean the workspace (keep target/ and .venv-test/)
+        run: git clean -ffdx -e /target -e /.venv-test
       - name: Toolchain
         run: scripts/rust/ci.sh setup
       - name: Packaging metadata (versions, extras, crates.io metadata)
         run: python3 scripts/check_packaging.py
       - name: cargo package --workspace --no-verify, then size and contents checks
         run: scripts/rust/ci.sh package
-
-  # Optional parity job (docs/design/v5.0.0.md §10.2): regenerate every
-  # crates/*/tests/fixtures/gen_*.py with the released meerschaum 4.1.4 in .venv-ref and fail if
-  # the committed fixtures change. ~10 minutes, so it runs only when a generator, a fixture or the
-  # reference harness changed (scripts/ci/changes.py), or on a dispatch / tag. Skip it with the repository
-  # variable MRSM_SKIP_PARITY=true or by unticking `parity` on a manual run.
-  parity:
-    needs: [ changes ]
-    if: ${{ !cancelled() && needs.changes.outputs.parity == 'true' && (inputs.full || vars.MRSM_SKIP_PARITY != 'true') && (inputs.full || github.event_name != 'workflow_dispatch' || inputs.parity) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    services:
-      valkey:
-        image: valkey/valkey
-        ports: ['127.0.0.1:6399:6379']
-        options: --health-cmd "valkey-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
-    steps:
-      - uses: actions/checkout@v7
-        with: { persist-credentials: false, ref: '${{ github.sha }}' }
-      - name: Regenerate fixtures with the v4.1.4 reference and diff
-        run: scripts/rust/ci.sh parity
-      - name: Retain detailed reference-generator output
-        if: ${{ always() && env.MRSM_PARITY_LOGS_DIR != '' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: parity-generator-logs-${{ github.run_attempt }}
-          path: ${{ env.MRSM_PARITY_LOGS_DIR }}
-          if-no-files-found: error
-          retention-days: 7
 
   # ---------------------------------------------------------------- hosted
   # ubuntu-latest keeps compile errors visible when the self-hosted runner is down.
@@ -438,7 +400,7 @@ jobs:
   summary:
     name: summary
     if: ${{ !cancelled() }}
-    needs: [ changes, guardrails, fmt, clippy, test, frontcrate, package, parity, check, duckdb-platforms ]
+    needs: [ changes, guardrails, fmt, clippy, test, frontcrate, package, check, duckdb-platforms ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

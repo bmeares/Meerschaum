@@ -44,7 +44,7 @@ def plan(files: list[str], *, full: bool = False, requested: str = '', passed: l
     selected = set(LANES) if full else ({'core', 'postgres'} if enabled else set())
     for path in files:
         normalized = path.removeprefix('./')
-        if normalized.startswith(('.github/workflows/', 'scripts/ci/', 'scripts/parity/')) or normalized in (
+        if normalized.startswith(('.github/workflows/', 'scripts/ci/')) or normalized in (
             'Cargo.toml', 'Cargo.lock', 'pyproject.toml', 'rust-toolchain.toml',
             'scripts/test.sh', 'scripts/mrsm.sh', 'tests/docker-compose.yaml', 'tests/conftest.py',
             'tests/connectors.py',

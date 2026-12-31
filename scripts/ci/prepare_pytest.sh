@@ -76,7 +76,6 @@ chmod +x "$binary"
 printf '%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
   '# This file is a cache directory tag created by cargo (prepare_pytest.sh: development test CLI).' \
   > "$artifact_dir/CACHEDIR.TAG"
-scripts/parity/setup_reference.sh
 if [ -n "${GITHUB_ENV:-}" ]; then
   {
     echo "PYTHON_BIN=$venv/bin/python"

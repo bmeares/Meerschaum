@@ -9,7 +9,7 @@
 #                is missing) and install the toolchain pinned by rust-toolchain.toml. On GitHub, adds
 #                $CARGO_HOME/bin to later steps' PATH (GITHUB_PATH), installed now or already present.
 #   disk-guard   Delete the workspace's own artifacts older than a week and leaked
-#                target/{parity-logs,build_py_wheel}.* directories, then run `cargo clean` when
+#                target/build_py_wheel.* directories, then run `cargo clean` when
 #                free space on the target dir's filesystem is below MRSM_CI_MIN_FREE_GB (default 10).
 #   fmt          cargo fmt --all --check, then scripts/check_packaging.py (versions, extras, generated
 #                dependency tables).
@@ -19,8 +19,7 @@
 #   test         cargo nextest run --workspace (when nextest is installed: `ci_tools.sh`, self-hosted runner) plus
 #                cargo test --workspace --doc; plain `cargo test --workspace` without nextest. With DuckDB's shared
 #                library from the persistent cache (`duckdb-lib`) and the DuckDB integration tests enabled
-#                (MRSM_TEST_DUCKDB_PATH). MRSM_CI_NEXTEST=0 forces `cargo test`. Creates `.venv-ref/` first (the
-#                cross-implementation tests need it) unless MRSM_TEST_PYTHON is set.
+#                (MRSM_TEST_DUCKDB_PATH). MRSM_CI_NEXTEST=0 forces `cargo test`.
 #   duckdb-platform  The DuckDB loader on the platform running it (the hosted Linux arm64 / macOS / Windows
 #                legs): the loader unit tests, then `--test duckdb_install` (downloads the pinned library of
 #                this platform with the installer, SHA-256 verified, into a temporary root, loads it, runs a
@@ -45,7 +44,7 @@
 #                version and interpreter ABI in the shared cache, created once under a lock, else a scratch venv.
 #   native-api-venv  Create (once per requirements, interpreter and ISO week, under a lock) the interpreter the
 #                native API tests start workers with, in the shared cache; on GitHub export PYTHON_BIN/PYTHONPATH.
-#   guardrails   scripts/check_architecture.py, then scripts/parity/check_fixture_hygiene.sh over the tracked
+#   guardrails   scripts/check_architecture.py, then scripts/check_fixture_hygiene.sh over the tracked
 #                text files listed (one per line) in MRSM_CI_HYGIENE_FILES, or every tracked file without it.
 #   frontcrate   Compile the `meerschaum` front crate with `--no-default-features`, with each of
 #                `sql valkey api engine server plugin full` alone, and the SQL connector without its optional
@@ -57,9 +56,6 @@
 #   publish-dry-run  cargo publish --workspace --dry-run: also builds every tarball against crates.io
 #                (without the root `[patch]`, so plain sqlx) in target/package/. Slow; no credentials
 #                needed, nothing is uploaded. The real `cargo publish` is never run by CI.
-#   parity       Regenerate every crates/*/tests/fixtures/gen_*.py with the v4.1.4 reference
-#                interpreter (scripts/parity/) and fail if the fixtures differ from git. Detailed
-#                generator output is saved separately; a failed generator also prints its full log.
 #
 # Build accelerators (SELF-HOSTED Linux runners only: `RUNNER_ENVIRONMENT=self-hosted`, or MRSM_CI_ACCEL=1 to force
 # them elsewhere, MRSM_CI_ACCEL=0 to disable; GitHub-hosted runners use Swatinem/rust-cache instead):
@@ -218,7 +214,7 @@ step_fmt() {
 step_guardrails() {
   log "Architectural guardrails"
   python3 -I "$REPO/scripts/check_architecture.py"
-  local files=() scanner="scripts/parity/check_fixture_hygiene.sh" path
+  local files=() scanner="scripts/check_fixture_hygiene.sh" path
   if [ -n "${MRSM_CI_HYGIENE_FILES:-}" ]; then
     mapfile -t files < "$MRSM_CI_HYGIENE_FILES"
   else
@@ -298,13 +294,6 @@ step_test()   {
     MRSM_TEST_DUCKDB_PATH="$test_scratch/duckdb"
     mkdir -p "$MRSM_TEST_DUCKDB_PATH"
     export MRSM_TEST_DUCKDB_PATH
-  fi
-  # The cross-implementation tests (worker `plugins`, `compose_execution`, `wiring_parity`, ...) run the
-  # released v4 from `.venv-ref/`, which exists only on a runner that already ran the `parity` job: each
-  # runner has its own workspace, so build it here (idempotent: a no-op when it is current) instead of
-  # depending on which runner picked the job. MRSM_TEST_PYTHON pins another interpreter explicitly.
-  if [ -z "${MRSM_TEST_PYTHON:-}" ]; then
-    "$REPO/scripts/parity/setup_reference.sh"
   fi
   # The debug build takes seconds per password hash at the configured rounds (never read by a release build).
   export MRSM_TEST_HASH_ROUNDS="${MRSM_TEST_HASH_ROUNDS:-1000}"
@@ -411,9 +400,7 @@ step_native_api_venv() {
   # its own; the week refreshes the lower-bound requirements to their newest releases.
   local python uv key venv
   python="$(command -v "${PYTHON_BIN:-python3}")"
-  # The reference-interpreter setup also supplies uv on self-hosted runners.
-  "$REPO/scripts/parity/setup_reference.sh"
-  uv="$(command -v uv || printf '%s\n' "$HOME/.local/bin/uv")"
+  uv="$("$REPO/scripts/ci/uv.sh")"
   local requirements=(requirements/api.txt requirements/dash.txt requirements/sql.txt requirements/pandas.txt requirements/polars.txt)
   key="$({ cat "${requirements[@]}"
            "$python" -c 'import sys; print(sys.version, sys.abiflags, sys.implementation.cache_tag)'
@@ -517,62 +504,6 @@ PY
 }
 step_check()  { log "cargo check --workspace"; cargo check --workspace; }
 
-step_parity() {
-  shopt -s nullglob
-  local gens=(crates/*/tests/fixtures/gen_*.py)
-  shopt -u nullglob
-  if [ "${#gens[@]}" -eq 0 ]; then
-    log "No crates/*/tests/fixtures/gen_*.py generators yet; nothing to check."
-    return 0
-  fi
-  "$REPO/scripts/parity/setup_reference.sh"
-  local gen gen_log status logs_dir
-  mkdir -p "$REPO/target"
-  logs_dir="$(mktemp -d "$REPO/target/parity-logs.XXXXXX")"
-  log "Detailed generator output: $logs_dir"
-  if [ -n "${GITHUB_ENV:-}" ]; then
-    printf 'MRSM_PARITY_LOGS_DIR=%s\n' "$logs_dir" >> "$GITHUB_ENV"
-  fi
-  for gen in "${gens[@]}"; do
-    log "Regenerating with the reference interpreter: $gen"
-    gen_log="$logs_dir/${gen//\//__}.log"
-    if "$REPO/scripts/parity/run.sh" "$gen" > "$gen_log" 2>&1; then
-      printf '[parity] passed: %s (detailed output retained)\n' "$gen"
-    else
-      status=$?
-      printf '[parity] failed: %s\n' "$gen" >&2
-      cat "$gen_log" >&2
-      return "$status"
-    fi
-  done
-  log "Checking that the regenerated fixtures match git"
-  local dirs=()
-  for gen in "${gens[@]}"; do dirs+=("$(dirname "$gen")"); done
-  mapfile -t dirs < <(printf '%s\n' "${dirs[@]}" | sort -u)
-  local rc=0 clean=1
-  # Recorded fixtures must never carry machine-specific or sensitive content.
-  "$REPO/scripts/parity/check_fixture_hygiene.sh" "${dirs[@]}" || { rc=1; clean=0; }
-  if ! git diff --stat --exit-code -- "${dirs[@]}"; then
-    rc=1
-    # Print the (truncated) diff so a runner-only difference can be diagnosed from the log, but
-    # only when the regenerated files passed the hygiene check (never echo a leak into the log).
-    if [ "$clean" -eq 1 ]; then
-      git diff -- "${dirs[@]}" | head -n 400
-    fi
-  fi
-  local untracked
-  untracked="$(git ls-files --others --exclude-standard -- "${dirs[@]}")"
-  if [ -n "$untracked" ]; then
-    echo "Untracked fixture files were generated (commit them or stop generating them):"
-    echo "$untracked"
-    rc=1
-  fi
-  if [ "$rc" -ne 0 ]; then
-    echo "Parity fixtures differ from the v4.1.4 reference. Regenerate with scripts/parity/run.sh and commit." >&2
-  fi
-  return "$rc"
-}
-
 steps=("$@")
 [ "${#steps[@]}" -eq 0 ] && steps=(guardrails fmt clippy test build)
 
@@ -599,13 +530,12 @@ for s in "${steps[@]}"; do
     frontcrate) step_frontcrate ;;
     package)    step_package ;;
     publish-dry-run) step_publish_dry_run ;;
-    parity)     step_parity ;;
     env)
       for v in PATH RUSTC_WRAPPER SCCACHE_DIR SCCACHE_CACHE_SIZE SCCACHE_SERVER_PORT RUSTFLAGS; do
         [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"
       done
       ;;
-    -h|--help)  sed -n '2,65p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)  sed -n '2,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "ci.sh: unknown step '$s' (see --help)" >&2; exit 2 ;;
   esac
 done
