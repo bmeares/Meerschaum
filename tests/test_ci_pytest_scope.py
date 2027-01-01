@@ -81,8 +81,15 @@ def test_what_each_event_runs():
     assert selection('schedule', [], True)['scope'] == 'nightly'
     assert set(pytest_shard.REPEATED_FLAVORS) <= GROUPS.keys()
     assert included(['./requirements/api.txt', 'crates/meerschaum-web/src/lib.rs']) == ['console', 'fresh-venv']
-    for helper in ('tests/_native_sync.py', 'tests/_native_pipe_methods.py'):
-        assert included([helper]) == ['recordings', helper]
+
+
+def test_a_change_to_a_shared_test_module_brings_back_the_files_that_import_it():
+    assert included(['tests/_native_sync.py']) == ['tests/_native_sync.py'] + [
+        f'tests/test_native_sync{name}.py' for name in ('', '_instances', '_sources')]
+    console = included(['tests/console/_page_interactions.py'])
+    assert {'console', 'tests/console/test_pipeline_relationship_views.py'} <= set(console)
+    assert 'tests/test_sync.py' not in console
+    assert 'tests/api_host/test_team_settings.py' in included(['tests/api_host/_helpers.py'])
 
 
 def test_the_summary_counts_what_was_left_out(tmp_path, monkeypatch):
