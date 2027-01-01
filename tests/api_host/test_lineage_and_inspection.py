@@ -11,6 +11,7 @@ from dash.exceptions import PreventUpdate
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import pipe_detail, engine
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipelines as pages
 from meerschaum.api.dash.callbacks import pipeline_management as management, pipelines, pipeline_pages
 as_viewer()
@@ -26,9 +27,9 @@ for legacy in ({'pipe': ref}, {'pipe': ref, 'pipeline': 'None'}, {'pipe': ref, '
     assert target.startswith('/dash/pipelines/explore?'), target
     assert '/pipelines/None' not in target and 'pipeline=' not in target
 layout = pages.route('/dash/pipelines/explore', 'http://localhost/dash/pipelines/explore?' + urlencode({'pipe': ref}))
-assert any(getattr(node, 'id', None) == 'pipeline-explore-page' for node in pages._walk(layout))
-assert not any(getattr(node, 'id', None) == 'pipeline-saved-name' for node in pages._walk(layout))
-link = next(node for node in pages._walk(pipe_detail.lineage_tab(child)) if getattr(node, 'className', '') == 'btn btn-sm btn-secondary pipes-explore-link')
+assert any(getattr(node, 'id', None) == 'pipeline-explore-page' for node in _walk_components(layout))
+assert not any(getattr(node, 'id', None) == 'pipeline-saved-name' for node in _walk_components(layout))
+link = next(node for node in _walk_components(pipe_detail.lineage_tab(child)) if getattr(node, 'className', '') == 'btn btn-sm btn-secondary pipes-explore-link')
 assert link.href.startswith('/dash/pipelines/explore?pipe=') and '&instance=' in link.href
 canvas, *actions = pipeline_pages.render_explore('/dash/pipelines/explore', '?' + urlencode({'pipe': ref}), {})
 text = str(canvas)

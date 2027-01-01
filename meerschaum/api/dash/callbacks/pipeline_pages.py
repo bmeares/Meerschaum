@@ -266,8 +266,9 @@ def _pipe_options(instance, viewer) -> List[Dict[str, str]]:
     """The instance's Pipes the viewer may see, as a dropdown's options."""
     try:
         return [{'label': pipe_refs.ref_label(ref), 'value': ref} for ref in sorted(
-            '|'.join((str(pipe.instance_keys), pipe.connector_keys, pipe.metric_key,
-                      pipe.location_key or 'None'))
+            pipe_refs.pipe_ref(
+                pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key or None,
+            )
             for pipe in _engine._instance_pipes(instance, viewer=viewer))]
     except Exception:
         return []
@@ -306,9 +307,8 @@ def sync_from_list(clicks, search, session):
     trigger = dash.ctx.triggered_id
     if not isinstance(trigger, dict) or not any(clicks or []) or not _authenticated(session):
         raise PreventUpdate
-    from meerschaum.api.dash.execute import run_action
+    from meerschaum.api.dash.execute import new_console_run_id, run_action
     from meerschaum.api.dash.sessions import get_username_from_session
-    from meerschaum.api.dash.callbacks.pipelines import new_console_run_id
     from meerschaum.core.Pipeline._saved import list_pipelines
     name = trigger['index']
     try:

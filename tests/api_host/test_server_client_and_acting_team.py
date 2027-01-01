@@ -417,7 +417,7 @@ from dash._utils import AttributeDict
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash import components, teams
-from meerschaum.api.dash.callbacks import users as users_cb
+from meerschaum.api.dash.callbacks import users as users_cb, teams as teams_cb
 
 admin = sign_in('ua-admin', user_type='admin', teams={'ua-other': 'manager'})
 sign_in('ua-member', teams={'ua-team': 'member'})
@@ -450,7 +450,7 @@ def view(acting_team, username):
 
 def change_role(team, username):
     trigger(json.dumps({'type': 'team-member-role', 'index': username}) + '.value', 'manager')
-    return users_cb.edit_team_members(
+    return teams_cb.edit_team_members(
         0, ['manager'], [], None, None, {'action': 'members', 'team': team}, 0, admin,
     )[1]
 
@@ -460,12 +460,12 @@ all_teams = view(None, 'ua-new-3')
 
 with components.console_nav_context('/dash/teams', admin['session-id'], acting_team='ua-team'):
     trigger(json.dumps({'type': 'team-action', 'action': 'members', 'index': 'ua-team'}) + '.n_clicks')
-    dialog = users_cb.open_teams_dialog(0, [1], admin)
+    dialog = teams_cb.open_teams_dialog(0, [1], admin)
     acting['outsider_in_editor'] = 'ua-outsider' in str(dialog)
     acting['edit_member'] = not change_role('ua-team', 'ua-member')
     acting['edit_other_team_refused'] = 'may not change' in str(change_role('ua-other', 'ua-outsider'))
     trigger('team-add-button.n_clicks')
-    result = users_cb.edit_team_members(
+    result = teams_cb.edit_team_members(
         1, [], [], 'ua-outsider', 'member', {'action': 'members', 'team': 'ua-team'}, 0, admin,
     )
     acting['add_outsider_refused'] = bool(result[1])

@@ -44,8 +44,9 @@ from types import SimpleNamespace
 import dash
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import pipeline_management as page
-page._require_session = lambda _: None
+from meerschaum.api.dash.callbacks import pipeline_editor as page
+from meerschaum.api.dash import pipeline_access
+pipeline_access.require_session = lambda _: None
 fake_viewers(default={'username': 'alice', 'admin': True})
 saved = {'name':'daily', 'revision':3, 'targets':['sql:a|x|a|None'], 'parents':None, 'children':None}
 def call(trigger, draft=None, members=None):
@@ -97,10 +98,11 @@ import dash
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import pipeline_management as page
-page._require_session = lambda _: None
+from meerschaum.api.dash import engine, pipeline_access
+pipeline_access.require_session = lambda _: None
 fake_viewers(default={'username': 'alice', 'admin': True})
 page.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
-page.engine.plan_graph = lambda *a: (_ for _ in ()).throw(AssertionError('discovery on load'))
+engine.plan_graph = lambda *a: (_ for _ in ()).throw(AssertionError('discovery on load'))
 page.initialize_pipelines = lambda *a: (_ for _ in ()).throw(AssertionError('initialization on load'))
 page.list_pipelines = lambda *a: {'saved': {'name':'saved','targets':[]}}
 dash.ctx = SimpleNamespace(triggered_id='pipelines-location')
@@ -260,7 +262,8 @@ build_dash_app()
 from meerschaum.api.dash.callbacks import pipeline_management as page
 from meerschaum.core.Pipeline import _saved
 from meerschaum.api.dash import pipeline_editing
-page._require_session = lambda _: None
+from meerschaum.api.dash import pipeline_access
+pipeline_access.require_session = lambda _: None
 fake_viewers(default={'username': 'alice', 'admin': True})
 page.instances.get_instance = lambda *a, **k: 'sql:apihosttest'
 updates = {}
@@ -288,8 +291,8 @@ assert updates['pipeline-draft']['data']['pipe_edits'] == {'failed': {'baseline'
 assert updates['pipeline-draft']['data']['undo'] == []
 # The browser never gets the members that the viewer may not see.
 from meerschaum.api.dash import access
-page._viewer = lambda _: access.make_viewer('eddie', role='editor')
-page._require_pipeline_rights = lambda *a: None
+pipeline_access.viewer_of = lambda _: access.make_viewer('eddie', role='editor')
+pipeline_access.require_pipeline_rights = lambda *a: None
 access.hidden_members = lambda *a, **k: ['secret']
 access.ref_is_visible = lambda viewer, ref: ref != 'secret'
 def save():
@@ -339,7 +342,8 @@ from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import pipeline_management as page
 from meerschaum.core.Pipeline._saved import save_pipeline, list_pipelines
-page._require_session = lambda _: None
+from meerschaum.api.dash import pipeline_access
+pipeline_access.require_session = lambda _: None
 fake_viewers(default={'username': 'alice', 'admin': True})
 instance = 'sql:apihosttest'
 pipe = mrsm.Pipe('rc7', 'member', instance=instance)

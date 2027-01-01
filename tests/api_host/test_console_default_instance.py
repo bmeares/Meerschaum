@@ -46,7 +46,7 @@ import plotly.utils
 from meerschaum.connectors import get_connector
 from tests.quick_users import User
 from meerschaum.api.dash import components, connectors, pipes_selectors
-from meerschaum.api.dash.callbacks import dashboard as dashboard_cb
+from meerschaum.api.dash.callbacks import terminal as terminal_cb
 
 team('fb-alpha', isolated=True, instance='sql:fbalpha', connectors=['sql:fbalpha'])
 team('fb-beta', isolated=True, instance='sql:fbbeta', connectors=['sql:fbbeta'])
@@ -80,7 +80,7 @@ def find_id(node, target_id):
         return find_id(node.get('props', {}).get('children'), target_id)
     return None
 
-update_keys_options = getattr(dashboard_cb.update_keys_options, '__wrapped__', dashboard_cb.update_keys_options)
+update_keys_options = getattr(terminal_cb.update_keys_options, '__wrapped__', terminal_cb.update_keys_options)
 
 out = {'server': INSTANCE}
 for who, session in SESSIONS.items():

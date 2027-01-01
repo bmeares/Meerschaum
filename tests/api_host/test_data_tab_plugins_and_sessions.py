@@ -23,7 +23,7 @@ import json
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import build_dash_app, dash_app, pipe_detail
-from meerschaum.api.dash.pages import pipes as pages
+from meerschaum.api.dash.components import _walk_components
 build_dash_app()
 dash_app._setup_server()
 instance = get_api_connector()
@@ -33,7 +33,7 @@ assert pipe.register()[0]
 assert pipe.sync([{'ts': '2026-11-01 00:00:00', 'v': 1}, {'ts': '2026-11-01 01:00:00', 'v': 2}])[0]
 pipe = mrsm.Pipe('rc25', 'csv', instance=instance)
 
-button = next(node for node in pages._walk(pipe_detail.data_tab(pipe, allowed=True))
+button = next(node for node in _walk_components(pipe_detail.data_tab(pipe, allowed=True))
               if getattr(node, 'id', None) == 'pipe-data-download')
 card = {'type': 'pipe-download-csv-button', 'index': json.dumps(pipe.meta)}
 endpoint = next(str(rule) for rule in dash_app.server.url_map.iter_rules()
@@ -249,15 +249,15 @@ from meerschaum.api.dash import sessions, session_store
 app = build_app()
 client = TestClient(app)
 dependencies = client.get('/dash/_dash-dependencies').json()
-from meerschaum.api.dash.callbacks import pipeline_management  # after the console is built
-### A console callback that needs a session; `_require_session` is the first thing it runs.
+from meerschaum.api.dash import pipeline_access  # after the console is built
+### A console callback that needs a session; `require_session` is the first thing it runs.
 toggle = next(d for d in dependencies if d['output'] == 'pipeline-edit-mode.data')
 ran = []
-real_require = pipeline_management._require_session
+real_require = pipeline_access.require_session
 def recording_require(session):
     ran.append(1)
     return real_require(session)
-pipeline_management._require_session = recording_require
+pipeline_access.require_session = recording_require
 
 def fire(session):
     client.cookies.clear()

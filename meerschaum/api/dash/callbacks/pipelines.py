@@ -36,7 +36,7 @@ def _visible_ref(ref, session) -> bool:
     return bool(ref) and access.ref_is_visible(
         access.resolve_viewer(session), str(ref),
     )
-from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui, instances, pipe_refs
+from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui, instances, pipe_refs, timestamps
 from meerschaum.api.dash.callbacks import pipeline_flush as _flush
 from meerschaum.api.dash.pipeline_canvas import GROUP_THRESHOLD, build_pipeline_canvas
 from meerschaum.api.dash.pipeline_runs import (
@@ -65,16 +65,6 @@ def poll_interval(active: bool, streaming: bool) -> int:
     run without a stream (the fallback), slow when nothing runs.
     """
     return FALLBACK_POLL_MS if active and not streaming else STREAM_POLL_MS
-
-
-def new_console_run_id(kind: str) -> str:
-    """
-    A run ID that reads as when and where a console sync started, e.g.
-    `2026-10-26T16-48-03Z-canvas-1a2b3c4d5e6f`.
-    """
-    import uuid
-    from datetime import datetime, timezone
-    return f"{datetime.now(timezone.utc):%Y-%m-%dT%H-%M-%SZ}-{kind}-{uuid.uuid4().hex[:12]}"
 
 
 def _filters_from_search(search: Optional[str]) -> Dict[str, str]:
@@ -312,7 +302,7 @@ def sync_selected_pipe(clicks, context, selection, scope, begin, end, pipeline, 
         ref = selection['ref']
     else:
         raise PreventUpdate
-    from meerschaum.api.dash.execute import run_action
+    from meerschaum.api.dash.execute import new_console_run_id, run_action
     from meerschaum.api.dash.sessions import get_username_from_session
     from meerschaum.api.dash import access
     try:
@@ -595,7 +585,7 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
     if detail and (worker_stopped or observed.get('status') == 'stopped') and (detail.get('summary') or {}).get('status') == 'running':
         from datetime import datetime, timezone
         ended = observed.get('ended') or (live_run or {}).get('ended') or datetime.now(timezone.utc).isoformat()
-        parsed_end = _engine._parse_ts(ended)
+        parsed_end = timestamps.parse_timestamp(ended)
         if parsed_end is not None:
             ended = parsed_end.replace(tzinfo=parsed_end.tzinfo or timezone.utc).isoformat()
         detail['summary']['status'] = 'stopped'

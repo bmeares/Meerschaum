@@ -19,68 +19,16 @@ from datetime import datetime, timezone
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
-from meerschaum.api.dash import access, instances
+from meerschaum.api.dash import access, instances, pipe_refs, timestamps
+from meerschaum.api.dash.run_history import (
+    _HistoryRun, _public_history_run, _public_history_value, _api_pipeline_registry,
+    stopped_execution_times, reconcile_stopped_run,
+)
 from meerschaum.api.dash.pipe_refs import HIDDEN_PREFIX, is_hidden_ref, pipe_href, ref_label
 
 #: Planned actions that mean the pipe is behind its parents (or needs a flush).
 PENDING_ACTIONS = frozenset({'incremental', 'backfill'})
 FLUSH_ACTIONS = frozenset({'flush', 'flush_pending', 'rebuild', 'rebuild_pending'})
-
-
-class _HistoryRun(dict):
-    """A request-local result whose provenance is never part of its JSON representation."""
-
-
-def _public_history_value(value: Any) -> Any:
-    """Remove storage-only snapshot proofs after access decisions, retaining original refs."""
-    if isinstance(value, dict):
-        out = _HistoryRun() if isinstance(value, _HistoryRun) else {}
-        for key, item in value.items():
-            if key == 'selection' and isinstance(item, str) and 'registration_registry' in item:
-                import json
-                try:
-                    item = json.dumps(_public_history_value(json.loads(item)))
-                except ValueError:
-                    pass
-            elif key == 'pipeline_definitions' and isinstance(item, list):
-                item = [
-                    {name: field for name, field in snapshot.items() if name != 'registration_registry'}
-                    if isinstance(snapshot, dict) else snapshot
-                    for snapshot in item
-                ]
-            out[key] = _public_history_value(item)
-        if isinstance(out, _HistoryRun):
-            out._snapshot_registries = getattr(value, '_snapshot_registries', frozenset())
-        return out
-    if isinstance(value, list):
-        return [_public_history_value(item) for item in value]
-    return value
-
-
-def _public_history_run(run: Dict[str, Any]) -> Dict[str, Any]:
-    """Keep already-validated registry provenance only for immediate host-side attribution."""
-    import json
-    selection = (run.get('run') or {}).get('selection')
-    if isinstance(selection, str):
-        try:
-            selection = json.loads(selection)
-        except ValueError:
-            selection = None
-    registries = set()
-    if isinstance(selection, dict):
-        snapshots = selection.get('pipeline_definitions')
-        for snapshot in snapshots if isinstance(snapshots, list) else []:
-            if not isinstance(snapshot, dict):
-                continue
-            values = tuple(snapshot.get(key) for key in ('name', 'id', 'registration_registry'))
-            if all(isinstance(value, str) and value for value in values):
-                registries.add(values)
-    public = _public_history_value(run)
-    if not registries:
-        return dict(public)
-    out = _HistoryRun(public)
-    out._snapshot_registries = frozenset(registries)
-    return out
 
 
 def _run_generations(instance: Any, run_ids: List[str]) -> Dict[str, bool]:
@@ -95,37 +43,6 @@ def _run_generations(instance: Any, run_ids: List[str]) -> Dict[str, bool]:
     except Exception:
         return {}
     return {run_id: current.get(run_id) is True for run_id in ids} if isinstance(current, dict) else {}
-
-
-def _api_pipeline_registry(instance: Any) -> Dict[str, Dict[str, Any]]:
-    """One fresh canonical metadata snapshot, before the API client's public rebinding."""
-    import json
-    conn = mrsm.get_connector(instance) if isinstance(instance, str) else instance
-    query = {'as_dict': True}
-    if conn.instance_keys:
-        query['instance_keys'] = conn.instance_keys
-    response = conn.get('/pipelines/keys', params=query)
-    body = response.json()
-    if not response.ok or not isinstance(body, dict) or body.get('success') is not True:
-        return {}
-    records = body.get('keys')
-    records = records.values() if isinstance(records, dict) else records
-    if not isinstance(records, (list, tuple)):
-        records = list(records) if records is not None else []
-    out = {}
-    for record in records:
-        if not isinstance(record, (list, tuple)) or len(record) < 4 or list(record[:2]) != ['mrsm', 'pipeline']:
-            continue
-        parameters = record[3]
-        if isinstance(parameters, str):
-            try:
-                parameters = json.loads(parameters)
-            except ValueError:
-                continue
-        if (record[2] and isinstance(parameters, dict)
-            and isinstance(parameters.get('pipeline'), dict)):
-            out[str(record[2])] = parameters
-    return out
 
 
 class Anonymizer:
@@ -259,7 +176,7 @@ class Anonymizer:
                 return match.group(0)
             instance_keys = kwargs.get('instance', kwargs.get('mrsm_instance', self.instance_keys))
             location = args[2] if len(args) > 2 else None
-            ref = '|'.join((str(instance_keys), str(args[0]), str(args[1]), str(location)))
+            ref = pipe_refs.pipe_ref(instance_keys, args[0], args[1], location)
             return match.group(0) if self.is_visible(ref) else 'a hidden pipe'
 
         return re.sub(r"Pipe\(((?:'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|[^()'\"])*)\)", _replace, text)
@@ -472,7 +389,7 @@ def bound_label(bound: Any) -> str:
         bound = values[0] if len(values) == 1 else bound
     if isinstance(bound, (int, float)) and not isinstance(bound, bool):
         return str(bound)
-    parsed = _parse_ts(str(bound))
+    parsed = timestamps.parse_timestamp(str(bound))
     if parsed is None:
         return str(bound)
     text = parsed.strftime('%Y-%m-%d %H:%M:%S' if parsed.second or parsed.microsecond else '%Y-%m-%d %H:%M')
@@ -724,42 +641,6 @@ def run_belongs_to_pipeline(run: Dict[str, Any], name: str, definition=None) -> 
     return bool(re.fullmatch(re.escape(name) + r'-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{6}Z-[a-f0-9]{8}', run_id))
 
 
-def stopped_execution_times(instance):
-    """Correlate unfinished engine records with stopped local execution workers.
-
-    A killed worker cannot persist run_finished. Its retained Job identity provides the
-    actual stop time, including after a page reload. Never infer completion from a missing Job.
-    """
-    from meerschaum.jobs import get_jobs
-    ended = {}
-    for job in get_jobs(executor_keys='local', include_hidden=True, combine_local_and_systemd=False).values():
-        try:
-            metadata = job.daemon.properties.get('mrsm_execution') or {}
-            run_id = metadata.get('run_id')
-            args = job.sysargs
-            registry = args[args.index('-i') + 1] if '-i' in args else str(instances.get_instance())
-            if run_id and registry == str(instance) and job.status == 'stopped' and job.ended:
-                finished = job.ended
-                ended[run_id] = finished.replace(tzinfo=finished.tzinfo or timezone.utc).isoformat()
-        except Exception:
-            continue
-    return ended
-
-
-def reconcile_stopped_run(summary, ended):
-    """Use a known worker termination time without changing successful or failed runs."""
-    if summary.get('status') != 'running' or not ended:
-        return False
-    summary['status'] = 'stopped'
-    summary['run']['finished'] = ended
-    start, finish = _parse_ts(summary['run'].get('started')), _parse_ts(ended)
-    if start and finish:
-        start = start.replace(tzinfo=start.tzinfo or timezone.utc)
-        finish = finish.replace(tzinfo=finish.tzinfo or timezone.utc)
-        summary['duration_seconds'] = max(0, (finish-start).total_seconds())
-    return True
-
-
 def get_runs(
     instance: Any = None,
     run_id: Optional[str] = None,
@@ -923,15 +804,6 @@ def run_events_stream_path(
     )
 
 
-def _parse_ts(text: Optional[str]) -> Optional[datetime]:
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(str(text).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-
-
 def state_color(state: Any) -> str:
     """The color of a state in a figure, as a token (`mrsmTheme.figure` in `assets/00_theme.js`)."""
     from meerschaum.api.dash import ui
@@ -945,7 +817,10 @@ def gantt_figure(detail: Dict[str, Any]) -> Dict[str, Any]:
     """
     names, bases, durations, states = [], [], [], []
     for bar in detail.get('bars', []):
-        start, end = _parse_ts(bar.get('actual_start')), _parse_ts(bar.get('actual_end'))
+        start, end = (
+            timestamps.parse_timestamp(bar.get('actual_start')),
+            timestamps.parse_timestamp(bar.get('actual_end')),
+        )
         if start is None:
             continue
         states.append(bar.get('status', '') if end is not None else 'running')
@@ -1058,12 +933,9 @@ def relations_of(pipe: mrsm.Pipe) -> Dict[str, List[Dict[str, Any]]]:
     """
     if pipe.get_id() is None:
         return {'parents': [], 'children': []}
-    ### Every neighbour: the caller decides what the viewer sees (`pipes._relation_rows`).
+    ### Every neighbour: the caller decides what the viewer sees (`pipe_relations._relation_rows`).
     graph = dependency_graph(pipe.instance_connector, [pipe], parents=1, children=1, viewer=access.SYSTEM)
-    this_ref = '|'.join((
-        str(pipe.instance_keys), str(pipe.connector_keys), str(pipe.metric_key),
-        str(pipe.location_key),
-    ))
+    this_ref = pipe_refs.ref_from_pipe(pipe)
     nodes = {node['pipe_ref']: node for node in graph['nodes']}
     out: Dict[str, List[Dict[str, Any]]] = {'parents': [], 'children': []}
     for edge in graph['edges']:

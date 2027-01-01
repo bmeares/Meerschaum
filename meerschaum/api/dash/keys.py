@@ -87,8 +87,7 @@ def _keys_dropdown(label: str, dropdown_id: str, **kwargs):
     )
 
 
-#: The action builder. `callbacks/dashboard.py` fills the options, `callbacks/terminal.py` keeps
-#: the flags' rows and the command, and `callbacks/execute.py` runs it.
+#: The action builder. `callbacks/terminal.py` fills the options and `callbacks/execute.py` runs it.
 action_form = html.Div(
     [
         html.Div(

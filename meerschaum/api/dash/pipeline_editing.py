@@ -10,11 +10,6 @@ def make_pipe(ref, parameters=None):
     return mrsm.Pipe(connector, metric, location, instance=instance, parameters=parameters)
 
 
-def pipe_ref(pipe):
-    return '|'.join((str(pipe.instance_keys), pipe.connector_keys, pipe.metric_key,
-                     pipe.location_key if pipe.location_key is not None else 'None'))
-
-
 def fingerprint(parameters):
     return json.dumps(parameters, sort_keys=True, default=str)
 
@@ -35,7 +30,7 @@ def dependencies(ref, parameters):
             other = get_pipe_from_value(value, _pipe=pipe)
             if other is None:
                 raise ValueError(f'{ref}: invalid {plural} reference {value!r}.')
-            edge = (pipe_ref(other), ref) if plural == 'parents' else (ref, pipe_ref(other))
+            edge = (pipe_refs.ref_from_pipe(other), ref) if plural == 'parents' else (ref, pipe_refs.ref_from_pipe(other))
             if edge[0] != edge[1]:
                 edges.add(edge)
     def walk(value):

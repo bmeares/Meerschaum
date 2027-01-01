@@ -126,10 +126,11 @@ import dash
 from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import pipeline_management as page
+from meerschaum.api.dash.callbacks import pipeline_editor as page
 from meerschaum.api.dash import access
 fake_viewers(default={'username':'alice','admin':True})
-page._require_session = lambda _: None
+from meerschaum.api.dash import pipeline_access
+pipeline_access.require_session = lambda _: None
 parent,child = 'sql:apihosttest|sql:source|raw|None','sql:apihosttest|sql:source|clean|None'
 access.ref_is_visible = lambda who,ref: ref in (parent,child)
 saved = {'name':'daily','revision':4,'targets':[child]}

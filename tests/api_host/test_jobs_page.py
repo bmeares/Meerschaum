@@ -42,13 +42,14 @@ tabs = find(jobs_page, 'jobs-page-tabs')
 runs_tabs = find(runs_page, 'jobs-page-tabs')
 
 ### Jobs and runs land in their own tab, both as the jobs table, from one listing.
-cj.get_job_snapshots = lambda: {
+from meerschaum.api.dash import jobs, job_views
+jobs.get_job_snapshots = lambda: {
     'manual': SimpleNamespace(name='manual'),
     'execute-1': SimpleNamespace(name='execute-1'),
 }
-cj.is_automatic_job = lambda job: job.name.startswith('execute-')
-cj.job_visible_to_session = lambda job, session: True
-cj.build_jobs_table = lambda jobs, **kw: [job.name for job in jobs]
+jobs.is_automatic_job = lambda job: job.name.startswith('execute-')
+jobs.job_visible_to_session = lambda job, session: True
+job_views.build_jobs_table = lambda jobs, **kw: [job.name for job in jobs]
 print('JSON:' + json.dumps({
     'runs_path': _paths['/dash/runs'] is pages.jobs.layout,
     'nav': sorted(_pages),
@@ -77,7 +78,7 @@ def test_logs_menu_views_and_downloads(sandbox):
 import json
 from meerschaum.api.dash import dash_app
 from meerschaum.jobs import Job
-from meerschaum.api.dash.jobs import build_job_card
+from meerschaum.api.dash.job_views import build_job_card
 
 job = Job('w5logs', 'show version', executor_keys='local')
 card = build_job_card(job, authenticated=True)
@@ -102,11 +103,11 @@ import json
 from dash import no_update
 from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import dash_app
-import meerschaum.api.dash.callbacks.jobs as cj
+import meerschaum.api.dash.callbacks.job_logs as cj
 
 state = {'text': '\\x1b[32mline 1\\x1b[0m\\n', 'status': 'running'}
 as_viewer()
-cj._read_job_logs = lambda name, session: {'job': name, **state, 'digest': cj._digest(state['text'])}
+cj.read_job_logs = lambda name, session: {'job': name, **state, 'digest': cj._digest(state['text'])}
 session = {'session-id': 'abc'}
 out = {}
 
@@ -173,9 +174,11 @@ def get_job(name, sysargs=None):
         result=(False, '(0 succeeded, 1 failed).'), exists=lambda: name == 'nightly',
         get_logs=lambda: state['text'], get_daemon_properties=lambda: {},
     )
-support.get_job = cj._get_job = get_job
+from meerschaum.api.dash import job_views
+from meerschaum.api.dash.callbacks import job_logs
+support.get_job = get_job
 jm.jobs_route_group_allowed = lambda: True
-cj.job_visible_to_session = lambda job, session: True
+jm.job_visible_to_session = lambda job, session: True
 fake_viewers({
     'reader': {'permissions': ['jobs:read', 'jobs:execute', 'logs:read']},
     'blind': {'permissions': ['jobs:read']},
@@ -185,7 +188,7 @@ def session(who): return {'session-id': who}
 def refresh(who, meta):
     try:
         return [x if isinstance(x, (dict, int)) else 'no_update'
-                for x in cj.refresh_job_page_logs(1, meta, session(who))]
+                for x in job_logs.refresh_job_page_logs(1, meta, session(who))]
     except PreventUpdate:
         return 'prevented'
 
@@ -198,12 +201,12 @@ for who in ('reader', 'blind'):
         'start': "'action': 'start'" in page,
         'delete': "'job-delete-button'" in page and 'DropdownMenuItem' in page,
     }
-    rights = jm.job_rights(cj._viewer_of(who))
+    rights = jm.job_rights(jm._viewer_of(who))
     out[who]['row'] = 'Could not reach the database.' in str(
-        jm.build_job_row(get_job('nightly'), authenticated=True, rights=rights))
+        job_views.build_job_row(get_job('nightly'), authenticated=True, rights=rights))
 missing = str(cj.render_job_page_from_url('/dash/jobs/nope', session('reader')))
 out['missing'] = 'Job not found' in missing
-meta = {'job': 'nightly', 'status': 'stopped', 'digest': cj._digest(state['text'])}
+meta = {'job': 'nightly', 'status': 'stopped', 'digest': job_logs._digest(state['text'])}
 out['same'] = refresh('reader', meta)
 state.update(text=state['text'] + 'more\\n', status='running')
 out['grown'] = refresh('reader', meta)

@@ -362,15 +362,15 @@ def test_a_pipe_without_a_time_axis_shows_its_rows(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
 from meerschaum.api.dash import pipe_data, pipe_rows
-from meerschaum.api.dash.pages import pipes as pages
+from meerschaum.api.dash.components import _walk_components
 pipe = mrsm.Pipe('pdt', 'plain', instance=conn)
 assert pipe.sync([{'name': 'a', 'v': 2}, {'name': 'b', 'v': 1}])[0]
 empty = make('empty')
-ids = lambda tab: {getattr(node, 'id', None) for node in pages._walk(tab) if isinstance(getattr(node, 'id', None), str)}
+ids = lambda tab: {getattr(node, 'id', None) for node in _walk_components(tab) if isinstance(getattr(node, 'id', None), str)}
 tab = ids(pipe_data.build_tab(pipe))
 print('JSON:' + json.dumps({
     'controls': ['pipe-data-agg' in tab, 'pipe-data-range' in tab, 'pipe-data-table' in tab],
-    'graphs': sum(type(node).__name__ == 'Graph' for node in pages._walk(pipe_data.build_tab(pipe))),
+    'graphs': sum(type(node).__name__ == 'Graph' for node in _walk_components(pipe_data.build_tab(pipe))),
     'rows': [doc['name'] for doc in pipe_rows.read_table(pipe, {'sort': 'v'})['docs']],
     'chart': refused(pipe_data.read_chart, pipe, {}),
     'empty': 'pipe-data-empty' in ids(pipe_data.build_tab(empty)),
@@ -384,7 +384,7 @@ def test_lineage_is_bounded_and_hides_what_the_viewer_may_not_see(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
 from meerschaum.api.dash import access, pipe_detail, pipe_lineage
-from meerschaum.api.dash.pages import pipes as pages
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pipe_relations import build_relations_body
 source = make('source')
 middle = make('middle', parents=["Pipe('pdt', 'source')"])
@@ -399,7 +399,7 @@ layers = lambda lineage: {node['ref'].split('|')[2]: node['layer'] for node in l
 full = pipe_lineage.read_lineage(middle, viewer=admin)
 seen = pipe_lineage.read_lineage(middle, viewer=member)
 few = pipe_lineage.read_lineage(middle, viewer=admin, limit=4)
-tabs = lambda pipe: next(node.active_tab for node in pages._walk(build_relations_body(pipe))
+tabs = lambda pipe: next(node.active_tab for node in _walk_components(build_relations_body(pipe))
                          if getattr(node, 'active_tab', None) is not None)
 print('JSON:' + json.dumps({
     'full': layers(full), 'seen': names(seen), 'edges': len(full['edges']),
@@ -477,13 +477,13 @@ def test_every_run_opens_the_same_way_and_the_tables_are_lists_on_a_phone(sandbo
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
 from meerschaum.api.dash import pipe_detail, pipeline_runs
-from meerschaum.api.dash.pages import pipes as pages
+from meerschaum.api.dash.components import _walk_components
 def run(run_id, **record):
     return {'run': {'run_id': run_id, 'started': '2026-01-02T00:00:00Z', 'finished': '2026-01-02T00:00:09Z', **record},
             'status': 'succeeded', 'counts': {'succeeded': 1}, 'duration_seconds': 9}
 runs = [run('saved-1', saved_pipeline='nightly'), run('plain-2')]
 table = pipeline_runs.build_runs_table(runs, 'pipe-runs-table', 'sql:x', None, None, show_pipelines=True)
-nodes = list(pages._walk(table))
+nodes = list(_walk_components(table))
 links = [node for node in nodes if 'pipeline-run-link' in str(getattr(node, 'className', ''))]
 pipe = make('phone', 3)
 tables = [str(table), str(pipe_detail.overview_tab(pipe))]

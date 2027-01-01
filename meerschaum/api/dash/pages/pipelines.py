@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse, unquote, urlencode, quote
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api.dash import ui
-from meerschaum.api.dash.components import build_icon, build_pages_navbar
+from meerschaum.api.dash.components import build_icon, build_pages_navbar, set_navbar_instance
 from meerschaum.api.dash.pipeline_management import (
     build_member_panel, build_detail_header, build_manage_dialogs, build_view_tabs, field, find_input,
 )
@@ -57,21 +57,7 @@ def _instance_options():
 
 def _navbar(registry):
     navbar = build_pages_navbar(instance_select=True)
-    for component in _walk(navbar):
-        if getattr(component, 'id', None) == 'pages-instance-select':
-            component.value = registry
-    return navbar
-
-
-def _walk(node):
-    if isinstance(node, (list, tuple)):
-        for child in node:
-            yield from _walk(child)
-        return
-    if node is None or isinstance(node, (str, int, float)):
-        return
-    yield node
-    yield from _walk(getattr(node, 'children', None))
+    return set_navbar_instance(navbar, registry)
 
 
 def route(pathname, href=None):

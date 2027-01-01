@@ -107,7 +107,7 @@ def test_isolated_team_instance_policy_refusal_never_falls_back_to_api_default(s
 import flask
 import meerschaum.api as api
 from meerschaum.connectors import get_connector
-from meerschaum.api.dash import instances
+from meerschaum.api.dash import components, instances
 from meerschaum.api.dash.pages import pipes as pipes_page
 from meerschaum.api.dash.callbacks import pipes as pipes_cb
 
@@ -149,11 +149,11 @@ try:
 
         layout = pipes_page.layout('/dash/pipes', 'http://localhost/dash/pipes')
         meta = next(
-            node.data for node in pipes_page._walk(layout)
+            node.data for node in components._walk_components(layout)
             if getattr(node, 'id', None) == 'pipes-page-meta'
         )
         alert = next(
-            node.children for node in pipes_page._walk(layout)
+            node.children for node in components._walk_components(layout)
             if getattr(node, 'id', None) == 'pipes-instance-alert'
         )
         out['pipes_meta'] = meta

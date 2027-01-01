@@ -144,13 +144,14 @@ callbacks.run_on_selected_pipes(1, None, other_instance, store, SESSIONS['admin'
 out['elsewhere'] = list(STARTED)
 ### The viewer's page has neither checkboxes nor the bar.
 from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipes as pages
 from meerschaum.api.dash.sessions import SESSION_COOKIE_NAME
 for who in ('viewer', 'member'):
     cookie = {'Cookie': f"{SESSION_COOKIE_NAME}={SESSIONS[who]['session-id']}"}
     with dash_app.server.test_request_context('/dash/pipes', headers=cookie):
         layout = pages.layout('/dash/pipes', 'http://localhost/dash/pipes')
-    found = {getattr(node, 'id', None) for node in pages._walk(layout) if isinstance(getattr(node, 'id', None), str)}
+    found = {getattr(node, 'id', None) for node in _walk_components(layout) if isinstance(getattr(node, 'id', None), str)}
     out['bar_' + who] = {'pipes-bulk-sync', 'pipes-bulk-tag'} <= found
 print('JSON:' + json.dumps(out, default=str))
 '''))

@@ -9,7 +9,7 @@ from tests.api_host._team_sessions import SEED
 def test_new_team_and_settings_dialogs(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash.callbacks import users as callbacks
+from meerschaum.api.dash.callbacks import teams as callbacks
 from meerschaum.api.dash.users import build_users_modals
 from meerschaum.config import get_config
 admin = sign_in('ts-admin', user_type='admin')
@@ -180,7 +180,7 @@ def test_grafana_follows_console_renames_and_deletions_by_saved_id(sandbox):
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash.callbacks import users as callbacks
+from meerschaum.api.dash.callbacks import teams as callbacks
 admin = sign_in('gf-admin', user_type='admin')
 calls = []
 class FakeCore:
@@ -347,7 +347,7 @@ def test_team_setup_warns_when_api_instance_policy_blocks_team_instance(sandbox)
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
 import meerschaum.api as api
-from meerschaum.api.dash.callbacks import users as callbacks
+from meerschaum.api.dash.callbacks import teams as callbacks
 
 admin = sign_in('pol-admin', user_type='admin')
 default = str(api.get_api_connector())

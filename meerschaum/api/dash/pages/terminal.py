@@ -5,7 +5,7 @@
 """
 The Terminal page (`/dash/terminal`, also the old `/dash/webterm`): the action builder beside the
 web terminal, whose tabs also show the chosen pipes, the jobs and the Pipelines as cards.
-Its callbacks are in `callbacks/dashboard.py`, `callbacks/terminal.py` and `callbacks/execute.py`.
+Its callbacks are in `callbacks/terminal.py` and `callbacks/execute.py`.
 """
 
 from meerschaum.api import CHECK_UPDATE
@@ -23,7 +23,7 @@ from meerschaum.api.dash.components import (
 from meerschaum.api.dash.job_logs import job_logs_modal
 from meerschaum.api.dash.keys import action_form
 
-#: The tabs above the output, by the ids which `update_content` (`callbacks/dashboard.py`) follows.
+#: The tabs above the output, by the ids which `update_content` (`callbacks/terminal.py`) follows.
 VIEW_TABS = (
     ('show-webterm-button', 'Terminal'),
     ('get-pipes-button', 'Pipes'),
