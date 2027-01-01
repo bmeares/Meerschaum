@@ -7,6 +7,7 @@ import os
 import pathlib
 
 from meerschaum.utils.typing import Optional, Union
+from meerschaum.utils.venv import inside_venv
 from ._packages import all_packages, get_install_names
 
 
@@ -20,7 +21,6 @@ def get_module_path(
     Get a module's path without importing.
     """
     from meerschaum.utils import packages
-    from meerschaum.utils.venv import inside_venv
     import site
     if debug:
         from meerschaum.utils.debug import dprint

@@ -7,6 +7,7 @@ import pathlib
 
 from meerschaum.utils.typing import Any, Dict, List, Optional, Union
 from meerschaum.utils.threading import RLock
+from meerschaum.utils.venv import inside_venv
 from ._discovery import _import_to_install_name, _install_to_import_name, get_install_no_version
 from ._package_locks import _locks, _install_thread_locks, _install_lock_depths
 from ._packages import all_packages, _MRSM_PACKAGE_ARCHIVES_PREFIX
@@ -373,7 +374,6 @@ def _install_options(
 ):
     """Build installer flags, resolve the target directory and normalize package specs."""
     from meerschaum.utils import packages
-    from meerschaum.utils.venv import inside_venv
     if requirements_file_path is not None:
         _args.append('-r')
         _args.append(pathlib.Path(requirements_file_path).resolve().as_posix())

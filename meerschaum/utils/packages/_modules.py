@@ -8,6 +8,7 @@ import pathlib
 import sys
 
 from meerschaum.utils.typing import Any, List, Optional, SuccessTuple, Union
+from meerschaum.utils.venv import activate_venv, deactivate_venv
 from ._discovery import _import_to_install_name
 
 _import_module = importlib.import_module
@@ -245,7 +246,6 @@ def get_modules_from_package(
     Either list of modules or tuple of lists.
     """
     from os.path import dirname, join, isfile, isdir, basename
-    from meerschaum.utils.venv import activate_venv, deactivate_venv
     import glob
 
     pattern = '*' if recursive else '*.py'
