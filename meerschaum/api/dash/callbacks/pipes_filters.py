@@ -12,7 +12,10 @@ import dash
 from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash import access, pipes_table
+
+group = CallbackGroup()
 
 #: The keys filters' dropdowns, in order.
 KEY_FILTERS = (
@@ -31,6 +34,14 @@ def is_table_path(pathname: Optional[str]) -> bool:
     return str(pathname or '').rstrip('/') == '/dash/pipes'
 
 
+@group.callback(
+    *[Output(dropdown_id, 'options') for _, dropdown_id in KEY_FILTERS],
+    *[Output(dropdown_id, 'value') for _, dropdown_id in KEY_FILTERS],
+    Input('pipes-location', 'pathname'),
+    State('pipes-location', 'search'),
+    State('pipes-page-meta', 'data'),
+    State('session-store', 'data'),
+)
 def init_pipes_filters(pathname, search, page_meta, session_data):
     """Fill the key and tag filters from the URL and the instance's keys."""
     viewer = access.resolve_viewer(session_data)
@@ -55,6 +66,17 @@ def init_pipes_filters(pathname, search, page_meta, session_data):
     return (*out_options, *out_values)
 
 
+@group.callback(
+    *[Output(dropdown_id, 'options', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
+    *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
+    Output('pipes-status-select', 'value', allow_duplicate=True),
+    Output('pipes-search', 'value', allow_duplicate=True),
+    Output('pipes-scope-select', 'value', allow_duplicate=True),
+    Input('pipes-navigated', 'data'),
+    State('pipes-page-meta', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def follow_navigation(navigated, page_meta, session_data):
     """
     Set every filter as the address says after a navigation which stays on the table (quick
@@ -71,6 +93,20 @@ def follow_navigation(navigated, page_meta, session_data):
     return (*options_and_values, filters['status'] or 'any', filters['q'], scope)
 
 
+@group.callback(
+    Output('pipes-location', 'search'),
+    Input('pipes-connector-keys-dropdown', 'value', allow_optional=True),
+    Input('pipes-metric-keys-dropdown', 'value', allow_optional=True),
+    Input('pipes-location-keys-dropdown', 'value', allow_optional=True),
+    Input('pipes-tags-dropdown', 'value', allow_optional=True),
+    Input('pipes-status-select', 'value', allow_optional=True),
+    Input('pipes-clear-all-button', 'n_clicks', allow_optional=True),
+    Input('pipes-scope-select', 'value', allow_optional=True),
+    State('pipes-location', 'search'),
+    State('pipes-page-meta', 'data'),
+    State('pipes-search', 'value', allow_optional=True),
+    prevent_initial_call=True,
+)
 def update_location_on_pipes_filter_change(
     connector_keys: Optional[List[str]],
     metric_keys: Optional[List[str]],
@@ -113,6 +149,14 @@ def _meaning(search: Optional[str], page_meta: Dict[str, Any]) -> Dict[str, Any]
     return {**filters, 'instance': filters['instance'] or page_meta.get('global')}
 
 
+@group.callback(
+    *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
+    Output('pipes-status-select', 'value'),
+    Output('pipes-search', 'value'),
+    Output('pipes-scope-select', 'value'),
+    Input('pipes-clear-all-button', 'n_clicks'),
+    prevent_initial_call=True,
+)
 def clear_pipes_filters(n_clicks):
     """Clear all: no keys, tags, status, owner filter or search."""
     if not n_clicks:
@@ -120,84 +164,33 @@ def clear_pipes_filters(n_clicks):
     return [], [], [], [], 'any', '', 'all'
 
 
-def register_callbacks(app: Any) -> None:
-    """Register the filters' callbacks on `app` once."""
-    if getattr(app, '_mrsm_pipes_filters_registered', False):
-        return
-    setattr(app, '_mrsm_pipes_filters_registered', True)
-
-    app.callback(
-        *[Output(dropdown_id, 'options') for _, dropdown_id in KEY_FILTERS],
-        *[Output(dropdown_id, 'value') for _, dropdown_id in KEY_FILTERS],
-        Input('pipes-location', 'pathname'),
-        State('pipes-location', 'search'),
-        State('pipes-page-meta', 'data'),
-        State('session-store', 'data'),
-    )(init_pipes_filters)
-
-    app.callback(
-        *[Output(dropdown_id, 'options', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
-        *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
-        Output('pipes-status-select', 'value', allow_duplicate=True),
-        Output('pipes-search', 'value', allow_duplicate=True),
-        Output('pipes-scope-select', 'value', allow_duplicate=True),
-        Input('pipes-navigated', 'data'),
-        State('pipes-page-meta', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(follow_navigation)
-
-    app.callback(
-        Output('pipes-location', 'search'),
-        Input('pipes-connector-keys-dropdown', 'value', allow_optional=True),
-        Input('pipes-metric-keys-dropdown', 'value', allow_optional=True),
-        Input('pipes-location-keys-dropdown', 'value', allow_optional=True),
-        Input('pipes-tags-dropdown', 'value', allow_optional=True),
-        Input('pipes-status-select', 'value', allow_optional=True),
-        Input('pipes-clear-all-button', 'n_clicks', allow_optional=True),
-        Input('pipes-scope-select', 'value', allow_optional=True),
-        State('pipes-location', 'search'),
-        State('pipes-page-meta', 'data'),
-        State('pipes-search', 'value', allow_optional=True),
-        prevent_initial_call=True,
-    )(update_location_on_pipes_filter_change)
-
-    ### The search is in the URL (`?q=`) so a searched table can be shared. Typing replaces the
-    ### current history entry (the filters above add one per change). `dcc.Location` compares its
-    ### props with the address bar and pushes its own `href` back when they differ, so its props are
-    ### set to the new address too (the rows are not read again: `load_pipes_rows`).
-    app.clientside_callback(
-        """
-        function(text) {
-            if (window.location.pathname.replace(/\\/+$/, '') !== '/dash/pipes') {
-                return dash_clientside.no_update;
-            }
-            const q = String(text || '').trim();
-            const parts = window.location.search.replace(/^\\?/, '').split('&')
-                .filter(part => part && part.split('=')[0] !== 'q');
-            if (q) parts.push('q=' + encodeURIComponent(q).replace(/%20/g, '+'));
-            const search = parts.length ? '?' + parts.join('&') : '';
-            if (search === window.location.search) {
-                return dash_clientside.no_update;
-            }
-            window.history.replaceState(
-                window.history.state, '', window.location.pathname + search + window.location.hash,
-            );
-            dash_clientside.set_props(
-                'pipes-location', {search: window.location.search, href: window.location.href},
-            );
+### The search is in the URL (`?q=`) so a searched table can be shared. Typing replaces the
+### current history entry (the filters above add one per change). `dcc.Location` compares its
+### props with the address bar and pushes its own `href` back when they differ, so its props are
+### set to the new address too (the rows are not read again: `load_pipes_rows`).
+group.clientside_callback(
+    """
+    function(text) {
+        if (window.location.pathname.replace(/\\/+$/, '') !== '/dash/pipes') {
             return dash_clientside.no_update;
         }
-        """,
-        Output('pipes-search-url', 'children'),
-        Input('pipes-search', 'value'),
-    )
-
-    app.callback(
-        *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
-        Output('pipes-status-select', 'value'),
-        Output('pipes-search', 'value'),
-        Output('pipes-scope-select', 'value'),
-        Input('pipes-clear-all-button', 'n_clicks'),
-        prevent_initial_call=True,
-    )(clear_pipes_filters)
+        const q = String(text || '').trim();
+        const parts = window.location.search.replace(/^\\?/, '').split('&')
+            .filter(part => part && part.split('=')[0] !== 'q');
+        if (q) parts.push('q=' + encodeURIComponent(q).replace(/%20/g, '+'));
+        const search = parts.length ? '?' + parts.join('&') : '';
+        if (search === window.location.search) {
+            return dash_clientside.no_update;
+        }
+        window.history.replaceState(
+            window.history.state, '', window.location.pathname + search + window.location.hash,
+        );
+        dash_clientside.set_props(
+            'pipes-location', {search: window.location.search, href: window.location.href},
+        );
+        return dash_clientside.no_update;
+    }
+    """,
+    Output('pipes-search-url', 'children'),
+    Input('pipes-search', 'value'),
+)

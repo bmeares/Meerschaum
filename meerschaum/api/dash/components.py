@@ -200,7 +200,7 @@ def get_nav_state(pathname: Optional[str] = None, session_id: Optional[str] = No
     terminal = False
     if signed_in and viewer.can('webterm:use'):
         try:
-            from meerschaum.api.dash.webterm import webterm_enabled
+            from meerschaum.api.host import webterm_enabled
             terminal = webterm_enabled()
         except Exception:
             terminal = False

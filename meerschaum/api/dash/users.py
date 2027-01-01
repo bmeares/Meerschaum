@@ -27,11 +27,10 @@ import re
 import meerschaum as mrsm
 from meerschaum.utils.typing import List, Tuple, SuccessTuple, Optional, Dict, Any
 from meerschaum.utils.packages import import_dcc, import_html
-from meerschaum.api import get_api_connector, CHECK_UPDATE
+from meerschaum.api import get_api_connector, CHECK_UPDATE, debug
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 from meerschaum.core import Plugin, User
-from meerschaum.api.dash import debug
 from meerschaum.api.dash import access, ui, teams as team_records
 from meerschaum.api.dash import team_setup
 from meerschaum.api.dash.passwords import validate_password

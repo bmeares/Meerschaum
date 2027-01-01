@@ -16,7 +16,8 @@ import dash_bootstrap_components as dbc
 import dash.html as html
 
 from meerschaum.api import get_api_connector, debug
-from meerschaum.api.dash import dash_app, ui
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import get_user_from_session
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.tokens import (
@@ -33,8 +34,10 @@ from meerschaum.api.dash.mcp_details import (
 from meerschaum._internal.static import STATIC_CONFIG
 from meerschaum.core import Token
 
+group = CallbackGroup()
 
-@dash_app.callback(
+
+@group.callback(
     Output('tokens-output-div', 'children'),
     Output('tokens-register-input-modal', 'children'),
     Output('tokens-alert-div', 'children'),
@@ -78,7 +81,7 @@ def render_tokens(
     return tokens_table, register_form, alerts
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-register-input-modal', 'is_open'),
     Output('tokens-register-input-modal', 'children', allow_duplicate=True),
     Input('tokens-create-button', 'n_clicks'),
@@ -99,7 +102,7 @@ def create_tokens_button_click(
     return True, _register_form(session_data, agent=False)
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-register-input-modal', 'is_open', allow_duplicate=True),
     Input('tokens-register-cancel-button', 'n_clicks'),
     prevent_initial_call=True,
@@ -124,7 +127,7 @@ def _register_form(session_data: Optional[Dict[str, Any]], agent: bool) -> Any:
 
 ### The MCP client pickers ("Connect an agent" and the token-created dialog) fill their snippets
 ### in the browser, which knows the server's public URL.
-dash_app.clientside_callback(
+group.clientside_callback(
     FILL_SNIPPETS_JS,
     Output({'type': 'mcp-url', 'index': MATCH}, 'children'),
     Output({'type': 'mcp-label-0', 'index': MATCH}, 'children'),
@@ -138,7 +141,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-mcp-modal', 'is_open'),
     Input('tokens-mcp-button', 'n_clicks'),
     prevent_initial_call=True,
@@ -152,7 +155,7 @@ def connect_agent_button_click(n_clicks: Optional[int]):
     return True
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-mcp-modal', 'is_open', allow_duplicate=True),
     Output('tokens-register-input-modal', 'is_open', allow_duplicate=True),
     Output('tokens-register-input-modal', 'children', allow_duplicate=True),
@@ -172,7 +175,7 @@ def new_agent_token_button_click(
     return False, True, _register_form(session_data, agent=True)
 
 
-@dash_app.callback(
+@group.callback(
     Output("tokens-scopes-checklist-div", 'style'),
     Input("tokens-toggle-scopes-switch", 'value'),
     prevent_initial_call=True,
@@ -184,7 +187,7 @@ def toggle_token_scopes_checklist(value: bool):
     return {'display': 'none'} if value else {}
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-scopes-checklist', 'value'),
     Output('tokens-deselect-scopes-button', 'children'),
     Input('tokens-deselect-scopes-button', 'n_clicks'),
@@ -208,7 +211,7 @@ def deselect_scopes_click(n_clicks: Optional[int], name: str):
     return value, new_name
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-scopes-checklist-div', 'index': MATCH}, 'style'),
     Input({'type': 'tokens-toggle-scopes-switch', 'index': MATCH}, 'value'),
     prevent_initial_call=True,
@@ -220,7 +223,7 @@ def edit_token_toggle_scopes_checklist(value: bool):
     return {'display': 'none'} if value else {}
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-scopes-checklist', 'index': MATCH}, 'value'),
     Output({'type': 'tokens-deselect-scopes-button', 'index': MATCH}, 'children'),
     Input({'type': 'tokens-deselect-scopes-button', 'index': MATCH}, 'n_clicks'),
@@ -244,7 +247,7 @@ def edit_token_deselect_scopes_click(n_clicks: Optional[int], name: str):
     return value, new_name
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-register-input-modal', 'is_open'),
     Output('tokens-register-output-modal', 'is_open'),
     Output('tokens-register-output-modal', 'children'),
@@ -312,7 +315,7 @@ def register_token_click(
     return False, True, build_tokens_register_output_modal(token)
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-refresh', 'data'),
     Input("tokens-register-output-modal", "is_open"),
     Input({'type': 'tokens-edit-modal', 'index': ALL}, 'is_open'),
@@ -341,7 +344,7 @@ def register_token_modal_close_refresh(
     return (refresh or 0) + 1
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-register-clipboard', 'content'),
     Output('tokens-register-clipboard', 'n_clicks'),
     Output('tokens-register-copy-button', 'children'),
@@ -367,7 +370,7 @@ def copy_token_button_click(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-close-register-output-modal-button', 'disabled'),
     Output('tokens-register-output-modal', 'backdrop'),
     Input('tokens-register-clipboard', 'n_clicks'),
@@ -384,7 +387,7 @@ def enable_close_button(n_clicks, mcp_n_clicks=None):
     return False, True
 
 
-@dash_app.callback(
+@group.callback(
     Output('tokens-register-output-modal', 'is_open'),
     Input('tokens-close-register-output-modal-button', 'n_clicks'),
     prevent_initial_call=True,
@@ -400,7 +403,7 @@ def close_register_output_modal(n_clicks: int) -> bool:
 
 ### Each item of a token's menu opens its dialog.
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-edit-modal', 'index': MATCH}, 'is_open'),
     Input({'type': 'tokens-edit-button', 'index': MATCH}, 'n_clicks'),
     prevent_initial_call=True,
@@ -411,7 +414,7 @@ def edit_token_button_click(n_clicks: int):
     return True
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-edit-modal', 'index': MATCH}, 'is_open'),
     Output({'type': 'tokens-edit-alerts-div', 'index': MATCH}, 'children'),
     Input({'type': 'tokens-edit-submit-button', 'index': MATCH}, 'n_clicks'),
@@ -463,7 +466,7 @@ def edit_token_submit_button_click(
     return False, dash.no_update
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-invalidate-modal', 'index': MATCH}, 'is_open'),
     Input({'type': 'tokens-invalidate-button', 'index': MATCH}, 'n_clicks'),
     prevent_initial_call=True,
@@ -474,7 +477,7 @@ def invalidate_token_click(n_clicks: int):
     return True
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-delete-modal', 'index': MATCH}, 'is_open'),
     Input({'type': 'tokens-delete-button', 'index': MATCH}, 'n_clicks'),
     prevent_initial_call=True,
@@ -486,7 +489,7 @@ def delete_token_click(n_clicks: int):
 
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-edit-modal', 'index': MATCH}, 'is_open'),
     Output({'type': 'tokens-invalidate-modal', 'index': MATCH}, 'is_open'),
     Output({'type': 'tokens-invalidate-alerts-div', 'index': MATCH}, 'children'),
@@ -524,7 +527,7 @@ def invalidate_token_confirm_click(
     return False, False, dash.no_update
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'tokens-edit-modal', 'index': MATCH}, 'is_open'),
     Output({'type': 'tokens-delete-modal', 'index': MATCH}, 'is_open'),
     Output({'type': 'tokens-delete-alerts-div', 'index': MATCH}, 'children'),

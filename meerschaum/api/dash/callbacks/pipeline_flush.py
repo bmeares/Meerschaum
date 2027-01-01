@@ -18,12 +18,14 @@ from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
 from meerschaum.utils.typing import Any, Dict, List, Optional
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.api.dash import engine as _engine
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.utils.packages import import_html
-
 html = import_html(check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 #: How often the page polls (ms) a live run that has no event stream (the server refused it).
 FALLBACK_POLL_MS: int = 5000
@@ -174,6 +176,15 @@ def _decode_flush_index(index: Any) -> Optional[str]:
     return ref
 
 
+@group.callback(
+    Output({'type': 'pipeline-flush-status', 'index': MATCH}, 'children'),
+    Input({'type': 'pipeline-flush-approve', 'index': MATCH}, 'n_clicks'),
+    Input({'type': 'pipeline-flush-accept', 'index': MATCH}, 'n_clicks'),
+    State('pipeline-saved-name', 'value', allow_optional=True),
+    State('pipeline-definition', 'data', allow_optional=True),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definition, session):
     """
     Run a flush-pending quick action through `POST /execute`, re-verifying visibility,
@@ -262,17 +273,3 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
         return alert_from_success_tuple((False, str(exc)))
 
 
-def register_callbacks(app: Any) -> None:
-    """Register the flush-pending quick-action callback on `app` once."""
-    if getattr(app, '_mrsm_pipeline_flush_registered', False):
-        return
-    setattr(app, '_mrsm_pipeline_flush_registered', True)
-    app.callback(
-        Output({'type': 'pipeline-flush-status', 'index': MATCH}, 'children'),
-        Input({'type': 'pipeline-flush-approve', 'index': MATCH}, 'n_clicks'),
-        Input({'type': 'pipeline-flush-accept', 'index': MATCH}, 'n_clicks'),
-        State('pipeline-saved-name', 'value', allow_optional=True),
-        State('pipeline-definition', 'data', allow_optional=True),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(handle_flush_pending_action)

@@ -18,7 +18,7 @@ import dash_bootstrap_components as dbc
 
 from meerschaum.utils.typing import Any, Dict, List
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui
 from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 from meerschaum.api.dash.pipeline_management import (
@@ -26,6 +26,8 @@ from meerschaum.api.dash.pipeline_management import (
 )
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 #: The New Pipeline stepper's steps, in order.
 STEPS = ('name', 'members', 'traversal', 'review')
@@ -211,7 +213,7 @@ def build_runbook(rows):
         ui.empty_state('No matching Pipelines', id='pipelines-no-matches', hidden=True)]
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'pipeline-row-collapse', 'index': MATCH}, 'is_open'),
     Output({'type': 'pipeline-row-toggle', 'index': MATCH}, 'aria-expanded'),
     Input({'type': 'pipeline-row-toggle', 'index': MATCH}, 'n_clicks'),
@@ -224,7 +226,7 @@ def toggle_runbook_details(clicks, is_open):
     return not is_open, str(not is_open).lower()
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'pipeline-row-history', 'index': MATCH}, 'children'),
     Input({'type': 'pipeline-row-collapse', 'index': MATCH}, 'is_open'),
     State('session-store', 'data'), prevent_initial_call=True,
@@ -242,7 +244,7 @@ def load_runbook_history(is_open, session):
         registry=meta['instance'], pipeline=meta['name'])
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-list', 'children'),
     Output('pipelines-find-pipe', 'options'),
     Input('pipelines-list-location', 'pathname'),
@@ -272,7 +274,7 @@ def _pipe_options(instance, viewer) -> List[Dict[str, str]]:
         return []
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(url) {
         // Server callbacks move between Pipelines pages the way links do.
         if (url && window.mrsmNavigate) window.mrsmNavigate(url);
@@ -283,7 +285,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(ref, rows) {
         // Keep the Pipelines which sync the chosen Pipe (`assets/pipeline_list.js`).
         window.mrsmFilterPipelines?.(ref || null);
@@ -294,7 +296,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-list-alert', 'children'),
     Input({'type': 'pipelines-list-sync', 'index': ALL}, 'n_clicks'),
     State('pipelines-list-location', 'search'), State('session-store', 'data'),
@@ -334,7 +336,7 @@ def sync_from_list(clicks, search, session):
         return alert_from_success_tuple((False, str(exc)))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-explore-pipe', 'options'),
     Input('pipeline-explore-location', 'pathname'),
     State('pipeline-explore-location', 'search'), State('pipeline-explore-pipe', 'value'),
@@ -350,7 +352,7 @@ def list_explore_pipes(pathname, search, ref, session):
     return options
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(ref) {
         // The chosen Pipe is in the address, so the graph can be linked and Back returns to it.
         const query = new URLSearchParams(window.location.search);
@@ -364,7 +366,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-explore-graph', 'children'),
     Output('pipeline-explore-open', 'href'), Output('pipeline-explore-open', 'style'),
     Output('pipeline-explore-save', 'href'), Output('pipeline-explore-save', 'style'),
@@ -396,7 +398,7 @@ def render_explore(pathname, search, session):
         return alert_from_success_tuple((False, str(exc))), None, hidden, None, hidden
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-new-prefill', 'data'),
     Input('pipeline-new-location', 'search'),
     State('pipeline-new-prefill', 'data'),
@@ -442,7 +444,7 @@ def _validate_step(step, draft, registry):
     return None
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-new-draft', 'data'),
     Output('pipeline-new-draft-members', 'options'),
     Output('pipeline-new-alert', 'children'),
@@ -526,7 +528,7 @@ def update_new_draft(prefill, steps, back, forward, name, members, available, pa
     return (draft, list(options.values()), alert, restore_hidden if replaced else dash.no_update)
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(draft, prefill, drafts) {
         // Show the current step, and keep an unfinished draft in this browser.
         const page = document.getElementById('pipeline-new-page');
@@ -593,7 +595,7 @@ def review(draft, registry) -> Dict[str, Any]:
             'new': [ref for ref in members if ref in new_pipes]}
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-new-review', 'children'),
     Output('pipeline-new-create', 'disabled'),
     Input('pipeline-new-draft', 'data'),
@@ -639,7 +641,7 @@ def build_review(draft, result, registry) -> List[Any]:
     ]
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-new-alert', 'children', allow_duplicate=True),
     Input('pipeline-new-create', 'n_clicks'),
     State('pipeline-new-draft', 'data'), State('pipeline-new-apply-tags', 'value'),

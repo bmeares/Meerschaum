@@ -19,7 +19,7 @@ from urllib.parse import parse_qs
 
 from meerschaum.utils.typing import Optional, Dict, Any
 from meerschaum.api import CHECK_UPDATE, debug
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.utils.packages import attempt_import, import_dcc, import_html
 dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 from dash.exceptions import PreventUpdate
@@ -44,6 +44,8 @@ from meerschaum.api.dash.plugin_sources import language_label, source_preview
 import meerschaum.api.dash.plugin_publish as publishing
 from meerschaum.api.dash.pages.plugins import UPLOAD_PROMPT
 
+group = CallbackGroup()
+
 PLUGINS_TABS = ('installed', 'repository')
 HIDDEN = {'display': 'none'}
 
@@ -58,7 +60,7 @@ def _parse_plugin_name_from_pathname(pathname: Optional[str]) -> Optional[str]:
     return suffix or None
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-tabs', 'active_tab'),
     Input('plugins-location', 'search'),
     Input('plugins-browse-repository-button', 'n_clicks', allow_optional=True),
@@ -73,7 +75,7 @@ def choose_plugins_tab(search: Optional[str], browse_clicks: Optional[int]):
     return tab if tab in PLUGINS_TABS else 'installed'
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-content-div', 'children'),
     Output('plugins-search-wrapper', 'style'),
     Output('plugins-pagination', 'max_value'),
@@ -168,7 +170,7 @@ def _new_plugin_button():
     return dbc.Button('New plugin', id='plugins-new-button', n_clicks=0, color='primary')
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugin-source-content', 'children'),
     Input('plugin-source-file', 'value'),
     Input('plugin-source-context', 'data'),
@@ -192,7 +194,7 @@ def show_plugin_source(selected, context, session):
         return 'This file cannot be previewed. Choose another source file.'
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugin-source-context', 'data'),
     Output('plugin-source-alert', 'children'),
     Input({'type': 'plugin-source-action', 'action': ALL}, 'n_clicks'),
@@ -244,14 +246,14 @@ def _source_alert(success: bool, message: str):
 
 
 ### The file's text, highlighting and line numbers, drawn as text (`assets/plugin_source.js`).
-dash_app.clientside_callback(
+group.clientside_callback(
     ClientsideFunction(namespace='mrsmPluginSource', function_name='render'),
     Output('plugin-source-rendered', 'children'),
     Input('plugin-source-data', 'data'),
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(clicks, ids) {
         const ctx = dash_clientside.callback_context;
@@ -274,7 +276,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'plugin-update-slot', 'index': ALL}, 'hidden'),
     Output({'type': 'plugin-update-slot', 'index': ALL}, 'className'),
     Output({'type': 'plugin-action', 'action': 'update', 'index': ALL}, 'title'),
@@ -357,7 +359,7 @@ def run_plugin_action(action: str, name: str, session_data: Optional[Dict[str, A
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-uninstall-modal', 'is_open'),
     Output('plugins-uninstall-title', 'children'),
     Output('plugins-uninstall-target', 'data'),
@@ -405,7 +407,7 @@ def plugin_action_click(action_clicks, cancel_clicks, confirm_clicks, target, ru
     return no_update, no_update, no_update, alert, new_run, disabled
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-alert-div', 'children', allow_duplicate=True),
     Output('plugins-run', 'data', allow_duplicate=True),
     Output('plugins-run-interval', 'disabled', allow_duplicate=True),
@@ -444,7 +446,7 @@ def watch_plugin_run(n_intervals, run, refresh, session_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'edit-alert-div', 'index': MATCH}, 'children'),
     Input({'type': 'edit-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'description-textarea', 'index': MATCH}, 'value'),
@@ -470,7 +472,7 @@ def edit_plugin_description(
     return [alert_from_success_tuple((success, msg))]
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-delete-modal', 'is_open'),
     Output('plugins-delete-title', 'children'),
     Output('plugins-delete-body', 'children'),
@@ -546,7 +548,7 @@ def _language_options(choices):
     ]
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-new-modal', 'is_open'),
     Output('plugins-new-language', 'options'),
     Output('plugins-new-language', 'value'),
@@ -596,7 +598,7 @@ def open_new_plugin(new_clicks, cancel_clicks, session_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-new-packaging', 'options'),
     Output('plugins-new-action-field', 'hidden'),
     Output('plugins-new-dt-field', 'hidden'),
@@ -619,7 +621,7 @@ def new_plugin_form(name, language, features):
     return options, 'action' not in features, 'fetch' not in features
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-new-alert', 'children', allow_duplicate=True),
     Output('plugins-new-modal', 'is_open', allow_duplicate=True),
     Output('plugins-navigate', 'data'),
@@ -652,7 +654,7 @@ def _new_plugin_alert(message: str):
 
 
 ### Start from a template or Upload files: each shows its own fields and its own button.
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(mode) {
         const upload = mode === 'upload';
         const shown = {}, gone = {display: 'none'};
@@ -667,7 +669,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-new-mode', 'value'),
     Output('plugins-upload-files', 'contents'),
     Output('plugins-upload-files', 'filename'),
@@ -682,7 +684,7 @@ def reset_new_plugin_upload(is_open):
     return 'template', None, None, False
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-upload-chosen', 'children'),
     Output('plugins-new-name', 'value', allow_duplicate=True),
     Input('plugins-upload-files', 'filename'),
@@ -702,7 +704,7 @@ def show_chosen_upload(filenames):
     return chosen, (suggestion if suggestion else no_update)
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugins-new-alert', 'children', allow_duplicate=True),
     Output('plugins-new-modal', 'is_open', allow_duplicate=True),
     Output('plugins-navigate', 'data', allow_duplicate=True),
@@ -728,7 +730,7 @@ def upload_plugin(clicks, contents, filenames, name, directory, replace, session
     return [], False, url
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(url) {
         // New plugin lands on the plugin's source, the way links move between pages.
         if (url && window.mrsmNavigate) window.mrsmNavigate(url);
@@ -741,7 +743,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugin-publish-modal', 'is_open'),
     Input('plugin-publish-open', 'n_clicks'),
     Input('plugin-publish-close', 'n_clicks'),
@@ -751,7 +753,7 @@ def toggle_plugin_publish(open_clicks, close_clicks):
     return dash.callback_context.triggered_id == 'plugin-publish-open' and bool(open_clicks)
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(method) {
         return [method !== 'password', method !== 'client_credentials', method !== 'api_key'];
     }""",
@@ -762,7 +764,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('plugin-publish-alert', 'children'),
     Output('plugin-publish-auth', 'hidden'),
     Output('plugin-publish-submit', 'disabled'),

@@ -466,8 +466,8 @@ def nav_kind(path):
 kinds = {path: nav_kind(path) for path in ('/dash/shellpages/plain', '/dash/shellpages/withnav', '/dash/shellpages/bare')}
 groups = components.get_plugin_nav_pages()
 
-import meerschaum.api.dash.webterm as webterm
-with mock.patch.object(webterm, 'webterm_enabled', lambda: True):
+import meerschaum.api.host as api_host
+with mock.patch.object(api_host, 'webterm_enabled', lambda: True):
     with components.console_nav_context('/dash/terminal', '00000000-0000-4000-8000-0000005e1101'):
         admin_nav = components.build_pages_navbar()
     ### The terminal needs `webterm:use` (the Operator role and administrators): an Editor's bar

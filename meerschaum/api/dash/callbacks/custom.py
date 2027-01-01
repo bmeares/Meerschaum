@@ -15,7 +15,7 @@ navbar and theme stay around it.
 
 import traceback
 
-from meerschaum.api.dash import dash_app, DASH_PREFIX
+from meerschaum.api import endpoints
 from meerschaum.plugins import _dash_plugins, _plugin_endpoints_to_pages
 from meerschaum.utils.warnings import warn, dprint
 from meerschaum.utils.typing import Any, Dict, List, Optional
@@ -70,18 +70,18 @@ def _activate_plugin_venv(function: Any, debug: bool = False) -> None:
 plugin_callbacks: Dict[str, List[Any]] = {}
 
 
-def init_dash_plugins(debug: bool = False):
+def init_dash_plugins(app: Any, debug: bool = False):
     """
-    Fire the initial callbacks for Dash plugins.
+    Run the plugins' `@dash_plugin` functions, which register their callbacks on `app`.
     """
     from meerschaum.plugins import _callback_registrations, _new_callback_functions
     from meerschaum.api.host._app import plugin_name_of
     for _module_name, _functions in list(_dash_plugins.items()):
-        before = _callback_registrations(dash_app)
+        before = _callback_registrations(app)
         for _function in list(_functions):
             _activate_plugin_venv(_function, debug=debug)
             try:
-                _function(dash_app)
+                _function(app)
             except Exception:
                 warn(
                     f"Failed to load function '{_function.__name__}' "
@@ -90,7 +90,7 @@ def init_dash_plugins(debug: bool = False):
                     stack=False,
                 )
         plugin_callbacks.setdefault(plugin_name_of(_module_name), []).extend(
-            _new_callback_functions(before, _callback_registrations(dash_app))
+            _new_callback_functions(before, _callback_registrations(app))
         )
 
 
@@ -133,7 +133,7 @@ def console_path(endpoint: str) -> str:
     """
     if endpoint.lstrip('/').startswith('dash'):
         return '/' + endpoint.lstrip('/')
-    return DASH_PREFIX + '/' + endpoint.lstrip('/')
+    return endpoints['dash'] + '/' + endpoint.lstrip('/')
 
 
 def build_contract_layout(route: str, page_key: str) -> List[Any]:
@@ -236,7 +236,7 @@ def register_layout_pages(pages: Dict[str, Dict[str, Any]]) -> None:
             _paths_without_dbc_dark.add(path)
 
 
-def add_plugin_assets() -> Dict[str, str]:
+def add_plugin_assets(app: Any) -> Dict[str, str]:
     """
     Serve each plugin's `assets/` directory at `/dash/_plugin-assets/<plugin>/` and load its
     stylesheets and scripts in every page (5.0.0rc1 gave each plugin's Dash app its own assets
@@ -279,33 +279,33 @@ def add_plugin_assets() -> Dict[str, str]:
             abort(404)
         return send_from_directory(directory, filename)
 
-    dash_app.server.add_url_rule(
+    app.server.add_url_rule(
         '/_plugin-assets/<plugin>/<path:filename>',
         endpoint='mrsm_plugin_assets',
         view_func=_serve,
     )
     for name, directory in directories.items():
         for filename in sorted(os.listdir(directory)):
-            url = f"{DASH_PREFIX}/_plugin-assets/{name}/{filename}"
+            url = f"{endpoints['dash']}/_plugin-assets/{name}/{filename}"
             if filename.endswith('.css'):
-                dash_app.config.external_stylesheets.append(url)
+                app.config.external_stylesheets.append(url)
             elif filename.endswith('.js'):
-                dash_app.config.external_scripts.append(url)
+                app.config.external_scripts.append(url)
     return directories
 
 
-def register_plugins(debug: bool = False) -> None:
+def register_plugins(app: Any, debug: bool = False) -> None:
     """
     Run the plugins' Dash functions and add their pages (`init_dash_plugins()` then `add_plugin_pages()`).
     """
-    init_dash_plugins(debug=debug)
+    init_dash_plugins(app, debug=debug)
     add_plugin_pages(debug=debug)
     try:
         warn_private_callbacks_on_public_pages()
     except Exception:
         warn(f"Could not check the plugins' public pages:\n{traceback.format_exc()}", stack=False)
     try:
-        add_plugin_assets()
+        add_plugin_assets(app)
     except Exception:
         warn(f"Could not serve the plugins' assets:\n{traceback.format_exc()}", stack=False)
     try:

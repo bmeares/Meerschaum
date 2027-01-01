@@ -67,15 +67,6 @@ def _control_button(icon: Any, button_id: str, title: str) -> Any:
     )
 
 
-def webterm_enabled() -> bool:
-    """
-    Return whether the Rust server serves the terminal (the host config's `webterm`, which
-    `--no-webterm` turns off).
-    """
-    from meerschaum.api.host import get_host_config
-    return bool(get_host_config().get('webterm', False))
-
-
 def build_webterm_iframe(session_id: str, id: str = 'webterm-iframe') -> Any:
     """
     Return the terminal's iframe for a session.
@@ -89,6 +80,7 @@ def get_webterm(state: WebState, fullscreen_button: bool = True) -> Tuple[Any, A
     The dashboard's controls include fullscreen (it takes the whole row), which has no meaning
     on the terminal's own page (`fullscreen_button=False`).
     """
+    from meerschaum.api.host import webterm_enabled
     if not webterm_enabled():
         return console_div, []
 

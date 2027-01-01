@@ -15,10 +15,13 @@ from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash import access, engine, pipes_bulk, pipes_table, ui
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 
 def _selection(rows_store: Any, selection: Any, session_data: Any):
@@ -68,6 +71,17 @@ def output_link(job: Optional[str]) -> Any:
     return dcc.Link('Output', href='/dash/jobs/' + quote(str(job), safe='')) if job else None
 
 
+@group.callback(
+    Output('pipes-select-refs', 'data'),
+    Input('pipes-select-matching', 'n_clicks'),
+    State('pipes-rows-store', 'data'),
+    State('pipes-search', 'value'),
+    State('pipes-status-select', 'value'),
+    State('pipes-scope-select', 'value', allow_optional=True),
+    State('pipes-sort-store', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def select_matching_pipes(n_clicks, rows_store, search, status, scope, sort, session_data):
     """Every pipe the filters leave, in the table's order (at most `pipes_bulk.MAX_SELECTED`)."""
     if not n_clicks:
@@ -82,6 +96,16 @@ def select_matching_pipes(n_clicks, rows_store, search, status, scope, sort, ses
     return {'refs': [row['ref'] for row in matching], 'at': time.time()}
 
 
+@group.callback(
+    Output('pipes-bulk-job', 'data'),
+    Output('pipes-bulk-alert', 'children'),
+    Input('pipes-bulk-sync', 'n_clicks'),
+    Input('pipes-bulk-verify', 'n_clicks'),
+    State('pipes-selection', 'data'),
+    State('pipes-rows-store', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def run_on_selected_pipes(sync_clicks, verify_clicks, selection, rows_store, session_data):
     """Sync or verify the selected pipes as one job; `assets/pipes.js` follows it to its end."""
     action = {
@@ -111,6 +135,15 @@ def run_on_selected_pipes(sync_clicks, verify_clicks, selection, rows_store, ses
     )
 
 
+@group.callback(
+    Output('pipes-bulk-alert', 'children', allow_duplicate=True),
+    Output('pipes-bulk-finished', 'data'),
+    Output('pipes-bulk-wait', 'data'),
+    Input('pipes-bulk-check', 'data'),
+    State('pipes-bulk-job', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def finish_selected_pipes(check, started, session_data):
     """
     Say how the job ended, once it has (the table then reads its pipes again:
@@ -171,6 +204,25 @@ def finish_selected_pipes(check, started, session_data):
     )
 
 
+@group.callback(
+    Output('pipes-tag-modal', 'is_open'),
+    Output('pipes-tag-title', 'children'),
+    Output('pipes-tag-input', 'value'),
+    Output('pipes-tag-select', 'options'),
+    Output('pipes-tag-select', 'value'),
+    Output('pipes-tag-add-field', 'hidden'),
+    Output('pipes-tag-remove-field', 'hidden'),
+    Output('pipes-tag-confirm', 'children'),
+    Output('pipes-tag-mode', 'data'),
+    Output('pipes-tag-options', 'children'),
+    Output('pipes-tag-error', 'children', allow_duplicate=True),
+    Input('pipes-bulk-tag', 'n_clicks'),
+    Input('pipes-bulk-untag', 'n_clicks'),
+    State('pipes-selection', 'data'),
+    State('pipes-rows-store', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def open_tag_dialog(tag_clicks, untag_clicks, selection, rows_store, session_data):
     """Ask for the tag to add, or which of the selected pipes' tags to remove."""
     remove = dash.callback_context.triggered_id == 'pipes-bulk-untag'
@@ -197,6 +249,21 @@ def open_tag_dialog(tag_clicks, untag_clicks, selection, rows_store, session_dat
     )
 
 
+@group.callback(
+    Output('pipes-tag-modal', 'is_open', allow_duplicate=True),
+    Output('pipes-tag-error', 'children'),
+    Output('pipes-bulk-alert', 'children', allow_duplicate=True),
+    Output('pipes-tags-changed', 'data'),
+    Input('pipes-tag-confirm', 'n_clicks'),
+    Input('pipes-tag-input', 'n_submit'),
+    State('pipes-tag-mode', 'data'),
+    State('pipes-tag-input', 'value'),
+    State('pipes-tag-select', 'value'),
+    State('pipes-selection', 'data'),
+    State('pipes-rows-store', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def change_selected_tags(clicks, submits, mode, typed, chosen, selection, rows_store, session_data):
     """Add the tag to the selected pipes, or remove it; the table then reads them again."""
     if not clicks and not submits:
@@ -212,129 +279,56 @@ def change_selected_tags(clicks, submits, mode, typed, chosen, selection, rows_s
     return False, '', result_alert(result, message), (time.time() if result['count'] else dash.no_update)
 
 
+@group.callback(
+    Output('pipes-tag-modal', 'is_open', allow_duplicate=True),
+    Input('pipes-tag-cancel', 'n_clicks'),
+    prevent_initial_call=True,
+)
 def close_tag_dialog(n_clicks):
     if not n_clicks:
         raise PreventUpdate
     return False
 
 
-def register_callbacks(app: Any) -> None:
-    """Register the selection's callbacks on `app` once."""
-    if getattr(app, '_mrsm_pipes_bulk_registered', False):
-        return
-    setattr(app, '_mrsm_pipes_bulk_registered', True)
+### The selection and the active filters are the browser's (`assets/pipes.js`).
+group.clientside_callback(
+    "function(answer) { if (answer && window.mrsmPipes) window.mrsmPipes.selectMatching(answer.refs); return dash_clientside.no_update; }",
+    Output('pipes-bulk-dummy', 'children'),
+    Input('pipes-select-refs', 'data'),
+)
 
-    app.callback(
-        Output('pipes-select-refs', 'data'),
-        Input('pipes-select-matching', 'n_clicks'),
-        State('pipes-rows-store', 'data'),
-        State('pipes-search', 'value'),
-        State('pipes-status-select', 'value'),
-        State('pipes-scope-select', 'value', allow_optional=True),
-        State('pipes-sort-store', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(select_matching_pipes)
 
-    app.callback(
-        Output('pipes-bulk-job', 'data'),
-        Output('pipes-bulk-alert', 'children'),
-        Input('pipes-bulk-sync', 'n_clicks'),
-        Input('pipes-bulk-verify', 'n_clicks'),
-        State('pipes-selection', 'data'),
-        State('pipes-rows-store', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(run_on_selected_pipes)
+group.clientside_callback(
+    "function(started) { if (started && window.mrsmPipes) window.mrsmPipes.followBulk(started); return dash_clientside.no_update; }",
+    Output('pipes-bulk-dummy', 'title'),
+    Input('pipes-bulk-job', 'data'),
+)
 
-    app.callback(
-        Output('pipes-bulk-alert', 'children', allow_duplicate=True),
-        Output('pipes-bulk-finished', 'data'),
-        Output('pipes-bulk-wait', 'data'),
-        Input('pipes-bulk-check', 'data'),
-        State('pipes-bulk-job', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(finish_selected_pipes)
 
-    app.callback(
-        Output('pipes-tag-modal', 'is_open'),
-        Output('pipes-tag-title', 'children'),
-        Output('pipes-tag-input', 'value'),
-        Output('pipes-tag-select', 'options'),
-        Output('pipes-tag-select', 'value'),
-        Output('pipes-tag-add-field', 'hidden'),
-        Output('pipes-tag-remove-field', 'hidden'),
-        Output('pipes-tag-confirm', 'children'),
-        Output('pipes-tag-mode', 'data'),
-        Output('pipes-tag-options', 'children'),
-        Output('pipes-tag-error', 'children', allow_duplicate=True),
-        Input('pipes-bulk-tag', 'n_clicks'),
-        Input('pipes-bulk-untag', 'n_clicks'),
-        State('pipes-selection', 'data'),
-        State('pipes-rows-store', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(open_tag_dialog)
+group.clientside_callback(
+    "function(wait) { if (wait && window.mrsmPipes) window.mrsmPipes.checkBulkLater(wait); return dash_clientside.no_update; }",
+    Output('pipes-bulk-dummy', 'lang'),
+    Input('pipes-bulk-wait', 'data'),
+)
 
-    app.callback(
-        Output('pipes-tag-modal', 'is_open', allow_duplicate=True),
-        Output('pipes-tag-error', 'children'),
-        Output('pipes-bulk-alert', 'children', allow_duplicate=True),
-        Output('pipes-tags-changed', 'data'),
-        Input('pipes-tag-confirm', 'n_clicks'),
-        Input('pipes-tag-input', 'n_submit'),
-        State('pipes-tag-mode', 'data'),
-        State('pipes-tag-input', 'value'),
-        State('pipes-tag-select', 'value'),
-        State('pipes-selection', 'data'),
-        State('pipes-rows-store', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(change_selected_tags)
 
-    app.callback(
-        Output('pipes-tag-modal', 'is_open', allow_duplicate=True),
-        Input('pipes-tag-cancel', 'n_clicks'),
-        prevent_initial_call=True,
-    )(close_tag_dialog)
-
-    ### The selection and the active filters are the browser's (`assets/pipes.js`).
-    app.clientside_callback(
-        "function(answer) { if (answer && window.mrsmPipes) window.mrsmPipes.selectMatching(answer.refs); return dash_clientside.no_update; }",
-        Output('pipes-bulk-dummy', 'children'),
-        Input('pipes-select-refs', 'data'),
-    )
-
-    app.clientside_callback(
-        "function(started) { if (started && window.mrsmPipes) window.mrsmPipes.followBulk(started); return dash_clientside.no_update; }",
-        Output('pipes-bulk-dummy', 'title'),
-        Input('pipes-bulk-job', 'data'),
-    )
-
-    app.clientside_callback(
-        "function(wait) { if (wait && window.mrsmPipes) window.mrsmPipes.checkBulkLater(wait); return dash_clientside.no_update; }",
-        Output('pipes-bulk-dummy', 'lang'),
-        Input('pipes-bulk-wait', 'data'),
-    )
-
-    app.clientside_callback(
-        """
-        function(connectors, metrics, locations, tags, status, scope) {
-            return window.mrsmPipes.activeFilters({
-                'pipes-connector-keys-dropdown': connectors, 'pipes-metric-keys-dropdown': metrics,
-                'pipes-location-keys-dropdown': locations, 'pipes-tags-dropdown': tags,
-                'pipes-status-select': status, 'pipes-scope-select': scope,
-            });
-        }
-        """,
-        Output('pipes-active-filters', 'children'),
-        Output('pipes-active-filters-row', 'hidden'),
-        Output('pipes-filters-button', 'children'),
-        Input('pipes-connector-keys-dropdown', 'value'),
-        Input('pipes-metric-keys-dropdown', 'value'),
-        Input('pipes-location-keys-dropdown', 'value'),
-        Input('pipes-tags-dropdown', 'value'),
-        Input('pipes-status-select', 'value'),
-        Input('pipes-scope-select', 'value'),
-    )
+group.clientside_callback(
+    """
+    function(connectors, metrics, locations, tags, status, scope) {
+        return window.mrsmPipes.activeFilters({
+            'pipes-connector-keys-dropdown': connectors, 'pipes-metric-keys-dropdown': metrics,
+            'pipes-location-keys-dropdown': locations, 'pipes-tags-dropdown': tags,
+            'pipes-status-select': status, 'pipes-scope-select': scope,
+        });
+    }
+    """,
+    Output('pipes-active-filters', 'children'),
+    Output('pipes-active-filters-row', 'hidden'),
+    Output('pipes-filters-button', 'children'),
+    Input('pipes-connector-keys-dropdown', 'value'),
+    Input('pipes-metric-keys-dropdown', 'value'),
+    Input('pipes-location-keys-dropdown', 'value'),
+    Input('pipes-tags-dropdown', 'value'),
+    Input('pipes-status-select', 'value'),
+    Input('pipes-scope-select', 'value'),
+)

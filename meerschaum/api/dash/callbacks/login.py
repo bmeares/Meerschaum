@@ -17,12 +17,14 @@ dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 from dash.exceptions import PreventUpdate
 from dash.dependencies import Input, Output, State
 
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import set_session, set_session_cookie, public_callback
 from meerschaum.api.dash._support import authenticate_user
 from meerschaum.api.dash.components import alert_from_success_tuple
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 
 def safe_next_path(location_href: Optional[str]) -> Optional[str]:
@@ -49,7 +51,7 @@ def safe_next_path(location_href: Optional[str]) -> Optional[str]:
 
 
 @public_callback
-@dash_app.callback(
+@group.callback(
     Output('session-store', 'data', allow_duplicate=True),
     Output('first-admin-alert', 'children'),
     Output('location-login', 'href', allow_duplicate=True),
@@ -103,7 +105,7 @@ def create_first_admin_click(
 
 
 @public_callback
-@dash_app.callback(
+@group.callback(
     Output('session-store', 'data'),
     Output('username-input', 'className'),
     Output('password-input', 'className'),

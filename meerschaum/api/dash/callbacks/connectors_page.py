@@ -14,9 +14,12 @@ from dash.exceptions import PreventUpdate
 
 from meerschaum.utils.typing import Any, Dict, Optional
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import dash_app, ui
+from meerschaum.api.dash import ui
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.utils.packages import import_html
 html = import_html(check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 
 def _connector_row(keys, session, details=False):
@@ -32,7 +35,7 @@ def _connector_row(keys, session, details=False):
     return row, who
 
 
-@dash_app.callback(
+@group.callback(
     Output('connector-info-modal','is_open'),
     Output('connector-info-title','children'),
     Output('connector-info-body','children'),
@@ -54,7 +57,7 @@ def connector_info_click(clicks, session):
         return True, 'Connector', dbc.Alert('This connector is not available.', color='secondary')
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(value){
         // Hide the connectors that do not match, and each type's group left without one.
@@ -75,7 +78,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'connector-test-result', 'index': MATCH}, 'children'),
     Input({'type': 'connector-test-button', 'index': MATCH}, 'n_clicks'),
     State('session-store', 'data'),

@@ -249,15 +249,13 @@ def _build(debug: bool = False):
             response.make_conditional(request)
         return response
 
-    ### The callbacks and pages import `dash_app` from this module: publish it first.
+    from meerschaum.api.dash import callbacks
+    callbacks.register_callbacks(dash_app)
+
+    ### A plugin may import `dash_app` from this module while it registers: publish it first.
     module = sys.modules[__name__]
     module.dash_app = dash_app
-
-    import meerschaum.api.dash.pages as pages
-    import meerschaum.api.dash.callbacks as callbacks
-    module.pages = pages
-    module.callbacks = callbacks
-    callbacks.register_plugins(debug=debug)
+    callbacks.register_plugins(dash_app, debug=debug)
     return dash_app
 
 
