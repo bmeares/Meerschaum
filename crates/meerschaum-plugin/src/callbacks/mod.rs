@@ -33,26 +33,15 @@ pub enum Bound {
     Datetime(String),
 }
 
-impl Bound {
-    /// The integer of an integer axis bound.
-    pub fn as_int(&self) -> Option<i64> {
-        match self {
-            Bound::Int(i) => Some(*i),
-            Bound::Datetime(_) => None,
-        }
-    }
+include!("../single_file/shared/bound.rs");
 
+impl Bound {
     /// The ISO text of a datetime bound.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Bound::Datetime(text) => Some(text),
             Bound::Int(_) => None,
         }
-    }
-
-    /// Whether this is a datetime bound.
-    pub fn is_datetime(&self) -> bool {
-        matches!(self, Bound::Datetime(_))
     }
 
     /// A datetime bound as a UTC timestamp. A timestamp without an offset is read as UTC; an
@@ -73,46 +62,6 @@ impl Bound {
     /// A datetime bound for `datetime` (UTC).
     pub fn datetime(datetime: chrono::DateTime<chrono::Utc>) -> Bound {
         Bound::Datetime(datetime.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false))
-    }
-
-    /// Encode this bound as a typed SQL parameter value for [`crate::host::read_sql_with`],
-    /// [`crate::host::exec_sql_with`], and [`Transaction`] queries: integer bounds stay JSON
-    /// integers; datetime bounds travel as typed `timestamptz` parameters so PostgreSQL accepts
-    /// `WHERE time >= :begin` without casts.
-    pub fn to_sql_param(&self) -> Value {
-        match self {
-            Bound::Int(i) => json!(i),
-            Bound::Datetime(s) => json!({"$mrsm_sql": "timestamptz", "value": s}),
-        }
-    }
-
-    fn json(bound: Option<&Bound>) -> Value {
-        match bound {
-            None => Value::Null,
-            Some(Bound::Int(i)) => json!(i),
-            Some(Bound::Datetime(s)) => json!(s),
-        }
-    }
-}
-
-impl std::fmt::Display for Bound {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Bound::Int(i) => write!(f, "{i}"),
-            Bound::Datetime(s) => f.write_str(s),
-        }
-    }
-}
-
-impl From<i64> for Bound {
-    fn from(value: i64) -> Self {
-        Bound::Int(value)
-    }
-}
-
-impl From<i32> for Bound {
-    fn from(value: i32) -> Self {
-        Bound::Int(value.into())
     }
 }
 
@@ -135,12 +84,6 @@ impl From<chrono::NaiveDateTime> for Bound {
 impl From<&str> for Bound {
     fn from(value: &str) -> Self {
         Bound::Datetime(value.to_string())
-    }
-}
-
-impl From<String> for Bound {
-    fn from(value: String) -> Self {
-        Bound::Datetime(value)
     }
 }
 
@@ -517,77 +460,7 @@ fn tuple(value: Value) -> Result<SuccessTuple> {
     serde_json::from_value(value).map_err(|e| error(format!("invalid host success tuple: {e}")))
 }
 
-/// The options of [`Pipe::get_data_with`] (Python's `pipe.get_data(...)` keywords).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Query {
-    /// Rows at or after this bound.
-    pub begin: Option<Bound>,
-    /// Rows before this bound.
-    pub end: Option<Bound>,
-    /// Filters: `{"col": value}` (`=`), `{"col": [a, b]}` (`IN`), `"_value"` negates.
-    pub params: Option<Value>,
-    /// Only these columns.
-    pub select_columns: Option<Vec<String>>,
-    /// Not these columns.
-    pub omit_columns: Option<Vec<String>>,
-    /// At most this many rows.
-    pub limit: Option<i64>,
-    /// `"asc"` (default) or `"desc"`, by the datetime axis then the other index columns.
-    pub order: Option<String>,
-}
-
-impl Query {
-    pub fn new() -> Query {
-        Query::default()
-    }
-    pub fn begin(mut self, begin: impl Into<Bound>) -> Query {
-        self.begin = Some(begin.into());
-        self
-    }
-    pub fn end(mut self, end: impl Into<Bound>) -> Query {
-        self.end = Some(end.into());
-        self
-    }
-    pub fn params(mut self, params: Value) -> Query {
-        self.params = Some(params);
-        self
-    }
-    pub fn select<S: Into<String>>(mut self, columns: impl IntoIterator<Item = S>) -> Query {
-        self.select_columns = Some(columns.into_iter().map(Into::into).collect());
-        self
-    }
-    pub fn omit<S: Into<String>>(mut self, columns: impl IntoIterator<Item = S>) -> Query {
-        self.omit_columns = Some(columns.into_iter().map(Into::into).collect());
-        self
-    }
-    pub fn limit(mut self, limit: i64) -> Query {
-        self.limit = Some(limit);
-        self
-    }
-    pub fn order(mut self, order: impl Into<String>) -> Query {
-        self.order = Some(order.into());
-        self
-    }
-    fn args(&self) -> Value {
-        json!({
-            "begin": Bound::json(self.begin.as_ref()),
-            "end": Bound::json(self.end.as_ref()),
-            "params": self.params,
-            "select_columns": self.select_columns,
-            "omit_columns": self.omit_columns,
-            "limit": self.limit,
-            "order": self.order,
-        })
-    }
-}
-
-fn window(begin: Option<Bound>, end: Option<Bound>, params: Option<&Value>) -> Value {
-    json!({
-        "begin": Bound::json(begin.as_ref()),
-        "end": Bound::json(end.as_ref()),
-        "params": params,
-    })
-}
+include!("../single_file/shared/query.rs");
 
 /// A Pipe: its keys and parameters, and the operations its host runs on its instance. The
 /// request's Pipe comes from [`Request::pipe`]; any other from [`crate::host::pipe`]. A view
@@ -611,30 +484,7 @@ impl Clone for Pipe<'_> {
     }
 }
 
-impl std::fmt::Debug for Pipe<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self}")
-    }
-}
-
-impl std::fmt::Display for Pipe<'_> {
-    /// `Pipe('connector', 'metric', 'location', instance='instance')`, like Python's `repr`.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Pipe('{}', '{}'",
-            self.connector_keys(),
-            self.metric_key()
-        )?;
-        if let Some(location) = self.location_key() {
-            write!(f, ", '{location}'")?;
-        }
-        if !self.instance_keys().is_empty() {
-            write!(f, ", instance='{}'", self.instance_keys())?;
-        }
-        f.write_str(")")
-    }
-}
+include!("../single_file/shared/pipe_metadata.rs");
 
 impl<'a> Pipe<'a> {
     pub fn from_request(request: &'a Request) -> Result<Self> {
@@ -662,58 +512,6 @@ impl<'a> Pipe<'a> {
             host_generation: HOST.with(|slot| slot.get().map(|h| h.generation)),
             _thread: PhantomData,
         })
-    }
-
-    pub fn keys(&self) -> &Value {
-        self.metadata.get("keys").unwrap_or(&self.metadata)
-    }
-    pub fn parameters(&self) -> &Value {
-        &self.metadata["parameters"]
-    }
-    pub fn connector_keys(&self) -> &str {
-        self.keys()["connector_keys"].as_str().unwrap_or("")
-    }
-    pub fn metric_key(&self) -> &str {
-        self.keys()["metric_key"].as_str().unwrap_or("")
-    }
-    pub fn location_key(&self) -> Option<&str> {
-        self.keys()["location_key"].as_str()
-    }
-    pub fn instance_keys(&self) -> &str {
-        self.keys()["instance_keys"].as_str().unwrap_or("")
-    }
-    /// The datetime axis column (`parameters.columns.datetime`).
-    pub fn datetime_column(&self) -> Option<&str> {
-        self.parameters()["columns"]["datetime"].as_str()
-    }
-    /// The target table's name (`pipe.target`): `parameters.target`, else
-    /// `<connector_keys with ':' as '_'>_<metric_key>[_<location_key>]`. Quote it for your
-    /// database's SQL dialect.
-    pub fn target(&self) -> String {
-        if let Some(target) = self.parameters()["target"].as_str() {
-            return target.to_string();
-        }
-        let mut target = format!(
-            "{}_{}",
-            self.connector_keys().replace(':', "_"),
-            self.metric_key()
-        );
-        if let Some(location) = self.location_key() {
-            target.push('_');
-            target.push_str(location);
-        }
-        target
-    }
-
-    /// This view with other parameters (`mrsm.Pipe(..., parameters=...)`): what [`sync`] and
-    /// [`register`] use for a Pipe that is not registered yet.
-    ///
-    /// [`sync`]: Pipe::sync
-    /// [`register`]: Pipe::register
-    pub fn with_parameters(mut self, parameters: Value) -> Pipe<'a> {
-        self.metadata.to_mut()["parameters"] = parameters;
-        self.own = false;
-        self
     }
 
     fn call(
@@ -844,18 +642,7 @@ impl<'a> Pipe<'a> {
     /// `pipe.get_id()` / `pipe.id`.
     pub fn id(&self) -> Result<Option<i64>> {
         let (value, _) = self.call(method::GET_PIPE_ID, json!({}), None)?;
-        match value {
-            Value::Null => Ok(None),
-            Value::Number(n) => n
-                .as_i64()
-                .map(Some)
-                .ok_or_else(|| error(format!("pipe id '{n}' is not a 64-bit integer"))),
-            Value::String(s) => s
-                .parse::<i64>()
-                .map(Some)
-                .map_err(|_| error(format!("pipe id '{s}' is not an integer"))),
-            other => Err(error(format!("invalid pipe id returned by host: {other}"))),
-        }
+        parse_pipe_id(value)
     }
 
     /// Whether the Pipe is registered on its instance (distinguishes registered-with-empty-params
@@ -1236,31 +1023,11 @@ pub(crate) mod calls {
             .ok_or_else(|| error("host returned no root_dir"))
     }
 
-    /// Encode a datetime (`DateTime<Utc>`, `NaiveDateTime`, [`Bound`], or ISO-8601 string) as a
-    /// typed `timestamptz` SQL parameter for [`read_sql_with`] / [`exec_sql_with`].
-    pub fn sql_timestamptz(value: impl Into<Bound>) -> Value {
-        value.into().to_sql_param()
-    }
-
-    /// Encode an ISO-8601 timestamp as a typed naive `timestamp` SQL parameter.
-    pub fn sql_timestamp(iso: &str) -> Value {
-        json!({"$mrsm_sql": "timestamp", "value": iso})
-    }
-
-    /// Encode a `YYYY-MM-DD` date string as a typed `date` SQL parameter.
-    pub fn sql_date(iso: &str) -> Value {
-        json!({"$mrsm_sql": "date", "value": iso})
-    }
+    include!("../single_file/shared/sql_params.rs");
 
     /// Encode binary data as a typed `bytes` (`BYTEA` / `BLOB`) SQL parameter.
     pub fn sql_bytes(bytes: &[u8]) -> Value {
         json!({"$mrsm_sql": "bytes", "value": encode_base64(bytes)})
-    }
-
-    /// Encode any JSON value explicitly as a `json` / `jsonb` SQL parameter (for passing a JSON
-    /// array into a `jsonb` column instead of binding it as a SQL array).
-    pub fn sql_json(value: Value) -> Value {
-        json!({"$mrsm_sql": "json", "value": value})
     }
 
     /// This plugin's configuration (`plugins:<name>` in the Meerschaum config, the section

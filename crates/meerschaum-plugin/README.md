@@ -399,6 +399,10 @@ processed by Meerschaum, not exported procedural macros for packaged plugins.
 
 ### Lightweight single-file builds
 
+`src/single_file/runtime.rs` and `src/single_file/runtime/` implement the guest. The guest and
+packaged SDK both include the sources in `src/single_file/shared/`. The generator lists the
+files it writes in `RUNTIME_SOURCES` in `src/single_file.rs`.
+
 By default, the generated single-file crate embeds a small runtime with only Serde and
 `serde_json` as direct dependencies; inline Cargo blocks may add dependencies. It uses the optional `mrsm_plugin_invoke_rows_v1` C ABI extension: request,
 result and row JSON bytes, plus call-scoped host callbacks for host calls. Host
@@ -458,7 +462,7 @@ an empty batch that carries a token is still sent to the sink (acknowledged with
 **Serialization.** `subscribe` and `executor.*` calls take the plugin's call lock like any other
 call. `next_batch`, `ack_batches`, `close_subscription`, `executor.next_logs` and
 `executor.close_logs` go through `LoadedPlugin::invoke_stream`, which skips the lock (and has no
-host services); the SDK locks each handle (`handles.rs`). A rows-ABI (single-file) runtime must
+host services); both SDKs lock each handle (`src/single_file/shared/handles.rs`). A rows-ABI (single-file) runtime must
 answer the same methods with the same JSON shapes (rows in `data`).
 
 **Executor context.** Every `executor.*` context carries `mrsm` (the host's command) and, from the
