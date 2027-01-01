@@ -116,7 +116,7 @@ print('JSON:true')
 def test_expired_run_summary_exposes_identity_without_dead_log_links(sandbox):
     root, plugins = sandbox
     result = run_python(root, plugins, '''
-from meerschaum.api.dash.jobs import build_archived_run_row, build_jobs_table
+from meerschaum.api.dash.job_views import build_archived_run_row, build_jobs_table
 row = build_archived_run_row({'name': 'execute-completed', 'ended': '2026-10-20T12:00:00Z',
     'metadata': {'sysargs': ['sync', 'pipelines', 'daily'], 'result': [True, 'Done'],
         'daemon': {'properties': {'mrsm_execution': {'run_id': 'execution-1',

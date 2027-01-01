@@ -108,7 +108,7 @@ import dash
 import meerschaum as mrsm
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import pipeline_management as page
+from meerschaum.api.dash.callbacks import pipeline_editor as page
 instance = 'sql:apihosttest'
 ### Adding a new Pipe never registers it: the draft carries it until Save (or Create).
 data, alert = page.find_or_add_pipe('pipeline-add-register', instance, 'deferred', 'new', None, '{"columns": {}}', {}, 'pipeline')
@@ -294,6 +294,7 @@ import meerschaum.api as api
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash import instances
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipelines as pages
 default = str(api.get_api_connector())
 api.permissions_config.setdefault('instances', {})['allowed_instance_keys'] = [default]
@@ -316,7 +317,7 @@ with app.test_request_context('/', headers={'Cookie': 'mrsm-instance=sql%3Alocal
     page = pages.route('/dash/pipelines', 'http://localhost/dash/pipelines')
     alert = next(node for node in page[-1].children if getattr(node, 'id', None) == 'pipelines-instance-alert')
     assert alert.color == 'danger' and "'sql:local'" in alert.children
-    navbar_select = [node for node in pages._walk(page) if getattr(node, 'id', None) == 'pages-instance-select'][0]
+    navbar_select = [node for node in _walk_components(page) if getattr(node, 'id', None) == 'pages-instance-select'][0]
     assert navbar_select.value == default
 ### Allowed instances are used as asked, without an alert.
 api.permissions_config['instances']['allowed_instance_keys'] = ['*']

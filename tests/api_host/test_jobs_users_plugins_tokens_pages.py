@@ -103,7 +103,7 @@ import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import dash_app
 from meerschaum.core.Pipeline._saved import save_pipeline
-import meerschaum.api.dash.callbacks.jobs as cj
+import meerschaum.api.dash.callbacks.new_job as cj
 from meerschaum.api.dash.job_form import pipes_keys_options
 
 conn = get_api_connector()
@@ -298,7 +298,7 @@ def test_job_status_dot_follows_the_health_state(sandbox):
     out = extract_json(run_python(root, plugins, '''
 import json
 from types import SimpleNamespace
-from meerschaum.api.dash.jobs import build_status_children
+from meerschaum.api.dash.job_views import build_status_children
 
 def line(status, health=None, result=(True, 'ok')):
     job = SimpleNamespace(status=status, sysargs=['sync', 'pipes'], health=health, result=result,
@@ -332,10 +332,12 @@ def test_new_job_and_job_buttons_start_jobs_through_the_server(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, FAKE_VIEWERS + '''
 import json
-import meerschaum.api.dash.callbacks.jobs as cj
+import meerschaum.api.dash.callbacks.new_job as cj
 from meerschaum.api.host._server_client import InMemoryTransport, use_transport
 
-cj.jobs_route_group_allowed = lambda: True
+from meerschaum.api.dash import jobs
+from meerschaum.api.dash.callbacks import job_controls
+jobs.jobs_route_group_allowed = lambda: True
 fake_viewers({
     'admin': {'admin': True},
     'bob': {'role': 'operator'},
@@ -363,8 +365,8 @@ with use_transport(transport):
     class Stopped:
         name = 'c-console-job'
         status = 'stopped'
-    out['start'] = cj.manage_job(Stopped(), 'start', 'admin')
-    out['restart'] = cj.manage_job(Stopped(), 'restart', 'admin')
+    out['start'] = job_controls.manage_job(Stopped(), 'start', 'admin')
+    out['restart'] = job_controls.manage_job(Stopped(), 'restart', 'admin')
 out['requests'] = [
     [r.method, r.path, (r.json() if r.body else None)] for r in transport.requests
 ]
@@ -411,8 +413,9 @@ def local_start(*args, **kwargs):
 
 jobs.Job.start = local_start
 jobs.get_jobs = lambda *args, **kwargs: {}
-page._require_session = lambda _: None
-page._require_members_rights = lambda *args: None
+from meerschaum.api.dash import pipeline_access
+pipeline_access.require_session = lambda _: None
+pipeline_access.require_members_rights = lambda *args: None
 page.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 page.access.visible_pipeline = lambda *args, **kwargs: True
 page.list_pipelines = lambda *args: {'daily': {'name': 'daily', 'revision': 1}}

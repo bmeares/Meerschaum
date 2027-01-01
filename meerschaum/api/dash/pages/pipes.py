@@ -15,21 +15,10 @@ from urllib.parse import parse_qs, urlparse, unquote
 
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
-from meerschaum.api.dash.components import build_pages_navbar
+from meerschaum.api.dash.components import build_pages_navbar, set_navbar_instance
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
-
-
-def _walk(node):
-    if isinstance(node, (list, tuple)):
-        for child in node:
-            yield from _walk(child)
-        return
-    if node is None or isinstance(node, (str, int, float)):
-        return
-    yield node
-    yield from _walk(getattr(node, 'children', None))
 
 
 def _navbar(instance_keys):
@@ -41,10 +30,7 @@ def _navbar(instance_keys):
         instance_keys=instance_keys,
         active='pipes',
     ))
-    for component in _walk(navbar):
-        if getattr(component, 'id', None) == 'pages-instance-select':
-            component.value = instance_keys
-    return navbar
+    return set_navbar_instance(navbar, instance_keys)
 
 
 def split_path(pathname):

@@ -21,7 +21,7 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import editors, pipes_cache, ui
+from meerschaum.api.dash import editors, pipes_cache, timestamps, ui
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 #: Rows per page of the table.
@@ -641,15 +641,6 @@ def rows_text(stats: Optional[Dict[str, Any]]) -> str:
     return f"{int(rows):,}"
 
 
-def parse_timestamp(text: Optional[str]) -> Optional[datetime]:
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(str(text).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-
-
 def sync_time_text(stats: Optional[Dict[str, Any]]) -> str:
     """The full sync time, in UTC for timestamp axes and raw for other integer axes."""
     if not stats or 'rows' not in stats and 'sync_time' not in stats:
@@ -657,7 +648,7 @@ def sync_time_text(stats: Optional[Dict[str, Any]]) -> str:
     value = stats.get('sync_time', None)
     if value is None:
         return '—'
-    parsed = parse_timestamp(value)
+    parsed = timestamps.parse_timestamp(value)
     if parsed is None:
         return str(value)
     return parsed.strftime('%Y-%m-%d %H:%M') + (' UTC' if parsed.tzinfo is not None else '')
@@ -665,7 +656,7 @@ def sync_time_text(stats: Optional[Dict[str, Any]]) -> str:
 
 def time_ago(text: Optional[str], now: Optional[datetime] = None) -> str:
     """`just now`, `5 min ago`, `3 h ago`, `2 days ago`, `4 months ago` or `in 2 days` (from ISO-8601)."""
-    parsed = parse_timestamp(text)
+    parsed = timestamps.parse_timestamp(text)
     if parsed is None:
         return ''
     if parsed.tzinfo is None:

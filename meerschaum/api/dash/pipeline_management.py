@@ -3,11 +3,18 @@ The pieces of the Pipelines pages: the styled `Pipeline('name')`, the member pan
 New Pipeline stepper and Edit mode, the detail page's header, Edit bar and Manage dialogs.
 """
 import json
+from urllib.parse import quote, urlencode
 
 from meerschaum.api.dash import ui
 from meerschaum.utils.packages import import_html, import_dcc
 import dash_bootstrap_components as dbc
 html, dcc = import_html(), import_dcc()
+
+
+def pipeline_path(name, **query) -> str:
+    """The detail page of a Pipeline, with optional query parameters."""
+    query = {key: value for key, value in query.items() if value}
+    return '/dash/pipelines/' + quote(str(name), safe='') + (('?' + urlencode(query)) if query else '')
 
 
 def pipeline_title(name):

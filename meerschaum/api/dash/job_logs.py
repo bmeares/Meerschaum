@@ -147,7 +147,7 @@ def build_log_viewer(view_id: str, children: Any = None) -> Any:
 def build_job_logs_modal() -> Any:
     """
     The logs dialog ("View logs" of a job, "View output" of a plugin action): the job's logs,
-    opened at the end and following new lines while the job runs (see `callbacks/jobs.py`). One
+    opened at the end and following new lines while the job runs (see `callbacks/job_logs.py`). One
     per page that shows job logs.
     """
     return html.Div([

@@ -279,7 +279,7 @@ def test_the_shell_draws_its_bottom_toolbar(job_server, context):
 
 
 def _select_instance(page, keys: str) -> None:
-    """What the page's instance selector posts to the terminal (`callbacks/dashboard.py`)."""
+    """What the page's instance selector posts to the terminal (`callbacks/terminal.py`)."""
     page.evaluate(
         """(keys) => document.getElementById('webterm-iframe').contentWindow.postMessage(
             {action: 'instance', subaction_text: keys}, location.origin)""",

@@ -5,7 +5,7 @@
 """
 The console's New job form: what it offers (actions, the instance's pipes), the command it
 builds (`build_new_job_sysargs`), when a schedule runs next and the dialog itself. Its callbacks
-are in `callbacks/jobs.py`.
+are in `callbacks/new_job.py`.
 """
 
 from __future__ import annotations
@@ -386,7 +386,7 @@ def _field(label: str, control: Any, field_id: str, *below: Any) -> Any:
 
 
 def build_new_job_modal() -> dbc.Modal:
-    """The New job form (filled each time it opens, see `callbacks/jobs.py`)."""
+    """The New job form (filled each time it opens, see `callbacks/new_job.py`)."""
     pipes_fields = [
         _field(label, _dropdown(field_id, multi=True, placeholder=placeholder), field_id)
         for label, field_id, placeholder in (

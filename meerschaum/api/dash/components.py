@@ -854,6 +854,14 @@ def _walk_components(node: Any):
     yield from _walk_components(getattr(node, 'children', None))
 
 
+def set_navbar_instance(navbar: Any, instance_keys: str) -> Any:
+    """Set the instance selector on a newly built page navbar."""
+    for component in _walk_components(navbar):
+        if getattr(component, 'id', None) == 'pages-instance-select':
+            component.value = instance_keys
+    return navbar
+
+
 def personalize_navbar(layout: Any) -> Any:
     """
     Return a page layout (a list) whose first item is a console navbar built when the page's

@@ -303,6 +303,12 @@ def get_instance(instance_keys: Optional[str] = None, strict: bool = False, view
     return state.instance
 
 
+def instance_from_search(search: Optional[str]):
+    """The instance that a page's query string (`?instance=`) asks for, as `get_instance()` resolves it."""
+    from urllib.parse import parse_qs
+    return get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+
+
 def instance_problem(instance_keys: Optional[str] = None) -> Optional[str]:
     """Why the requested (or global / team) instance is not the one shown, or `None`."""
     return _problem_message(_resolve_instance_state(instance_keys))

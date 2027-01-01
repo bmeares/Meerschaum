@@ -80,11 +80,11 @@ from types import SimpleNamespace
 from dash import no_update
 from meerschaum.api.dash import dash_app
 import meerschaum.api.dash.callbacks.jobs as cj
+from meerschaum.api.dash import job_views
 import meerschaum.api.dash.jobs as jm
 
 as_viewer()
 jm.is_automatic_job = lambda job: False
-cj.is_automatic_job = jm.is_automatic_job
 
 def fake(name, status='running', health=None):
     return SimpleNamespace(name=name, sysargs=['sync', 'pipes', '-m', name], status=status,
@@ -93,7 +93,7 @@ def fake(name, status='running', health=None):
 
 def table_state(jobs, rendered):
     """The table's current props, as the browser would send them."""
-    table = jm.build_jobs_table(list(jobs.values()), authenticated=True)
+    table = job_views.build_jobs_table(list(jobs.values()), authenticated=True)
     found = {}
     def walk(c):
         if isinstance(c, (list, tuple)):

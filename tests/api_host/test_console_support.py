@@ -573,6 +573,7 @@ import json
 from urllib.parse import urlsplit
 import meerschaum as mrsm
 from meerschaum.api.dash import pipe_refs
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipes as pages
 
 ### A pipe's page (`pages.pipes.layout`) is built for the keys of its path.
@@ -581,7 +582,7 @@ for metric, location in [('counts', 'bytes'), ('a/b + c', '%3A'), ('café', None
     ref = '|'.join(map(str, ('sql:apihosttest', 'sql:main', metric, location)))
     url = urlsplit(pipe_refs.pipe_href(ref))
     layout = pages.layout(url.path, 'http://localhost' + url.path + '?' + url.query)
-    meta = next(node for node in pages._walk(layout) if getattr(node, 'id', None) == 'pipe-detail-meta').data
+    meta = next(node for node in _walk_components(layout) if getattr(node, 'id', None) == 'pipe-detail-meta').data
     seen.append([meta['connector_keys'], meta['metric_key'], meta['location_key'], meta['instance_keys']])
 print('JSON:' + json.dumps(seen))
 '''))

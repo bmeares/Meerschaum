@@ -13,7 +13,7 @@ from __future__ import annotations
 from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import meerschaum as mrsm
-from meerschaum.api.dash import access, pipe_refs, pipe_stats, pipes_cache, pipes_table
+from meerschaum.api.dash import access, pipe_refs, pipe_stats, pipes_cache, pipes_table, timestamps
 
 #: The most pipes one job takes, the most one tag is changed on (each is read and saved while the
 #: page waits), and the most named in one refusal.
@@ -301,7 +301,7 @@ def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple
         unsynced = set()
         for ref in visible:
             status = statuses.get(ref) or {}
-            at = pipes_table.parse_timestamp(status.get('last_attempt') or status.get('last_failure'))
+            at = timestamps.parse_timestamp(status.get('last_attempt') or status.get('last_failure'))
             if at is None or (since and at.timestamp() < float(since)):
                 unsynced.add(ref)
             else:

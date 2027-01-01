@@ -13,8 +13,18 @@ api/dash/
 │                      #   re-exports it), connectors, pipes, jobs, plugins, users, tokens, login,
 │                      #   register, password-reset (a `@web_page`), pipelines
 ├── callbacks/         # the callbacks of those pages; __init__.py registers them on the app;
-│                      #   dashboard.py is the router (`_paths`, `_required_login`, `_pages`);
-│                      #   custom.py registers the plugins' `@dash_plugin` functions and
+│                      #   dashboard.py routes pages (`_paths`, `_required_login`, `_pages`)
+│   ├── terminal.py    # action builder, card selection and terminal iframe controls
+│   ├── navbar.py      # mobile menu and sign out
+│   ├── pipe_cards.py  # card reads, writes and downloads; pipe_editors.py switches formats and counts rows
+│   ├── pipeline_cards.py  # card history and commands
+│   ├── jobs.py        # job pages and table actions; job_controls.py handles a single job
+│   ├── new_job.py     # preview and create a job; job_logs.py follows logs and keeps runs
+│   ├── users.py       # Users and Teams tabs and user dialogs; teams.py handles team dialogs
+│   ├── pipeline_management.py  # select, save, run, schedule and analyze a Pipeline
+│   ├── pipeline_editor.py  # membership and pipe edits in a draft
+│   ├── pipeline_actions.py # plan, copy, rename, clear and drop
+│   └── custom.py      # registers the plugins' `@dash_plugin` functions and
 │                      #   `@web_page` pages (and their assets)
 ├── callback_group.py  # CallbackGroup: a module's callbacks, declared before there is an app
 ├── ui.py              # the parts every page is built from: page, header, table, status, empty state
@@ -40,18 +50,24 @@ api/dash/
 ├── pipe_lineage.py    # its Lineage tab: the graph of its parents and children
 ├── pipe_relations.py  # visible parents and children and the editor for declared relationships
 ├── new_pipe.py        # New pipe: connectors, flavor-limited Preview, datetime guess, Register
-├── keys.py, jobs.py, plugins.py, tokens.py, users.py, connectors.py
+├── keys.py, plugins.py, tokens.py, users.py, connectors.py
+├── jobs.py            # job permissions, snapshots, status and run times
+├── job_views.py       # job cards, the Jobs and Runs tables, a job's page and controls
 ├── job_form.py        # the New job dialog: its command and the schedule's next runs
 ├── job_logs.py        # the log viewer, and the line that says why a job failed
 ├── pipeline_canvas.py # a Pipeline's canvas, and its stages as a list for a phone
 ├── pipeline_runs.py   # a run's state, duration, changes and why it failed
-├── execute.py         # what the Exec button, a pipe's Manage menu and "Follow logs" run
+├── execute.py         # console run IDs and what Exec, a pipe's Manage menu and "Follow logs" run
 ├── engine.py          # the Syncing Engine's graph, runs, Gantt bars and events (pipelines page)
+├── run_history.py     # private registry evidence, public records and stopped workers
+├── timestamps.py      # pipe and run timestamps, with their original time zones
 ├── session_store.py   # the session store shared with the Rust server's terminal (5 s cache)
 ├── sessions.py        # the plugin-facing sessions API: the store, and whether a session may act
 ├── viewer.py          # who is asking: the Viewer of a session (rights, acting team), Dash-free
 ├── instances.py       # which instance a page works on: asked for, allowed, or the fallback
 ├── access.py          # what the viewer may see and do: pipes, Pipelines, jobs, users' rights
+├── account_access.py  # fresh viewer and administrator checks for Users and Teams
+├── pipeline_access.py # permissions on a Pipeline's definition and members
 ├── sql_guard.py       # the Rust core's checks of SQL definitions and target tables
 ├── pipe_writes.py     # every change to a pipe's registration, with those checks
 ├── pipe_refs.py       # a `pipe_ref`: made, split, labelled and linked
@@ -169,7 +185,8 @@ api/dash/
   `pages/pipelines.py::route` builds each Pipelines page per request: the registry's list,
   `/dash/pipelines/new` (the stepper, `callbacks/pipeline_pages.py`), `/dash/pipelines/explore`
   and `/dash/pipelines/<name>` (header, why the last run failed, Canvas | Runs, Edit mode; `callbacks/pipelines.py` and
-  `callbacks/pipeline_management.py`). The registry is the console's global instance: the
+  `callbacks/pipeline_management.py`, with drafts in `callbacks/pipeline_editor.py` and the
+  Manage actions in `callbacks/pipeline_actions.py`). The registry is the console's global instance: the
   `mrsm-instance` cookie written by either instance selector (`assets/global_instance.js`, read by
   `instances.global_instance_keys`); `?instance=` overrides it. Without a usable one, every page and
   callback uses `connectors.default_instance_keys` (the viewer's team instance, else the API's).

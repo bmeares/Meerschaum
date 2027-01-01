@@ -12,7 +12,7 @@ from urllib.parse import quote, urlencode
 from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import engine as _engine, ui, instances, pipe_refs
+from meerschaum.api.dash import engine as _engine, ui, instances, pipe_refs, timestamps
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 
 #: The changes of a pipe's sync, in the order they read.
@@ -287,7 +287,10 @@ def build_nodes_table(detail: Dict[str, Any]) -> Any:
     rows = []
     for bar in detail.get('bars') or []:
         ref, node = bar['pipe_ref'], nodes.get(bar['pipe_ref'], {})
-        start, end = _engine._parse_ts(bar.get('actual_start')), _engine._parse_ts(bar.get('actual_end'))
+        start, end = (
+            timestamps.parse_timestamp(bar.get('actual_start')),
+            timestamps.parse_timestamp(bar.get('actual_end')),
+        )
         rows.append(html.Tr([
             html.Td(pipe_link(ref, target='_blank', rel='noopener noreferrer')),
             ui.cell('Status', ui.status('running' if start and not end else bar.get('status'))),
@@ -344,10 +347,12 @@ def runs_overview_figure(runs):
     bars = []
     for summary in runs:
         record = summary['run']
-        start = _engine._parse_ts(record.get('started'))
+        start = timestamps.parse_timestamp(record.get('started'))
         if start is None:
             continue
-        end = _engine._parse_ts(record.get('finished')) or (datetime.now(timezone.utc) if start.tzinfo else datetime.now())
+        end = timestamps.parse_timestamp(record.get('finished')) or (
+            datetime.now(timezone.utc) if start.tzinfo else datetime.now()
+        )
         bars.append((record['run_id'], start.isoformat(), max(1, (end-start).total_seconds()*1000), summary.get('status', '')))
     return {
         'data': [{

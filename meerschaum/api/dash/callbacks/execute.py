@@ -27,7 +27,7 @@ from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import get_username_from_session
 from meerschaum.api.dash.sessions import is_state_authenticated
 from meerschaum.api.dash.components import alert_from_success_tuple
-from meerschaum.api.dash.callbacks.dashboard import keys_state
+from meerschaum.api.dash.callbacks.terminal import keys_state
 from meerschaum.api.dash.keys import build_flags_options, build_flags_row
 from meerschaum.api.dash import execute as _execute
 from meerschaum.api.dash.pages.terminal import VIEW_TABS

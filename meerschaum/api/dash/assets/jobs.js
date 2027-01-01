@@ -199,7 +199,7 @@
 })();
 
 /* The New job form: a value once no key was pressed for `pause` ms, so its command is asked for
- * once per pause (`callbacks/jobs.py`). */
+ * once per pause (`callbacks/new_job.py`). */
 (function () {
     'use strict';
     let turn = 0;

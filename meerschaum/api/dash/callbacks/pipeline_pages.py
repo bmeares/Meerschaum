@@ -9,7 +9,7 @@ Callbacks of the Pipelines list (`/dash/pipelines`), the New Pipeline stepper
 from __future__ import annotations
 
 import json
-from urllib.parse import parse_qs, urlencode, quote
+from urllib.parse import parse_qs, urlencode
 
 import dash
 from dash.dependencies import Input, Output, State, ALL, MATCH
@@ -22,7 +22,7 @@ from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui, instances, pipe_refs
 from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 from meerschaum.api.dash.pipeline_management import (
-    pipeline_title, count_label, pipes_label, resolved_refs, runs_placeholder,
+    pipeline_path, pipeline_title, count_label, pipes_label, resolved_refs, runs_placeholder,
 )
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -42,16 +42,6 @@ def _authenticated(session) -> bool:
 def _viewer(session):
     from meerschaum.api.dash import access
     return access.resolve_viewer(session)
-
-
-def _instance(search):
-    return instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
-
-
-def pipeline_path(name, **query) -> str:
-    """The detail page of a Pipeline, with optional query parameters."""
-    query = {key: value for key, value in query.items() if value}
-    return '/dash/pipelines/' + quote(str(name), safe='') + (('?' + urlencode(query)) if query else '')
 
 
 def scheduled_jobs(name, registry, jobs) -> List[str]:
@@ -254,7 +244,7 @@ def render_list(pathname, search, session):
     """The registry's Pipelines, and every Pipe of the registry to filter them by."""
     if str(pathname).rstrip('/') != '/dash/pipelines' or not _authenticated(session):
         raise PreventUpdate
-    instance = _instance(search)
+    instance = instances.instance_from_search(search)
     try:
         cards = build_runbook(build_list_cards(str(instance), viewer=_viewer(session)))
     except Exception as exc:
@@ -266,8 +256,9 @@ def _pipe_options(instance, viewer) -> List[Dict[str, str]]:
     """The instance's Pipes the viewer may see, as a dropdown's options."""
     try:
         return [{'label': pipe_refs.ref_label(ref), 'value': ref} for ref in sorted(
-            '|'.join((str(pipe.instance_keys), pipe.connector_keys, pipe.metric_key,
-                      pipe.location_key or 'None'))
+            pipe_refs.pipe_ref(
+                pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key or None,
+            )
             for pipe in _engine._instance_pipes(instance, viewer=viewer))]
     except Exception:
         return []
@@ -306,13 +297,12 @@ def sync_from_list(clicks, search, session):
     trigger = dash.ctx.triggered_id
     if not isinstance(trigger, dict) or not any(clicks or []) or not _authenticated(session):
         raise PreventUpdate
-    from meerschaum.api.dash.execute import run_action
+    from meerschaum.api.dash.execute import new_console_run_id, run_action
     from meerschaum.api.dash.sessions import get_username_from_session
-    from meerschaum.api.dash.callbacks.pipelines import new_console_run_id
     from meerschaum.core.Pipeline._saved import list_pipelines
     name = trigger['index']
     try:
-        instance = _instance(search)
+        instance = instances.instance_from_search(search)
         from meerschaum.api.dash import access
         allowed, reason = access.may_sync_pipeline(_viewer(session), name, instance)
         if not allowed:
@@ -345,7 +335,7 @@ def list_explore_pipes(pathname, search, ref, session):
     """The Pipes to explore: the instance's, and the one asked for."""
     if not str(pathname).startswith('/dash/pipelines/explore') or not _authenticated(session):
         raise PreventUpdate
-    options = _pipe_options(_instance(search), _viewer(session))
+    options = _pipe_options(instances.instance_from_search(search), _viewer(session))
     if ref and ref.count('|') == 3 and ref not in {option['value'] for option in options}:
         options.insert(0, {'label': pipe_refs.ref_label(ref), 'value': ref})
     return options
@@ -406,7 +396,8 @@ def read_new_prefill(search, current):
     """`?members=` (Save as Pipeline) pre-fills the stepper; the registry is the page's."""
     query = parse_qs((search or '').lstrip('?'))
     members = [ref for value in query.get('members', []) for ref in value.split(',') if ref]
-    prefill = {'members': members, 'registry': (current or {}).get('registry') or str(_instance(search))}
+    registry = (current or {}).get('registry') or str(instances.instance_from_search(search))
+    prefill = {'members': members, 'registry': registry}
     if prefill == current:
         raise PreventUpdate
     return prefill

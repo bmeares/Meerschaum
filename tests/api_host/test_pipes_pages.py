@@ -34,14 +34,15 @@ import json
 from urllib.parse import urlsplit
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipes as pages
 from meerschaum.api.dash import pipe_refs
 
 def ids(layout):
-    return {getattr(node, 'id', None) for node in pages._walk(layout)}
+    return {getattr(node, 'id', None) for node in _walk_components(layout)}
 
 def store(layout, store_id):
-    return next(node for node in pages._walk(layout) if getattr(node, 'id', None) == store_id).data
+    return next(node for node in _walk_components(layout) if getattr(node, 'id', None) == store_id).data
 
 out = {}
 base = 'http://localhost'
@@ -60,7 +61,7 @@ for metric, location in [('counts', 'bytes'), ('a/b + c', '%3A'), ('café', None
     metas.append(store(layout, 'pipe-detail-meta'))
 out['metas'] = metas
 detail = pages.layout('/dash/pipes/sql:main/counts', base + '/dash/pipes/sql:main/counts?tab=runs')
-out['tab'] = next(node for node in pages._walk(detail) if getattr(node, 'id', None) == 'pipe-detail-tabs').active_tab
+out['tab'] = next(node for node in _walk_components(detail) if getattr(node, 'id', None) == 'pipe-detail-tabs').active_tab
 ### Without a session (or one that may not run actions), the page has no actions.
 out['anonymous_actions'] = sorted(ids(detail) & {'pipe-action-sync', 'pipe-action-verify', 'pipe-edit-toggle', 'pipe-manage-menu'})
 as_viewer()
@@ -262,7 +263,7 @@ def test_pipe_tabs_edit_mode_and_actions(sandbox):
     }, code=SEED + '''
 import pandas as pd
 from meerschaum.api.dash import pipe_detail as pd_, pipe_stats
-from meerschaum.api.dash.pages import pipes as pages
+from meerschaum.api.dash.components import _walk_components
 pipe = make('det', 'm', columns={'datetime': 'ts', 'id': 'station'}, dtypes={'value': 'float64'},
             tags=['t1'], fetch={'backtrack_minutes': 5})
 assert pipe.sync(pd.DataFrame({'ts': pd.to_datetime(['2026-01-01', '2026-01-02']), 'station': [1, 2],
@@ -271,7 +272,7 @@ sql = make('sql:apihosttest', 'from_sql', sql="SELECT * FROM {{ Pipe('det', 'm')
 
 def ids(component):
     return {node.id if isinstance(node.id, str) else node.id.get('type')
-            for node in pages._walk(component) if getattr(node, 'id', None)}
+            for node in _walk_components(component) if getattr(node, 'id', None)}
 
 out = {}
 for tab in pd_.TAB_IDS:
@@ -284,7 +285,7 @@ out['readonly_parameters'] = sorted(ids(pd_.build_tab('parameters', pipe, allowe
 overview = str(pd_.build_tab('overview', pipe, allowed=True))
 ### Without a table yet, each declared column is listed once.
 empty = make('det', 'no_table', columns={'datetime': 'dt'}, dtypes={'dt': 'datetime'})
-out['empty_columns'] = [len(table.children[-1].children) for table in pages._walk(pd_.columns_table(empty))
+out['empty_columns'] = [len(table.children[-1].children) for table in _walk_components(pd_.columns_table(empty))
                         if getattr(table, 'id', '') == 'pipe-columns-table']
 out['overview'] = [text in overview for text in ('station', 'float64', 'declared', 'ts', "'t1'")]
 ### Count is offered only for an estimate.
@@ -294,7 +295,7 @@ out['count'] = [exact, 'Count' in str(pd_.build_tab('overview', pipe, allowed=Tr
                 'Count' in str(pd_.build_tab('overview', pipe, allowed=False))]
 pipe_stats.get_rowcount = table_rowcount
 definition = pd_.build_tab('definition', sql, allowed=True, edit=True)
-editor = next(node for node in pages._walk(definition) if isinstance(getattr(node, 'id', None), dict)
+editor = next(node for node in _walk_components(definition) if isinstance(getattr(node, 'id', None), dict)
               and node.id.get('type') == 'sql-editor')
 out['sql_as_written'] = editor.value
 out['fetch_text'] = pd_.fetch_text(pipe)
@@ -575,6 +576,7 @@ from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import pipe_detail as callbacks
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipes as pages
 from meerschaum.api.dash import access, pipe_detail
 
@@ -582,7 +584,7 @@ def trigger(prop_id, value=1):
     context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': prop_id, 'value': value}]}))
 
 def ids(component):
-    return {node.id for node in pages._walk(component) if isinstance(getattr(node, 'id', None), str)}
+    return {node.id for node in _walk_components(component) if isinstance(getattr(node, 'id', None), str)}
 
 registered = make('reg', 'here')
 down = mrsm.Pipe('demo:x', 'y', instance='sql:w7down')
@@ -597,7 +599,7 @@ out['down_tab'] = sorted(ids(down_tab) & {'pipe-detail-read-error', 'pipe-detail
 out['down_secret'] = 'W7-down-s3cret' in str(down_tab)
 out['missing_tab'] = sorted(ids(pipe_detail.build_tab('data', missing, allowed=True)))
 missing_register = pipe_detail.build_tab('overview', missing, allowed=True, can_register=True)
-button = next(node for node in pages._walk(missing_register) if getattr(node, 'id', None) == 'pipe-detail-register')
+button = next(node for node in _walk_components(missing_register) if getattr(node, 'id', None) == 'pipe-detail-register')
 out['register_href'] = button.href
 ### The callback tags each answer with the pipe's registration (the page hides the actions).
 session = {'session-id': '00000000-0000-4000-8000-0000000b5f01'}
@@ -627,7 +629,7 @@ out['actions_container'] = 'pipe-detail-actions' in ids(detail)
 ### Register opens New pipe with the keys and the instance filled in.
 href = 'http://localhost' + out['register_href']
 new = pages.layout(href.split('?')[0][len('http://localhost'):], href)
-values = {node.id: getattr(node, 'value', None) for node in pages._walk(new) if isinstance(getattr(node, 'id', None), str)}
+values = {node.id: getattr(node, 'value', None) for node in _walk_components(new) if isinstance(getattr(node, 'id', None), str)}
 out['prefill'] = [values.get('new-pipe-connector'), values.get('new-pipe-metric'),
                   values.get('new-pipe-location-key'), values.get('new-pipe-instance')]
 print('JSON:' + json.dumps(out, default=str))
@@ -662,14 +664,15 @@ def test_connector_lists_leave_out_the_hosts_own_variables(sandbox):
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash import new_pipe, pipe_detail
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipes as pages
 from meerschaum.utils.misc import get_connector_labels
 pipe = make('copy', 'source')
 dialogs = pipe_detail.build_dialogs(pipe)
-select = next(node for node in pages._walk(dialogs) if getattr(node, 'id', None) == 'pipe-copy-instance')
+select = next(node for node in _walk_components(dialogs) if getattr(node, 'id', None) == 'pipe-copy-instance')
 new = pages.layout('/dash/pipes/new', 'http://localhost/dash/pipes/new')
-datalist = next(node for node in pages._walk(new) if getattr(node, 'id', None) == 'new-pipe-connectors')
-instance_select = next(node for node in pages._walk(new) if getattr(node, 'id', None) == 'new-pipe-instance')
+datalist = next(node for node in _walk_components(new) if getattr(node, 'id', None) == 'new-pipe-connectors')
+instance_select = next(node for node in _walk_components(new) if getattr(node, 'id', None) == 'new-pipe-instance')
 print('JSON:' + json.dumps({
     'raw': [label for label in get_connector_labels() if label.startswith('api:host')],
     'connectors': new_pipe.connector_options(),
@@ -696,6 +699,7 @@ from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import pipes as callbacks, pipes_filters
 from meerschaum.api.dash import pipes_table as pt
+from meerschaum.api.dash.components import _walk_components
 from meerschaum.api.dash.pages import pipes as pages
 make('srch', 'store_1', tags=['retail'])
 make('srch', 'store_2', tags=['retail'])
@@ -715,7 +719,7 @@ trigger('pipes-clear-all-button.n_clicks', 1)
 out['cleared'] = pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', 1, 'mine', out['with_text'], meta, 'store_1')
 ### A shared link fills the search box.
 layout = pages.layout('/dash/pipes', 'http://localhost/dash/pipes?q=store_1')
-out['box'] = next(node for node in pages._walk(layout) if getattr(node, 'id', None) == 'pipes-search').value
+out['box'] = next(node for node in _walk_components(layout) if getattr(node, 'id', None) == 'pipes-search').value
 ### The rows are read again only when the keys, tags or instance change (or on Refresh).
 as_viewer()
 trigger('pipes-location.search', '?connector_keys=srch')

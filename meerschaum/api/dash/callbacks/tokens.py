@@ -187,17 +187,8 @@ def toggle_token_scopes_checklist(value: bool):
     return {'display': 'none'} if value else {}
 
 
-@group.callback(
-    Output('tokens-scopes-checklist', 'value'),
-    Output('tokens-deselect-scopes-button', 'children'),
-    Input('tokens-deselect-scopes-button', 'n_clicks'),
-    State('tokens-deselect-scopes-button', 'children'),
-    prevent_initial_call=True,
-)
-def deselect_scopes_click(n_clicks: Optional[int], name: str):
-    """
-    Set the value of the scopes checklist to an empty list.
-    """
+def _toggle_scopes(n_clicks: Optional[int], name: str):
+    """Select or clear every scope and switch the button label."""
     if not n_clicks:
         raise PreventUpdate
 
@@ -209,6 +200,17 @@ def deselect_scopes_click(n_clicks: Optional[int], name: str):
     )
 
     return value, new_name
+
+
+@group.callback(
+    Output('tokens-scopes-checklist', 'value'),
+    Output('tokens-deselect-scopes-button', 'children'),
+    Input('tokens-deselect-scopes-button', 'n_clicks'),
+    State('tokens-deselect-scopes-button', 'children'),
+    prevent_initial_call=True,
+)
+def deselect_scopes_click(n_clicks: Optional[int], name: str):
+    return _toggle_scopes(n_clicks, name)
 
 
 @group.callback(
@@ -231,20 +233,7 @@ def edit_token_toggle_scopes_checklist(value: bool):
     prevent_initial_call=True,
 )
 def edit_token_deselect_scopes_click(n_clicks: Optional[int], name: str):
-    """
-    Set the value of the scopes checklist to an empty list.
-    """
-    if not n_clicks:
-        raise PreventUpdate
-
-    new_name = 'Select all' if name == 'Deselect all' else 'Deselect all'
-    value = (
-        []
-        if name == 'Deselect all'
-        else list(STATIC_CONFIG['tokens']['scopes'])
-    )
-
-    return value, new_name
+    return _toggle_scopes(n_clicks, name)
 
 
 @group.callback(

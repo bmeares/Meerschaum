@@ -110,7 +110,7 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
             allowed_sources[keys] = connector_source_allows(keys, who)
         return allowed_sources[keys]
     if with_options or not (who.no_auth or who.is_admin):
-        available_refs = {'|'.join((str(instance), ck, mk, str(lk)))
+        available_refs = {pipe_refs.pipe_ref(str(instance), ck, mk, lk)
                           for ck, mk, lk, _ in access.visible_registrations(who, instance)
                           if ck != 'mrsm' and source_allowed(ck)}
         available_names = set(access.visible_pipelines(instance, viewer=who, include_members=False))

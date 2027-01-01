@@ -1,4 +1,4 @@
-/* Jobs (`meerschaum/api/dash/jobs.py`): the table of the jobs and runs, a job's page and card,
+/* Jobs (`meerschaum/api/dash/job_views.py`): the table of the jobs and runs, a job's page and card,
    its logs (`job_logs.py`) and the New job form (`job_form.py`). */
 
 /* ---- The table ----
