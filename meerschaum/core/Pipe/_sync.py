@@ -3,14 +3,13 @@
 # vim:fenc=utf-8
 
 """
-Synchronize a pipe's data with its source via its connector.
+Coordinate Pipe.sync(), validate input data and query sync state.
 """
 
 from __future__ import annotations
 
 import os
 from contextvars import ContextVar
-import time
 import threading
 import multiprocessing
 from datetime import datetime
@@ -28,6 +27,15 @@ from meerschaum.utils.typing import (
     List,
 )
 from meerschaum.utils.warnings import warn
+from ._native_sync import (
+    _native_context,
+    _is_dask,
+    _missing_plugin_reason,
+    _concat_chunks,
+    _sync_generator_native,
+)
+### Older pickles of a SyncResult name `_rebuild_sync_result` here.
+from ._sync_result import SyncResult, _rebuild_sync_result, _native_pipe_result
 
 if TYPE_CHECKING:
     pd = mrsm.attempt_import('pandas')
@@ -39,317 +47,45 @@ class InferFetch:
     MRSM_INFER_FETCH: bool = True
 
 
-class SyncResult(tuple):
-    """
-    The result of `Pipe.sync()`: a `SuccessTuple` (`(success, message)`, so
-    `success, msg = pipe.sync()` unpacks as ever) with the structured fields of the sync.
-
-    The fields are `None` when the sync did not report them (a plugin's own `sync()`,
-    the Python implementation, a failure before the data was written).
-
-    Attributes
-    ----------
-    success: bool
-        Whether the sync succeeded.
-
-    message: str
-        The message.
-
-    inserted: Optional[int]
-        Rows inserted.
-
-    updated: Optional[int]
-        Rows updated.
-
-    upserted: Optional[int]
-        Rows upserted.
-
-    deleted: Optional[int]
-        Rows deleted.
-
-    changed_intervals: Optional[List[Tuple[Any, Any]]]
-        The `(begin, end)` intervals of the datetime axis that changed: the epoch-aligned grid
-        cells (one chunk interval wide) that hold the rows the sync handed to the instance,
-        merged into runs. This is a superset of the rows that actually changed (rows that
-        turned out to be unchanged duplicates are inside it too). An open end is `None`.
-
-    duration: Optional[float]
-        Seconds the sync took.
-
-    begin: Union[datetime, int, None]
-        The lower bound of the sync, if one was given.
-
-    end: Union[datetime, int, None]
-        The upper bound of the sync, if one was given.
-    """
-
-    _FIELDS = (
-        'inserted', 'updated', 'upserted', 'deleted',
-        'changed_intervals', 'duration', 'begin', 'end',
-    )
-
-    success: bool
-    message: str
-
-    def __new__(cls, success: bool, message: str = 'Success', **fields: Any):
-        self = super().__new__(cls, (success, message))
-        self.success = success
-        self.message = message
-        for name in cls._FIELDS:
-            setattr(self, name, fields.pop(name, None))
-        if fields:
-            raise TypeError(f"Unexpected sync result fields: {', '.join(sorted(fields))}.")
-        return self
-
-    @classmethod
-    def from_tuple(cls, result: Any) -> Any:
-        """
-        Return `result` as a `SyncResult` if it is a plain `(bool, str)` tuple,
-        otherwise return it as it is (e.g. a `RunResult` or a plugin's own tuple).
-        """
-        if type(result) is not tuple or len(result) != 2:
-            return result
-        return cls(result[0], result[1])
-
-    def to_dict(self) -> Dict[str, Any]:
-        """
-        Return the result's fields as a dictionary.
-        """
-        return {
-            'success': self.success,
-            'message': self.message,
-            **{name: getattr(self, name) for name in self._FIELDS},
-        }
-
-    def __reduce__(self):
-        return _rebuild_sync_result, (self.to_dict(),)
+class _Declined(Exception):
+    """The binding did not handle the data's shape."""
 
 
-def _rebuild_sync_result(fields: Dict[str, Any]) -> SyncResult:
-    return SyncResult(fields.pop('success'), fields.pop('message'), **fields)
-
-
-### Caches of the table's layout the Python pipe drops after a sync (as `SQLConnector.sync_pipe`).
-_NATIVE_SYNC_CACHE_KEYS = (
-    '_exists',
-    '_columns_types',
-    '_columns_types_timestamp',
-    '_columns_indices',
-    '_columns_indices_timestamp',
+#: What the native data boundary accepts (the text `TypeError`s name; the Rust side,
+#: `sync_api.rs::input_from_py`, has the same list).
+ACCEPTED_DATA_TYPES = (
+    "a list of dictionaries, a dictionary of lists, text of simple lines, a pandas, GeoPandas "
+    "or Polars DataFrame, a pyarrow Table or RecordBatch, a NumPy array, or an iterator of "
+    "those chunks"
 )
 
 
-def _plain_value(value: Any) -> bool:
-    """Whether a connector attribute can cross the worker boundary."""
-    if value is None or isinstance(value, (str, int, float, bool)):
+def is_accepted_data(data: Any) -> bool:
+    """
+    Whether the native data boundary takes `data` (`Pipe.sync()`, `enforce_dtypes()`,
+    `filter_existing()`): documents, rows, columns, text, DataFrames of pandas, GeoPandas and
+    Polars, pyarrow tables and batches, NumPy arrays, or an iterator of any of those.
+    """
+    if isinstance(data, (list, tuple, dict, str)):
         return True
-    if isinstance(value, (list, tuple)):
-        return all(_plain_value(item) for item in value)
-    if isinstance(value, dict):
-        return all(isinstance(k, str) and _plain_value(v) for k, v in value.items())
-    return False
+    module = type(data).__module__.split('.', maxsplit=1)[0]
+    if module in ('pandas', 'geopandas', 'polars', 'numpy'):
+        return True
+    if module == 'pyarrow':
+        return type(data).__name__ in ('Table', 'RecordBatch')
+    from meerschaum.utils.dataframe import df_is_chunk_generator
+    return df_is_chunk_generator(data) and module != 'dask'
 
 
-def _connector_attributes(connector: Any) -> Dict[str, Any]:
-    """The attributes used to rebuild the connector in another process."""
-    meta = dict(getattr(connector, 'meta', None) or {})
-    meta.pop('type', None)
-    meta.pop('label', None)
-    return {key: value for key, value in meta.items() if _plain_value(value)}
-
-
-def _is_dask(df: Any) -> bool:
-    return type(df).__module__.split('.', maxsplit=1)[0] == 'dask'
-
-
-def _no_rust_driver(role: str, error: Any = None) -> str:
-    """The reason for a SQL connector with no Rust driver (`SQLConnector._core_connector`)."""
-    return str(error).rstrip('.') if error else f"{role} has no usable Rust driver"
-
-
-def _missing_plugin_reason(self) -> Optional[str]:
+def unsupported_data_error(data: Any, action: str = 'use this data') -> TypeError:
     """
-    Why a `plugin:` source cannot fetch because its plugin is not installed (the CLI's wording),
-    or `None` when the source is not a plugin or the plugin is installed.
+    The `TypeError` for data the native boundary does not accept: one message, naming the
+    accepted types (`ACCEPTED_DATA_TYPES`). Callers: `raise unsupported_data_error(data, ...)`
+    when `not is_accepted_data(data)`.
     """
-    connector_keys = str(self.connector_keys)
-    if not connector_keys.startswith('plugin:'):
-        return None
-    label = connector_keys.split(':', maxsplit=1)[1]
-    from meerschaum.core import Plugin
-    from meerschaum.plugins import _FIRST_PARTY_PLUGIN_MODULES
-    from meerschaum.connectors.plugin.PluginConnector import _is_native_plugin
-    try:
-        if (
-            label in _FIRST_PARTY_PLUGIN_MODULES
-            or Plugin(label).is_installed()
-            or _is_native_plugin(label)
-        ):
-            return None
-    except Exception:
-        return None
-    return (
-        f"Connector '{connector_keys}' is unavailable: plugin '{label}' is not installed.\n"
-        f"    Install it with `mrsm install plugin {label}`."
-    )
-
-
-def _native_context(self, debug: bool = False) -> Tuple[Optional[Dict[str, Any]], str]:
-    """
-    Return `(context, '')` with the connectors `_core.sync_pipe` needs, or `(None, reason)` when
-    the pipe's instance cannot run natively. The reason is logged under `debug`.
-
-    The context holds the instance's `meerschaum._core.SqlConnector` (`connector`, `None` for a
-    non-SQL instance), the other Rust SQL connectors of the call (`connectors`, a SQL source the
-    Python process holds) and the attributes of the connectors this process defined ad hoc
-    (`attributes`), which the Rust side rebuilds and the Python workers learn about.
-    """
-    ### As in v4, an instance that cannot be parsed or built raises here
-    ### (`Unable to parse connector keys '...'`).
-    instance_connector = self.instance_connector
-    if isinstance(instance_connector, str) or instance_connector is None:
-        from meerschaum.utils.warnings import error
-        error(f"Unable to parse connector keys '{self.instance_keys}'", stack=False)
-
-    context: Dict[str, Any] = {'connector': None, 'connectors': {}, 'attributes': {}}
-    instance_type = getattr(instance_connector, 'type', None)
-    if instance_type == 'sql':
-        try:
-            context['connector'] = instance_connector._core_connector()
-        except RuntimeError as e:
-            return None, _no_rust_driver('the instance', e)
-    ### Any other instance (`api:`, `valkey:`, a `@make_connector` type) is built by the native
-    ### flow from its keys: the Rust clients for `api:` and `valkey:`, the worker for the rest.
-    ### The native flow finds an `api:` / `valkey:` connector's client by its attributes: make the
-    ### connector (re)build it for the current ones first (changed credentials, a forked child).
-    if instance_type in ('api', 'valkey') and hasattr(instance_connector, '_rust_client'):
-        try:
-            instance_connector._rust_client()
-        except Exception:
-            pass
-    ### A native plugin's connector type is resolved by the core's native registry from the
-    ### config, never by a Python worker: it is not passed on.
-    if not getattr(instance_connector, 'IS_NATIVE', False):
-        context['attributes'][str(instance_connector)] = _connector_attributes(instance_connector)
-
-    ### The source: connectors this process already holds are shared with the native flow
-    ### (a SQL source keeps its pool); every other source is built by keys, from the
-    ### config registry or a worker.
-    connector_keys = str(self.connector_keys)
-    if ':' in connector_keys and connector_keys != str(instance_connector):
-        source_type, source_label = connector_keys.split(':', maxsplit=1)
-        held = mrsm.connectors.connectors.get(source_type, {}).get(source_label, None)
-        if (
-            held is not None
-            and source_type != 'plugin'
-            and not getattr(held, 'IS_NATIVE', False)
-        ):
-            if source_type == 'sql':
-                try:
-                    context['connectors'][connector_keys] = held._core_connector()
-                except RuntimeError as e:
-                    return None, _no_rust_driver('the source', e)
-            context['attributes'][connector_keys] = _connector_attributes(held)
-    return context, ''
-
-
-def _adopt_synced_columns_types(self, debug: bool = False) -> None:
-    """
-    Keep the table layout the native sync ended with as the pipe's cached `get_columns_types()`
-    (in memory only, as if it had just been read) instead of reflecting the table again on the
-    next read. The sync reflects the layout before it writes and again after any DDL of its own;
-    the instance hands it out once, and nothing when the sync created the table. Any failure
-    leaves the cache empty (the next read reflects the table).
-    """
-    instance = self.instance_connector
-    if getattr(instance, 'type', None) != 'sql':
-        return
-    try:
-        columns_types = instance._rust_method('take_synced_columns_types')(self)
-    except Exception:
-        return
-    if not columns_types:
-        return
-    from meerschaum.utils.dtypes import get_current_timestamp
-    self._cache_value('_columns_types', dict(columns_types), memory_only=True, debug=debug)
-    self._cache_value(
-        '_columns_types_timestamp',
-        get_current_timestamp('ms', as_int=True) / 1000,
-        memory_only=True,
-        debug=debug,
-    )
-
-
-def _native_pipe_result(
-    self,
-    out: Dict[str, Any],
-    debug: bool = False,
-) -> SyncResult:
-    """
-    Turn the dictionary `_core.sync_pipe` returned into the `SyncResult` of `Pipe.sync()`
-    (and apply what the sync changed to this pipe).
-    """
-    for cache_key in _NATIVE_SYNC_CACHE_KEYS:
-        self._clear_cache_key(cache_key, debug=debug)
-    self._invalidate_cache(debug=debug)
-
-    if out.get('success') is False and out['message'].startswith('Expecting columns for table'):
-        ### PARITY: v4 raises (`utils/sql.py:2329`) when documents with no column at all
-        ### (`[{}, {}]`) would create the table.
-        raise ValueError(out['message'])
-
-    if out.get('success') is False and out['message'].startswith('You are trying to merge on '):
-        ### PARITY (H9): pandas' `merge` refuses a timezone-naive key column against a
-        ### timezone-aware one in `filter_existing()` and v4 lets the `ValueError` escape.
-        raise ValueError(out['message'])
-
-    if 'invalid' in out:
-        ### `Pipe.enforce_dtypes()` warns when the data cannot become a DataFrame
-        ### and the instance then refuses the `None`.
-        warn(f"Unable to cast incoming data as a DataFrame...:\n{out['invalid']}", stack=False)
-        return SyncResult(False, f"DataFrame is None. Cannot sync {self}.")
-
-    ### The sync changed some of the registered parameters (`autoincrement`, numeric and
-    ### newly detected special `dtypes`): the engine persisted them, so patch the object.
-    if out['parameters']:
-        self.update_parameters(out['parameters'], persist=False, debug=debug)
-
-    if out['success']:
-        _adopt_synced_columns_types(self, debug=debug)
-
-    message = out['message']
-    if (
-        debug
-        and out['success']
-        and message.endswith('.')
-        and message.startswith(('Inserted ', 'Upserted '))
-        and getattr(self.instance_connector, 'type', None) == 'sql'
-    ):
-        ### `SQLConnector.sync_pipe` names the table and the time under `debug`.
-        from meerschaum.utils.sql import sql_item_name
-        instance_connector = self.instance_connector
-        table_name = sql_item_name(
-            self.target,
-            instance_connector.flavor,
-            instance_connector.get_pipe_schema(self),
-        )
-        message = (
-            message[:-1]
-            + f"\non table {table_name}\n"
-            + f"in {round(out['duration'] or 0.0, 2)} seconds."
-        )
-
-    return SyncResult(
-        out['success'],
-        message,
-        inserted=out['inserted'],
-        updated=out['updated'],
-        upserted=out['upserted'],
-        deleted=out['deleted'],
-        changed_intervals=out['changed_intervals'],
-        duration=out['duration'],
-        begin=out['begin'],
-        end=out['end'],
+    return TypeError(
+        f"Cannot {action}: the data is a '{type(data).__module__}.{type(data).__qualname__}'. "
+        f"Accepted types: {ACCEPTED_DATA_TYPES}."
     )
 
 
@@ -528,208 +264,6 @@ def _sync_native(
 
     self._invalidate_cache(debug=debug)
     return SyncResult(True, f"Spawned asyncronous sync for {self}.")
-
-
-def _concat_chunks(chunks: List[Any]) -> Any:
-    """
-    One input from the chunks of a generator (for `replace=True`, which writes its window in one
-    transaction): lists of documents are joined, pandas and Polars frames concatenated.
-    """
-    if not chunks:
-        return []
-    if all(isinstance(chunk, list) for chunk in chunks):
-        return [doc for chunk in chunks for doc in chunk]
-    module = type(chunks[0]).__module__.split('.', maxsplit=1)[0]
-    if module in ('pandas', 'geopandas'):
-        pd = mrsm.attempt_import('pandas')
-        return pd.concat(chunks, ignore_index=True)
-    if module == 'polars':
-        pl = mrsm.attempt_import('polars')
-        return pl.concat(chunks, how='diagonal_relaxed')
-    if len(chunks) == 1:
-        return chunks[0]
-    raise TypeError(
-        "Cannot replace a window with chunks of "
-        f"'{type(chunks[0]).__module__}.{type(chunks[0]).__qualname__}': "
-        "pass lists of documents, pandas or Polars DataFrames, or one chunk."
-    )
-
-
-class _Declined(Exception):
-    """The binding did not handle the data's shape."""
-
-
-#: What the native data boundary accepts (the text `TypeError`s name; the Rust side,
-#: `sync_api.rs::input_from_py`, has the same list).
-ACCEPTED_DATA_TYPES = (
-    "a list of dictionaries, a dictionary of lists, text of simple lines, a pandas, GeoPandas "
-    "or Polars DataFrame, a pyarrow Table or RecordBatch, a NumPy array, or an iterator of "
-    "those chunks"
-)
-
-
-def is_accepted_data(data: Any) -> bool:
-    """
-    Whether the native data boundary takes `data` (`Pipe.sync()`, `enforce_dtypes()`,
-    `filter_existing()`): documents, rows, columns, text, DataFrames of pandas, GeoPandas and
-    Polars, pyarrow tables and batches, NumPy arrays, or an iterator of any of those.
-    """
-    if isinstance(data, (list, tuple, dict, str)):
-        return True
-    module = type(data).__module__.split('.', maxsplit=1)[0]
-    if module in ('pandas', 'geopandas', 'polars', 'numpy'):
-        return True
-    if module == 'pyarrow':
-        return type(data).__name__ in ('Table', 'RecordBatch')
-    from meerschaum.utils.dataframe import df_is_chunk_generator
-    return df_is_chunk_generator(data) and module != 'dask'
-
-
-def unsupported_data_error(data: Any, action: str = 'use this data') -> TypeError:
-    """
-    The `TypeError` for data the native boundary does not accept: one message, naming the
-    accepted types (`ACCEPTED_DATA_TYPES`). Callers: `raise unsupported_data_error(data, ...)`
-    when `not is_accepted_data(data)`.
-    """
-    return TypeError(
-        f"Cannot {action}: the data is a '{type(data).__module__}.{type(data).__qualname__}'. "
-        f"Accepted types: {ACCEPTED_DATA_TYPES}."
-    )
-
-
-def _sync_generator_native(
-    self,
-    df: Any,
-    call: Callable[..., SyncResult],
-    workers: Optional[int] = None,
-    debug: bool = False,
-) -> SyncResult:
-    """
-    The chunk-generator branch of v4's `_sync`: the first chunk is synced alone, the others get
-    three attempts each, and the messages are sorted and combined. Every chunk is one native sync.
-    """
-    from meerschaum.utils.dataframe import df_is_chunk_generator
-    from meerschaum.utils.debug import dprint
-
-    dt_col = self.columns.get('datetime', None)
-    num_workers = max(int(workers or 1), 1)
-    if debug:
-        dprint(f"Received {type(df)}. Attempting to sync first chunk...")
-
-    df = iter(df)
-    try:
-        chunk = next(df)
-    except StopIteration:
-        return SyncResult(True, "Received an empty generator; nothing to do.")
-
-    first = call(chunk)
-    chunk_success, chunk_msg = first.success, first.message
-    chunk_msg = '\n' + self._get_chunk_label(chunk, dt_col) + '\n' + chunk_msg
-    if not chunk_success:
-        return SyncResult(
-            chunk_success,
-            f"Unable to sync initial chunk for {self}:\n{chunk_msg}",
-        )
-    if debug:
-        dprint("Successfully synced the first chunk, attemping the rest...")
-
-    totals = [first]
-
-    def _process_chunk(_chunk):
-        _chunk_attempts = 0
-        _max_chunk_attempts = 3
-        _result = None
-        while _chunk_attempts < _max_chunk_attempts:
-            try:
-                _result = call(_chunk)
-                _chunk_success, _chunk_msg = _result.success, _result.message
-            except Exception as e:
-                _result = None
-                _chunk_success, _chunk_msg = False, str(e)
-            if _chunk_success:
-                break
-            _chunk_attempts += 1
-            _sleep_seconds = _chunk_attempts ** 2
-            warn(
-                (
-                    f"Failed to sync chunk to {self} "
-                    + f"(attempt {_chunk_attempts} / {_max_chunk_attempts}).\n"
-                    + f"Sleeping for {_sleep_seconds} second"
-                    + ('s' if _sleep_seconds != 1 else '')
-                    + f":\n{_chunk_msg}"
-                ),
-                stack=False,
-            )
-            time.sleep(_sleep_seconds)
-
-        num_rows_str = (
-            f"{num_rows:,} rows"
-            if (num_rows := len(_chunk)) != 1
-            else f"{num_rows} row"
-        )
-        _chunk_msg = (
-            (
-                "Synced"
-                if _chunk_success
-                else "Failed to sync"
-            ) + f" a chunk ({num_rows_str}) to {self}:\n"
-            + self._get_chunk_label(_chunk, dt_col)
-            + '\n'
-            + _chunk_msg
-        )
-        mrsm.pprint((_chunk_success, _chunk_msg), calm=True)
-        if _result is not None:
-            totals.append(_result)
-        return _chunk_success, _chunk_msg
-
-    if not df_is_chunk_generator(chunk) and num_workers != 1:
-        from multiprocessing.pool import ThreadPool
-        with ThreadPool(num_workers) as pool:
-            rest = list(pool.imap(_process_chunk, df))
-    else:
-        rest = list(_process_chunk(_child_chunks) for _child_chunks in df)
-
-    results = sorted([(chunk_success, chunk_msg)] + rest)
-    chunk_messages = [chunk_msg for _, chunk_msg in results]
-    success_bools = [chunk_success for chunk_success, _ in results]
-    num_successes = len([chunk_success for chunk_success, _ in results if chunk_success])
-    num_failures = len([chunk_success for chunk_success, _ in results if not chunk_success])
-    success = all(success_bools)
-    msg = (
-        'Synced '
-        + f'{len(chunk_messages):,} chunk'
-        + ('s' if len(chunk_messages) != 1 else '')
-        + f' to {self}\n({num_successes} succeeded, {num_failures} failed):\n\n'
-        + '\n\n'.join(chunk_messages).lstrip().rstrip()
-    ).lstrip().rstrip()
-
-    def _sum(name: str) -> Optional[int]:
-        values = [getattr(r, name) for r in totals if getattr(r, name) is not None]
-        return sum(values) if values else None
-
-    return SyncResult(
-        success,
-        msg,
-        inserted=_sum('inserted'),
-        updated=_sum('updated'),
-        upserted=_sum('upserted'),
-        deleted=_sum('deleted'),
-        changed_intervals=_union_intervals(totals),
-        begin=first.begin,
-        end=totals[-1].end,
-    )
-
-
-def _union_intervals(results: List[SyncResult]) -> List[Tuple[Any, Any]]:
-    """
-    The distinct changed intervals of several sync results, in order of first appearance.
-    """
-    seen = []
-    for result in results:
-        for interval in (result.changed_intervals or []):
-            if interval not in seen:
-                seen.append(interval)
-    return seen
 
 
 def sync(
@@ -1178,5 +712,3 @@ def get_num_workers(self, workers: Optional[int] = None) -> int:
         (desired_workers - current_num_connections),
         1,
     )
-
-

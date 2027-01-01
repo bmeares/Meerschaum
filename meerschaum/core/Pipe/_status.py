@@ -28,7 +28,7 @@ from meerschaum.utils.typing import Any, Dict, InstanceConnector, Optional, Unio
 
 def _status_context(pipe: mrsm.Pipe, debug: bool = False) -> Dict[str, Any]:
     """The connectors the `_core` status bindings read the pipe's instance through."""
-    from meerschaum.core.Pipe._sync import _native_context
+    from meerschaum.core.Pipe._native_sync import _native_context
     context, reason = _native_context(pipe, debug=debug)
     if context is None:
         raise RuntimeError(f"Cannot use the instance of {pipe}: {reason}.")

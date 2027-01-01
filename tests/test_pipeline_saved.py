@@ -466,7 +466,7 @@ def test_new_named_pipelines_default_to_dependency_scheduling(saved_members):
 
 def test_saved_bounds_used_when_omitted_and_explicit_none_clears(saved_members, monkeypatch):
     import importlib
-    module = importlib.import_module('meerschaum.core.Pipeline')
+    module = importlib.import_module('meerschaum.core.Pipeline._workflow')
     conn, name, pipes = saved_members
     save_pipeline(name, pipes[:1], conn, defaults={'begin': 10, 'end': 20, 'workers': 2})
     pipeline = load_pipeline(name, conn)

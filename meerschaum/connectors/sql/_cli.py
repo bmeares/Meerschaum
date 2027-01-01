@@ -44,7 +44,7 @@ def cli(
     No SQLAlchemy engine or database connection is needed to launch an external client.
     """
     from meerschaum import _core
-    from meerschaum._internal.entry import _plain_value
+    from meerschaum._internal._connector_attributes import _plain_value
 
     attributes = dict(self.meta)
     attributes.pop('type', None)

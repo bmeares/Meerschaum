@@ -18,17 +18,7 @@ import shlex
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import SuccessTuple, List, Optional, Dict, Callable, Any, Union
-
-
-def _plain_value(value: Any) -> bool:
-    """Whether a connector attribute is data that can cross to Rust and to a worker."""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return True
-    if isinstance(value, (list, tuple)):
-        return all(_plain_value(item) for item in value)
-    if isinstance(value, dict):
-        return all(isinstance(k, str) and _plain_value(v) for k, v in value.items())
-    return False
+from meerschaum._internal._connector_attributes import _plain_value
 
 
 def _is_configured(connector_type: str, label: str, connector: Any = None) -> bool:
