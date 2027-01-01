@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use meerschaum_kernel::value::Value as KValue;
 
-use super::{Doc, frame_to_docs};
+use super::values::{Doc, frame_to_docs};
 use crate::traits::{DataQuery, InstanceConnector};
 
 /// The suffix of a rename-alias marker key inside `mrsm_engine_state` (see [`rename_alias_key`]).
