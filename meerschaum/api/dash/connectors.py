@@ -32,7 +32,7 @@ def default_instance_keys(viewer: Any = None) -> str:
     it, else the viewer's team instance (their primary team's wins), else the API's own instance.
     The instance selectors start from this value too. `viewer` defaults to the current request's.
     """
-    from meerschaum.api.dash.engine import display_instance_keys
+    from meerschaum.api.dash.instances import display_instance_keys
     try:
         return display_instance_keys(viewer=viewer)
     except Exception as e:

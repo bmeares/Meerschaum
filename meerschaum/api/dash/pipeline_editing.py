@@ -2,11 +2,11 @@
 from copy import deepcopy
 import json
 import meerschaum as mrsm
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import pipe_refs
 
 
 def make_pipe(ref, parameters=None):
-    instance, connector, metric, location = engine.split_ref(ref)
+    instance, connector, metric, location = pipe_refs.split_ref(ref)
     return mrsm.Pipe(connector, metric, location, instance=instance, parameters=parameters)
 
 

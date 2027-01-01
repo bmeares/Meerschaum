@@ -99,7 +99,7 @@ build_dash_app()
 from meerschaum.api.dash.callbacks import pipeline_management as page
 page._require_session = lambda _: None
 fake_viewers(default={'username': 'alice', 'admin': True})
-page.engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
+page.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 page.engine.plan_graph = lambda *a: (_ for _ in ()).throw(AssertionError('discovery on load'))
 page.initialize_pipelines = lambda *a: (_ for _ in ()).throw(AssertionError('initialization on load'))
 page.list_pipelines = lambda *a: {'saved': {'name':'saved','targets':[]}}
@@ -205,7 +205,7 @@ dash.ctx = SimpleNamespace(triggered_id='pipeline-context')
 calls = []
 execute.run_action = lambda args, user, **kw: calls.append((args,user,kw)) or {'success':True,'job':'execute-test','stream':'/logs/test/stream','msg':'started'}
 a, b = 'sql:a|source|a|None', 'sql:b|source|b|None'
-page._engine.get_instance = lambda instance, **kwargs: instance
+page.instances.get_instance = lambda instance, **kwargs: instance
 from meerschaum.api.dash import access
 access.visible_pipe = lambda ck, mk, lk, instance, **kwargs: SimpleNamespace(
     instance_keys=instance, parameters={},
@@ -233,7 +233,7 @@ jobs.job_visible_to_session = lambda *a: True
 runs = [{'job':'job-a','run_id':'run-a','ref':'sql:a|x|a|None','instance':'sql:a','scope':'parents'},
         {'job':'job-b','run_id':'run-b','ref':'sql:b|x|b|None','instance':'sql:b','scope':'children'}]
 _support.get_job = lambda name: SimpleNamespace(status='running', ended=None, daemon=SimpleNamespace(properties={'mrsm_execution':{'run_id':'run-' + name[-1]}}))
-page._engine.get_instance = lambda instance, **kwargs: instance
+page.instances.get_instance = lambda instance, **kwargs: instance
 calls = []
 def events(instance, run_id):
     calls.append((instance,run_id))
@@ -262,7 +262,7 @@ from meerschaum.core.Pipeline import _saved
 from meerschaum.api.dash import pipeline_editing
 page._require_session = lambda _: None
 fake_viewers(default={'username': 'alice', 'admin': True})
-page.engine.get_instance = lambda *a, **k: 'sql:apihosttest'
+page.instances.get_instance = lambda *a, **k: 'sql:apihosttest'
 updates = {}
 dash.set_props = lambda key, value: updates.update({key:value})
 proposal = {'definition':{'name':'daily'}, 'resolved':[{'pipe_ref':'sql:a|x|a|None','reason':'explicit member'}],
@@ -315,7 +315,7 @@ fake_viewers(default={'username': 'alice', 'admin': True})
 jobs.job_visible_to_session = lambda job, session: True
 job = SimpleNamespace(status='stopped', ended=None, daemon=SimpleNamespace(properties={'mrsm_execution':{'run_id':'cancelled-run'}}))
 _support.get_job = lambda name: job
-cb._engine.get_instance = lambda instance, **kwargs: instance
+cb.instances.get_instance = lambda instance, **kwargs: instance
 cb._engine.get_run_events = lambda *args: [{'event':'node_started','pipe_ref':'sql:test|sql:test|slow|None','payload':{}}]
 run = {'job':'execute-test', 'run_id':'cancelled-run', 'instance':'sql:test', 'ref':'sql:test|sql:test|slow|None'}
 events, statuses = cb.node_events([run], 1, {'session-id':'test'})
@@ -367,7 +367,7 @@ build_dash_app()
 from meerschaum.api.dash.callbacks import pipelines as page
 from meerschaum.api.dash import _support
 fake_viewers(default={'username': 'alice', 'admin': True})
-page._engine.get_instance = lambda *a, **k: 'sql:apihosttest'
+page.instances.get_instance = lambda *a, **k: 'sql:apihosttest'
 summary = {'status':'running', 'counts':{}, 'run':{'run_id':'old-run'}}
 detail = {'summary':summary, 'bars':[{'pipe_ref':'sql:a|c|m|None','status':'running','actual_start':'2026-10-22T00:00:00Z'}]}
 page._engine.get_runs = lambda *a, **k: [summary]

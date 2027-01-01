@@ -509,7 +509,7 @@ def preview_refusal(viewer: Any, connector_keys: str, query: str, instance_keys:
     """
     if viewer is None:
         return None
-    from meerschaum.api.dash import access, pipe_writes, sql_guard
+    from meerschaum.api.dash import access, pipe_writes
     if not viewer.can('pipes:define_sql'):
         return "Your account may not run SQL queries."
     teams = access.assignable_teams(viewer)
@@ -525,7 +525,7 @@ def preview_refusal(viewer: Any, connector_keys: str, query: str, instance_keys:
     )
     if not allowed:
         return message
-    return sql_guard.check_query(viewer, query, pipe)
+    return pipe_writes.check_query(viewer, query, pipe)
 
 
 def register_pipe(

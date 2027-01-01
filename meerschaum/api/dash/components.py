@@ -422,7 +422,7 @@ def build_pages_instance_select(
 ) -> Any:
     """
     The console's global instance selector. Choosing an instance rewrites the `mrsm-instance`
-    cookie (`assets/global_instance.js`, read by `meerschaum.api.dash.engine.global_instance_keys`),
+    cookie (`assets/global_instance.js`, read by `meerschaum.api.dash.instances.global_instance_keys`),
     and the page reloads (the Pipelines pages return to their list).
 
     The Terminal page's selector is `instance-select`, which its own callbacks follow without a

@@ -19,7 +19,7 @@ import dash_bootstrap_components as dbc
 from meerschaum.utils.typing import Any, Dict, List
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.api.dash.callback_group import CallbackGroup
-from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui
+from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui, instances, pipe_refs
 from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 from meerschaum.api.dash.pipeline_management import (
     pipeline_title, count_label, pipes_label, resolved_refs, runs_placeholder,
@@ -45,7 +45,7 @@ def _viewer(session):
 
 
 def _instance(search):
-    return _engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+    return instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
 
 
 def pipeline_path(name, **query) -> str:
@@ -83,7 +83,7 @@ def build_list_cards(registry: str, viewer: Any = None) -> List[Any]:
     """
     from meerschaum.api.dash import access
     viewer = viewer if viewer is not None else access.current_viewer()
-    instance = _engine.get_instance(registry)
+    instance = instances.get_instance(registry)
     registry_parameters = dict(access.pipeline_registry(instance))
     definitions = access.visible_pipelines(instance, viewer=viewer, registry_parameters=registry_parameters)
     if not definitions:
@@ -133,18 +133,17 @@ LIST_ACTIONS = (
 
 def build_list_entry(name, definition, registry, latest, schedules, may_sync=False, manage=(), never='Never run'):
     """One Pipeline's row, and the details its first button opens: its members and recent runs."""
-    from meerschaum.api.dash import access
     targets = definition.get('targets', [])
-    instances = {ref.split('|', 1)[0] for ref in targets}
+    instance_keys = {ref.split('|', 1)[0] for ref in targets}
     status = str((latest or {}).get('status') or '')
     started = str(((latest or {}).get('run') or {}).get('started') or '')
     identity = json.dumps({'name': name, 'instance': registry}, sort_keys=True)
     facts = [pipes_label(definition, latest)]
-    if len(instances) > 1:
-        facts.append(count_label(len(instances), 'instance'))
+    if len(instance_keys) > 1:
+        facts.append(count_label(len(instance_keys), 'instance'))
     if definition.get('hidden_members'):
-        facts.append(access.hidden_label(int(definition['hidden_members'])))
-    synced = [ref for ref in resolved_refs(latest) if not _engine.is_hidden_ref(ref)]
+        facts.append(pipe_refs.hidden_label(int(definition['hidden_members'])))
+    synced = [ref for ref in resolved_refs(latest) if not pipe_refs.is_hidden_ref(ref)]
     preview = [html.Li(_runs.pipe_link(ref)) for ref in targets[:8]]
     if len(targets) > 8:
         preview.append(html.Li(f'{len(targets) - 8} more visible members'))
@@ -196,7 +195,7 @@ def build_list_entry(name, definition, registry, latest, schedules, may_sync=Fal
     ], className='pipeline-list-entry', **{
         'data-pipeline': name, 'data-status': status, 'data-started': started,
         'data-members': len(targets), 'data-refs': json.dumps(sorted({*targets, *synced})),
-        'data-search': ' '.join([name, status, *schedules, *(_engine.ref_label(ref) for ref in targets)]),
+        'data-search': ' '.join([name, status, *schedules, *(pipe_refs.ref_label(ref) for ref in targets)]),
     })
 
 
@@ -238,7 +237,7 @@ def load_runbook_history(is_open, session):
     from meerschaum.api.dash.callbacks.pipelines import build_runs_table
     meta = json.loads(dash.ctx.triggered_id['index'])
     return build_runs_table(_engine.get_runs(
-        _engine.get_instance(meta['instance'], strict=True), limit=20,
+        instances.get_instance(meta['instance'], strict=True), limit=20,
         run_name=meta['name'], viewer=_viewer(session),
     ), table_id='pipeline-row-history-' + meta['name'],
         registry=meta['instance'], pipeline=meta['name'])
@@ -266,7 +265,7 @@ def render_list(pathname, search, session):
 def _pipe_options(instance, viewer) -> List[Dict[str, str]]:
     """The instance's Pipes the viewer may see, as a dropdown's options."""
     try:
-        return [{'label': _engine.ref_label(ref), 'value': ref} for ref in sorted(
+        return [{'label': pipe_refs.ref_label(ref), 'value': ref} for ref in sorted(
             '|'.join((str(pipe.instance_keys), pipe.connector_keys, pipe.metric_key,
                       pipe.location_key or 'None'))
             for pipe in _engine._instance_pipes(instance, viewer=viewer))]
@@ -348,7 +347,7 @@ def list_explore_pipes(pathname, search, ref, session):
         raise PreventUpdate
     options = _pipe_options(_instance(search), _viewer(session))
     if ref and ref.count('|') == 3 and ref not in {option['value'] for option in options}:
-        options.insert(0, {'label': _engine.ref_label(ref), 'value': ref})
+        options.insert(0, {'label': pipe_refs.ref_label(ref), 'value': ref})
     return options
 
 
@@ -385,15 +384,15 @@ def render_explore(pathname, search, session):
         return ui.empty_state('Choose a pipe'), None, hidden, None, hidden
     try:
         viewer = _viewer(session)
-        instance = _engine.get_instance(_engine.split_ref(ref)[0], strict=True)
+        instance = instances.get_instance(pipe_refs.split_ref(ref)[0], strict=True)
         graph = _engine.focus_graph(_engine.dependency_graph(instance, viewer=viewer), ref)
         if ref not in {node['pipe_ref'] for node in graph['nodes']}:
-            raise ValueError(f'{_engine.ref_label(ref)} is not registered.')
+            raise ValueError(f'{pipe_refs.ref_label(ref)} is not registered.')
         refs = sorted(node['pipe_ref'] for node in graph['nodes'])
         canvas = build_pipeline_canvas({**graph, 'focus': ref}, refs, {}, None,
                                        registry=str(instance), read_only=True)
         href = '/dash/pipelines/new?' + urlencode({'members': refs}, doseq=True)
-        return canvas, _engine.pipe_href(ref), {}, href, ({} if viewer.can('pipes:register') else hidden)
+        return canvas, pipe_refs.pipe_href(ref), {}, href, ({} if viewer.can('pipes:register') else hidden)
     except Exception as exc:
         return alert_from_success_tuple((False, str(exc))), None, hidden, None, hidden
 
@@ -437,7 +436,7 @@ def _validate_step(step, draft, registry):
             validate_name(draft.get('name') or '')
         except Exception as exc:
             return str(exc) or 'Choose a name.'
-        if draft['name'] in list_pipelines(_engine.get_instance(registry)):
+        if draft['name'] in list_pipelines(instances.get_instance(registry)):
             return f"Pipeline '{draft['name']}' already exists on {registry}."
     if step == 'members' and not draft.get('members'):
         return 'Choose at least one member.'
@@ -467,7 +466,7 @@ def update_new_draft(prefill, steps, back, forward, name, members, available, pa
     if not _authenticated(session):
         raise PreventUpdate
     trigger = dash.ctx.triggered_id
-    registry = (prefill or {}).get('registry') or str(_engine.get_instance())
+    registry = (prefill or {}).get('registry') or str(instances.get_instance())
     stored = (drafts or {}).get(registry)
     restore_hidden = True
     alert = []
@@ -512,7 +511,7 @@ def update_new_draft(prefill, steps, back, forward, name, members, available, pa
             draft['step'] = STEPS[target]
     options = {}
     for ref in draft['members']:
-        label = _engine.ref_label(ref) + (' (new)' if ref in (draft.get('new_pipes') or {}) else '')
+        label = pipe_refs.ref_label(ref) + (' (new)' if ref in (draft.get('new_pipes') or {}) else '')
         options[ref] = {'label': label, 'value': ref}
     for row in (available or {}).get('options', []):
         options.setdefault(row['value'], row)
@@ -573,7 +572,7 @@ def review(draft, registry) -> Dict[str, Any]:
         if not access.ref_is_visible(viewer, ref) or make_pipe(ref).get_id() is None
     ]
     if missing:
-        problems.append('Missing Pipes: ' + ', '.join(_engine.ref_label(ref) for ref in missing))
+        problems.append('Missing Pipes: ' + ', '.join(pipe_refs.ref_label(ref) for ref in missing))
     try:
         validate_edits({}, [ref for ref in existing if ref not in missing])
     except ValueError as exc:
@@ -581,17 +580,17 @@ def review(draft, registry) -> Dict[str, Any]:
     graph = {'nodes': [], 'edges': [], 'warnings': []}
     present = [ref for ref in existing if ref not in missing]
     if present:
-        graph = _engine.plan_graph(_engine.get_instance(registry), [make_pipe(ref) for ref in present],
+        graph = _engine.plan_graph(instances.get_instance(registry), [make_pipe(ref) for ref in present],
                                    parents=_depth(draft.get('parents'), draft.get('parents_depth')),
                                    children=_depth(draft.get('children'), draft.get('children_depth')))
     planned = {node['pipe_ref'] for node in graph['nodes']}
-    graph['nodes'].extend({'pipe_ref': ref, 'label': _engine.ref_label(ref), 'action': 'root',
+    graph['nodes'].extend({'pipe_ref': ref, 'label': pipe_refs.ref_label(ref), 'action': 'root',
                            'reason': 'New Pipe', 'status': 'never_run'}
                           for ref in members if ref not in planned and ref in new_pipes)
     roles = classify_nodes(graph, members)
     tag = f"pipeline-{draft.get('name', '')}"
     return {'graph': graph, 'problems': problems, 'tag': tag,
-            'tags': [(ref, roles.get(ref, 'explicit')) for ref in sorted(roles, key=_engine.ref_label)],
+            'tags': [(ref, roles.get(ref, 'explicit')) for ref in sorted(roles, key=pipe_refs.ref_label)],
             'new': [ref for ref in members if ref in new_pipes]}
 
 
@@ -604,7 +603,7 @@ def review(draft, registry) -> Dict[str, Any]:
 def render_review(draft, prefill, session):
     if not draft or draft.get('step') != 'review' or not _authenticated(session):
         raise PreventUpdate
-    registry = (prefill or {}).get('registry') or str(_engine.get_instance())
+    registry = (prefill or {}).get('registry') or str(instances.get_instance())
     try:
         result = review(draft, registry)
     except Exception as exc:
@@ -622,15 +621,14 @@ def build_review(draft, result, registry) -> List[Any]:
     nodes = {node['pipe_ref']: node for node in result['graph']['nodes']}
     rows = [html.Tr([
         html.Td(_runs.pipe_link(ref, target='_blank') if ref not in result['new']
-                else html.Code(_engine.ref_label(ref))),
+                else html.Code(pipe_refs.ref_label(ref))),
         html.Td('New pipe' if ref in result['new'] else ROLE_LABELS.get(role, role)),
         html.Td(_engine.action_label(nodes.get(ref, {}).get('action', ''))),
         html.Td(nodes.get(ref, {}).get('bounds_text') or '—'),
     ]) for ref, role in sorted(result['tags'], key=lambda row: list(ROLE_LABELS).index(row[1]))]
     count = count_label(len(rows), 'pipe')
     if result['graph'].get('hidden'):
-        from meerschaum.api.dash.access import hidden_label
-        count += ' and ' + hidden_label(int(result['graph']['hidden']))
+        count += ' and ' + pipe_refs.hidden_label(int(result['graph']['hidden']))
     return [
         html.Div([html.H2(pipeline_title(draft.get('name', '')), className='mrsm-section-title'),
                   html.Span(f'{count} on {registry}', className='mrsm-page-meta')],
@@ -663,7 +661,7 @@ def create_pipeline(clicks, draft, apply_tags, prefill, drafts, session, team=No
     )
     from meerschaum.api.dash.pipeline_editing import make_pipe
     from meerschaum.api.dash import pipe_writes
-    registry = (prefill or {}).get('registry') or str(_engine.get_instance())
+    registry = (prefill or {}).get('registry') or str(instances.get_instance())
     viewer = _viewer(session)
     try:
         if not viewer.can('pipes:register'):
@@ -676,7 +674,7 @@ def create_pipeline(clicks, draft, apply_tags, prefill, drafts, session, team=No
         ### (A member the viewer may not see is one of the review's missing Pipes.)
         if review(draft, registry)['problems']:
             raise ValueError('Resolve the checks before creating this Pipeline.')
-        instance = _engine.get_instance(registry)
+        instance = instances.get_instance(registry)
         for ref, parameters in sorted((draft.get('new_pipes') or {}).items()):
             if ref not in draft['members']:
                 continue

@@ -9,7 +9,7 @@ import json
 import meerschaum as mrsm
 from unittest import mock
 from meerschaum.api import get_api_connector
-from meerschaum.api.dash import access, sql_guard
+from meerschaum.api.dash import access, pipe_writes, sql_guard
 conn = get_api_connector()
 viewer = access.make_viewer('guard-reader', role='editor', teams={'data': 'member'})
 '''
@@ -18,7 +18,6 @@ viewer = access.make_viewer('guard-reader', role='editor', teams={'data': 'membe
 def test_physical_sqlite_targets_and_preview_use_the_shared_guard(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SETUP + '''
-from meerschaum.api.dash import pipe_writes
 from meerschaum.utils.sql import truncate_item_name
 logical = 'hidden_' + 'segment_' * 150
 physical = truncate_item_name(logical, 'sqlite')
@@ -34,16 +33,16 @@ metadata = sql_guard.pipe_metadata(hidden)
 query = 'SELECT * FROM "' + physical + '"'
 out = {
     'physical': physical in metadata['targets'],
-    'definition': sql_guard.check_parameters(viewer, candidate, {'fetch': {'definition': query}}),
-    'preview': sql_guard.check_query(viewer, query, candidate),
-    'target': sql_guard.check_parameters(viewer, candidate, {'target': physical}),
-    'config_target': sql_guard.check_parameters(viewer, candidate,
+    'definition': pipe_writes.check_parameters(viewer, candidate, {'fetch': {'definition': query}}),
+    'preview': pipe_writes.check_query(viewer, query, candidate),
+    'target': pipe_writes.check_parameters(viewer, candidate, {'target': physical}),
+    'config_target': pipe_writes.check_parameters(viewer, candidate,
         {'target': 'MRSM{meerschaum:instance}'}),
     'inserted_target': pipe_writes._check_sql(viewer, candidate,
         {'target': '{{ self.parameters["t"] }}', 't': 'a'},
         {'target': '{{ self.parameters["t"] }}', 't': 'mrsm_users'})[1],
-    'quoted_table': sql_guard.check_query(viewer, 'SELECT 1 AS "{{ self }}"', candidate),
-    'internal': sql_guard.check_parameters(viewer,
+    'quoted_table': pipe_writes.check_query(viewer, 'SELECT 1 AS "{{ self }}"', candidate),
+    'internal': pipe_writes.check_parameters(viewer,
         mrsm.Pipe('mrsm', 'users', instance=conn, temporary=True), {}),
     'visible_internal': access.can_see_pipe(viewer, {'target': 'mrsm_users'}, instance=conn),
     'config_column': pipe_writes._check_sql(viewer, candidate,
@@ -108,16 +107,16 @@ permissions_config['instances']['allow_multiple_instances'] = True
 permissions_config['instances']['allowed_instance_keys'] = ['*']
 out = {
     'source_key': sql_guard.pipe_metadata(candidate)['definition_instance_keys'],
-    'hidden': sql_guard.check_parameters(viewer, candidate,
+    'hidden': pipe_writes.check_parameters(viewer, candidate,
         {'fetch': {'definition': 'SELECT * FROM source_secret'}}),
-    'preview_hidden': sql_guard.check_query(viewer, 'SELECT * FROM source_secret', candidate),
-    'visible': sql_guard.check_query(viewer, 'SELECT * FROM source_public', candidate),
+    'preview_hidden': pipe_writes.check_query(viewer, 'SELECT * FROM source_secret', candidate),
+    'visible': pipe_writes.check_query(viewer, 'SELECT * FROM source_public', candidate),
 }
 permissions_config['instances']['allowed_instance_keys'] = [str(conn)]
-out['policy'] = sql_guard.check_query(viewer, 'SELECT 1', candidate)
+out['policy'] = pipe_writes.check_query(viewer, 'SELECT 1', candidate)
 permissions_config['instances']['allowed_instance_keys'] = ['*']
 source.teams = ['ops']
-out['teams'] = sql_guard.check_query(viewer, 'SELECT 1', candidate)
+out['teams'] = pipe_writes.check_query(viewer, 'SELECT 1', candidate)
 print('JSON:' + json.dumps(out))
 assert secret.delete()[0] and public.delete()[0]
 '''))
@@ -131,7 +130,7 @@ def test_pipes_with_a_hidden_table_are_hidden(sandbox):
     """As on the API: by the table's name, through a template and through a `reference`."""
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SETUP + '''
-from meerschaum.api.dash import access, pipe_writes
+from meerschaum.api.dash import pipe_refs
 pipes = {
     'boss': {'target': 'Shared_Table', 'access': {'team': 'ops', 'visibility': 'private'}},
     'middle': {'target': 'shared_table'},
@@ -145,7 +144,7 @@ for pipe in made.values():
     assert pipe.register()[0]
 access._forget_refs(None)
 seen = access.visible_registrations(viewer, conn, connector_keys=['guard:shared'])
-refs = [access.pipe_ref(str(conn), 'guard:shared', name, None) for name in pipes]
+refs = [pipe_refs.pipe_ref(str(conn), 'guard:shared', name, None) for name in pipes]
 def relation(key):
     return pipe_writes._check_references(viewer, made['other'], {}, {key: made['boss'].meta})[0]
 print('JSON:' + json.dumps({
@@ -155,7 +154,7 @@ print('JSON:' + json.dumps({
                    if '|guard:shared|' in ref),
     'subset': sorted(ref.split('|')[2] for ref in access.visible_ref_subset(viewer, refs)),
     'data': sorted(name for name, pipe in made.items()
-                   if sql_guard.check_pipe_targets(viewer, pipe, pipes[name]) is None),
+                   if access.check_pipe_targets(viewer, pipe, pipes[name]) is None),
     'relations': [relation(key) for key in ('reference', 'parents', 'child')],
 }))
 for pipe in made.values():
@@ -175,7 +174,7 @@ narrow = SimpleNamespace(no_auth=False, is_admin=True, can=lambda permission: Fa
 candidate = mrsm.Pipe(str(conn), 'narrow', instance=conn, temporary=True)
 parameters = {'fetch': {'definition': 'SELECT 1'}}
 print('JSON:' + json.dumps({
-    'parameters': sql_guard.check_parameters(narrow, candidate, parameters),
+    'parameters': pipe_writes.check_parameters(narrow, candidate, parameters),
     'preview': new_pipe.preview_refusal(narrow, str(conn), 'SELECT 1', str(conn)),
     'write': pipe_writes._check_sql(narrow, candidate, {}, parameters),
 }))

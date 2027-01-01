@@ -32,6 +32,7 @@ import os
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, SuccessTuple, Tuple
+from meerschaum.api.dash import instances, viewer as viewer_model
 from meerschaum.api.dash.connectors_file import (
     CONFIG_LOCK,
     connectors_file,
@@ -405,9 +406,8 @@ def instance_policy_warning(instance: Optional[str], conn: Any = None) -> Option
     """
     if not instance:
         return None
-    from meerschaum.api.dash.engine import instance_policy_problem
     default_keys = str(conn) if conn is not None else None
-    problem = instance_policy_problem(str(instance), default_keys=default_keys)
+    problem = instances.instance_policy_problem(str(instance), default_keys=default_keys)
     if not problem:
         return None
     return (
@@ -467,7 +467,6 @@ def create_team(
     connector `sql:<slug>` are made first on the server of `base`, and that connector becomes the
     team's default instance; with `'instance'`, `instance` (if any) is its default instance.
     """
-    from meerschaum.api.dash import access
     name = str(name or '').strip()
     storage = str(storage or 'instance')
     if storage not in ('database', 'schema', 'instance'):
@@ -560,7 +559,7 @@ def create_team(
                 f"not registered: {message}"
             )
         return False, message
-    access.forget()
+    viewer_model.forget()
     policy_warning = instance_policy_warning(instance, conn=target_conn)
     if policy_warning:
         notes.append(policy_warning)
@@ -604,7 +603,6 @@ def edit_team_settings(
     Change a team's settings (administrators only, checked by the caller). Its database and
     Grafana organization are kept as they are.
     """
-    from meerschaum.api.dash import access
     conn = conn if conn is not None else _api_connector()
     existing = get_team_attributes(name, conn)
     if existing is None:
@@ -627,7 +625,7 @@ def edit_team_settings(
         return False, str(e)
     if not success:
         return False, message
-    access.forget()
+    viewer_model.forget()
     message = f"Saved the settings of team '{name}'."
     policy_warning = instance_policy_warning(instance, conn=conn)
     if policy_warning:

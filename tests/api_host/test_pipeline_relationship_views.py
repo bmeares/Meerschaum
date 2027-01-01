@@ -69,7 +69,7 @@ parent = 'sql:apihosttest|sql:source|raw|None'
 child = 'sql:apihosttest|sql:source|clean|None'
 other = 'sql:apihosttest|sql:source|report|None'
 definition = {'id':'daily-id','name':'daily','registry':'sql:apihosttest','targets':[child]}
-page._engine.get_instance = lambda *a,**k: 'sql:apihosttest'
+page.instances.get_instance = lambda *a,**k: 'sql:apihosttest'
 page._engine.plan_graph = lambda *a,**k: (_ for _ in ()).throw(AssertionError('canvas planned a sync'))
 calls=[]
 def graph(instance,pipes,parents=None,children=None,**kw):

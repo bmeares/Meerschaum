@@ -89,10 +89,10 @@ def load_pipes_rows(
     }
     if not refreshed and (page_meta or {}).get('instance_blocked'):
         return store, []
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import instances
     instance = None
     try:
-        instance = engine.get_instance(instance_keys, strict=True)
+        instance = instances.get_instance(instance_keys, strict=True)
         rows = pipes_table.list_rows(
             instance, viewer=viewer, max_age=_pipes_filters.SAME_LOAD_SECONDS, **store['filters'],
         )
@@ -646,9 +646,9 @@ def copy_pipe_click(n_clicks, connector_keys, metric_key, location_key, instance
     if not allowed:
         return alert_from_success_tuple((False, reason)), dash.no_update, dash.no_update, dash.no_update
     pipe = _meta_pipe(meta, session_data)
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import instances
     try:
-        engine.get_instance(instance_keys, strict=True)
+        instances.get_instance(instance_keys, strict=True)
     except Exception as e:
         return alert_from_success_tuple((False, str(e))), dash.no_update, dash.no_update, dash.no_update
     destination, message = pipe_detail.copy_destination(
@@ -1005,9 +1005,9 @@ def preview_new_pipe(n_clicks, connector_keys, query, instance_keys, datetime_co
     allowed, reason = viewer.can_register_pipes()
     if not allowed:
         return alert_from_success_tuple((False, reason)), dash.no_update, dash.no_update
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import instances
     try:
-        instance_keys = str(engine.get_instance(instance_keys, strict=True))
+        instance_keys = str(instances.get_instance(instance_keys, strict=True))
     except Exception as e:
         return alert_from_success_tuple((False, str(e))), dash.no_update, dash.no_update
     ### The query runs with the connector's credentials: the same checks as a SQL definition.
@@ -1075,9 +1075,9 @@ def register_new_pipe(
     if keys is None:
         return refuse(**errors)
     connector_keys, metric_key, location_key = keys
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import instances
     try:
-        instance_keys = str(engine.get_instance(instance_keys, strict=True))
+        instance_keys = str(instances.get_instance(instance_keys, strict=True))
     except Exception as e:
         return refuse(instance=str(e))
     parameters, message = new_pipe.build_parameters(

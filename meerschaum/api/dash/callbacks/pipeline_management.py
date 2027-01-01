@@ -5,7 +5,7 @@ from dash import Input, Output, State, ALL, html
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash import access, engine, ui
+from meerschaum.api.dash import access, engine, ui, instances, pipe_refs
 from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.pipeline_management import job_buttons
@@ -70,7 +70,7 @@ def name_from_path(pathname, search=''):
 
 
 def _instance(search):
-    return engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+    return instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
 
 
 def _draft_changes(draft, definition, layout=None):
@@ -102,7 +102,7 @@ def read_selection(pathname, name, search, refresh, session, current=None, curre
         raise PreventUpdate
     _require_session(session)
     query = parse_qs((search or '').lstrip('?'))
-    instance = engine.get_instance(query.get('instance', [None])[0])
+    instance = instances.get_instance(query.get('instance', [None])[0])
     requested = name_from_path(pathname, search)
     if requested and dash.ctx.triggered_id in ('pipelines-location', None):
         name = requested
@@ -170,7 +170,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
     _require_session(session)
     completed = []
     try:
-        instance = engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
         from meerschaum.core.Pipeline._saved import _mutation_lock, validate_name
         with _mutation_lock(instance):
             validate_name(selected if dash.ctx.triggered_id == 'pipeline-delete-confirm' else name or selected)
@@ -213,7 +213,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                 for ref in draft.get('targets', []):
                     new = ref in (draft.get('new_pipes') or {}) and access.is_new_ref(viewer, ref)
                     if not new and not access.ref_is_visible(viewer, ref):
-                        raise PermissionError(f'{engine.ref_label(ref)} is not available.')
+                        raise PermissionError(f'{pipe_refs.ref_label(ref)} is not available.')
                 shown_draft = dict(draft)
                 draft['targets'] = list(dict.fromkeys([*draft.get('targets', []), *kept_hidden]))
                 previous = definitions.get(selected) if selected else None
@@ -289,7 +289,7 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
     from meerschaum.jobs import Job, get_jobs
     message = None
     try:
-        instance = engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
         jobs = get_jobs()
         def belongs(job):
             args = job.sysargs
@@ -365,7 +365,7 @@ def copy_job_settings(clicks, pipeline, search, session):
     if source is None:
         raise PreventUpdate
     args = source.sysargs
-    instance = engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+    instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
     if (args[:3] not in (['sync', 'pipeline', pipeline], ['sync', 'pipelines', pipeline]) or '-i' not in args
             or args.index('-i') + 1 >= len(args) or args[args.index('-i') + 1] != str(instance)):
         raise PreventUpdate
@@ -394,7 +394,7 @@ def select_or_run_pipeline(run_clicks, name, search, session):
     from meerschaum.core.Pipeline._saved import validate_name
     try:
         validate_name(name)
-        instance = engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
         ### Every member it would sync must be the viewer's to change.
         _require_members_rights(session, name, instance, 'pipes:write')
         definition = list_pipelines(instance).get(name)
@@ -426,7 +426,7 @@ def select_or_run_pipeline(run_clicks, name, search, session):
                 dash.set_props('pipeline-current-run', {'data': {
                     'run_id': run_id, 'instance': str(instance), 'pipeline': name,
                     'job': result['job'],
-                    'labels': {ref: engine.ref_label(ref) for ref in sorted(targets)},
+                    'labels': {ref: pipe_refs.ref_label(ref) for ref in sorted(targets)},
                 }})
             dash.set_props('pipelines-interval', {'interval': 2000})
         return [] if result['success'] else alert_from_success_tuple((False, result['msg']))
@@ -534,7 +534,7 @@ def analyze_selection(analyze, apply, name, proposal, search, session):
     if not name:
         return [], None, alert_from_success_tuple((False, 'Select a registered Pipeline first.'))
     try:
-        instance = engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
         ### Analyze lists every pipe the Pipeline reaches, and Apply edits their tags: both are for
         ### a viewer who may change each of them.
         _require_members_rights(session, name, instance, 'pipes:write')
@@ -550,7 +550,7 @@ def analyze_selection(analyze, apply, name, proposal, search, session):
         for change in proposal.get('changes', []):
             changes.setdefault(change['pipe_ref'], []).append(f"{change['action']} {change['tag']}")
         rows = [html.Tr([
-            html.Td(html.Code(engine.ref_label(ref))), html.Td(reasons.get(ref, 'No longer selected')),
+            html.Td(html.Code(pipe_refs.ref_label(ref))), html.Td(reasons.get(ref, 'No longer selected')),
             html.Td('; '.join(changes.get(ref, [])) or 'No tag change'),
             html.Td(', '.join(proposal.get('shared', {}).get(ref, [])) or '—'),
         ]) for ref in sorted(set(reasons) | set(changes))]
@@ -641,7 +641,7 @@ def edit_draft(definition, members, parents, children, discard, undo, redo, cont
     # Options and values must hydrate atomically. Retain unavailable members too.
     options = {row['value']: row for row in (available or {}).get('options', [])}
     for ref in state['targets']:
-        options.setdefault(ref, {'label': engine.ref_label(ref), 'value': ref})
+        options.setdefault(ref, {'label': pipe_refs.ref_label(ref), 'value': ref})
     changes = _draft_changes(state, definition)
     return (state if state != draft else dash.no_update,
             state['targets'], bool(state['parents']), bool(state['children']), list(options.values()),
@@ -659,7 +659,7 @@ def find_or_add_pipe(trigger, instance, connector, metric, location, parameters,
     import meerschaum as mrsm
     options = {row['value']: row for row in (existing or {}).get('options', [])}
     try:
-        instance = instance or str(engine.get_instance())
+        instance = instance or str(instances.get_instance())
         if trigger == f'{prefix}-add-register':
             if not connector or not metric:
                 raise ValueError('Connector and metric keys are required.')
@@ -670,12 +670,12 @@ def find_or_add_pipe(trigger, instance, connector, metric, location, parameters,
             if pipe.get_id() is not None:
                 raise ValueError(f'{pipe} already exists. Use Find Pipes.')
             ref = '|'.join((str(pipe.instance_keys), connector, metric, location or 'None'))
-            options[ref] = {'label': engine.ref_label(ref) + ' (new)', 'value': ref}
+            options[ref] = {'label': pipe_refs.ref_label(ref) + ' (new)', 'value': ref}
             return {'options': list(options.values()), 'add': ref, 'new': {ref: values}}, []
-        for pipe in engine._instance_pipes(engine.get_instance(instance, strict=True), viewer=viewer):
+        for pipe in engine._instance_pipes(instances.get_instance(instance, strict=True), viewer=viewer):
             ref = '|'.join((str(pipe.instance_keys), pipe.connector_keys,
                             pipe.metric_key, pipe.location_key or 'None'))
-            options[ref] = {'label': engine.ref_label(ref), 'value': ref}
+            options[ref] = {'label': pipe_refs.ref_label(ref), 'value': ref}
         return {'options': list(options.values()), 'add': None}, []
     except Exception as exc:
         return {'options': list(options.values())}, alert_from_success_tuple((False, str(exc)))
@@ -1045,8 +1045,8 @@ def propose_edge(proposal, draft):
         edit = edits.get(child) or {'baseline': fingerprint(actual), 'parameters': deepcopy(actual)}
         parameters = edit['parameters']
         if (parent, child) in dependencies(child, parameters):
-            raise ValueError(f'{engine.ref_label(parent)} is already a parent of {engine.ref_label(child)}.')
-        instance, connector, metric, location = engine.split_ref(parent)
+            raise ValueError(f'{pipe_refs.ref_label(parent)} is already a parent of {pipe_refs.ref_label(child)}.')
+        instance, connector, metric, location = pipe_refs.split_ref(parent)
         reference = {'connector_keys': connector, 'metric_key': metric}
         if location is not None:
             reference['location_key'] = location

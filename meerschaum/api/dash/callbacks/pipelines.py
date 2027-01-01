@@ -36,7 +36,7 @@ def _visible_ref(ref, session) -> bool:
     return bool(ref) and access.ref_is_visible(
         access.resolve_viewer(session), str(ref),
     )
-from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui
+from meerschaum.api.dash import engine as _engine, pipeline_runs as _runs, ui, instances, pipe_refs
 from meerschaum.api.dash.callbacks import pipeline_flush as _flush
 from meerschaum.api.dash.pipeline_canvas import GROUP_THRESHOLD, build_pipeline_canvas
 from meerschaum.api.dash.pipeline_runs import (
@@ -152,7 +152,7 @@ def inspect_stage(clicks, definition, close_clicks, session_data, edit=False, dr
         raise PreventUpdate
     from meerschaum.api.dash import access
     viewer = access.resolve_viewer(session_data)
-    instance_keys, connector_keys, metric_key, location_key = _engine.split_ref(ref)
+    instance_keys, connector_keys, metric_key, location_key = pipe_refs.split_ref(ref)
     visible = access.visible_pipe(connector_keys, metric_key, location_key, instance_keys, viewer=viewer)
     may_sync = visible is not None and access.can_edit_pipe(viewer, visible, instance=visible.instance_keys)
     dash.set_props('pipeline-inspector', {'hidden': False})
@@ -162,7 +162,7 @@ def inspect_stage(clicks, definition, close_clicks, session_data, edit=False, dr
     dash.set_props('pipeline-selection', {'data': selection})
     current = draft if draft and draft.get('definition_id') == (definition or {}).get('id', (definition or {}).get('name')) else definition
     return [
-        html.Div([html.H2(html.Code(_engine.ref_label(ref)), className='mrsm-section-title'),
+        html.Div([html.H2(html.Code(pipe_refs.ref_label(ref)), className='mrsm-section-title'),
                   html.Button(build_icon('x'), id='pipeline-inspector-close', n_clicks=0,
                               title='Close pipe details', className='btn btn-secondary btn-sm',
                               **{'aria-label': 'Close pipe details'})], className='pipeline-inspector-header'),
@@ -173,7 +173,7 @@ def inspect_stage(clicks, definition, close_clicks, session_data, edit=False, dr
             dbc.Button('Sync this Pipe', id='pipeline-node-sync', size='sm',
                        style=(None if may_sync else {'display': 'none'})),
             dbc.Button('View output', id='pipeline-node-view-output', size='sm', color='secondary'),
-            html.A('Open Pipe', href=_engine.pipe_href(ref), target='_blank', rel='noopener noreferrer',
+            html.A('Open Pipe', href=pipe_refs.pipe_href(ref), target='_blank', rel='noopener noreferrer',
                    className='btn btn-secondary btn-sm pipeline-open-pipe'),
         ], className='pipeline-node-actions'),
         html.Details([
@@ -214,7 +214,7 @@ def load_inspector_section(selection, section, resolve, retry, session):
     ### The selection is the browser's: its pipe must be one the viewer may see.
     if not _visible_ref(ref, session):
         raise PreventUpdate
-    instance, connector, metric, location = _engine.split_ref(ref)
+    instance, connector, metric, location = pipe_refs.split_ref(ref)
     pipe = mrsm.Pipe(connector, metric, location, instance=instance)
     if section in ('query', 'parameters', None, ''):
         from meerschaum.api.dash import access, editors
@@ -316,7 +316,7 @@ def sync_selected_pipe(clicks, context, selection, scope, begin, end, pipeline, 
     from meerschaum.api.dash.sessions import get_username_from_session
     from meerschaum.api.dash import access
     try:
-        instance, connector, metric, location = _engine.split_ref(ref)
+        instance, connector, metric, location = pipe_refs.split_ref(ref)
         viewer = access.resolve_viewer(session)
         pipe = access.visible_pipe(connector, metric, location, instance, viewer=viewer)
         if pipe is None:
@@ -345,12 +345,12 @@ def sync_selected_pipe(clicks, context, selection, scope, begin, end, pipeline, 
                                 if definition and definition.get('name') == pipeline else {})})
         if result['success']:
             dash.set_props('pipeline-node-run', {'data': {
-                'ref': ref, 'label': _engine.ref_label(ref), 'scope': scope, 'run_id': run_id, 'instance': instance,
+                'ref': ref, 'label': pipe_refs.ref_label(ref), 'scope': scope, 'run_id': run_id, 'instance': instance,
                 'session_id': (session or {}).get('session-id'), 'begin': begin, 'end': end,
                 'job': result['job'], 'stream': result['stream'],
                 'events_stream': _engine.run_events_stream_path(
                     run_id, instance, wait=NODE_RUN_STREAM_WAIT)}})
-            dash.set_props('pipeline-node-run-label', {'children': f"{_engine.ref_label(ref)} · {scope} · {begin or 'last sync'} → {end or 'latest data'} · {run_id} · {result['job']}"})
+            dash.set_props('pipeline-node-run-label', {'children': f"{pipe_refs.ref_label(ref)} · {scope} · {begin or 'last sync'} → {end or 'latest data'} · {run_id} · {result['job']}"})
             dash.set_props('pipelines-interval', {'interval': FALLBACK_POLL_MS})
         return alert_from_success_tuple((result['success'], result['msg']))
     except Exception as exc:
@@ -440,7 +440,7 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
         raise PreventUpdate
     if not definition:
         return []
-    instance = _engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+    instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
     try:
         valid_draft = draft and draft.get('definition_id') == definition.get('id', definition.get('name'))
         selection = draft if valid_draft else definition
@@ -471,7 +471,7 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
         for node in graph['nodes']:
             node['shared_with'] = sorted(shared.get(node['pipe_ref'], []))
         planned = {node['pipe_ref'] for node in graph['nodes']}
-        graph['nodes'].extend({'pipe_ref': ref, 'label': _engine.ref_label(ref), 'action': 'root',
+        graph['nodes'].extend({'pipe_ref': ref, 'label': pipe_refs.ref_label(ref), 'action': 'root',
                                'reason': 'New Pipe', 'status': 'never_run'}
                               for ref in targets if ref not in planned)
         if valid_draft and draft.get('pipe_edits'):
@@ -534,7 +534,7 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
                          *filters.values()))):
         raise PreventUpdate
     try:
-        instance = _engine.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
         runs = _engine.get_runs(
             instance,
             run_id=None,
@@ -704,7 +704,7 @@ def render_events(store, n_intervals, stage, search, session_data, run_tick=None
     if not run_id or not _may_read(session_data):
         return ''
     try:
-        rows = _engine.get_run_events(_engine.get_instance(
+        rows = _engine.get_run_events(instances.get_instance(
             parse_qs((search or '').lstrip('?')).get('instance', [None])[0]), run_id)
     except Exception as e:
         return f"Events unavailable: {e}"
@@ -875,7 +875,7 @@ def node_events(runs, ticks, session, run_tick=None):
             if run.get('scope') == 'pipeline':
                 ### A Pipeline run's history is readable like any run on the Runs view; only its
                 ### own job (when this session started it) can tell that it still runs.
-                rows = _engine.get_run_events(_engine.get_instance(run['instance'], strict=True), run['run_id'])
+                rows = _engine.get_run_events(instances.get_instance(run['instance'], strict=True), run['run_id'])
                 finished = any(row.get('event') == 'run_finished' for row in rows)
                 worker_status = 'stopped' if finished else 'running'
                 if run.get('job') and not finished:
@@ -894,7 +894,7 @@ def node_events(runs, ticks, session, run_tick=None):
                     raise ValueError('This execution is unavailable or belongs to another session.')
                 worker_status = job.status
                 ended = str(job.ended) if job.ended else None
-                rows = _engine.get_run_events(_engine.get_instance(run['instance'], strict=True), run['run_id'])
+                rows = _engine.get_run_events(instances.get_instance(run['instance'], strict=True), run['run_id'])
             for row in rows:
                 ref, event = row.get('pipe_ref'), row.get('event')
                 if not ref:

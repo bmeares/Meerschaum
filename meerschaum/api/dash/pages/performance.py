@@ -13,7 +13,7 @@ def _label(text, control):
 
 
 def route(pathname=None, href=None):
-    from meerschaum.api.dash.engine import page_instance
+    from meerschaum.api.dash.instances import page_instance
     selected = performance.selection(href)
     requested = selected['instance']
     instance, problem, _ = page_instance(requested)

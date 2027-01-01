@@ -43,7 +43,7 @@ import meerschaum as mrsm
 from dash._callback_context import context_value
 from dash._utils import AttributeDict
 from meerschaum.api import get_api_connector
-from meerschaum.api.dash import build_dash_app, access
+from meerschaum.api.dash import build_dash_app, pipe_refs
 from meerschaum.core.Pipeline._saved import registration, list_pipelines
 build_dash_app()
 from meerschaum.api.dash.callbacks.pipeline_pages import create_pipeline
@@ -51,7 +51,7 @@ conn = get_api_connector()
 session = sign_in('review-owner', teams={'review-team': 'member'})
 member = mrsm.Pipe('review:src', 'member', instance=conn)
 assert member.register()[0]
-draft = {'name': 'review-invalid', 'members': [access.pipe_ref(str(conn), 'review:src', 'member', None)]}
+draft = {'name': 'review-invalid', 'members': [pipe_refs.pipe_ref(str(conn), 'review:src', 'member', None)]}
 context_value.set(AttributeDict(triggered_inputs=[{'prop_id': 'pipeline-new-create.n_clicks', 'value': 1}]))
 create_pipeline(1, draft, False, {'registry': str(conn)}, {}, session, 'another-team', 'private')
 invalid_written = 'review-invalid' in list_pipelines(conn)

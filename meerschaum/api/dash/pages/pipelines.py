@@ -43,7 +43,7 @@ def _query(href):
 
 
 def _registry(query):
-    from meerschaum.api.dash.engine import display_instance_keys
+    from meerschaum.api.dash.instances import display_instance_keys
     return display_instance_keys(query.get('instance', [None])[0])
 
 
@@ -111,7 +111,7 @@ def route(pathname, href=None):
 
 def _with_instance_alert(layout, query):
     """A refused (or invalid) requested or global instance is named above the page."""
-    from meerschaum.api.dash.engine import instance_problem
+    from meerschaum.api.dash.instances import instance_problem
     problem = instance_problem(query.get('instance', [None])[0])
     if not problem:
         return layout
@@ -230,7 +230,7 @@ def new_layout(registry, query):
 
 def explore_layout(registry, query):
     """One Pipe's connected graph, read-only, with Save as Pipeline. The Pipe is chosen here."""
-    from meerschaum.api.dash.engine import ref_label
+    from meerschaum.api.dash.pipe_refs import ref_label
     ref = (query.get('pipe') or [''])[0]
     ### Shown with a graph (`render_explore`).
     actions = [

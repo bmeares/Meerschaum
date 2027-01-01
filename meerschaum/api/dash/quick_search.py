@@ -205,7 +205,7 @@ def answer(
     match and their number (`matching`). `recent` names pipes (their links) to include even when
     the instance has too many to send. `failed` names the groups that could not be read.
     """
-    from meerschaum.api.dash import engine, pipes_table
+    from meerschaum.api.dash import pipes_table, instances
     from meerschaum.api.dash.components import _console_tables, _is_served, nav_section_allowed
     viewer = state['viewer']
     words = query_words(query)
@@ -228,8 +228,8 @@ def answer(
 
     ### As on the pages: an instance the viewer may not use is never read.
     try:
-        instance_keys, _, blocked = engine.page_instance()
-        instance = None if blocked else engine.get_instance(instance_keys, strict=True)
+        instance_keys, _, blocked = instances.page_instance()
+        instance = None if blocked else instances.get_instance(instance_keys, strict=True)
     except Exception:
         instance_keys, instance = '', None
         failed.append('Pipes')

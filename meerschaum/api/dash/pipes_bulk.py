@@ -286,12 +286,12 @@ def outcomes_since(viewer: Any, refs: Iterable[Any], since: Any = None) -> Tuple
     by another job counts, as it is the pipe's latest result. Only pipes the viewer may see are
     counted by what became of them.
     """
-    from meerschaum.api.dash import engine, overview, pipeline_runs
+    from meerschaum.api.dash import overview, pipeline_runs, instances
     refs = {ref for ref in refs if isinstance(ref, str) and ref.count('|') >= 3}
     failed = unknown = 0
     for keys in {ref.split('|', 1)[0] for ref in refs}:
         try:
-            instance = engine.get_instance(keys, strict=True)
+            instance = instances.get_instance(keys, strict=True)
             visible = {row['ref'] for row in pipes_table.listing(instance, viewer=viewer)} & refs
             statuses = overview.get_sync_statuses(instance, strict=True)
         except Exception:

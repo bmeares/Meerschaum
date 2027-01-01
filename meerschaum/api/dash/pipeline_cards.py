@@ -8,9 +8,9 @@ from meerschaum.api.dash.pipeline_management import count_label, pipes_label, ru
 
 def get_pipeline_cards(state):
     """The saved Pipelines of the instance the session's viewer may see (`access.visible_pipelines`)."""
-    from meerschaum.api.dash import engine, access
+    from meerschaum.api.dash import access, instances
     instance = state.get('instance-select.value')
-    connector = engine.get_instance(instance)
+    connector = instances.get_instance(instance)
     registry = str(connector)
     viewer = access.resolve_viewer((state or {}).get('session-store.data', None) or {})
     definitions = access.visible_pipelines(connector, viewer=viewer, definitions=list_pipelines(connector))

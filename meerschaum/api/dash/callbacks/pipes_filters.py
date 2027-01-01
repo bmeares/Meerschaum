@@ -49,10 +49,10 @@ def init_pipes_filters(pathname, search, page_meta, session_data):
         raise PreventUpdate
     filters = pipes_table.filters_from_search(search)
     instance_keys = (page_meta or {}).get('instance') or pipes_table.global_instance_keys()
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import instances
     try:
         options = pipes_table.filter_options(
-            engine.get_instance(instance_keys, strict=True),
+            instances.get_instance(instance_keys, strict=True),
             viewer=viewer,
             max_age=SAME_LOAD_SECONDS,
         )

@@ -15,7 +15,7 @@ Stdlib-only and about a second. The rules:
  1. local-server-http: no raw HTTP client in `meerschaum/api/` outside the hardened transport.
  2. single-home: helpers that exist exactly once (the Console viewer, the SQL guard's lexer, the
     engine-state reset) are not defined a second time elsewhere.
- 3. dash-import-cycles: no import cycle in `meerschaum/api/dash/` beyond a shrinking list.
+ 3. dash-import-cycles: no import cycle in `meerschaum/api/dash/`, imports inside functions included.
  4. sql-canonical-schema: the SQL instance connector checks its schema through `ensure_schema`.
  5. test-layout: every Rust test module is compiled (declared from its suite's `main.rs`), every
     single-file test binary is listed with its reason, the per-crate binary ceilings hold, and no
@@ -251,22 +251,6 @@ def check_single_home(root: Path = ROOT) -> list[str]:
 # Rule 3: import cycles in meerschaum/api/dash/
 # ---------------------------------------------------------------------------
 
-PLUGIN_CLUSTER_EXACT: frozenset[str] = frozenset({
-    'meerschaum.api.dash.plugins',
-    'meerschaum.api.dash.plugin_sources',
-    'meerschaum.api.dash.plugin_upload',
-    'meerschaum.api.dash.plugin_publish',
-    'meerschaum.api.dash.pages.plugins',
-    'meerschaum.api.dash.callbacks.plugins',
-})
-
-
-def _is_plugin_cluster_module(mod: str) -> bool:
-    return mod in PLUGIN_CLUSTER_EXACT or mod == 'meerschaum.api.dash._plugins' or mod.startswith(
-        'meerschaum.api.dash._plugins.'
-    )
-
-
 def _file_to_module(root: Path, path: Path) -> str:
     parts = list(path.relative_to(root).with_suffix('').parts)
     if parts[-1] == '__init__':
@@ -385,25 +369,12 @@ def _shortest_path(adj: dict[str, set[str]], start: str, goal: str) -> list[str]
     return None
 
 
-def dash_cycle_edges(root: Path, ast_cache: dict[Path, ast.AST] | None = None) -> dict[str, int]:
-    """Every import edge inside a cycle of `meerschaum/api/dash/`, as `"a -> b"` keys."""
-    mods, graph, _ = _build_dash_import_graph(root, ast_cache)
-    edges: dict[str, int] = {}
-    for scc in _tarjan_sccs(set(mods), graph):
-        members = set(scc)
-        for u in scc:
-            for v in graph.get(u, ()):
-                if v in members:
-                    edges[f'{u} -> {v}'] = 1
-    return edges
-
-
 def check_dash_import_cycles(
     root: Path = ROOT,
     *,
     ast_cache: dict[Path, ast.AST] | None = None,
 ) -> list[str]:
-    """Rule 3: `sessions` never reaches `access`, the plugin cluster is acyclic, and cycles only shrink."""
+    """Rule 3: `sessions` never reaches `access`, and no modules import each other in a circle."""
     dash_dir = root / 'meerschaum' / 'api' / 'dash'
     if not dash_dir.is_dir():
         return [f'[dash-import-cycles] missing directory: {_rel(root, dash_dir)}']
@@ -420,15 +391,15 @@ def check_dash_import_cycles(
                 f'meerschaum.api.dash.access (directly or transitively): {" ; ".join(steps)}'
             )
 
-    plugin_mods = {m for m in mods if _is_plugin_cluster_module(m)}
-    for scc in _tarjan_sccs(plugin_mods, graph):
+    for scc in _tarjan_sccs(set(mods), graph):
         members = set(scc)
         edges = [
             f'{_rel(root, mods[u])}:{min(edge_locs[(u, v)])} -> {v}'
             for u in scc for v in sorted(graph.get(u, ())) if v in members
         ]
         violations.append(
-            f'[dash-import-cycles] plugin cluster must have 0 cycles; found SCC ({", ".join(scc)}): '
+            f'[dash-import-cycles] these modules import each other ({", ".join(scc)}); move what they share '
+            'into a module below them: '
             + ' ; '.join(edges)
         )
     return violations
@@ -958,7 +929,6 @@ RATCHETS: dict[str, str] = {
     'history_names': 'files and directories named after development history (w<N>_, rc<N>_, fx<N>, wave)',
     'print_calls': '`print(` calls per file in meerschaum/ (use warn / info / dprint)',
     'stale_test_references': 'docs owned elsewhere that still name test or source files or targets that moved',
-    'dash_cycle_edges': 'import edges inside a cycle of meerschaum/api/dash/',
 }
 
 
@@ -1025,7 +995,6 @@ def measure_ratchets(
         'stale_test_references': {
             rel: len(refs) for rel, refs in (stale_test_references(root) if stale is None else stale).items()
         },
-        'dash_cycle_edges': dash_cycle_edges(root, ast_cache) if (root / 'meerschaum/api/dash').is_dir() else {},
     }
 
 

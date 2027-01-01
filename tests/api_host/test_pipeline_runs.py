@@ -84,7 +84,7 @@ from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash import pipeline_runs as runs, access
 access.visible_pipelines = lambda *args, **kwargs: {'daily': {'name': 'daily', 'revision': 4}}
-runs._engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
+runs.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 runs._engine.run_belongs_to_pipeline = lambda *args: True
 runs._engine.get_run_detail = lambda *args, **kwargs: DETAIL
 for status, opened in (('failed', 4), ('succeeded', 4), ('running', None)):
@@ -114,7 +114,7 @@ as_viewer()
 updates = {}
 dash.ctx = SimpleNamespace(triggered_id='pipeline-definition')
 dash.set_props = lambda id, props: updates.setdefault(id, {}).update(props)
-page._engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
+page.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 summary = {**DETAIL['summary'], 'run': {'run_id': 'daily-2026-10-21T10-00-00.123456Z-abcdef01'}}
 page._engine.get_runs = lambda *args, **kwargs: [summary]
 page._engine.get_run_detail = lambda *args, **kwargs: {**DETAIL, 'summary': summary}

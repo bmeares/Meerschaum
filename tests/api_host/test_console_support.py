@@ -134,7 +134,7 @@ import json
 from datetime import datetime, timedelta
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import engine, pipe_refs
 from meerschaum.core.Pipeline import Pipeline
 
 instance = get_api_connector()
@@ -156,13 +156,13 @@ run = Pipeline(leaf, parents=True).sync()
 out = {'run_success': bool(run.success)}
 graph = engine.plan_graph(instance)
 out['nodes'] = sorted(n['label'] for n in graph['nodes'])
-out['edges'] = sorted((engine.ref_label(e['parent']), engine.ref_label(e['child'])) for e in graph['edges'])
+out['edges'] = sorted((pipe_refs.ref_label(e['parent']), pipe_refs.ref_label(e['child'])) for e in graph['edges'])
 out['statuses'] = {n['label']: n['status'] for n in graph['nodes']}
 out['dependent_actions'] = [n['action'] for n in graph['nodes'] if n['pipe_ref'] != str(src.instance_connector) + '|dp|src|None']
 positions = engine.canvas_positions(graph)
 out['canvas_cards'] = len(positions)
 out['canvas_edges'] = len(graph['edges'])
-out['x_by_label'] = {engine.ref_label(ref): pos[0] for ref, pos in positions.items()}
+out['x_by_label'] = {pipe_refs.ref_label(ref): pos[0] for ref, pos in positions.items()}
 
 runs = engine.get_runs(instance)
 out['runs'] = len(runs)
@@ -212,16 +212,8 @@ def test_layout_handles_cycles_and_isolated_nodes(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, '''
 import json
-from meerschaum.api.dash.engine import (
-    FLUSH_ACTIONS,
-    action_label,
-    describe_event,
-    gantt_figure,
-    layered_positions,
-    node_status,
-    ref_label,
-    split_ref,
-)
+from meerschaum.api.dash.engine import FLUSH_ACTIONS, action_label, describe_event, gantt_figure, layered_positions, node_status
+from meerschaum.api.dash.pipe_refs import ref_label, split_ref
 
 positions = layered_positions(['a|c|m|None', 'b|c|n|None', 'c|c|o|None'], [
     ('a|c|m|None', 'b|c|n|None'), ('b|c|n|None', 'a|c|m|None'),
@@ -580,14 +572,14 @@ def test_pipe_links_round_trip_each_encoded_key(sandbox):
 import json
 from urllib.parse import urlsplit
 import meerschaum as mrsm
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import pipe_refs
 from meerschaum.api.dash.pages import pipes as pages
 
 ### A pipe's page (`pages.pipes.layout`) is built for the keys of its path.
 seen = []
 for metric, location in [('counts', 'bytes'), ('a/b + c', '%3A'), ('café', None)]:
     ref = '|'.join(map(str, ('sql:apihosttest', 'sql:main', metric, location)))
-    url = urlsplit(engine.pipe_href(ref))
+    url = urlsplit(pipe_refs.pipe_href(ref))
     layout = pages.layout(url.path, 'http://localhost' + url.path + '?' + url.query)
     meta = next(node for node in pages._walk(layout) if getattr(node, 'id', None) == 'pipe-detail-meta').data
     seen.append([meta['connector_keys'], meta['metric_key'], meta['location_key'], meta['instance_keys']])
@@ -623,9 +615,9 @@ from datetime import datetime, timezone, timedelta
 from meerschaum.api.dash import build_dash_app
 app = build_dash_app()
 from meerschaum.api.dash.callbacks.pipelines import build_pipeline_canvas, build_data_range
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import engine, pipe_refs
 refs = ['sql:apihosttest|test|a|None', 'sql:apihosttest|test|b|None', 'sql:apihosttest|test|c|None']
-graph = {'nodes': [{'pipe_ref': ref, 'label': engine.ref_label(ref), 'action': 'skip', 'status': 'caught_up'} for ref in refs],
+graph = {'nodes': [{'pipe_ref': ref, 'label': pipe_refs.ref_label(ref), 'action': 'skip', 'status': 'caught_up'} for ref in refs],
          'edges': [{'parent': refs[0], 'child': refs[1]}, {'parent': refs[1], 'child': refs[2]}], 'warnings': []}
 children = build_pipeline_canvas(graph, refs, {}, None)
 world = children[0].children[1].children
@@ -670,7 +662,7 @@ updates = {}
 dash.ctx = SimpleNamespace(triggered_id='pipelines-interval')
 dash.set_props = lambda id, props: updates.setdefault(str(id), {}).update(props)
 as_viewer('testuser')
-page._engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
+page.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 ids = ['daily-2026-10-21T10-00-00.123456Z-abcdef01', 'daily-2026-10-20T10-00-00.123456Z-abcdef01']
 runs = [{'run': {'run_id': id}, 'status': 'succeeded', 'counts': {}} for id in ids]
 requests = []

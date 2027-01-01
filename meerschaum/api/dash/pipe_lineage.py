@@ -128,7 +128,8 @@ def _states(refs: List[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[
     `(statuses, unsynced)`: the recorded last sync of each pipe, and the stage of the pipes whose
     newest run did not sync them (`_unsynced`). Two reads per instance, however many pipes.
     """
-    from meerschaum.api.dash.engine import get_engine_health, get_instance
+    from meerschaum.api.dash.engine import get_engine_health
+    from meerschaum.api.dash.instances import get_instance
     statuses: Dict[str, Dict[str, Any]] = {}
     stages: List[Dict[str, Any]] = []
     for keys in {ref.split('|', 1)[0] for ref in refs}:

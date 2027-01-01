@@ -68,7 +68,7 @@ from unittest.mock import patch
 import meerschaum as mrsm
 from meerschaum.config import get_config
 from meerschaum.api import get_api_connector
-from meerschaum.api.dash import access, engine, pipes_table
+from meerschaum.api.dash import access, engine, instances, pipes_table
 c = get_api_connector()
 get_config('meerschaum', 'connectors', c.type, c.label)['teams'] = ['Wet', None]
 who = access.make_viewer('reader', role='viewer', teams={'Wet': 'member'},
@@ -89,7 +89,7 @@ def visible(target):
     return access.visible_pipe('acl-list', target, instance_keys=str(c), viewer=who)
 with patch('meerschaum.utils.fetch_pipes_keys', return_value=keys), \\
      patch.object(c, 'get_pipe_attributes', side_effect=get_attributes), \\
-     patch.object(engine, 'get_instance', return_value=c):
+     patch.object(instances, 'get_instance', return_value=c):
     assert {row['mk'] for row in pipes_table.list_rows(c, viewer=who)} == {'empty', 'legacy_json'}
     assert {pipe.metric_key for pipe in engine._instance_pipes(c, viewer=who)} == {'empty', 'legacy_json'}
     assert visible('empty') is not None

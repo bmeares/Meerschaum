@@ -44,8 +44,13 @@ api/dash/
 ├── session_store.py   # the session store shared with the Rust server's terminal (5 s cache)
 ├── sessions.py        # the plugin-facing sessions API: the store, and whether a session may act
 ├── viewer.py          # who is asking: the Viewer of a session (rights, acting team), Dash-free
+├── instances.py       # which instance a page works on: asked for, allowed, or the fallback
 ├── access.py          # what the viewer may see and do: pipes, Pipelines, jobs, users' rights
+├── sql_guard.py       # the Rust core's checks of SQL definitions and target tables
+├── pipe_writes.py     # every change to a pipe's registration, with those checks
+├── pipe_refs.py       # a `pipe_ref`: made, split, labelled and linked
 ├── teams.py           # the instance's teams: records, members, create / rename / delete
+├── team_setup.py      # what a team is created with: storage, grants, Grafana
 ├── _plugins/          # the Dash-free plugin core: rights (_policy), files (_fs, _archives),
 │                      #   lifecycle (_lifecycle); plugins.py, plugin_sources.py and
 │                      #   plugin_publish.py are its pages
@@ -132,8 +137,12 @@ api/dash/
 - **Declaring a callback.** A callback module creates `group = CallbackGroup()` and decorates its
   functions with `@group.callback(...)`; it never imports `dash_app`. List a new module in
   `CALLBACK_MODULES` (`callbacks/__init__.py`), or its callbacks do nothing. `build_dash_app()` imports
-  `callbacks`, which imports `pages` and the modules that build them, and none of them import back:
-  `scripts/architecture/dash_cycle_edges.json` only shrinks.
+  `callbacks`, which imports `pages` and the modules that build them, and none of them import back.
+- **Layers.** Modules here never import each other in a circle, inside functions either
+  (`scripts/check_architecture.py`). What a viewer may do is built upward: `viewer` and
+  `connector_listing`, then `instances`, then `access` (with `sql_guard` and `pipe_refs` below it, which
+  know no viewer) and `team_setup`, then `engine` and `pipe_writes`. Two modules that need one thing
+  share a module below both.
 
 - **One app, v4 paths.** `@dash_plugin` functions receive the console's `dash_app`; `@web_page`
   pages are pages of it at `/dash/<path>`, with the console's navbar. A page returning an HTML string
@@ -155,7 +164,7 @@ api/dash/
   and `/dash/pipelines/<name>` (header, why the last run failed, Canvas | Runs, Edit mode; `callbacks/pipelines.py` and
   `callbacks/pipeline_management.py`). The registry is the console's global instance: the
   `mrsm-instance` cookie written by either instance selector (`assets/global_instance.js`, read by
-  `engine.global_instance_keys`); `?instance=` overrides it. Without a usable one, every page and
+  `instances.global_instance_keys`); `?instance=` overrides it. Without a usable one, every page and
   callback uses `connectors.default_instance_keys` (the viewer's team instance, else the API's).
   All labels use `Pipe(...)`.
 - **Sessions.** The hosted console always stores sessions in the instance database, matching the

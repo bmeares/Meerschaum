@@ -18,7 +18,7 @@ def check(result):
 def test_engine_words(sandbox):
     root, plugins = sandbox
     check(run_python(root, plugins, '''
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import engine, pipe_refs
 assert engine.bounds_label({'begin': '', 'end': None}, '1 day') == 'last sync − 1 day → latest data'
 assert engine.bounds_label({'begin': '', 'end': None}) == 'last sync → latest data'
 assert engine.bounds_label({'begin': None, 'end': None}) == 'all data'
@@ -35,7 +35,7 @@ assert engine.action_label('upstream_failed') == 'Blocked: a parent failed'
 ref = 'sql:apihosttest|sql:apihosttest|daily|None'
 line = lambda event, **payload: engine.describe_event(
     {'event': event, 'ts': '2026-10-27T12:00:01.250000', 'pipe_ref': ref, 'payload': payload})
-label = engine.ref_label(ref)
+label = pipe_refs.ref_label(ref)
 assert line('node_finished', result={'success': True, 'inserted': 1200, 'updated': 3}) == (
     f"12:00:01.250 Synced {label}: 1,200 inserted, 3 updated")
 assert line('node_finished', result={'success': True}).endswith('no new rows')

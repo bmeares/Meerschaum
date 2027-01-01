@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.pages import pipes as pages
-from meerschaum.api.dash import access, engine
+from meerschaum.api.dash import pipe_refs
 
 def ids(layout):
     return {getattr(node, 'id', None) for node in pages._walk(layout)}
@@ -55,7 +55,7 @@ out['new_anonymous'] = sorted(NEW_IDS - ids(pages.layout('/dash/pipes/new', base
 metas = []
 for metric, location in [('counts', 'bytes'), ('a/b + c', '%3A'), ('café', None)]:
     ref = '|'.join(map(str, ('sql:apihosttest', 'sql:main', metric, location)))
-    url = urlsplit(engine.pipe_href(ref))
+    url = urlsplit(pipe_refs.pipe_href(ref))
     layout = pages.layout(url.path, base + url.path + '?' + url.query)
     metas.append(store(layout, 'pipe-detail-meta'))
 out['metas'] = metas

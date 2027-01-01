@@ -75,7 +75,7 @@ from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import pipelines as page
 as_viewer('alice')
-page._engine.get_instance = lambda *a, **k: 'sql:apihosttest'
+page.instances.get_instance = lambda *a, **k: 'sql:apihosttest'
 status = {'value': 'running'}
 def summary():
     return {'status': status['value'], 'counts': {}, 'run': {'run_id': 'live-run'}}

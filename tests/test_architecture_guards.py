@@ -162,7 +162,7 @@ def test_single_home_catches_a_second_copy_of_a_shared_rust_helper(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_dash_cycles_catch_sessions_to_access_and_plugin_cycles(tmp_path):
+def test_dash_cycles_catch_sessions_to_access_and_any_cycle(tmp_path):
     _write(tmp_path, 'meerschaum/api/dash/__init__.py', '')
     _write(tmp_path, 'meerschaum/api/dash/sessions.py', 'def current():\n    return None\n')
     _write(tmp_path, 'meerschaum/api/dash/access.py', 'from . import sessions\n')
@@ -177,7 +177,8 @@ def test_dash_cycles_catch_sessions_to_access_and_plugin_cycles(tmp_path):
     _write(tmp_path, 'meerschaum/api/dash/plugins.py', 'def back():\n    from . import plugin_sources\n')
     joined = '\n'.join(guards.check_dash_import_cycles(tmp_path))
     assert 'sessions.py must not import meerschaum.api.dash.access' in joined
-    assert 'plugin cluster must have 0 cycles' in joined
+    assert 'import each other (meerschaum.api.dash.plugin_sources, meerschaum.api.dash.plugins)' in joined
+    assert 'meerschaum/api/dash/plugins.py:2 -> meerschaum.api.dash.plugin_sources' in joined
 
 
 # ---------------------------------------------------------------------------
