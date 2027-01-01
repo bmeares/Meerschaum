@@ -217,14 +217,6 @@ impl Drop for GrantGuard {
     }
 }
 
-fn new_token() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 impl Policy {
     fn lock(&self) -> std::sync::MutexGuard<'_, Grants> {
         self.grants.lock().unwrap_or_else(|e| e.into_inner())
@@ -232,7 +224,7 @@ impl Policy {
 
     /// A grant for one shell of `username` that lives as long as the returned guard.
     pub fn grant_for_connection(&self, username: &str) -> GrantGuard {
-        let token = new_token();
+        let token = meerschaum_core::users::random_hex_token();
         self.lock().by_token.insert(
             token.clone(),
             Grant {
@@ -248,7 +240,7 @@ impl Policy {
     /// A grant for the shells of the tmux `session` of `username` (replacing the session's
     /// previous one).
     pub fn grant_for_session(&self, username: &str, session: &str) -> String {
-        let token = new_token();
+        let token = meerschaum_core::users::random_hex_token();
         let mut grants = self.lock();
         if let Some(old) = grants.by_session.insert(session.to_string(), token.clone()) {
             grants.by_token.remove(&old);
@@ -465,7 +457,7 @@ fn socket_path(dir: &Path) -> std::io::Result<PathBuf> {
         let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
         std::env::temp_dir().join(format!("mrsm-webterm-policy-{hash}"))
     };
-    super::create_private_dir(&dir)?;
+    meerschaum_core::team_scope::create_private_dir_once(&dir)?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
@@ -592,6 +584,8 @@ mod tests {
         assert!(policy.session_grant("bob", "alice_s").is_none());
         // A new grant for the session replaces the old one.
         let again = policy.grant_for_session("alice", "alice_s");
+        assert_eq!(again.len(), 64);
+        assert_ne!(again, token);
         assert!(policy.username(&token).is_none());
         policy.forget_session("alice_s");
         assert!(policy.username(&again).is_none());
@@ -600,8 +594,6 @@ mod tests {
         assert_eq!(policy.username(&token).as_deref(), Some("bob"));
         drop(guard);
         assert!(policy.username(&token).is_none());
-        assert_ne!(new_token(), new_token());
-        assert_eq!(new_token().len(), 64);
     }
 
     #[cfg(unix)]

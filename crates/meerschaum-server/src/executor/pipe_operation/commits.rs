@@ -47,12 +47,6 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-fn valid_digest(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
 fn valid_reference(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 2048
@@ -69,8 +63,8 @@ impl Binding {
             || !valid_reference(&self.reference)
             || !valid_reference(&self.physical_reference)
             || self.registration.is_null()
-            || !valid_digest(&self.window_sha256)
-            || !valid_digest(&self.effect_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.window_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.effect_sha256)
         {
             return Err(unavailable());
         }
@@ -418,7 +412,7 @@ impl Journal {
             || if self.audit.acknowledged_commits == 0 && self.audit.rolled_back_attempts == 0 {
                 !self.audit.chain_sha256.is_empty()
             } else {
-                !valid_digest(&self.audit.chain_sha256)
+                !meerschaum_core::sha256::valid_digest(&self.audit.chain_sha256)
             }
         {
             return Err(unavailable());
@@ -429,7 +423,7 @@ impl Journal {
                 .iter()
                 .any(|(reference, delivered)| {
                     reference != delivered.context.reference()
-                        || !valid_digest(&delivered.source.snapshot_sha256)
+                        || !meerschaum_core::sha256::valid_digest(&delivered.source.snapshot_sha256)
                         || !self.batches.is_last_delivery(
                             &delivered.context,
                             &delivered.selector,
@@ -442,7 +436,8 @@ impl Journal {
         }
         if self.pending.values().any(|pending| {
             pending.completed_source.as_ref().is_some_and(|source| {
-                pending.batch.is_none() || !valid_digest(&source.snapshot_sha256)
+                pending.batch.is_none()
+                    || !meerschaum_core::sha256::valid_digest(&source.snapshot_sha256)
             })
         }) {
             return Err(unavailable());

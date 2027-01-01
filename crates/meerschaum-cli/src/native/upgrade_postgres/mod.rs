@@ -49,7 +49,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
-use sha2::Digest;
 
 use meerschaum_core::SuccessTuple;
 use meerschaum_core::config::{ConfigMap, ConfigValue};
@@ -715,7 +714,7 @@ fn project_lock_path(dir: &Path, project: &str, daemon: &str) -> PathBuf {
             }
         })
         .collect();
-    let daemon = hex::encode(sha2::Sha256::digest(daemon.as_bytes()));
+    let daemon = meerschaum_core::sha256::digest(daemon.as_bytes());
     dir.join(format!("postgres-{safe}-{}.lock", &daemon[..16]))
 }
 

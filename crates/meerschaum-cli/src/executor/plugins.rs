@@ -108,9 +108,9 @@ impl Store {
 
     fn install(&self, name: &str, plugin: &Plugin, archive: &[u8]) -> Result<(), String> {
         if !plugins::valid_name(name)
-            || !plugins::valid_digest(&plugin.archive_sha256)
+            || !meerschaum_core::sha256::valid_digest(&plugin.archive_sha256)
             || archive.len() > MAX_ARCHIVE_BYTES
-            || plugins::sha256(archive) != plugin.archive_sha256
+            || meerschaum_core::sha256::digest(archive) != plugin.archive_sha256
         {
             return Err("The plugin archive does not match its approved digest.".into());
         }
@@ -151,7 +151,9 @@ impl Store {
     }
 
     fn object(&self, name: &str, plugin: &Plugin) -> Result<PathBuf, String> {
-        if !plugins::valid_name(name) || !plugins::valid_digest(&plugin.archive_sha256) {
+        if !plugins::valid_name(name)
+            || !meerschaum_core::sha256::valid_digest(&plugin.archive_sha256)
+        {
             return Err("Invalid plugin object identity.".into());
         }
         let directory = self.objects.join(&plugin.archive_sha256);
@@ -161,7 +163,7 @@ impl Store {
             return Err("Invalid plugin object directory.".into());
         }
         let bytes = read_bounded(&directory.join("archive.tar.gz"), MAX_ARCHIVE_BYTES)?;
-        if plugins::sha256(&bytes) != plugin.archive_sha256 {
+        if meerschaum_core::sha256::digest(&bytes) != plugin.archive_sha256 {
             return Err("The plugin object no longer matches its approved digest.".into());
         }
         entry(&directory.join("source"), name, plugin.kind)
@@ -186,7 +188,7 @@ impl Store {
     /// A missing, corrupt or stale catalog is unavailable, never an empty manifest or an
     /// instruction to import a plugin in the credentialed control runtime.
     pub fn read_catalog(&self, digest: &str, expected: Expected<'_>) -> Result<Validated, String> {
-        if !plugins::valid_digest(digest) {
+        if !meerschaum_core::sha256::valid_digest(digest) {
             return Err("Invalid plugin catalog identity.".into());
         }
         let bytes = read_bounded(
@@ -206,7 +208,7 @@ impl Store {
     /// Only genuine absence may request a fresh exact Main pull. An existing unsafe entry
     /// is a refusal, and full catalog/content validation still precedes any launch.
     pub fn catalog_present(&self, digest: &str) -> Result<bool, String> {
-        if !plugins::valid_digest(digest) {
+        if !meerschaum_core::sha256::valid_digest(digest) {
             return Err("Invalid plugin catalog identity.".into());
         }
         match std::fs::symlink_metadata(self.catalogs.join(format!("{digest}.json"))) {
@@ -229,7 +231,7 @@ impl Store {
         ceiling: &BTreeSet<String>,
         reserved_actions: &BTreeSet<String>,
     ) -> Result<Validated, String> {
-        if !plugins::valid_digest(digest) {
+        if !meerschaum_core::sha256::valid_digest(digest) {
             return Err("Invalid discovery catalog identity.".into());
         }
         let bytes = read_bounded(
@@ -495,7 +497,7 @@ mod tests {
         let grants = BTreeSet::from(["probe".into()]);
         let value = serde_json::json!({
             "schema":plugins::SCHEMA,"release":env!("CARGO_PKG_VERSION"),"team_id":team,"generation":generation,
-            "plugins":{"probe":{"archive_sha256":plugins::sha256(archive),"kind":"python_module",
+            "plugins":{"probe":{"archive_sha256":meerschaum_core::sha256::digest(archive),"kind":"python_module",
                 "metadata":{"actions":[{"name":"profile_probe","words":["profile","probe"]}]}}}
         });
         Validated::decode(
@@ -636,7 +638,7 @@ mod tests {
         }
         for bytes in evil {
             let mut selected = plugin.clone();
-            selected.archive_sha256 = plugins::sha256(&bytes);
+            selected.archive_sha256 = meerschaum_core::sha256::digest(&bytes);
             assert!(store.install("probe", &selected, &bytes).is_err());
             assert!(!store.objects.join(&selected.archive_sha256).exists());
             assert_eq!(

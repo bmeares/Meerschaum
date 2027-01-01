@@ -42,13 +42,15 @@ fn response(authority: &Authority, pending: &Pending, message: &[u8], domain: &[
     let payload = Payload {
         schema: 1,
         pin_sha256: pin_digest(&pending.pin).unwrap(),
-        request_sha256: digest(&serde_json::to_vec(&pending.request).unwrap()),
+        request_sha256: meerschaum_core::sha256::digest(
+            &serde_json::to_vec(&pending.request).unwrap(),
+        ),
         configuration_sha256: pending.configuration.clone(),
         actor_sha256: pending.actor_sha256.clone(),
         context_identity_sha256: "1".repeat(64),
         native_receipt_sha256: "2".repeat(64),
         native_launch_id: Uuid::new_v4().simple().to_string(),
-        message_sha256: digest(message),
+        message_sha256: meerschaum_core::sha256::digest(message),
         message_bytes: message.len(),
         completed_at: 999_999,
         issued_at: 1_000_000,

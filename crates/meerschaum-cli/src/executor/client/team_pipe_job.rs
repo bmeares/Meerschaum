@@ -104,7 +104,9 @@ fn service_authority(team: &str, attrs: &Map) -> Option<String> {
         return None;
     }
     let public = (origin.origin().ascii_serialization(), target, username);
-    Some(plugins::sha256(&serde_json::to_vec(&public).ok()?))
+    Some(meerschaum_core::sha256::digest(
+        &serde_json::to_vec(&public).ok()?,
+    ))
 }
 
 struct Target {
@@ -182,7 +184,7 @@ pub(super) fn admit(record: &Record, identity: &Identity) -> Result<(), String> 
     if !record
         .team_pipe_authority
         .as_deref()
-        .is_some_and(plugins::valid_digest)
+        .is_some_and(meerschaum_core::sha256::valid_digest)
         || grant.team_id != Some(record.team_id)
         || grant.purpose != Purpose::Jobs
         || grant.depth != 0
@@ -215,7 +217,7 @@ pub(super) fn admit(record: &Record, identity: &Identity) -> Result<(), String> 
 impl Record {
     pub(crate) fn valid_team_pipe_authority(&self) -> bool {
         self.team_pipe_authority.as_ref().is_none_or(|digest| {
-            plugins::valid_digest(digest)
+            meerschaum_core::sha256::valid_digest(digest)
                 && self.callback.is_some_and(|id| !id.is_nil())
                 && self.owner_binding.is_some()
                 && target(self).is_ok()

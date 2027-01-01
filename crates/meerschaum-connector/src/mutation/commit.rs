@@ -35,13 +35,11 @@ impl NativeSchemaEffect {
         after: String,
         statements: String,
     ) -> Result<Self, String> {
-        let valid = |value: &str| {
-            value.len() == 64
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
-        if before == after || !valid(&before) || !valid(&after) || !valid(&statements) {
+        if before == after
+            || !meerschaum_core::sha256::valid_digest(&before)
+            || !meerschaum_core::sha256::valid_digest(&after)
+            || !meerschaum_core::sha256::valid_digest(&statements)
+        {
             return Err(
                 "The native schema effect has no exact before/after/statement proof.".into(),
             );
@@ -184,11 +182,7 @@ impl NativeDataEffect {
             || self.batch.is_none()
             || self.affected.get(1) != Some(&prepared.rows)
             || self.affected.len() != 2
-            || prepared.snapshot_sha256.len() != 64
-            || !prepared
-                .snapshot_sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !meerschaum_core::sha256::valid_digest(&prepared.snapshot_sha256)
         {
             return Err("The prepared source does not match its native replacement effect.".into());
         }

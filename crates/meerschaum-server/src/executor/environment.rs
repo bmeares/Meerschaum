@@ -118,14 +118,14 @@ impl Update {
                 || self
                     .discovery_catalog_sha256
                     .as_deref()
-                    .is_none_or(|digest| !super::plugins::valid_digest(digest)))
+                    .is_none_or(|digest| !meerschaum_core::sha256::valid_digest(digest)))
         {
             return Err("Metadata discovery requires its credential-free job context.".into());
         }
         if self
             .discovery_catalog_sha256
             .as_ref()
-            .is_some_and(|digest| !super::plugins::valid_digest(digest))
+            .is_some_and(|digest| !meerschaum_core::sha256::valid_digest(digest))
         {
             return Err("A launch may select only a valid immutable source catalog.".into());
         }
@@ -135,7 +135,7 @@ impl Update {
             let super::registration::Sources::Archives { catalog } = &registration.sources else {
                 return Err("A Host file snapshot cannot select an archive catalog.".into());
             };
-            if super::plugins::sha256(
+            if meerschaum_core::sha256::digest(
                 &serde_json::to_vec(catalog).map_err(|_| "Invalid source catalog.")?,
             ) != *digest
             {

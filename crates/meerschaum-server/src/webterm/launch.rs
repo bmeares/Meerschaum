@@ -188,14 +188,14 @@ impl TmuxMux {
         let mut body = String::new();
         for (key, value) in &vars {
             if self.profile.skip_env_key(shell, key)
-                || !valid_env_name(key)
+                || !crate::identifier::is_identifier(key)
                 || context.contains(key)
             {
                 continue;
             }
             body.push_str(&format!("{key}={}\n", sh_quote(value)));
         }
-        create_private_dir(&self.settings.env_dir)?;
+        meerschaum_core::team_scope::create_private_dir_once(&self.settings.env_dir)?;
         remove_stale_env_files(&self.settings.env_dir);
         // One file per launch, which the window's `sh` removes once it has read it
         // (`shell_argv`): two terminals starting at once never read each other's (a
@@ -222,7 +222,7 @@ impl TmuxMux {
     /// start through `env -i /bin/sh` using the probed absolute `env` path.
     pub(super) fn shell_argv(&self, shell: &ShellCommand) -> std::io::Result<Vec<String>> {
         let env_file = self.write_env_file(shell)?;
-        // The names are `valid_env_name`s: safe to write into the script as they are.
+        // The names are ASCII identifiers: safe to write into the script as they are.
         let unset = job_context_vars().join(" ");
         let mut argv: Vec<String> = if self.profile.isolate_env(shell) {
             vec![env_program().to_string(), "-i".into(), "/bin/sh".into()]
@@ -439,7 +439,7 @@ pub(super) fn write_restricted_conf(tmux: &TmuxSettings) -> std::io::Result<()> 
     if std::fs::read_to_string(path).ok().as_deref() == Some(TMUX_RESTRICTED_CONF) {
         return Ok(());
     }
-    create_private_dir(&tmux.env_dir)?;
+    meerschaum_core::team_scope::create_private_dir_once(&tmux.env_dir)?;
     let temporary = tmux
         .env_dir
         .join(format!("tmux-restricted.conf.{}.tmp", std::process::id()));
@@ -828,14 +828,6 @@ pub(super) fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-pub(super) fn valid_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// How long an environment file may wait for its window before it counts as abandoned (tmux
 /// never started the window).
 pub(super) const STALE_ENV_FILE: Duration = Duration::from_secs(120);
@@ -862,16 +854,6 @@ pub(super) fn remove_stale_env_files(dir: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-}
-
-pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 pub(super) fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

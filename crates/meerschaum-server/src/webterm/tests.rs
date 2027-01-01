@@ -36,7 +36,7 @@ fn terminals_never_carry_the_servers_job_context() {
     ] {
         assert!(!vars.iter().any(|var| var == name), "{name} must be kept");
     }
-    assert!(vars.iter().all(|var| valid_env_name(var)));
+    assert!(vars.iter().all(|var| crate::identifier::is_identifier(var)));
 
     let mut builder = CommandBuilder::new("sh");
     builder.env("MRSM_SYSTEMD_LOG_PATH", "/job/log");
@@ -509,9 +509,9 @@ fn terminals_get_their_own_tmux_server_and_config() {
 #[test]
 fn env_values_are_quoted_for_sh() {
     assert_eq!(sh_quote("it's"), "'it'\\''s'");
-    assert!(valid_env_name("MRSM_SQL_MAIN"));
-    assert!(!valid_env_name("1X"));
-    assert!(!valid_env_name("A-B"));
+    assert!(crate::identifier::is_identifier("MRSM_SQL_MAIN"));
+    assert!(!crate::identifier::is_identifier("1X"));
+    assert!(!crate::identifier::is_identifier("A-B"));
 }
 
 // --- Fast in-memory bridge & multiplexer unit tests (zero PTY / zero tmux) ---

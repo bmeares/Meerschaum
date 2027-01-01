@@ -134,7 +134,7 @@ pub(super) fn analyze(
     if !analysis.errors.is_empty() {
         analysis.changes.retain(|c| c.action != "remove");
     }
-    analysis.fingerprint = Sha256::digest(json!({"definition":definition,"resolved":refs,"snapshots":snapshots,"errors":analysis.errors}).to_string().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    analysis.fingerprint = meerschaum_core::sha256::digest(json!({"definition":definition,"resolved":refs,"snapshots":snapshots,"errors":analysis.errors}).to_string().as_bytes());
     Ok(analysis)
 }
 

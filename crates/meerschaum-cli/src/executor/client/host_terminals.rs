@@ -218,10 +218,7 @@ impl HostTerminals {
         if bytes.len() as u64 > MAX_BYTES {
             return Err("The terminal's source snapshot exceeds its byte bound.".into());
         }
-        let snapshot = Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let snapshot = meerschaum_core::sha256::digest(&bytes);
         let mut environment = environment.to_vec();
         environment.retain(|(name, _)| {
             !matches!(name.as_str(), "MRSM_PLUGINS_DIR" | "MRSM_EXECUTOR_PLUGINS")

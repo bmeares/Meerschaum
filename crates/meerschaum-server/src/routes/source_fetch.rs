@@ -478,12 +478,8 @@ fn credential(ctx: &Ctx) -> String {
 }
 
 fn digest(value: &impl serde::Serialize) -> Result<String, ApiError> {
-    use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(value).map_err(|_| ApiError::internal())?;
-    Ok(Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(meerschaum_core::sha256::digest(&bytes))
 }
 
 fn source_parameters(pipe: &Pipe) -> Map {

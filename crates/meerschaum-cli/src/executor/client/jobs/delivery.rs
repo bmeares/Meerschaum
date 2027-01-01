@@ -234,7 +234,7 @@ impl Controller {
                                 },
                             ) => serde_json::to_vec(catalog)
                                 .ok()
-                                .map(|bytes| meerschaum_server::executor::plugins::sha256(&bytes)),
+                                .map(|bytes| meerschaum_core::sha256::digest(&bytes)),
                             _ => None,
                         }
                     }),

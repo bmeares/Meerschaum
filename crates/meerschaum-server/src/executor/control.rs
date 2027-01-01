@@ -13,7 +13,6 @@ use aws_lc_rs::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Control protocol, independent of the public API's normal HS256 login tokens.
@@ -219,7 +218,7 @@ impl Authority {
     ) -> Result<String, ControlError> {
         request.validate()?;
         actor.validate()?;
-        if !valid_digest(configuration_sha256) {
+        if !meerschaum_core::sha256::valid_digest(configuration_sha256) {
             return Err(ControlError::Claims);
         }
         let claims = Claims {
@@ -233,7 +232,7 @@ impl Authority {
             nonce: Uuid::new_v4(),
             method: request.method.into(),
             path: request.path.into(),
-            body_sha256: body_digest(request.body),
+            body_sha256: meerschaum_core::sha256::digest(request.body),
             configuration_sha256: configuration_sha256.into(),
             actor,
         };
@@ -355,7 +354,7 @@ impl Verifier {
             return Err(ControlError::Time);
         }
         claims.actor.validate()?;
-        if !valid_digest(&claims.configuration_sha256) {
+        if !meerschaum_core::sha256::valid_digest(&claims.configuration_sha256) {
             return Err(ControlError::Claims);
         }
         if claims.method != request.method || claims.path != request.path {
@@ -381,27 +380,12 @@ impl AuthenticatedHead {
         if claims.expires_at <= now {
             return Err(ControlError::Time);
         }
-        if claims.body_sha256 != body_digest(body) {
+        if claims.body_sha256 != meerschaum_core::sha256::digest(body) {
             return Err(ControlError::Request);
         }
         replays.consume(claims.nonce, claims.expires_at, now)?;
         Ok(claims)
     }
-}
-
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// SHA-256 for request/configuration binding, with no secret key material.
-pub fn body_digest(body: &[u8]) -> String {
-    Sha256::digest(body)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// A bounded replay guard. It never evicts a still-valid nonce to make room for another.
@@ -470,7 +454,7 @@ mod tests {
     #[test]
     fn valid_request_preserves_the_authenticated_actor_and_scope() {
         let authority = authority();
-        let fingerprint = body_digest(b"filtered configuration");
+        let fingerprint = meerschaum_core::sha256::digest(b"filtered configuration");
         let token = authority
             .issue(actor(), REQUEST, &fingerprint, 1000)
             .unwrap();
@@ -494,7 +478,12 @@ mod tests {
     fn another_executor_key_or_identity_cannot_accept_the_request() {
         let issuer = authority();
         let token = issuer
-            .issue(actor(), REQUEST, &body_digest(b"config"), 1000)
+            .issue(
+                actor(),
+                REQUEST,
+                &meerschaum_core::sha256::digest(b"config"),
+                1000,
+            )
             .unwrap();
         assert_eq!(
             authority()
@@ -526,7 +515,12 @@ mod tests {
     fn method_path_query_and_body_are_bound_before_nonce_consumption() {
         let issuer = authority();
         let token = issuer
-            .issue(actor(), REQUEST, &body_digest(b"config"), 1000)
+            .issue(
+                actor(),
+                REQUEST,
+                &meerschaum_core::sha256::digest(b"config"),
+                1000,
+            )
             .unwrap();
         let verifier = issuer.verifier();
         let replays = ReplayCache::default();
@@ -564,7 +558,12 @@ mod tests {
     fn expiration_prematurity_and_normal_api_tokens_are_refused() {
         let issuer = authority();
         let token = issuer
-            .issue(actor(), REQUEST, &body_digest(b"config"), 1000)
+            .issue(
+                actor(),
+                REQUEST,
+                &meerschaum_core::sha256::digest(b"config"),
+                1000,
+            )
             .unwrap();
         let verifier = issuer.verifier();
         assert_eq!(
@@ -604,10 +603,20 @@ mod tests {
         let verifier = issuer.verifier();
         let replays = ReplayCache::new(1);
         let a = issuer
-            .issue(actor(), REQUEST, &body_digest(b"config"), 1000)
+            .issue(
+                actor(),
+                REQUEST,
+                &meerschaum_core::sha256::digest(b"config"),
+                1000,
+            )
             .unwrap();
         let b = issuer
-            .issue(actor(), REQUEST, &body_digest(b"config"), 1001)
+            .issue(
+                actor(),
+                REQUEST,
+                &meerschaum_core::sha256::digest(b"config"),
+                1001,
+            )
             .unwrap();
         assert!(verifier.authenticate(&a, REQUEST, 1001, &replays).is_ok());
         assert_eq!(

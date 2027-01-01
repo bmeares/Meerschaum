@@ -273,7 +273,7 @@ pub const OMIT_FLAGS: &[&str] = &[
 const OMIT_SHORT_FLAGS: &[char] = &['h', 'V'];
 
 /// `show` / `edit` / ... as the words are compared: lower case, without `-` and `_`, singular.
-fn normalize(word: &str) -> String {
+pub(crate) fn normalize(word: &str) -> String {
     let mut s: String = word
         .chars()
         .filter(|c| !matches!(c, '-' | '_'))

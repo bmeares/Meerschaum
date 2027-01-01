@@ -110,8 +110,7 @@ impl Drop for RunningGuard {
     }
 }
 fn configuration_digest(configuration: &str) -> String {
-    use sha2::Digest;
-    hex::encode(sha2::Sha256::digest(configuration.as_bytes()))
+    meerschaum_core::sha256::digest(configuration.as_bytes())
 }
 
 /// One backend owns this private root, its quota and cleanup lock.

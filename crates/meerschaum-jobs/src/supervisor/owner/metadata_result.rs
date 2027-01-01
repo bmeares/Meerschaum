@@ -3,7 +3,6 @@
 
 use super::{JobGeneration, JobProcesses, LifecycleOwner, unavailable};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::io;
 
 const MAX_RECEIPT: usize = 16 * 1024;
@@ -61,13 +60,6 @@ impl MetadataResult {
     }
 }
 
-fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 impl JobGeneration {
     /// Ordinary result publication is pending only while the exact retained native supervisor
     /// birth lives and its recorded worker has ended. Missing/dead/uncertain proof is never a
@@ -107,11 +99,7 @@ impl JobGeneration {
                 .ok_or_else(unavailable)?;
         let wire: Wire = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
         let processes = processes(self)?;
-        let valid_hash = wire.message_sha256.len() == 64
-            && wire
-                .message_sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        let valid_hash = meerschaum_core::sha256::valid_digest(&wire.message_sha256);
         if wire.schema != 1
             || wire.generation != *self
             || !wire.success
@@ -136,7 +124,7 @@ impl JobGeneration {
         }
         Ok(MetadataResult {
             wire,
-            receipt_sha256: digest(&raw),
+            receipt_sha256: meerschaum_core::sha256::digest(&raw),
         })
     }
 }
@@ -188,7 +176,7 @@ pub(in crate::supervisor) fn record(
         success,
         normal_exit_success,
         message_bytes: message.len(),
-        message_sha256: digest(message.as_bytes()),
+        message_sha256: meerschaum_core::sha256::digest(message.as_bytes()),
         deadline,
         completed_at,
     };

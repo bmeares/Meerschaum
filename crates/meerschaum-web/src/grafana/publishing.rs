@@ -41,6 +41,26 @@ type ResultCode<T> = Result<T, StatusCode>;
 const CLOSED: StatusCode = StatusCode::NOT_FOUND;
 const BUSY: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
+impl GrafanaClient {
+    async fn admin(
+        &self,
+        method: Method,
+        path: &str,
+        org: i64,
+        body: Option<Json>,
+    ) -> ResultCode<Json> {
+        let (status, json) = self
+            .call(method, path, Some(org), body)
+            .await
+            .map_err(|_| BUSY)?;
+        match status {
+            200..=299 => Ok(json),
+            404 => Err(CLOSED),
+            _ => Err(StatusCode::BAD_GATEWAY),
+        }
+    }
+}
+
 struct TeamSite<'a> {
     config: Publication,
     client: &'a GrafanaClient,
@@ -105,25 +125,6 @@ impl<'a> TeamSite<'a> {
         })
     }
 
-    async fn admin(
-        &self,
-        method: Method,
-        path: &str,
-        org: i64,
-        body: Option<Json>,
-    ) -> ResultCode<Json> {
-        let (status, json) = self
-            .client
-            .call(method, path, Some(org), body)
-            .await
-            .map_err(|_| BUSY)?;
-        match status {
-            200..=299 => Ok(json),
-            404 => Err(CLOSED),
-            _ => Err(StatusCode::BAD_GATEWAY),
-        }
-    }
-
     fn marker(&self) -> String {
         format!("mrsm-public-{}", self.team_id)
     }
@@ -132,6 +133,7 @@ impl<'a> TeamSite<'a> {
         let org = self.config.org_id;
         // Refuse reads if an intermediary drops Grafana's organization header.
         let verified = self
+            .client
             .admin(Method::GET, "/api/org", org, None)
             .await
             .map_err(|code| status_error(code, "verify Grafana organization"))?;
@@ -147,6 +149,7 @@ impl<'a> TeamSite<'a> {
             GrafanaClient::encoded(&marker)
         );
         let items = self
+            .client
             .admin(Method::GET, &path, org, None)
             .await
             .map_err(|code| status_error(code, "list published dashboards"))?;
@@ -227,25 +230,6 @@ impl<'a> Site<'a> {
         Self::load_from(&state.server, proxy, id, dashboard).await
     }
 
-    async fn admin(
-        &self,
-        method: Method,
-        path: &str,
-        org: i64,
-        body: Option<Json>,
-    ) -> ResultCode<Json> {
-        let (status, json) = self
-            .client
-            .call(method, path, Some(org), body)
-            .await
-            .map_err(|_| BUSY)?;
-        match status {
-            200..=299 => Ok(json),
-            404 => Err(CLOSED),
-            _ => Err(StatusCode::BAD_GATEWAY),
-        }
-    }
-
     fn dashboard_path(&self) -> String {
         format!("/api/dashboards/uid/{}", self.dashboard)
     }
@@ -284,6 +268,7 @@ impl<'a> Site<'a> {
 
     async fn verify_org(&self, target: i64) -> Result<(), DashboardError> {
         let verified = self
+            .client
             .admin(Method::GET, "/api/org", target, None)
             .await
             .map_err(|code| status_error(code, "verify Grafana organization"))?;
@@ -300,7 +285,7 @@ impl<'a> Site<'a> {
         let org = self.config.org_id;
         self.verify_org(org).await?;
         let path = self.dashboard_path();
-        match self.admin(Method::GET, &path, org, None).await {
+        match self.client.admin(Method::GET, &path, org, None).await {
             Ok(doc) if self.published(&doc) => Ok(Some(PublishedDashboard {
                 team: self.team.name.clone(),
                 team_id: self.team_id().to_string(),
@@ -324,7 +309,7 @@ impl<'a> Site<'a> {
         self.verify_org(self.private).await?;
         let draft = self.draft_marker();
         // Never overwrite an unrelated dashboard with a matching UID.
-        let old = self.admin(Method::GET, &path, org, None).await;
+        let old = self.client.admin(Method::GET, &path, org, None).await;
         let (existing, replaced) = match old {
             Ok(doc) if self.published(&doc) => {
                 if !overwrite {
@@ -358,6 +343,7 @@ impl<'a> Site<'a> {
             other => status_error(other, "verify public Grafana Viewer service account"),
         })?;
         let source = self
+            .client
             .admin(Method::GET, &path, self.private, None)
             .await
             .map_err(|code| match code {
@@ -391,15 +377,17 @@ impl<'a> Site<'a> {
         } else {
             let shell = json!({"uid":self.dashboard,"title":format!("Draft {}",self.dashboard),
                 "tags":[draft],"panels":[],"schemaVersion":39});
-            self.admin(
-                Method::POST,
-                "/api/dashboards/db",
-                org,
-                Some(json!({"dashboard":shell,"overwrite":false})),
-            )
-            .await
-            .map_err(|code| status_error(code, "reserve public dashboard UID"))?;
+            self.client
+                .admin(
+                    Method::POST,
+                    "/api/dashboards/db",
+                    org,
+                    Some(json!({"dashboard":shell,"overwrite":false})),
+                )
+                .await
+                .map_err(|code| status_error(code, "reserve public dashboard UID"))?;
             let doc = self
+                .client
                 .admin(Method::GET, &path, org, None)
                 .await
                 .map_err(|code| status_error(code, "read reserved public dashboard draft"))?;
@@ -419,22 +407,24 @@ impl<'a> Site<'a> {
         copy["tags"] = json!([self.marker()]);
         // Grafana service accounts may need an explicit dashboard grant even with
         // the Viewer role. Limit the copy to this account and organization admins.
-        self.admin(
-            Method::POST,
-            &format!("{path}/permissions"),
-            org,
-            Some(json!({"items":[{"userId":viewer_id,"permission":1}]})),
-        )
-        .await
-        .map_err(|code| status_error(code, "grant Viewer permission on public dashboard"))?;
-        self.admin(
-            Method::POST,
-            "/api/dashboards/db",
-            org,
-            Some(json!({"dashboard":copy,"overwrite":false})),
-        )
-        .await
-        .map_err(|code| status_error(code, "save public dashboard copy"))?;
+        self.client
+            .admin(
+                Method::POST,
+                &format!("{path}/permissions"),
+                org,
+                Some(json!({"items":[{"userId":viewer_id,"permission":1}]})),
+            )
+            .await
+            .map_err(|code| status_error(code, "grant Viewer permission on public dashboard"))?;
+        self.client
+            .admin(
+                Method::POST,
+                "/api/dashboards/db",
+                org,
+                Some(json!({"dashboard":copy,"overwrite":false})),
+            )
+            .await
+            .map_err(|code| status_error(code, "save public dashboard copy"))?;
         Ok(PublishOutcome {
             team: self.team.name.clone(),
             team_id: self.team_id().to_string(),
@@ -449,7 +439,7 @@ impl<'a> Site<'a> {
         let org = self.config.org_id;
         // Refuse writes if an intermediary drops Grafana's organization header.
         self.verify_org(org).await?;
-        let old = self.admin(Method::GET, &path, org, None).await;
+        let old = self.client.admin(Method::GET, &path, org, None).await;
         match old {
             Ok(doc) if self.owned(&doc) => {}
             Ok(_) => {
@@ -476,7 +466,8 @@ impl<'a> Site<'a> {
         }
         // The operator may have revoked the Viewer token to stop access immediately.
         // A manager must still be able to withdraw that copy.
-        self.admin(Method::DELETE, &path, org, None)
+        self.client
+            .admin(Method::DELETE, &path, org, None)
             .await
             .map_err(|code| status_error(code, "withdraw public dashboard"))?;
         Ok(format!(

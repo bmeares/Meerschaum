@@ -16,7 +16,7 @@ fn elf() -> Vec<u8> {
 }
 fn manifest() -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({"schema":1,"release":crate::VERSION,"architecture":"x86_64",
-        "cli":{"path":artifacts::CLI_PATH,"bytes":20,"sha256":artifacts::digest(&elf())},"sdk":null,"compiler":null})).unwrap()
+        "cli":{"path":artifacts::CLI_PATH,"bytes":20,"sha256":meerschaum_core::sha256::digest(&elf())},"sdk":null,"compiler":null})).unwrap()
 }
 fn tar(single: bool) -> Vec<u8> {
     let mut archive = tar::Builder::new(Vec::new());

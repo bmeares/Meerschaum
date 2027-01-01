@@ -613,12 +613,10 @@ impl Controller {
                 environment::Profile::Api | environment::Profile::Team
             ) {
                 match &record.source_selection {
-                    Some(Sources::Archives { catalog }) => {
-                        Some(meerschaum_server::executor::plugins::sha256(
-                            &serde_json::to_vec(catalog)
-                                .map_err(|_| "Invalid terminal source catalog.")?,
-                        ))
-                    }
+                    Some(Sources::Archives { catalog }) => Some(meerschaum_core::sha256::digest(
+                        &serde_json::to_vec(catalog)
+                            .map_err(|_| "Invalid terminal source catalog.")?,
+                    )),
                     _ => None,
                 }
             } else {

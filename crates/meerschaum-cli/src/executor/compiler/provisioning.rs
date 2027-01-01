@@ -63,7 +63,7 @@ impl Descriptor {
             || self.architecture != std::env::consts::ARCH
             || !absolute(&self.compiler.snapshot)
             || !absolute(&self.compiler.anchor)
-            || !meerschaum_server::executor::plugins::valid_digest(&self.compiler.manifest_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.compiler.manifest_sha256)
         {
             return Err(refused());
         }
@@ -334,7 +334,7 @@ mod tests {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, bytes).unwrap();
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-                hashes.insert(name, meerschaum_server::executor::plugins::sha256(bytes));
+                hashes.insert(name, meerschaum_core::sha256::digest(bytes));
             }
             let manifest = serde_json::to_vec(&json!({"schema":1,"files":hashes})).unwrap();
             std::fs::write(snapshot.join("compiler.json"), &manifest).unwrap();
@@ -343,7 +343,7 @@ mod tests {
                 std::fs::Permissions::from_mode(0o444),
             )
             .unwrap();
-            let identity = meerschaum_server::executor::plugins::sha256(&manifest);
+            let identity = meerschaum_core::sha256::digest(&manifest);
             for path in [
                 "toolchain/bin",
                 "toolchain",

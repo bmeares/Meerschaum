@@ -453,7 +453,7 @@ pub(crate) fn prepare_compiler(
         serde_json::to_vec(&prepared).map_err(|_| "Could not encode the private compiler.")?;
     let binding = sandbox::runtime::NativeCompilerBinding {
         manifest_sha256: compiler.identity().to_string(),
-        prepared_sha256: meerschaum_server::executor::plugins::sha256(&bytes),
+        prepared_sha256: meerschaum_core::sha256::digest(&bytes),
     };
     let mut rules = vec![
         Rule::new(compiler.toolchain(), Access::ReadExec, COMPILER_TOOLCHAIN),
@@ -516,8 +516,8 @@ pub(crate) fn validate_compiler_material(
         || !runtime.api_only
         || runtime.native_compiler.as_ref() != Some(binding)
         || prepared.identity != binding.manifest_sha256
-        || !meerschaum_server::executor::plugins::valid_digest(&binding.manifest_sha256)
-        || !meerschaum_server::executor::plugins::valid_digest(&binding.prepared_sha256)
+        || !meerschaum_core::sha256::valid_digest(&binding.manifest_sha256)
+        || !meerschaum_core::sha256::valid_digest(&binding.prepared_sha256)
         || prepared.state.parent() != Some(directory)
         || !matches!(
             prepared.state.file_name().and_then(|name| name.to_str()),
@@ -577,7 +577,7 @@ pub(crate) fn validate_compiler_material(
         rule.path == manifest
             && rule.access == Access::Read
             && rule.why == "host-owned immutable native compiler manifest"
-    }) || meerschaum_server::executor::plugins::sha256(&read_compiler_descriptor(&manifest)?)
+    }) || meerschaum_core::sha256::digest(&read_compiler_descriptor(&manifest)?)
         != binding.manifest_sha256
         || [toolchain, prepared.vendor.as_path(), prepared.cwd.as_path()]
             .iter()
@@ -643,7 +643,7 @@ pub(crate) fn read_compiler_binding(
     let directory = spec_path.parent().ok_or("Missing compiler generation.")?;
     if let Some(binding) = &binding {
         let bytes = read_compiler_descriptor(&directory.join(COMPILER_FILE))?;
-        if meerschaum_server::executor::plugins::sha256(&bytes) != binding.prepared_sha256 {
+        if meerschaum_core::sha256::digest(&bytes) != binding.prepared_sha256 {
             return Err("The protected compiler descriptor changed.".into());
         }
         let prepared =

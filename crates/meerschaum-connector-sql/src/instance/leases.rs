@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use meerschaum_connector::ConnectorResult;
 use meerschaum_core::Pipe;
-use sha2::{Digest, Sha256};
 
 use super::{SqlConnector, be};
 use crate::driver::{SqlParam, params::placeholder};
@@ -24,7 +23,7 @@ pub(crate) fn pipe_lease_key(
 ) -> ConnectorResult<String> {
     let key =
         serde_json::to_vec(&(schema, connector_keys, metric_key, location_key)).map_err(be)?;
-    Ok(hex::encode(Sha256::digest(key)))
+    Ok(meerschaum_core::sha256::digest(&key))
 }
 
 impl SqlConnector {
@@ -155,7 +154,7 @@ impl SqlConnector {
         }
         self.ensure_leases().await?;
         // Hash holders to keep identity case-sensitive even on case-insensitive collations.
-        let holder = hex::encode(Sha256::digest(holder.as_bytes()));
+        let holder = meerschaum_core::sha256::digest(holder.as_bytes());
         let key = pipe_lease_key(
             self.schema(),
             pipe.connector_keys(),
@@ -288,7 +287,7 @@ impl SqlConnector {
             pipe.location_key(),
         )?;
         let now = self.lease_clock();
-        let hashed = holder.map(|h| hex::encode(Sha256::digest(h.as_bytes())));
+        let hashed = holder.map(|h| meerschaum_core::sha256::digest(h.as_bytes()));
         let mut checked_any = false;
         let mut last_err = None;
         for table in tables {
@@ -439,7 +438,7 @@ impl SqlConnector {
         self.ensure_schema().await?;
         self.ensure_leases().await?;
         // Hash holders to keep identity case-sensitive even on case-insensitive collations.
-        let holder = hex::encode(Sha256::digest(holder.as_bytes()));
+        let holder = meerschaum_core::sha256::digest(holder.as_bytes());
         let key = pipe_lease_key(
             self.schema(),
             pipe.connector_keys(),

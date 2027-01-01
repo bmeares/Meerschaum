@@ -84,7 +84,6 @@ pub const RETIRED_GRAFANA_DASHBOARDS: &[(&str, &str, &[&str])] = &[
 /// default instance (the `default_instance` variable's value, written as a whole JSON string) is
 /// put back to [`GRAFANA_DEFAULT_INSTANCE`] first. A file that does not parse is hashed as it is.
 pub fn managed_dashboard_hash(text: &str) -> String {
-    use sha2::{Digest, Sha256};
     let filled = serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .and_then(|dashboard| {
@@ -103,10 +102,7 @@ pub fn managed_dashboard_hash(text: &str) -> String {
         ),
         None => text.to_string(),
     };
-    Sha256::digest(template.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::sha256::digest(template.as_bytes())
 }
 
 impl ConfigState {

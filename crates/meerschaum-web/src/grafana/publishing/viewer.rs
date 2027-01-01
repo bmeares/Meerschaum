@@ -86,6 +86,7 @@ impl Site<'_> {
             return Err(CLOSED);
         }
         let account = self
+            .client
             .admin(
                 Method::GET,
                 &format!("/api/serviceaccounts/{id}"),

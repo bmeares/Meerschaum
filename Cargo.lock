@@ -3006,7 +3006,6 @@ version = "5.3.1"
 dependencies = [
  "async-trait",
  "chrono",
- "hex",
  "indexmap",
  "meerschaum-core",
  "meerschaum-kernel",

@@ -554,9 +554,7 @@ pub(super) fn register_archive(
     names: &[String],
     params: &Map,
 ) -> ActionResult {
-    use meerschaum_connector_api::plugin_artifacts::{
-        MAX_ARCHIVE_BYTES, valid_source_digest, valid_target,
-    };
+    use meerschaum_connector_api::plugin_artifacts::{MAX_ARCHIVE_BYTES, valid_target};
     use std::io::Read;
     let [name] = names else {
         return Ok(SuccessTuple::fail(
@@ -581,7 +579,9 @@ pub(super) fn register_archive(
         (None, None) if !params.contains_key("target") && !params.contains_key("source_sha256") => {
             None
         }
-        (Some(target), Some(digest)) if valid_target(target) && valid_source_digest(digest) => {
+        (Some(target), Some(digest))
+            if valid_target(target) && meerschaum_core::sha256::valid_digest(digest) =>
+        {
             Some((target, digest))
         }
         _ => {

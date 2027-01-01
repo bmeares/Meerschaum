@@ -4,6 +4,7 @@
 //! The built-in entries are v4's, embedded from `registry.json`. Plugin entries come from the
 //! Python API host ([`super::federation`]) in the same shape.
 
+use crate::identifier::is_identifier;
 use std::sync::OnceLock;
 
 use meerschaum_core::{Map, Value};
@@ -245,12 +246,6 @@ impl Resource {
         };
         Value::Map(d)
     }
-}
-
-fn is_identifier(n: &str) -> bool {
-    let mut chars = n.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// An MCP prompt (`MCPPrompt`).

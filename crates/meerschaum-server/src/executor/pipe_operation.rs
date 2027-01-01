@@ -35,7 +35,7 @@ use crate::error::ApiError;
 /// Hash the exact UTF-8 argument vector, retaining boundaries between its words.
 pub fn dispatch_argv_sha256(words: &[String]) -> Result<String, ApiError> {
     let bytes = serde_json::to_vec(words).map_err(|_| ApiError::internal())?;
-    Ok(super::plugins::sha256(&bytes))
+    Ok(meerschaum_core::sha256::digest(&bytes))
 }
 
 /// A typed endpoint operation, never decoded from public job properties or environment.

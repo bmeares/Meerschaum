@@ -81,7 +81,7 @@ impl Contexts {
                 let filename = plugin.kind.entry_name(name);
                 sources.push((filename.clone().into(), directory.join(filename)));
             }
-            selected = Some(plugins::sha256(
+            selected = Some(meerschaum_core::sha256::digest(
                 &serde_json::to_vec(&catalog).map_err(|_| "Invalid Factory source catalog.")?,
             ));
         }
@@ -176,7 +176,7 @@ pub(super) fn prepare(
         if !catalog.placement.is_remote()
             || selected
                 != Some(
-                    plugins::sha256(
+                    meerschaum_core::sha256::digest(
                         &serde_json::to_vec(catalog).map_err(|_| "Invalid Team source catalog.")?,
                     )
                     .as_str(),

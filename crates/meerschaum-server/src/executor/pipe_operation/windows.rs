@@ -477,7 +477,7 @@ impl NodeWindow {
         }
         let bytes =
             serde_json::to_vec(&(binding, issuer, self)).map_err(|_| ApiError::internal())?;
-        Ok(super::super::plugins::sha256(&bytes))
+        Ok(meerschaum_core::sha256::digest(&bytes))
     }
     /// Called ONLY inside existing native-inference expected-old CAS. Ordinary peer changes
     /// never reach this path. Keep identity/ranges for non-axis changes; otherwise fail closed.

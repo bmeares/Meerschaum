@@ -23,10 +23,7 @@ impl CompilerPolicy {
         match self {
             Self::Ambient => Ok(None),
             Self::Confined(Some(compiler))
-                if compiler.identity().len() == 64
-                    && compiler.identity().bytes().all(|byte| {
-                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                    })
+                if meerschaum_core::sha256::valid_digest(compiler.identity())
                     && compiler.cargo().is_absolute() =>
             {
                 Ok(Some(compiler.clone()))

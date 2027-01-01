@@ -43,7 +43,7 @@ impl HostIdentity {
     pub fn validate(&self) -> Result<(), String> {
         if self.generation.is_nil()
             || self.team_id.is_some_and(|id| id.is_nil())
-            || !plugins::valid_digest(&self.view_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.view_sha256)
         {
             return Err("Invalid Main-host source identity.".into());
         }

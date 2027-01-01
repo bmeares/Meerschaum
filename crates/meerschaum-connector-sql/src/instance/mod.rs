@@ -1178,7 +1178,6 @@ pub fn engine_state_namespace(flavor: Flavor, schema: Option<&str>) -> Option<St
     if plain && schema.len() <= ENGINE_NAMESPACE_VERBATIM_MAX {
         return Some(schema.to_string());
     }
-    use sha2::{Digest, Sha256};
     let prefix: String = schema
         .chars()
         .take(7)
@@ -1190,7 +1189,7 @@ pub fn engine_state_namespace(flavor: Flavor, schema: Option<&str>) -> Option<St
             }
         })
         .collect();
-    let digest = hex::encode(Sha256::digest(schema.as_bytes()));
+    let digest = meerschaum_core::sha256::digest(schema.as_bytes());
     let hex_len = ENGINE_NAMESPACE_VERBATIM_MAX - prefix.len();
     Some(format!("{prefix}_{}", &digest[..hex_len]))
 }

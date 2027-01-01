@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::control::Verifier;
-use super::factory_artifacts::{Identity, digest, valid_digest};
+use super::factory_artifacts::Identity;
 
 pub const PRIVATE_PATH: &str = "/run/secrets/mrsm-factory-attestation.json";
 pub const PUBLIC_DIRECTORY: &str = "/etc/meerschaum/executor-factory-pins";
@@ -48,7 +48,7 @@ fn control_key_digest(control: &Verifier) -> Result<String, &'static str> {
     if bytes.len() != 32 {
         return Err(refused());
     }
-    Ok(digest(&bytes))
+    Ok(meerschaum_core::sha256::digest(&bytes))
 }
 
 impl Pin {
@@ -58,11 +58,12 @@ impl Pin {
             || self.issuer.is_nil()
             || self.team_id.is_nil()
             || self.generation.is_nil()
-            || !valid_digest(&self.control_public_key_sha256)
-            || self
-                .image_sha256
-                .as_deref()
-                .is_some_and(|image| !image.strip_prefix("sha256:").is_some_and(valid_digest))
+            || !meerschaum_core::sha256::valid_digest(&self.control_public_key_sha256)
+            || self.image_sha256.as_deref().is_some_and(|image| {
+                !image
+                    .strip_prefix("sha256:")
+                    .is_some_and(meerschaum_core::sha256::valid_digest)
+            })
             || URL_SAFE_NO_PAD
                 .decode(&self.public_key)
                 .map_err(|_| refused())?

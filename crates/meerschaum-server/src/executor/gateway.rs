@@ -228,7 +228,7 @@ fn keepalive(gateway: &Gateway) {
 }
 
 fn fingerprint(bytes: &[u8]) -> String {
-    super::control::body_digest(bytes)
+    meerschaum_core::sha256::digest(bytes)
 }
 
 async fn handle(State(gateway): State<Gateway>, request: Request) -> Response {
@@ -333,7 +333,7 @@ async fn dispatch(gateway: Gateway, request: Request) -> Result<Response, ApiErr
         if configuration
             .catalog_sha256
             .as_ref()
-            .is_some_and(|digest| !super::plugins::valid_digest(digest))
+            .is_some_and(|digest| !meerschaum_core::sha256::valid_digest(digest))
         {
             return Err(ApiError::new(400, "Invalid plugin catalog digest."));
         }

@@ -119,7 +119,7 @@ impl SelfApiBindings {
             || target.logical != logical
             || target.instance.as_deref() != Some(native.connector_keys().as_str())
             || origin(&target.origin)? != origin(trusted_callback_url)?
-            || !crate::executor::plugins::valid_digest(&target.definition_sha256)
+            || !meerschaum_core::sha256::valid_digest(&target.definition_sha256)
             || self.entries.contains_key(logical)
         {
             return Err("Invalid native self-API engine binding.".into());

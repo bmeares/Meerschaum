@@ -118,7 +118,7 @@ impl Store {
         binding.extend(
             serde_json::to_vec(&(&paths, &hashes)).map_err(|_| "Invalid Host source view.")?,
         );
-        let view_sha256 = plugins::sha256(&binding);
+        let view_sha256 = meerschaum_core::sha256::digest(&binding);
         let mut published = BTreeMap::new();
         for (name, fingerprint) in &ceiling.sources {
             let Fingerprint::Files { tree_sha256 } = fingerprint else {
@@ -218,7 +218,7 @@ pub(crate) fn inspect(
         .extend(serde_json::to_vec(&(&paths, &hashes)).map_err(|_| "Invalid Host source view.")?);
     Ok(Fingerprints {
         hashes,
-        view_sha256: plugins::sha256(&binding),
+        view_sha256: meerschaum_core::sha256::digest(&binding),
     })
 }
 fn validate_source(main: &Path, path: &Path) -> Result<PathBuf, String> {

@@ -888,11 +888,7 @@ impl GrafanaClient {
             return Ok((id, false));
         }
         // The password is never used (the auth proxy signs the user in) and never kept.
-        let password = format!(
-            "{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let password = meerschaum_core::users::random_hex_token();
         let res = self
             .call(
                 reqwest::Method::POST,

@@ -69,7 +69,7 @@ pub fn tmux_socket_path(cfg: &crate::config::ServerConfig) -> std::io::Result<Pa
     let preferred = cfg.webterm_resources_path.join("tmux.sock");
     // Room for the restricted terminals' socket next to it (`tmux-r.sock`).
     if preferred.as_os_str().len() + 2 <= MAX_SOCKET_PATH {
-        create_private_dir(&cfg.webterm_resources_path)?;
+        meerschaum_core::team_scope::create_private_dir_once(&cfg.webterm_resources_path)?;
         return Ok(preferred);
     }
     use sha2::Digest;
@@ -82,7 +82,7 @@ pub fn tmux_socket_path(cfg: &crate::config::ServerConfig) -> std::io::Result<Pa
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect::<String>();
     let dir = std::env::temp_dir().join(format!("mrsm-webterm-{user}"));
-    create_private_dir(&dir)?;
+    meerschaum_core::team_scope::create_private_dir_once(&dir)?;
     Ok(dir.join(format!("{hash}.sock")))
 }
 
@@ -101,7 +101,7 @@ pub fn tmux_config_path(cfg: &crate::config::ServerConfig) -> std::io::Result<Pa
         }
         return Ok(custom.clone());
     }
-    create_private_dir(&cfg.webterm_resources_path)?;
+    meerschaum_core::team_scope::create_private_dir_once(&cfg.webterm_resources_path)?;
     let path = cfg.webterm_resources_path.join("tmux.conf");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(TMUX_CONF) {
         let temporary = cfg

@@ -565,9 +565,28 @@ pub fn generate_password(length: usize) -> Result<String, PasswordError> {
     Ok(out)
 }
 
+/// A generated password or token: 64 lowercase hexadecimal characters (two random UUIDs), safe
+/// inside a SQL literal, a URI and YAML.
+pub fn random_hex_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passwords_are_long_and_plain() {
+        let a = random_hex_token();
+        let b = random_hex_token();
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn ab64_round_trip() {

@@ -17,12 +17,6 @@ fn reference(value: &str) -> bool {
         && !value.split('|').any(str::is_empty)
         && !value.chars().any(char::is_control)
 }
-fn sha(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchReceipt {
@@ -32,7 +26,7 @@ pub struct BatchReceipt {
 impl BatchReceipt {
     pub fn validate(&self) -> ConnectorResult<()> {
         self.selector.validate()?;
-        if !sha(&self.sha256) {
+        if !meerschaum_core::sha256::valid_digest(&self.sha256) {
             return Err(invalid());
         }
         Ok(())
@@ -67,7 +61,7 @@ impl BatchRequest {
                 request_sha256,
                 ..
             } => {
-                if !sha(request_sha256) {
+                if !meerschaum_core::sha256::valid_digest(request_sha256) {
                     return Err(invalid());
                 }
                 if let Some(previous) = predecessor {

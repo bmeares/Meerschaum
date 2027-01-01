@@ -25,7 +25,7 @@ pub(super) fn read(spec_path: &Path, spec: &Spec) -> Result<Captured, String> {
         let bytes = crate::executor::profiles::read_compiler_descriptor(
             &directory.join(crate::executor::profiles::COMPILER_FILE),
         )?;
-        if meerschaum_server::executor::plugins::sha256(&bytes) != binding.prepared_sha256 {
+        if meerschaum_core::sha256::digest(&bytes) != binding.prepared_sha256 {
             return Err("The protected native compiler material changed before startup.".into());
         }
         let prepared = serde_json::from_slice(&bytes)
