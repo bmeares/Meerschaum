@@ -55,6 +55,7 @@ __all__ = (
     'is_host_mode',
     'get_host_config',
     'dash_enabled',
+    'webterm_enabled',
     'console_available',
     'HOST_ENV',
     'HOST_CONFIG_ENV',
@@ -89,6 +90,13 @@ def dash_enabled() -> bool:
     As in v4, `--no-dash` serves none of them; the default is to serve them.
     """
     return not get_host_config().get('no_dash', False)
+
+
+def webterm_enabled() -> bool:
+    """
+    Return whether the Rust server serves the web terminal (`--no-webterm` turns it off).
+    """
+    return bool(get_host_config().get('webterm', False))
 
 
 def console_available() -> bool:

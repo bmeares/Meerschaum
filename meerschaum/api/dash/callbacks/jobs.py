@@ -19,10 +19,10 @@ import meerschaum as mrsm
 from meerschaum.jobs import get_jobs
 from meerschaum.utils.typing import Optional, Dict, Any, List, SuccessTuple, Tuple
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import get_username_from_session
 from meerschaum.utils.packages import attempt_import, import_dcc, import_html
-from meerschaum.api.dash import ui
+from meerschaum.api.dash import access, ui
 from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 from meerschaum.api.dash.job_form import (
     NEW_JOB_PREVIEW_PAUSE_MS,
@@ -79,8 +79,10 @@ from dash.dependencies import Input, Output, State, ALL, MATCH
 import dash_bootstrap_components as dbc
 from dash import no_update
 
+group = CallbackGroup()
 
-@dash_app.callback(
+
+@group.callback(
     Output("download-logs", "data"),
     Input({'type': 'job-download-logs-button', 'index': ALL}, 'n_clicks'),
     State('session-store', 'data'),
@@ -97,8 +99,7 @@ def download_job_logs(n_clicks, session_store_data):
         raise PreventUpdate
 
     ### Job logs may contain connector URIs and query text: `logs:read`, on a job the viewer sees.
-    from meerschaum.api.dash.access import resolve_viewer
-    if not resolve_viewer(session_store_data).can('logs:read'):
+    if not access.resolve_viewer(session_store_data).can('logs:read'):
         raise PreventUpdate
 
     ctx = dash.callback_context.triggered
@@ -158,7 +159,7 @@ def build_job_actions(job, variant: str):
     return build_job_page_actions(job) if variant == 'page' else build_manage_job_buttons_div_children(job)
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'manage-job-alert-div', 'index': MATCH}, 'children'),
     Output({'type': 'manage-job-buttons-div', 'index': MATCH}, 'children'),
     Output({'type': 'manage-job-buttons-div', 'index': MATCH}, 'className'),
@@ -190,8 +191,7 @@ def manage_job_button_click(
     component_dict = json.loads(ctx[0]['prop_id'].split('.' + 'n_clicks')[0])
     job_name = component_dict['index']
     manage_job_action = component_dict['action']
-    from meerschaum.api.dash.access import resolve_viewer
-    if not job_rights(resolve_viewer(session_data)).get(manage_job_action, False):
+    if not job_rights(access.resolve_viewer(session_data)).get(manage_job_action, False):
         username = get_username_from_session(session_id)
         return (
             alert_from_success_tuple((False, f"User '{username}' may not {manage_job_action} jobs.")),
@@ -219,7 +219,7 @@ def manage_job_button_click(
     old_status = job.status
     try:
         success, msg = manage_job(
-            job, manage_job_action, _session_username(resolve_viewer(session_data)),
+            job, manage_job_action, _session_username(access.resolve_viewer(session_data)),
         )
     except Exception:
         success, msg = False, traceback.format_exc()
@@ -244,7 +244,7 @@ def manage_job_button_click(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'job-delete-confirm-button', 'index': MATCH}, 'disabled'),
     Input({'type': 'job-delete-name-input', 'index': MATCH}, 'value'),
     State({'type': 'job-delete-name-input', 'index': MATCH}, 'id'),
@@ -255,7 +255,7 @@ def enable_job_delete_confirm(typed_name: Optional[str], input_id: Dict[str, str
     return (typed_name or '').strip() != input_id.get('index')
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'job-delete-modal', 'index': MATCH}, 'is_open'),
     Output({'type': 'job-delete-alert-div', 'index': MATCH}, 'children'),
     Output({'type': 'job-delete-name-input', 'index': MATCH}, 'value'),
@@ -290,8 +290,7 @@ def job_delete_modal(
 
     ### Confirm button: actually delete the job (`jobs:delete`).
     session_id = (session_data or {}).get('session-id', None)
-    from meerschaum.api.dash.access import resolve_viewer
-    if not job_rights(resolve_viewer(session_data)).get('delete', False):
+    if not job_rights(access.resolve_viewer(session_data)).get('delete', False):
         username = get_username_from_session(session_id)
         return True, alert_from_success_tuple(
             (False, f"User '{username}' may not delete jobs.")
@@ -323,7 +322,7 @@ def job_delete_modal(
 ### "Follow logs" is handled by `meerschaum.api.dash.callbacks.execute` (the output pane).
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'manage-job-buttons-div', 'index': ALL}, 'children'),
     Output({'type': 'manage-job-buttons-div', 'index': ALL}, 'className'),
     Output({'type': 'manage-job-status-div', 'index': ALL}, 'children'),
@@ -391,7 +390,7 @@ def refresh_jobs_on_interval(
 JOBS_PAGE_TABS = ('jobs', 'runs')
 
 
-@dash_app.callback(
+@group.callback(
     Output('job-output-div', 'children'),
     Input('job-location', 'pathname'),
     State('session-store', 'data'),
@@ -477,8 +476,7 @@ def render_job_page_from_url(
 
 
 def _viewer_of(session_id: Optional[str]):
-    from meerschaum.api.dash.access import resolve_viewer
-    return resolve_viewer(session_id=(str(session_id) if session_id else None))
+    return access.resolve_viewer(session_id=(str(session_id) if session_id else None))
 
 
 def _signed_in(session_id: Optional[str]) -> bool:
@@ -514,7 +512,7 @@ def _matches(job, filter_text: Optional[str], status: Optional[str] = None) -> b
     return all(word in haystack for word in words)
 
 
-@dash_app.callback(
+@group.callback(
     Output('jobs-page-tab-content', 'children'),
     Output('jobs-rendered-names', 'data'),
     Output('jobs-filter-div', 'hidden'),
@@ -551,7 +549,7 @@ def render_jobs_page_tab(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('jobs-status-filter', 'data'),
     Output('jobs-status-filter-clear', 'style'),
     Input('jobs-status-filter-clear', 'n_clicks'),
@@ -624,7 +622,7 @@ JOBS_TABLE_BUSY_JS = """
     }
 """
 
-dash_app.clientside_callback(
+group.clientside_callback(
     "function(n){" + JOBS_TABLE_BUSY_JS + """
         if (document.hidden || jobsTableBusy(document.getElementById('jobs-table'))) {
             return dash_clientside.no_update;
@@ -638,7 +636,7 @@ dash_app.clientside_callback(
 
 ### A job appeared (or came back into the filter): rebuild the table, unless the viewer is
 ### using it (then the next refresh asks again).
-dash_app.clientside_callback(
+group.clientside_callback(
     "function(changed, refresh){" + JOBS_TABLE_BUSY_JS + """
         if (!changed) return dash_clientside.no_update;
         if (jobsTableBusy(document.getElementById('jobs-table'))) return dash_clientside.no_update;
@@ -746,7 +744,7 @@ def _row_prop(kind: str, prop: str, dependency=Output):
     return dependency({'type': kind, 'index': ALL}, prop)
 
 
-@dash_app.callback(
+@group.callback(
     _row_prop('job-row', 'className'),
     _row_prop('job-row-status', 'children'),
     _row_prop('job-row-status', 'className'),
@@ -807,7 +805,7 @@ def refresh_jobs_table(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('jobs-alert-div', 'children', allow_duplicate=True),
     Output('jobs-action-done', 'data'),
     Output('jobs-delete-modal', 'is_open'),
@@ -919,7 +917,7 @@ def jobs_table_action(row_clicks, cancel_clicks, confirm_clicks, target, typed_n
     return outputs(alert=alert_from_success_tuple((success, msg)), done=time.time())
 
 
-@dash_app.callback(
+@group.callback(
     Output('jobs-delete-confirm-button', 'disabled'),
     Input('jobs-delete-name-input', 'value'),
     State('jobs-delete-target', 'data'),
@@ -939,7 +937,7 @@ def _new_job_instance():
     return get_instance()
 
 
-@dash_app.callback(
+@group.callback(
     Output('new-job-modal', 'is_open'),
     Output('new-job-action', 'options'),
     Output('new-job-action', 'value'),
@@ -1017,7 +1015,7 @@ NEW_JOB_FIELDS = (
 
 
 ### The text fields register every key (Create reads them); the command waits for a pause.
-dash_app.clientside_callback(
+group.clientside_callback(
     "function() { return window.mrsmNewJobTyped(%d); }" % NEW_JOB_PREVIEW_PAUSE_MS,
     Output('new-job-typed', 'data'),
     Input('new-job-arguments', 'value'),
@@ -1028,7 +1026,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('new-job-preview', 'children'),
     Output('new-job-preview', 'className'),
     Output('new-job-create-button', 'disabled'),
@@ -1115,7 +1113,7 @@ def create_job_from_form(
     return True, f"Created job '{name.strip()}'."
 
 
-@dash_app.callback(
+@group.callback(
     Output('new-job-modal', 'is_open', allow_duplicate=True),
     Output('new-job-alert-div', 'children', allow_duplicate=True),
     Output('jobs-alert-div', 'children'),
@@ -1163,7 +1161,7 @@ def _digest(text: str) -> str:
     return hashlib.sha1(text.encode('utf-8', 'replace')).hexdigest()
 
 
-@dash_app.callback(
+@group.callback(
     Output('job-logs-modal', 'is_open'),
     Output('job-logs-modal-title', 'children'),
     Output('job-logs-meta', 'data'),
@@ -1202,8 +1200,7 @@ def job_logs_outputs(trigger_id, triggered_value, is_open, meta, session_store_d
         return no_update, no_update, None, None, True
 
     ### Job logs may contain connector URIs and query text: `logs:read`, on a job the viewer sees.
-    from meerschaum.api.dash.access import resolve_viewer
-    if not resolve_viewer(session_store_data).can('logs:read'):
+    if not access.resolve_viewer(session_store_data).can('logs:read'):
         raise PreventUpdate
     session_id = (session_store_data or {}).get('session-id')
 
@@ -1245,7 +1242,7 @@ def build_logs_modal_title(job_name: str, status: str):
     return [html.B(job_name), ' ', ui.status(status)]
 
 
-@dash_app.callback(
+@group.callback(
     Output('job-page-logs-meta', 'data'),
     Output('job-page-logs-text', 'data'),
     Output('job-page-logs-interval', 'interval'),
@@ -1256,8 +1253,7 @@ def build_logs_modal_title(job_name: str, status: str):
 )
 def refresh_job_page_logs(n_intervals, meta, session_store_data):
     """Read the logs of the job's page again: only what changed is sent."""
-    from meerschaum.api.dash.access import resolve_viewer
-    if not meta or not resolve_viewer(session_store_data).can('logs:read'):
+    if not meta or not access.resolve_viewer(session_store_data).can('logs:read'):
         raise PreventUpdate
     logs = _read_job_logs(meta['job'], (session_store_data or {}).get('session-id'))
     if logs is None:
@@ -1278,14 +1274,14 @@ def refresh_job_page_logs(n_intervals, meta, session_store_data):
 ### renderer): a view opens at the end and follows new lines only while it is scrolled to the
 ### bottom, so scrolling up to read history is never interrupted.
 for _logs_id in ('job-logs', 'job-page-logs'):
-    dash_app.clientside_callback(
+    group.clientside_callback(
         "function(data){ return window.mrsmJobLogs.render('" + _logs_id + "-view', data); }",
         Output(f'{_logs_id}-dummy', 'children'),
         Input(f'{_logs_id}-text', 'data'),
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'manage-job-alert-div', 'index': MATCH}, 'children', allow_duplicate=True),
     Input({'type': 'retain-run-button', 'index': MATCH}, 'n_clicks'),
     State('session-store', 'data'), prevent_initial_call=True,

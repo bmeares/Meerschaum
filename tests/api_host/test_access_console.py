@@ -87,7 +87,7 @@ from unittest import mock
 import plotly.utils
 from meerschaum.api.dash import overview
 from meerschaum.api.dash.callbacks import pipes as callbacks
-import meerschaum.api.dash.webterm as webterm
+import meerschaum.api.host as api_host
 
 out = {'permissions': {}, 'rows': {}, 'options': {}, 'overview': {}, 'nav': {}, 'leaks': {},
        'team_column': {}}
@@ -104,7 +104,7 @@ for who, session in SESSIONS.items():
     options = pipes_table.filter_options(conn, viewer=viewer)
     out['options'][who] = sorted(options['metric_keys'])
     out['overview'][who] = overview.pipes_summary(conn, viewer=viewer)['total']
-    with mock.patch.object(webterm, 'webterm_enabled', lambda: True):
+    with mock.patch.object(api_host, 'webterm_enabled', lambda: True):
         with components.console_nav_context('/dash', session['session-id']):
             nav = json.dumps(components.build_pages_navbar(), cls=plotly.utils.PlotlyJSONEncoder)
     out['nav'][who] = [section for section in ('pipes', 'jobs', 'connectors', 'plugins', 'terminal')

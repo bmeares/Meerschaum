@@ -20,7 +20,7 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional
 from meerschaum.utils.warnings import warn
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.components import alert_from_success_tuple, build_icon
 
 
@@ -45,7 +45,9 @@ from meerschaum.api.dash.pipeline_runs import (
 )
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-_flush.register_callbacks(dash_app)
+
+group = CallbackGroup()
+
 #: The most lines of events the page shows.
 MAX_EVENT_LINES: int = 500
 #: How often the page polls (ms) while every live run streams its events (or none runs): the
@@ -95,7 +97,7 @@ def build_plan_table(graph: Dict[str, Any], viewer: Any = None) -> Any:
     return scroll_table(['Pipe', 'Action', 'Reason', 'Window'], rows, 'Plan', 'pipeline-plan-table')
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-canvas-prefs', 'data'),
     Input({'type': 'pipeline-expand', 'index': ALL}, 'n_clicks'),
     Input('pipeline-show-related', 'value', allow_optional=True),
@@ -121,7 +123,7 @@ def toggle_traversal(clicks, related, prefs, definition):
     return prefs
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-inspector', 'children'),
     Input({'type': 'pipeline-stage', 'index': ALL}, 'n_clicks'),
     Input('pipeline-definition', 'data'),
@@ -196,7 +198,7 @@ def inspect_stage(clicks, definition, close_clicks, session_data, edit=False, dr
     ]
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-inspector-result', 'data'),
     Input('pipeline-selection', 'data'),
     Input('pipeline-inspector-section', 'value', allow_optional=True),
@@ -268,7 +270,7 @@ def load_inspector_section(selection, section, resolve, retry, session):
                 'children': html.P(f'Could not load this section: {exc}. Use Reload to try again.')}
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(result, selection, section, resolve) {
         if (!result || !selection || result.token !== selection.token ||
             result.section !== (section || 'query') || result.resolve !== (resolve == null ? true : resolve))
@@ -285,7 +287,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-node-alert', 'children'),
     Input('pipeline-node-sync', 'n_clicks', allow_optional=True),
     Input('pipeline-context', 'data'),
@@ -378,7 +380,7 @@ def build_data_range(bounds, backtrack=None):
                     className='pipeline-data-range')
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-run-id-input', 'value'),
     Output('pipelines-pipe-input', 'value'),
     Output('pipelines-status-select', 'value'),
@@ -392,7 +394,7 @@ def fill_filters_from_url(search):
     return filters['run_id'], filters['pipe'], (filters['status'] or 'any')
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-location', 'search'),
     Input('pipelines-filter-button', 'n_clicks'),
     Input('pipelines-run-id-input', 'n_submit'),
@@ -420,7 +422,7 @@ def apply_filters(n_clicks, run_submit, pipe_submit, run_id, pipe, status, curre
     return search
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-graph-div', 'children'),
     Input('pipelines-location', 'pathname'),
     Input('pipeline-definition', 'data'),
@@ -490,7 +492,7 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
     return graph_children
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-gantt-div', 'children'),
     Output('pipelines-runs-div', 'children'),
     Output('pipelines-alert-div', 'children'),
@@ -683,7 +685,7 @@ def show_last_run(instance: Any, runs: List[Dict[str, Any]], detail: Optional[Di
     dash.set_props('pipeline-failure', {'children': _runs.failure_notice(detail, str(instance))})
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipelines-events-pre', 'children'),
     Input('pipelines-events-store', 'data'),
     Input('pipelines-interval', 'n_intervals'),
@@ -711,7 +713,7 @@ def render_events(store, n_intervals, stage, search, session_data, run_tick=None
     return '\n'.join(lines)
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(statuses, nodeStatuses, reasons) {
         const merged = {...(statuses || {}), ...(nodeStatuses || {})};
@@ -729,7 +731,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     r"""function(run, selected, events, session, member) {
         // Each execution is keyed by its job (a canvas sync) or by its run and Pipe (a member of
         // a Pipeline run, whose output is that Pipe's events within the run).
@@ -818,7 +820,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(current) {
         // `View Pipe output` on a member of this run shows that Pipe's part of the run.
         window._mrsmCurrentPipelineRun = current || null;
@@ -828,7 +830,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(follow, nodeRun, session) {
         // Follow the selected live run and the latest canvas sync over their event streams
         // (`assets/pipeline_events.js`); a new session drops every stream.
@@ -849,7 +851,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-node-events', 'data'), Output('pipeline-node-statuses', 'data'),
     Input('pipeline-node-runs', 'data'), Input('pipelines-interval', 'n_intervals'),
     State('session-store', 'data'),
@@ -919,7 +921,7 @@ def node_events(runs, ticks, session, run_tick=None):
     return events, statuses
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-cancel-alert', 'children'),
     Input('pipeline-cancel-node-run', 'n_clicks'),
     Input('pipeline-cancel-current', 'n_clicks', allow_optional=True),
@@ -964,13 +966,13 @@ def cancel_node_execution(clicks, pipeline_clicks, live_run, runs, selected, ses
 
 
 for _graph_id in ('pipelines-gantt', 'pipeline-runs-overview'):
-    dash_app.clientside_callback(
+    group.clientside_callback(
         f"function(figure) {{ return window.mrsmDrawPipelineFigure('{_graph_id}', figure); }}",
         Output(f'{_graph_id}-slot', 'children'), Input(f'{_graph_id}-figure', 'data'),
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-selected-run', 'data'),
     Input('pipeline-runs-overview', 'clickData', allow_optional=True),
     prevent_initial_call=True,

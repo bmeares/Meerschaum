@@ -12,9 +12,11 @@ api/dash/
 ├── pages/             # the layouts: overview (`/dash`), terminal (v4's dashboard; dashboard.py
 │                      #   re-exports it), connectors, pipes, jobs, plugins, users, tokens, login,
 │                      #   register, password-reset (a `@web_page`), pipelines
-├── callbacks/         # the callbacks of those pages; dashboard.py is the router (`_paths`,
-│                      #   `_required_login`, `_pages`); custom.py registers the plugins'
-│                      #   `@dash_plugin` functions and `@web_page` pages (and their assets)
+├── callbacks/         # the callbacks of those pages; __init__.py registers them on the app;
+│                      #   dashboard.py is the router (`_paths`, `_required_login`, `_pages`);
+│                      #   custom.py registers the plugins' `@dash_plugin` functions and
+│                      #   `@web_page` pages (and their assets)
+├── callback_group.py  # CallbackGroup: a module's callbacks, declared before there is an app
 ├── ui.py              # the parts every page is built from: page, header, table, status, empty state
 ├── components.py      # the top navigation (build_pages_navbar, build_plugin_navbar), icons,
 │                      #   buttons, build_cards_grid, alert_from_success_tuple, ...
@@ -127,8 +129,10 @@ api/dash/
   changed with `dash.Patch`, since returning them again erases what is being typed. `Output` does not
   accept `allow_optional`. `dbc.Input` and `dbc.Select` accept no `aria-*` attributes. `dccLink` inside
   `dcc.Markdown` drops its `className`.
-- **Callbacks outside the import cycle.** A new callback module defines `register_callbacks(app)` and is
-  registered by the module of its page (`callbacks/pipes.py`), instead of importing `dash_app`:
+- **Declaring a callback.** A callback module creates `group = CallbackGroup()` and decorates its
+  functions with `@group.callback(...)`; it never imports `dash_app`. List a new module in
+  `CALLBACK_MODULES` (`callbacks/__init__.py`), or its callbacks do nothing. `build_dash_app()` imports
+  `callbacks`, which imports `pages` and the modules that build them, and none of them import back:
   `scripts/architecture/dash_cycle_edges.json` only shrinks.
 
 - **One app, v4 paths.** `@dash_plugin` functions receive the console's `dash_app`; `@web_page`

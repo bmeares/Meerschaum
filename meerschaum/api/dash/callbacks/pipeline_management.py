@@ -5,12 +5,15 @@ from dash import Input, Output, State, ALL, html
 from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash import access, dash_app, engine, ui
+from meerschaum.api.dash import access, engine, ui
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.pipeline_management import job_buttons
 from meerschaum.core.Pipeline._saved import (
     list_pipelines, save_pipeline, delete_pipeline, job_arguments, derivative_job_settings,
 )
+
+group = CallbackGroup()
 
 
 def _require_session(data):
@@ -28,7 +31,6 @@ def _require_pipeline_rights(session, name, instance, permission='pipes:write'):
     Raise `PermissionError` unless the viewer may change the saved Pipeline `name` (its
     registry pipe's access) within `permission`.
     """
-    from meerschaum.api.dash import access
     viewer = _viewer(session)
     if viewer.no_auth or viewer.is_admin:
         return viewer
@@ -42,7 +44,6 @@ def _require_pipeline_rights(session, name, instance, permission='pipes:write'):
 
 def _require_members_rights(session, name, instance, permission):
     """Raise `PermissionError` unless the viewer may `permission` every member of a Pipeline."""
-    from meerschaum.api.dash import access
     viewer = _viewer(session)
     if viewer.no_auth or viewer.is_admin:
         return viewer
@@ -85,7 +86,7 @@ def _draft_changes(draft, definition, layout=None):
     return count
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-saved-name', 'options'),
     Output('pipeline-saved-name', 'value'),
     Output('pipeline-definition', 'data'),
@@ -108,7 +109,6 @@ def read_selection(pathname, name, search, refresh, session, current=None, curre
     elif not name and requested:
         name = requested
     ### Only the Pipelines the viewer may see, without their hidden members.
-    from meerschaum.api.dash import access
     definitions = access.visible_pipelines(
         instance, viewer=_viewer(session), definitions=list_pipelines(instance),
     )
@@ -128,7 +128,7 @@ def read_selection(pathname, name, search, refresh, session, current=None, curre
             dash.no_update if unchanged else name or '')
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-delete', 'disabled'),
     Input('pipeline-definition', 'data'),
 )
@@ -136,7 +136,7 @@ def disable_delete(definition):
     return not bool(definition)
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-delete-confirm', 'displayed'),
     Output('pipeline-delete-confirm', 'message'),
     Output('pipeline-delete-target', 'data'),
@@ -154,7 +154,7 @@ def confirm_delete(clicks, definition, session):
     ), {key: definition.get(key) for key in ('name', 'registry', 'id', 'revision')}
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-manage-alert', 'children'),
     Input('pipeline-delete-confirm', 'submit_n_clicks'),
     Input('pipeline-draft-save', 'n_clicks'),
@@ -198,7 +198,6 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
                     if value is not ... and bool(value) != bool(draft.get(key)):
                         draft[key] = value or None
                 from meerschaum.api.dash.pipeline_editing import apply_edits, make_pipe
-                from meerschaum.api.dash import access
                 edits = draft.get('pipe_edits') or {}
                 definitions = list_pipelines(instance)
                 if not selected and name in definitions:
@@ -270,7 +269,7 @@ def _clean_layout(layout):
     return clean
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-jobs', 'children'),
     Input('pipeline-saved-name', 'value'), Input('pipelines-interval', 'n_intervals'),
     Input('pipeline-job-create', 'n_clicks'),
@@ -299,7 +298,6 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
                     and args[args.index('-i') + 1] == str(instance))
         related = {key: job for key, job in jobs.items() if belongs(job)}
         trigger = dash.ctx.triggered_id
-        from meerschaum.api.dash import access
         viewer = _viewer(session)
         if not access.visible_pipeline(pipeline, instance, viewer=viewer):
             raise PermissionError(f"Pipeline '{pipeline}' is not available.")
@@ -348,7 +346,7 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
         return alert_from_success_tuple((False, str(exc)))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-job-name', 'value'), Output('pipeline-job-schedule', 'value'),
     Output('pipeline-job-workers', 'value'), Output('pipeline-job-retries', 'value'),
     Output('pipeline-job-force', 'value'), Output('pipeline-job-settings-notice', 'children'),
@@ -381,7 +379,7 @@ def copy_job_settings(clicks, pipeline, search, session):
             settings['force'], notice)
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-run-alert', 'children'),
     Input('pipeline-run-now', 'n_clicks'),
     State('pipeline-saved-name', 'value'), State('pipelines-location', 'search'), State('session-store', 'data'),
@@ -436,7 +434,7 @@ def select_or_run_pipeline(run_clicks, name, search, session):
         return alert_from_success_tuple((False, str(exc)))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-cancel-current', 'style'),
     Output('pipeline-run-now', 'disabled'),
     Output('pipeline-view-output', 'disabled'),
@@ -450,7 +448,7 @@ def pipeline_summary(definition, live_run=None, node_runs=None):
     return {'display': '' if active else 'none'}, not bool(definition), not (own or bool(node_runs))
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(store, definition, session) {
         const sessionId = (session || {})['session-id'] || null;
@@ -521,7 +519,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-analysis-preview', 'children'),
     Output('pipeline-analysis', 'data'),
     Output('pipeline-analysis-alert', 'children'),
@@ -566,7 +564,7 @@ def analyze_selection(analyze, apply, name, proposal, search, session):
         return dash.no_update, dash.no_update, alert_from_success_tuple((False, str(exc)))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-draft', 'data'),
     Output('pipeline-draft-members', 'value'),
     Output('pipeline-draft-parents', 'value'), Output('pipeline-draft-children', 'value'),
@@ -684,7 +682,7 @@ def find_or_add_pipe(trigger, instance, connector, metric, location, parameters,
 
 
 def _register_member_panel(prefix):
-    @dash_app.callback(
+    @group.callback(
         Output(f'{prefix}-member-options', 'data'), Output(f'{prefix}-add-alert', 'children'),
         Input(f'{prefix}-add-find', 'n_clicks'),
         Input(f'{prefix}-add-register', 'n_clicks'),
@@ -709,7 +707,7 @@ add_draft_pipe = _register_member_panel('pipeline')
 add_new_pipeline_pipe = _register_member_panel('pipeline-new')
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-stage-edit-alert', 'children'),
     Input('pipeline-stage-edit', 'n_clicks', allow_optional=True),
     State('pipeline-edit-baseline', 'data', allow_optional=True),
@@ -743,7 +741,7 @@ def stage_pipe_edit(clicks, baseline, parents, children, query, draft, session):
         return alert_from_success_tuple((False, str(exc)))
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(session) {
         const id = (session || {})['session-id'] || null;
         if (window._mrsmExecutionOutputSession === id) return dash_clientside.no_update;
@@ -775,7 +773,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-edit-mode', 'data'),
     Input('pipeline-edit-toggle', 'n_clicks'), Input('pipeline-draft-discard', 'n_clicks'),
     State('pipeline-definition', 'data'), State('session-store', 'data'), prevent_initial_call=True,
@@ -799,7 +797,7 @@ def toggle_edit_mode(edit, discard, definition, session):
     return False
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(edit, draft, definition, layout) {
         // Edit mode shows its own controls; a dirty draft is kept in the browser
         // (Resume draft / Start over) and asks before the page is left.
@@ -845,7 +843,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(resume, startOver, definition) {
         const triggered = (dash_clientside.callback_context.triggered || []).map(t => t.prop_id);
         if (!definition) return dash_clientside.no_update;
@@ -873,7 +871,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """function(plan, analyze, schedule, copy, rename) {
         const triggered = (dash_clientside.callback_context.triggered || []).map(t => t.prop_id.split('.')[0]);
         const open = id => triggered.includes(id);
@@ -895,7 +893,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-plan-body', 'children'),
     Input('pipeline-plan-modal', 'is_open'),
     Input('pipeline-definition', 'data'), State('pipelines-location', 'search'), State('session-store', 'data'),
@@ -916,7 +914,7 @@ def render_plan(is_open, definition, search, session):
         return alert_from_success_tuple((False, f'Could not plan this Pipeline: {exc}'))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-copy-alert', 'children'),
     Input('pipeline-copy-confirm', 'n_clicks'),
     State('pipeline-copy-name', 'value'), State('pipeline-definition', 'data'),
@@ -944,7 +942,7 @@ def copy_selection(clicks, new_name, definition, search, session):
         return alert_from_success_tuple((False, str(exc)))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-rename-alert', 'children'),
     Input('pipeline-rename-confirm', 'n_clicks'),
     State('pipeline-rename-name', 'value'), State('pipeline-definition', 'data'),
@@ -967,7 +965,7 @@ def rename_selection(clicks, new_name, definition, search, session):
         return alert_from_success_tuple((False, str(exc)))
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-destructive-confirm', 'displayed'),
     Output('pipeline-destructive-confirm', 'message'),
     Output('pipeline-destructive-action', 'data'),
@@ -989,7 +987,7 @@ def confirm_destructive(clear, drop, definition, session):
     ), {'action': action, **{key: definition.get(key) for key in ('name', 'registry', 'revision')}}
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipeline-edit-alert', 'children'),
     Input('pipeline-destructive-confirm', 'submit_n_clicks'),
     Input('pipeline-edge-proposal', 'data'),

@@ -18,8 +18,8 @@ from dash.dependencies import Input, Output, State, ALL, MATCH
 from dash.exceptions import PreventUpdate
 
 from meerschaum.utils.typing import List, Optional, Any, Tuple
-from meerschaum.api import endpoints, no_auth, CHECK_UPDATE, route_group_is_allowed
-from meerschaum.api.dash import dash_app, debug
+from meerschaum.api import endpoints, no_auth, CHECK_UPDATE, route_group_is_allowed, debug
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import (
     is_session_active,
     delete_session,
@@ -47,7 +47,6 @@ from meerschaum.api.dash.components import (
 )
 from meerschaum.api.dash.execute import omit_actions
 from meerschaum.api.dash import editors, pages
-from meerschaum.api.dash.callbacks import quick_search as _quick_search
 from meerschaum.utils.typing import Dict, Union
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
 from meerschaum.utils.misc import filter_keywords, string_to_dict
@@ -57,8 +56,9 @@ from meerschaum.api.dash._support import set_pipe_query, get_pipe_query
 dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 dcc, html = import_dcc(check_update=CHECK_UPDATE), import_html(check_update=CHECK_UPDATE)
-_quick_search.register_route(dash_app)
 dex = attempt_import('dash_extensions', lazy=False, check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 keys_state = (
     State('connector-keys-dropdown', 'value'),
@@ -187,7 +187,7 @@ def terminal_redirect(path: str, href: Optional[str]) -> Optional[str]:
     return '/dash/terminal?' + query
 
 
-@dash_app.callback(
+@group.callback(
     Output('page-layout-div', 'children'),
     Output('session-store', 'data'),
     Output('dbc-dark-store', 'data'),
@@ -310,7 +310,7 @@ def update_page_layout_div(
 
 
 ### The route's theme (`assets/00_theme.js`).
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(kind){
         window.mrsmTheme.apply(kind);
@@ -322,7 +322,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('content-div-right', 'children'),
     Output('success-alert-div', 'children'),
     Output('webterm-div', 'children'),
@@ -421,7 +421,7 @@ def update_content(*args):
 
 ### The `Exec` button runs the action through the server: see `callbacks/execute.py`.
 
-@dash_app.callback(
+@group.callback(
     Output('action-dropdown', 'value'),
     Output('subaction-dropdown', 'value'),
     Output('action-dropdown', 'options'),
@@ -468,7 +468,7 @@ def update_actions(action: str, subaction: str):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('connector-keys-dropdown', 'options'),
     Output('metric-keys-dropdown', 'options'),
     Output('location-keys-dropdown', 'options'),
@@ -612,7 +612,7 @@ def update_keys_options(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('connector-keys-dropdown', 'value'),
     Output('metric-keys-dropdown', 'value'),
     Output('location-keys-dropdown', 'value'),
@@ -629,7 +629,7 @@ def clear_all_keys_button_click(n_clicks):
 
     return [], [], [], []
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(
         instance,
@@ -659,7 +659,7 @@ dash_app.clientside_callback(
     State('mrsm-location', 'href'),
 )
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks, url){
         if (!n_clicks) { return dash_clientside.no_update; }
@@ -681,7 +681,7 @@ dash_app.clientside_callback(
     State('mrsm-location', 'href'),
 )
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks, url){
         if (!n_clicks) { return dash_clientside.no_update; }
@@ -696,7 +696,7 @@ dash_app.clientside_callback(
     State('mrsm-location', 'href'),
 )
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks){
         if (!n_clicks) { return dash_clientside.no_update; }
@@ -739,7 +739,7 @@ dash_app.clientside_callback(
     Input('webterm-fullscreen-button', 'n_clicks'),
 )
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks_arr, url){
         const ctx = dash_clientside.callback_context;
@@ -775,7 +775,7 @@ dash_app.clientside_callback(
     State('mrsm-location', 'href'),
 )
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(console_children, url){
         if (!console_children){
@@ -797,7 +797,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output("download-dataframe-csv", "data"),
     Input({'type': 'pipe-download-csv-button', 'index': ALL}, 'n_clicks'),
     State('session-store', 'data'),
@@ -838,7 +838,7 @@ def download_pipe_csv(n_clicks, session_store_data):
     raise PreventUpdate
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'pipe-accordion', 'index': MATCH}, 'children'),
     Input({'type': 'pipe-accordion', 'index': MATCH}, 'active_item'),
     State('session-store', 'data'),
@@ -864,7 +864,7 @@ def update_pipe_accordion(item, session_store_data):
     return accordion_items_from_pipe(pipe, active_items=[item], authenticated=authenticated)
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'update-parameters-success-div', 'index': MATCH}, 'children'),
     Output({'type': 'parameters-editor', 'index': MATCH}, 'value', allow_duplicate=True),
     Output({'type': 'parameters-base', 'index': MATCH}, 'data'),
@@ -898,7 +898,7 @@ def update_pipe_parameters_click(n_clicks, parameters_editor_text, base_text, dr
     return alert_from_success_tuple(result), text, base
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'update-sql-success-div', 'index': MATCH}, 'children'),
     Input({'type': 'update-sql-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'sql-editor', 'index': MATCH}, 'value'),
@@ -940,7 +940,7 @@ def update_pipe_sql_click(n_clicks, sql_editor_text, draft, session_store_data):
     return alert_from_success_tuple((success, msg))
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'sql-editor', 'index': MATCH}, 'value'),
     Output({'type': 'sql-editor', 'index': MATCH}, 'readOnly'),
     Output({'type': 'sql-draft', 'index': MATCH}, 'data'),
@@ -960,7 +960,7 @@ def toggle_sql_symlinks(resolved, text, read_only, draft, session_store_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'sync-success-div', 'index': MATCH}, 'children'),
     Input({'type': 'update-sync-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'sync-editor', 'index': MATCH}, 'value'),
@@ -1012,7 +1012,7 @@ def sync_documents_click(n_clicks, sync_editor_text, session_store_data):
 
     return alert_from_success_tuple((success, msg))
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'query-result-div', 'index': MATCH}, 'children'),
     Input({'type': 'query-data-button', 'index': MATCH}, 'n_clicks'),
     State({'type': 'query-editor', 'index': MATCH}, 'value'),
@@ -1061,7 +1061,7 @@ def query_data_click(
     return docs_to_table(docs)
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks_arr, url){
         display_block = {"display": "block"};
@@ -1125,7 +1125,7 @@ dash_app.clientside_callback(
 
 ### Open or close the navbar's links on a narrow screen (the toggler). Clientside: it needs no
 ### session, so the menu also opens on public pages for visitors who are not signed in.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks, is_open){
         if (!n_clicks) { return Boolean(is_open); }
@@ -1138,7 +1138,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('mrsm-location', 'pathname'),
     Output('session-store', 'data'),
     Input("sign-out-button", "n_clicks"),
@@ -1167,7 +1167,7 @@ def sign_out_button_click(
     return endpoints['dash'], {}
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'parameters-editor', 'index': MATCH}, 'value'),
     Input({'type': 'parameters-as-yaml-button', 'index': MATCH}, 'n_clicks'),
     Input({'type': 'parameters-as-json-button', 'index': MATCH}, 'n_clicks'),
@@ -1184,7 +1184,7 @@ def parameters_as_yaml_or_json_click(yaml_n_clicks, json_n_clicks, text):
     return editors.parameters_text(parameters, as_json)
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'parameters-editor', 'index': MATCH}, 'value', allow_duplicate=True),
     Output({'type': 'parameters-editor', 'index': MATCH}, 'readOnly'),
     Output({'type': 'parameters-draft', 'index': MATCH}, 'data'),
@@ -1211,7 +1211,7 @@ def toggle_parameters_symlinks(resolved, text, read_only, draft, session_store_d
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'sync-editor', 'index': MATCH}, 'value'),
     Input({'type': 'sync-as-json-button', 'index': MATCH}, 'n_clicks'),
     Input({'type': 'sync-as-lines-button', 'index': MATCH}, 'n_clicks'),
@@ -1239,7 +1239,7 @@ def sync_as_json_or_lines_click(
     return get_backtrack_text(pipe, lines=as_lines)
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'calculate-rowcount-div', 'index': MATCH}, 'children'),
     Input({'type': 'calculate-rowcount-button', 'index': MATCH}, 'n_clicks'),
     State('session-store', 'data'),
@@ -1273,7 +1273,7 @@ def calculate_rowcount_button_click(n_clicks: int, session_store_data):
         )
 
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'pipeline-card-details', 'index': MATCH}, 'children'),
     Input({'type': 'pipeline-card-accordion', 'index': MATCH}, 'active_item'),
     State('session-store', 'data'), prevent_initial_call=True,
@@ -1289,7 +1289,7 @@ def expand_pipeline_card(active, session):
         registry=meta['instance'], pipeline=meta['name'])
 
 
-@dash_app.callback(
+@group.callback(
     Output('exec-store', 'data', allow_duplicate=True),
     Input({'type': 'manage-pipeline-card', 'name': ALL, 'instance': ALL, 'action': ALL}, 'n_clicks'),
     State('session-store', 'data'), prevent_initial_call=True,

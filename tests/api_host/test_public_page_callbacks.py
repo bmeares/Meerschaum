@@ -75,7 +75,7 @@ import json
 from meerschaum.api.host import build_app
 
 build_app()
-### Imported after the console is built: importing it first would start the build mid-import.
+### `build_app()` has built the console and registered the plugins' callbacks.
 from meerschaum.api.dash.callbacks import custom
 print('RESULT' + json.dumps(custom.warn_private_callbacks_on_public_pages()))
 '''

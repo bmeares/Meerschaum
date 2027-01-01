@@ -52,8 +52,8 @@ def _plugins_registration_enabled() -> bool:
 def _webterm_enabled() -> bool:
     """Whether the server serves the web terminal (the host configuration's `webterm`)."""
     try:
-        from meerschaum.api.host import get_host_config
-        return bool(get_host_config().get('webterm', False))
+        from meerschaum.api.host import webterm_enabled
+        return webterm_enabled()
     except Exception:
         return False
 

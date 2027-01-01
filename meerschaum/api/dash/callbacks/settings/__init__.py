@@ -2,7 +2,5 @@
 # vim:fenc=utf-8
 
 """
-Define the callbacks for the settings pages.
+The callbacks of the settings pages.
 """
-
-import meerschaum.api.dash.callbacks.settings.password_reset

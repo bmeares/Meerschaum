@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import json
 from meerschaum.utils.typing import Optional, Any, Dict, List
-from meerschaum.api.dash import dash_app
-from meerschaum.api import CHECK_UPDATE
+from meerschaum.api.dash.callback_group import CallbackGroup
+from meerschaum.api import CHECK_UPDATE, get_api_connector
 from meerschaum.utils.packages import attempt_import, import_html
 dash = attempt_import('dash', lazy=False, check_update=CHECK_UPDATE)
 html = import_html(check_update=CHECK_UPDATE)
@@ -50,6 +50,8 @@ from meerschaum.api.dash.users import (
     normalize_user_type,
 )
 
+group = CallbackGroup()
+
 
 def _parse_username_from_pathname(pathname: Optional[str]) -> Optional[str]:
     """
@@ -70,7 +72,7 @@ def _session_id(session_store_data) -> Optional[str]:
     return (session_store_data or {}).get('session-id', None) if isinstance(session_store_data, dict) else None
 
 
-@dash_app.callback(
+@group.callback(
     Output('users-content-div', 'children'),
     Output('users-search-wrapper', 'style'),
     Output('users-pagination', 'max_value'),
@@ -178,7 +180,7 @@ def render_users_page(
 
 
 ### The tab is in the URL (`/dash/users`, `/dash/teams`), so a reload or a link opens it.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(tab) {
         if (!tab) return dash_clientside.no_update;
@@ -292,7 +294,7 @@ def _dialog(
     )
 
 
-@dash_app.callback(
+@group.callback(
     *DIALOG_OUTPUTS,
     Input('users-add-button', 'n_clicks'),
     Input({'type': 'user-action', 'action': ALL, 'index': ALL}, 'n_clicks'),
@@ -336,7 +338,7 @@ def open_users_dialog(add_clicks, action_clicks, *cancel_clicks_and_session):
 
 ### The role presets set the permissions grid; editing the grid makes the role Custom (or the
 ### preset it now equals). An administrator holds every permission: no grid.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(role, grids, type, presets) {
         const ctx = dash_clientside.callback_context;
@@ -371,7 +373,7 @@ dash_app.clientside_callback(
 
 
 ### The primary team is one of the user's teams (or Everyone).
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(teams, manages, current) {
         const names = Array.from(new Set([].concat(teams || [], manages || []))).sort();
@@ -406,7 +408,7 @@ def _admin_or_refusal(session_store_data):
     return who, None
 
 
-@dash_app.callback(
+@group.callback(
     Output('users-add-modal', 'is_open', allow_duplicate=True),
     Output('users-add-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children'),
@@ -456,7 +458,7 @@ def submit_add_user(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('users-edit-modal', 'is_open', allow_duplicate=True),
     Output('users-edit-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -543,7 +545,7 @@ def submit_edit_user(
     return False, [], alert_from_success_tuple((True, text)), (refresh or 0) + 1
 
 
-@dash_app.callback(
+@group.callback(
     Output('users-password-modal', 'is_open', allow_duplicate=True),
     Output('users-password-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -564,7 +566,6 @@ def submit_reset_password(n_clicks, target, password, confirm, refresh, session_
     if refusal is not None:
         return no_update, refusal, no_update, no_update
     username = target.get('username')
-    from meerschaum.api import get_api_connector
     if username not in set(get_api_connector().get_users() or []):
         return no_update, alert_from_success_tuple((False, f"User '{username}' does not exist.")), no_update, no_update
     valid, message = validate_password(password, confirm)
@@ -588,7 +589,7 @@ def submit_reset_password(n_clicks, target, password, confirm, refresh, session_
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('users-delete-submit', 'disabled'),
     Input('users-delete-input', 'value'),
     State('users-target', 'data'),
@@ -598,7 +599,7 @@ def enable_delete_user(typed_name, target):
     return not target or (typed_name or '').strip() != target.get('username')
 
 
-@dash_app.callback(
+@group.callback(
     Output('users-delete-modal', 'is_open', allow_duplicate=True),
     Output('users-delete-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -727,7 +728,7 @@ def delete_consequence(name: str) -> str:
     return f"{' and '.join(parts)} move to {access.EVERYONE}."
 
 
-@dash_app.callback(
+@group.callback(
     *TEAM_DIALOG_OUTPUTS,
     Input('teams-new-button', 'n_clicks'),
     Input({'type': 'team-action', 'action': ALL, 'index': ALL}, 'n_clicks'),
@@ -772,7 +773,6 @@ def open_teams_dialog(new_clicks, action_clicks, *cancel_clicks_and_session):
 def _members_body(team: Dict[str, Any], who: access.Viewer) -> Any:
     if who.acting_team is not None or who.is_isolated:
         return build_team_members_editor(team, [])
-    from meerschaum.api import get_api_connector
     try:
         user_names = sorted(str(name) for name in (get_api_connector().get_users() or []))
     except Exception:
@@ -784,7 +784,7 @@ def _options(values: List[str]) -> List[Dict[str, str]]:
     return [{'label': value, 'value': value} for value in values]
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-new-base', 'options'),
     Output('teams-new-base', 'value'),
     Output('teams-new-instance', 'options'),
@@ -821,7 +821,7 @@ def fill_new_team(is_open, session_store_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-new-database-fields', 'hidden'),
     Output('teams-new-instance-fields', 'hidden'),
     Output('teams-new-database-label', 'children'),
@@ -840,7 +840,7 @@ def show_new_team_storage(storage, name):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-new-modal', 'is_open', allow_duplicate=True),
     Output('teams-new-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -894,7 +894,7 @@ def submit_new_team(
     return False, [], _done_alert(head, note or None), (refresh or 0) + 1
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-settings-modal', 'is_open'),
     Output('teams-settings-title', 'children'),
     Output('teams-settings-target', 'data'),
@@ -959,7 +959,7 @@ def open_team_settings(action_clicks, cancel_clicks, session_store_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-settings-modal', 'is_open', allow_duplicate=True),
     Output('teams-settings-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -1005,7 +1005,7 @@ def submit_team_settings(
     return False, [], _done_alert(head, notes or None), (refresh or 0) + 1
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-rename-modal', 'is_open', allow_duplicate=True),
     Output('teams-rename-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -1048,7 +1048,7 @@ def submit_rename_team(n_clicks, target, new_name, refresh, session_store_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-delete-submit', 'disabled'),
     Input('teams-delete-input', 'value'),
     State('teams-target', 'data'),
@@ -1058,7 +1058,7 @@ def enable_delete_team(typed_name, target):
     return not target or (typed_name or '').strip() != target.get('team')
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-delete-modal', 'is_open', allow_duplicate=True),
     Output('teams-delete-alert', 'children', allow_duplicate=True),
     Output('users-alert-div', 'children', allow_duplicate=True),
@@ -1095,7 +1095,7 @@ def submit_delete_team(n_clicks, target, typed_name, refresh, session_store_data
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('teams-members-body', 'children', allow_duplicate=True),
     Output('teams-members-alert', 'children', allow_duplicate=True),
     Output('users-refresh', 'data', allow_duplicate=True),
@@ -1127,7 +1127,6 @@ def edit_team_members(add_clicks, roles, remove_clicks, new_member, new_role, ta
             return no_update, alert_from_success_tuple((
                 False, f"Switch to {full_view} to add members.",
             )), no_update
-        from meerschaum.api import get_api_connector
         users = set(str(name) for name in (get_api_connector().get_users() or []))
         if new_member not in users:
             return no_update, alert_from_success_tuple((False, f"User '{new_member}' does not exist.")), no_update

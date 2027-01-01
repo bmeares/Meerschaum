@@ -5,7 +5,10 @@ from dash import Input, Output, State, MATCH, ALL, ClientsideFunction
 from dash.exceptions import PreventUpdate, MissingCallbackContextException
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash import dash_app, performance
+from meerschaum.api.dash import performance
+from meerschaum.api.dash.callback_group import CallbackGroup
+
+group = CallbackGroup()
 
 
 def follow_performance_location(search, path):
@@ -41,7 +44,7 @@ def _live_update(live, figures, stores, engine_live, engine_figures):
     }
 
 
-@dash_app.callback(
+@group.callback(
     Output('performance-body', 'children'),
     Output('performance-pipe', 'options'),
     Output('performance-pipeline', 'options'),
@@ -160,7 +163,7 @@ def _engine(data, window, mounted_shape):
             performance.engine_live_parts(health) if layout[1] == 'body' else {}, figures)
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     ClientsideFunction(namespace='mrsmPerformance', function_name='live'),
     Output({'type': 'performance-live', 'part': ALL}, 'children'),
     Output({'type': 'performance-graph', 'chart': ALL}, 'figure'),
@@ -173,7 +176,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     ClientsideFunction(namespace='mrsmPerformance', function_name='groups'),
     Output({'type': 'performance-group-body', 'group': MATCH}, 'children'),
     Output({'type': 'performance-group-page', 'group': MATCH}, 'max_value'),

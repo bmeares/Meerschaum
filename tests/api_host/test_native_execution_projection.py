@@ -242,7 +242,8 @@ from dash._utils import AttributeDict
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import execute as buttons, pipes as detail
-from meerschaum.api.dash import execute, components, pipe_detail, webterm
+from meerschaum.api import host as api_host
+from meerschaum.api.dash import execute, components, pipe_detail
 
 pipe = SimpleNamespace(connector_keys='manual:source', metric_key='metric', location_key=None, instance_keys='sql:fixture')
 meta = pipe_detail.meta_of(pipe)
@@ -274,7 +275,7 @@ with use_transport(forbid_transport), \
      mock.patch.object(native, 'pipe_action', side_effect=typed), \
      mock.patch.object(server_client, 'mint_user_bearer', side_effect=AssertionError('No new JWT')), \
      mock.patch.object(server_client, 'mint_session_bound_bearer', side_effect=AssertionError('No new JWT')), \
-     mock.patch.object(webterm, 'webterm_enabled', return_value=True):
+     mock.patch.object(api_host, 'webterm_enabled', return_value=True):
     for action in ['sync', 'verify']:
         store, alert = start({'type': 'manage-pipe-button', 'index': json.dumps(meta), 'action': action})
         assert store['typed_pipe'] and 'terminal' not in store and 'job' not in store
@@ -305,7 +306,7 @@ for ordinary in [
         grants={'isolated': True, 'plugins_write': True, 'runs_code': True}),
 ]:
     with mock.patch.object(access, 'resolve_viewer', return_value=ordinary), \
-         mock.patch.object(webterm, 'webterm_enabled', return_value=True):
+         mock.patch.object(api_host, 'webterm_enabled', return_value=True):
         disabled, style = buttons.terminal_exec_control({'session-id': SESSION})
         assert not disabled and style['display'] == 'block'
 

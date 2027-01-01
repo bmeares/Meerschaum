@@ -20,9 +20,11 @@ from dash.dependencies import ALL, ClientsideFunction, Input, Output, State
 from dash.exceptions import PreventUpdate
 
 from meerschaum.utils.typing import Any, Callable, Dict, List, Optional, Tuple
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash import attention, overview, pipes_bulk, ui
 from meerschaum.api.dash.callbacks import pipes_bulk as bulk_callbacks
+
+group = CallbackGroup()
 
 #: The parts of the page, each in `overview-<part>-body`.
 PARTS = ('attention', 'pipes', 'pipelines', 'jobs', 'runs', 'activity', 'next')
@@ -137,7 +139,7 @@ def build_overview(read: Dict[str, Any], instance_query: Optional[str] = None) -
     }
 
 
-@dash_app.callback(
+@group.callback(
     *(Output(f'overview-{part}-body', 'children') for part in PARTS),
     Output('overview-digests', 'data'),
     Output('overview-content', 'hidden'),
@@ -292,7 +294,7 @@ def follow_retry_all(started: Dict[str, Any], session_data: Any) -> Tuple[Any, A
     return alert, {}
 
 
-@dash_app.callback(
+@group.callback(
     Output('overview-retries', 'data'),
     Output('overview-retry-interval', 'disabled'),
     Output('overview-retry-all', 'data'),
@@ -366,7 +368,7 @@ def retry_row(clicks, n_intervals, buttons, retries, together, store, session_da
 
 
 ### A clicked Retry is disabled at once; the row drawn with its result has a new button.
-dash_app.clientside_callback(
+group.clientside_callback(
     ClientsideFunction(namespace='mrsmOverview', function_name='retrying'),
     Output({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'disabled'),
     Input({'type': 'overview-retry', 'kind': ALL, 'name': ALL}, 'n_clicks'),

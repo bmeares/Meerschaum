@@ -13,13 +13,15 @@ import dash_bootstrap_components as dbc
 from meerschaum.core.User import User
 from meerschaum._internal.static import STATIC_CONFIG
 from meerschaum.api import get_api_connector, debug
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.sessions import get_username_from_session
 from meerschaum.api.dash.passwords import validate_password
 
+group = CallbackGroup()
 
-@dash_app.callback(
+
+@group.callback(
     Output('password-reset-alert-div', 'children'),
     Input('password-reset-button', 'n_clicks'),
     State('password-reset-input', 'value',),
@@ -56,7 +58,7 @@ def password_reset_button_click(
     return alert_from_success_tuple((success, msg))
 
 
-@dash_app.callback(
+@group.callback(
     Output('password-reset-input', 'valid'),
     Output('password-reset-input', 'invalid'),
     Input('password-reset-input', 'value'),
@@ -69,7 +71,7 @@ def validate_new_password(new_password_value):
     return valid, not valid
  
 
-@dash_app.callback(
+@group.callback(
     Output("password-reset-confirm-input", "valid"),
     Output("password-reset-confirm-input", "invalid"),
     Output("password-reset-button", 'disabled'),

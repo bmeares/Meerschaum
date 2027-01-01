@@ -23,7 +23,7 @@ from dash import no_update
 import meerschaum as mrsm
 from meerschaum.utils.packages import attempt_import, import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import get_username_from_session
 from meerschaum.api.dash.sessions import is_state_authenticated
 from meerschaum.api.dash.components import alert_from_success_tuple
@@ -34,6 +34,8 @@ from meerschaum.api.dash.pages.terminal import VIEW_TABS
 import dash
 dbc = attempt_import('dash_bootstrap_components', lazy=False, check_update=CHECK_UPDATE)
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
+
+group = CallbackGroup()
 
 #: The buttons that show something else in the Terminal page's right column, and so hide the output.
 HIDING_TRIGGERS = tuple(tab_id for tab_id, _ in VIEW_TABS)
@@ -66,7 +68,7 @@ def _may_exec(session_data) -> bool:
     return bool(get_nav_state(session_id=session_id).get('terminal_exec'))
 
 
-@dash_app.callback(
+@group.callback(
     Output('go-button', 'disabled'),
     Output('go-button', 'style'),
     Input('session-store', 'data'),
@@ -77,7 +79,7 @@ def terminal_exec_control(session_data):
     return not allowed, {'width': '100%', 'display': 'block' if allowed else 'none'}
 
 
-@dash_app.callback(
+@group.callback(
     Output('input-flags-div', 'children'),
     Output('flags-dropdown', 'options'),
     Input('add-flag-button', 'n_clicks'),
@@ -105,7 +107,7 @@ def update_flags(add_clicks, remove_clicks, row_ids, flags):
     return rows, dash.no_update
 
 
-@dash_app.callback(
+@group.callback(
     Output('command-preview', 'children'),
     Input('connector-keys-dropdown', 'value'),
     Input('metric-keys-dropdown', 'value'),
@@ -157,7 +159,7 @@ def preview_command(
 
 
 ### Run and a change of the instance show the terminal, as their own tab does.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(...args) {
         const tabs = %s;
@@ -173,7 +175,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('exec-hide', 'data'),
     *[Input(trigger, 'n_clicks') for trigger in HIDING_TRIGGERS],
     prevent_initial_call=True,
@@ -188,7 +190,7 @@ def hide_exec(*clicks):
     return time.time()
 
 
-@dash_app.callback(
+@group.callback(
     Output('exec-store', 'data'),
     Output('exec-alert-div', 'children'),
     Input('go-button', 'n_clicks'),
@@ -383,7 +385,7 @@ def start_exec(
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('manage-confirm-modal', 'is_open'),
     Output('manage-confirm-store', 'data'),
     Output('manage-confirm-body', 'children'),
@@ -429,7 +431,7 @@ def confirm_manage_pipe(manage_clicks, cancel_clicks, confirm_clicks):
 
 
 ### Show the output pane while the store names a job (or holds a failure), hide it on `exec-hide`.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(store, hidden_at){
         var triggered = dash_clientside.callback_context.triggered_id;
@@ -453,7 +455,7 @@ dash_app.clientside_callback(
 
 ### The header of the output pane: the command and the job's status (`exec-status-store`, which the
 ### event stream's script sets).
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(store, status){
         if (!store || !store.job){ return []; }
@@ -481,7 +483,7 @@ dash_app.clientside_callback(
 
 
 ### Follow a job's log over the server's event stream (`/logs/<job>/stream`): each message is a line.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(store){
         if (window._mrsmExecSource){
@@ -527,7 +529,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(style, store){
         if (style && style.display === 'block' && store && store.job){
@@ -543,7 +545,7 @@ dash_app.clientside_callback(
 
 
 # Submit only from a deliberate Exec click. No queue or automatic reconnect replay.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(store) {
         if (!store || !store.terminal) return dash_clientside.no_update;

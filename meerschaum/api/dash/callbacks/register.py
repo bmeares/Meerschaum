@@ -12,7 +12,8 @@ instance without users (the first account is an administrator), or with
 """
 
 from meerschaum.api import CHECK_UPDATE, endpoints
-from meerschaum.api.dash import dash_app, debug
+from meerschaum.api import debug
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.sessions import public_callback
 from meerschaum.api.dash.components import alert_from_success_tuple
 from dash.dependencies import Input, Output, State
@@ -23,9 +24,11 @@ from meerschaum.utils.packages import attempt_import
 dash = attempt_import('dash', check_update=CHECK_UPDATE)
 from meerschaum.api.dash._support import authenticate_user
 
+group = CallbackGroup()
+
 
 @public_callback
-@dash_app.callback(
+@group.callback(
     [Output("register-username-input", "valid"), Output("register-username-input", "invalid")],
     [Input("register-username-input", "value")],
 )
@@ -48,7 +51,7 @@ def validate_username(username):
 
 
 @public_callback
-@dash_app.callback(
+@group.callback(
     [Output("register-password-input", "valid"), Output("register-password-input", "invalid")],
     [Input("register-password-input", "value")],
 )
@@ -60,7 +63,7 @@ def validate_password(password):
 
 
 @public_callback
-@dash_app.callback(
+@group.callback(
     [Output("register-email-input", "valid"), Output("register-email-input", "invalid")],
     [Input("register-email-input", "value")],
 )
@@ -73,7 +76,7 @@ def validate_email(email):
 
 
 @public_callback
-@dash_app.callback(
+@group.callback(
     Output('session-store', 'data'),
     Output('register-username-input', 'className'),
     Output('mrsm-location', 'pathname'),

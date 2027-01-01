@@ -19,7 +19,7 @@ import json
 from unittest import mock
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-import meerschaum.api.dash.webterm as webterm
+import meerschaum.api.host as api_host
 from meerschaum.api.dash.callbacks import execute
 
 def preview(session, **changes):
@@ -40,11 +40,11 @@ sessions = {
     'unknown': {'session-id': '00000000-0000-4000-8000-000000000000'},
     'signed_out': None,
 }
-with mock.patch.object(webterm, 'webterm_enabled', lambda: True):
+with mock.patch.object(api_host, 'webterm_enabled', lambda: True):
     previews = {who: preview(session) for who, session in sessions.items()}
     quoted = preview(sessions['admin'], subaction_text="'a b; rm' $(c)")
     unbalanced = preview(sessions['admin'], subaction_text='"a b')
-with mock.patch.object(webterm, 'webterm_enabled', lambda: False):
+with mock.patch.object(api_host, 'webterm_enabled', lambda: False):
     off = preview(sessions['admin'])
 print('JSON:' + json.dumps({
     'previews': previews, 'quoted': quoted, 'unbalanced': unbalanced, 'off': off,

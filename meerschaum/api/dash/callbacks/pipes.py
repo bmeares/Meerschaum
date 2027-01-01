@@ -16,17 +16,16 @@ from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
 import meerschaum as mrsm
-from meerschaum.api.dash import dash_app
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.api.dash.pipes import add_pipe_relation, build_relations_body, remove_pipe_relation
 from meerschaum.api.dash import access, pipes_table, pipes_table_html, pipe_detail, new_pipe, editors
-from meerschaum.api.dash.callbacks import pipe_data as _pipe_data, pipes_bulk as _pipes_bulk, pipes_filters as _pipes_filters
+from meerschaum.api.dash.callbacks import pipes_bulk as _pipes_bulk, pipes_filters as _pipes_filters
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
-_pipe_data.register_callbacks(dash_app)
-_pipes_bulk.register_callbacks(dash_app)
-_pipes_filters.register_callbacks(dash_app)
+
+group = CallbackGroup()
 
 #: The direction a column sorts in when its header is first clicked.
 DEFAULT_ASCENDING = {'pipe': True, 'rows': False, 'sync_time': False, 'status': True, 'team': True}
@@ -36,7 +35,7 @@ DEFAULT_ASCENDING = {'pipe': True, 'rows': False, 'sync_time': False, 'status': 
 # The table
 # ------------------------------------------------------------------------------------------------
 
-@dash_app.callback(
+@group.callback(
     Output('pipes-rows-store', 'data'),
     Output('pipes-alert', 'children'),
     Input('pipes-location', 'search'),
@@ -119,7 +118,7 @@ def _sort_args(sort: Optional[Dict[str, Any]]):
 ### callbacks: chained to the rows, the render would wait for the statistics (Dash holds a callback
 ### while another one writing its inputs is pending), and chained through an output of the render,
 ### the statistics would not render again (a cycle of callbacks runs once per chain).
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(rendered) {
         if (window.mrsmPipes) window.mrsmPipes.rendered(rendered);
@@ -137,7 +136,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipes-stats-store', 'data'),
     Input('pipes-stats-request', 'data'),
     State('pipes-rows-store', 'data'),
@@ -174,7 +173,7 @@ def fill_pipes_stats(rendered, rows_store, sort, search, status, session_data, s
     return {'at': time.time()}
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipes-table-markdown', 'children'),
     Output('pipes-summary', 'children'),
     Output('pipes-pagination', 'max_value'),
@@ -243,7 +242,7 @@ def render_pipes_table(rows_store, stats_read, search, status, sort, page, scope
     return table, summary, num_pages, page, num_pages <= 1 or loading, rendered
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipes-sort-store', 'data'),
     Output('pipes-sort-select', 'value'),
     Input('pipes-sort-click', 'data'),
@@ -299,7 +298,7 @@ def _meta_pipe(meta: Optional[Dict[str, Any]], session_data: Optional[Dict[str, 
     return pipe
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-detail-result', 'data'),
     Input('pipe-detail-tabs', 'active_tab'),
     Input('pipe-detail-edit', 'data'),
@@ -358,7 +357,7 @@ def render_pipe_detail_tab(active_tab, edit, refresh, meta, session_data, view=N
 ### Responses may arrive out of order (the Overview reads the database; Lineage plans a graph):
 ### only the answer for the tab and mode on screen replaces the content. Any answer says whether
 ### the pipe is registered: Sync, Verify, Edit and Manage show only for a pipe that is.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(result, tab, edit) {
         if (!result) {
@@ -379,7 +378,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(tab) {
         // The active tab is in the URL (`?tab=`), so a reload or a shared link opens it.
@@ -400,7 +399,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-detail-edit', 'data'),
     Output('pipe-edit-toggle', 'children'),
     Output('pipe-edit-toggle', 'color'),
@@ -455,7 +454,7 @@ def _start_action(sysargs: List[str], action: str, session_data, ref: str):
     }, []
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-action-store', 'data'),
     Output('pipe-detail-alert', 'children'),
     Output('pipe-confirm-modal', 'is_open', allow_duplicate=True),
@@ -513,7 +512,7 @@ def run_pipe_action(sync_clicks, verify_clicks, confirm_clicks, confirm, typed, 
     return store, alert, (False if trigger == 'pipe-confirm-button' else dash.no_update)
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-confirm-modal', 'is_open'),
     Output('pipe-confirm-store', 'data'),
     Output('pipe-confirm-title', 'children'),
@@ -567,7 +566,7 @@ def open_pipe_confirm(clear_clicks, drop_clicks, delete_clicks, cancel_clicks, m
     )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(typed, meta) {
         // The destructive button waits for the pipe's metric key.
@@ -580,7 +579,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-copy-modal', 'is_open'),
     Output('pipe-copy-alert', 'children'),
     Input('pipe-manage-copy', 'n_clicks', allow_optional=True),
@@ -599,7 +598,7 @@ def open_pipe_copy(copy_clicks, cancel_clicks, session_data):
     return True, []
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(connector, metric, location, instance, meta) {
         // Rows are copied with the registration to another instance under the same keys.
@@ -620,7 +619,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-copy-alert', 'children', allow_duplicate=True),
     Output('pipe-copy-modal', 'is_open', allow_duplicate=True),
     Output('pipe-copy-store', 'data'),
@@ -680,7 +679,7 @@ def copy_pipe_click(n_clicks, connector_keys, metric_key, location_key, instance
 
 ### Each action's store has one writer: a store written by two callbacks (`allow_duplicate`)
 ### does not trigger the callbacks listening to it under the console's `MultiplexerTransform`.
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(store, copy) {
         const triggered = (dash_clientside.callback_context.triggered || []).map(t => t.prop_id);
@@ -695,7 +694,7 @@ dash_app.clientside_callback(
 )
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(n_clicks) {
         if (!n_clicks) return dash_clientside.no_update;
@@ -709,7 +708,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipes-navigate-store', 'data'),
     Input('pipe-detail-refresh', 'data'),
     State('pipe-action-store', 'data'),
@@ -734,7 +733,7 @@ def after_pipe_action(refresh, action_store, meta, session_data):
     return '/dash/pipes'
 
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(follow, meta) {
         // Register and sync lands here: follow the sync it started (or say why it did not start).
@@ -767,13 +766,13 @@ _NAVIGATE = """
         return dash_clientside.no_update;
     }
 """
-dash_app.clientside_callback(
+group.clientside_callback(
     _NAVIGATE,
     Output('pipes-navigate-store', 'modified_timestamp'),
     Input('pipes-navigate-store', 'data'),
     prevent_initial_call=True,
 )
-dash_app.clientside_callback(
+group.clientside_callback(
     _NAVIGATE,
     Output('new-pipe-navigate-store', 'modified_timestamp'),
     Input('new-pipe-navigate-store', 'data'),
@@ -781,7 +780,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-fetch-alert', 'children'),
     Output('pipe-fetch-editor', 'value'),
     Output('pipe-fetch-base', 'data'),
@@ -835,7 +834,7 @@ def owner_options(viewer: Any, parameters: Dict[str, Any], instance: Any) -> Lis
     return [none] + [{'label': name, 'value': name} for name in keep]
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-access-modal', 'is_open'),
     Output('pipe-access-owner', 'options'),
     Output('pipe-access-owner', 'value'),
@@ -880,7 +879,7 @@ def open_pipe_access(access_clicks, cancel_clicks, meta, session_data):
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-access-modal', 'is_open', allow_duplicate=True),
     Output('pipe-access-alert', 'children', allow_duplicate=True),
     Output('pipe-detail-badges', 'children'),
@@ -914,7 +913,7 @@ def save_pipe_access(n_clicks, owner, team, visibility, edit, meta, session_data
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-locks-modal', 'is_open'),
     Output('pipe-locks-value', 'value'),
     Output('pipe-locks-alert', 'children'),
@@ -941,7 +940,7 @@ def open_pipe_locks(locks_clicks, cancel_clicks, meta, session_data):
     return True, access.pipe_locks(parameters), []
 
 
-@dash_app.callback(
+@group.callback(
     Output('pipe-locks-modal', 'is_open', allow_duplicate=True),
     Output('pipe-locks-alert', 'children', allow_duplicate=True),
     Output('pipe-detail-badges', 'children', allow_duplicate=True),
@@ -971,7 +970,7 @@ def save_pipe_locks(n_clicks, locks, meta, session_data):
 # New pipe
 # ------------------------------------------------------------------------------------------------
 
-dash_app.clientside_callback(
+group.clientside_callback(
     """
     function(connector) {
         // The query is for `sql:` connectors; the others start from their parameters.
@@ -986,7 +985,7 @@ dash_app.clientside_callback(
 )
 
 
-@dash_app.callback(
+@group.callback(
     Output('new-pipe-preview-result', 'children'),
     Output('new-pipe-columns', 'children'),
     Output('new-pipe-datetime', 'value'),
@@ -1030,7 +1029,7 @@ def preview_new_pipe(n_clicks, connector_keys, query, instance_keys, datetime_co
     )
 
 
-@dash_app.callback(
+@group.callback(
     Output('new-pipe-alert', 'children'),
     *(Output(f'new-pipe-{field}-error', 'children') for field in new_pipe.ERROR_FIELDS),
     Output('new-pipe-navigate-store', 'data'),
@@ -1111,7 +1110,7 @@ def register_new_pipe(
 # Parents and children (the pipe card and the Lineage tab)
 # ------------------------------------------------------------------------------------------------
 
-@dash_app.callback(
+@group.callback(
     Output({'type': 'pipe-relations-div', 'index': MATCH}, 'children'),
     Input({'type': 'pipe-relation-add-dropdown', 'index': MATCH, 'relation': ALL}, 'value'),
     Input(

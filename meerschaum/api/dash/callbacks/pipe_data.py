@@ -16,7 +16,10 @@ from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
 import meerschaum as mrsm
+from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash import access, pipe_data, pipe_facts, pipe_rows, ui
+
+group = CallbackGroup()
 
 
 def readable_pipe(meta: Optional[Dict[str, Any]], session_data: Optional[Dict[str, Any]]) -> mrsm.Pipe:
@@ -38,6 +41,14 @@ def _problem(pipe: mrsm.Pipe, error: Exception) -> Any:
     return dbc.Alert(text, color='danger', className='pipes-read-error')
 
 
+@group.callback(
+    Output('pipe-data-chart-result', 'data'),
+    Output('pipe-data-chart-alert', 'children'),
+    Input('pipe-data-chart-query', 'data'),
+    State('pipe-detail-meta', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def load_pipe_data_chart(query, meta, session_data):
     """The chart's figure and the range it draws."""
     if not query:
@@ -49,6 +60,17 @@ def load_pipe_data_chart(query, meta, session_data):
         return {'figure': None, 'rows': 0, 'cut': False, 'failed': True}, _problem(pipe, e)
 
 
+@group.callback(
+    Output('pipe-data-table', 'children'),
+    Output('pipe-data-table-alert', 'children'),
+    Output('pipe-data-summary', 'children'),
+    Output('pipe-data-previous', 'disabled'),
+    Output('pipe-data-next', 'disabled'),
+    Input('pipe-data-table-query', 'data'),
+    State('pipe-detail-meta', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def load_pipe_data_table(query, meta, session_data):
     """One page of rows."""
     if not query:
@@ -67,6 +89,16 @@ def load_pipe_data_table(query, meta, session_data):
     )
 
 
+@group.callback(
+    Output('pipe-data-csv', 'data'),
+    Output('pipe-data-download-alert', 'children'),
+    Input('pipe-data-download', 'n_clicks'),
+    State('pipe-data-table-query', 'data'),
+    State('pipe-detail-meta', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+    running=[(Output('pipe-data-download', 'disabled'), True, False)],
+)
 def download_pipe_data(clicks, query, meta, session_data):
     """The rows the table shows, all pages of them, as a CSV; and what the caps left out of it."""
     ### Dash also runs this when the tab arrives, with the new button's `n_clicks`.
@@ -81,6 +113,92 @@ def download_pipe_data(clicks, query, meta, session_data):
     return dcc.send_string(csv['content'], csv['filename']), notice
 
 
+### One reader of the controls: it writes both queries, the view (kept across tabs and in the
+### URL) and whether Begin and End show.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'collect'),
+    Output('pipe-data-chart-query', 'data'),
+    Output('pipe-data-table-query', 'data'),
+    Output('pipe-data-custom', 'hidden'),
+    Output('pipe-data-view', 'data'),
+    Output('pipe-data-zoom-out', 'style'),
+    Input('pipe-data-y', 'value', allow_optional=True),
+    Input('pipe-data-split', 'value', allow_optional=True),
+    Input('pipe-data-agg', 'value', allow_optional=True),
+    Input('pipe-data-kind', 'value', allow_optional=True),
+    Input('pipe-data-range', 'value', allow_optional=True),
+    Input('pipe-data-begin', 'value', allow_optional=True),
+    Input('pipe-data-end', 'value', allow_optional=True),
+    Input('pipe-data-params', 'data'),
+    Input('pipe-data-columns', 'value'),
+    Input('pipe-data-sort', 'data'),
+    Input('pipe-data-page', 'data'),
+    State('pipe-data-chart-query', 'data'),
+    State('pipe-data-table-query', 'data'),
+)
+
+### A drag across the chart is a Custom range, and Zoom out is the range before it: the three
+### controls change together, so the rows are read once.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'zoom'),
+    Output('pipe-data-range', 'value'),
+    Output('pipe-data-begin', 'value'),
+    Output('pipe-data-end', 'value'),
+    Input('pipe-data-graph', 'relayoutData'),
+    Input('pipe-data-zoom-out', 'n_clicks'),
+    prevent_initial_call=True,
+)
+
+### The filters as chips and as the JSON of the Filter menu.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'chips'),
+    Output('pipe-data-chips', 'children'),
+    Output('pipe-data-params-text', 'value'),
+    Output('pipe-data-filter-error', 'children'),
+    Input('pipe-data-params', 'data'),
+)
+
+### The figure's colors are tokens: painted again when the theme changes (`pipe-data-theme`).
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'paint'),
+    Output('pipe-data-graph', 'figure'),
+    Output('pipe-data-drawn', 'children'),
+    Output('pipe-data-chart', 'data-panels'),
+    Input('pipe-data-chart-result', 'data'),
+    Input('pipe-data-theme', 'data'),
+    prevent_initial_call=True,
+)
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'turn'),
+    Output('pipe-data-page', 'data'),
+    Input('pipe-data-previous', 'n_clicks'),
+    Input('pipe-data-next', 'n_clicks'),
+    State('pipe-data-table-query', 'data'),
+    prevent_initial_call=True,
+)
+
+### The run chosen (or the URL's, `?tab=runs&run_id=`), marked in the table and shown under it.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'openedRun'),
+    Output('pipe-run-selected', 'data'),
+    Input('pipe-runs-table', 'id'),
+)
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'markRun'),
+    Output('pipe-runs-table', 'data-run'),
+    Input('pipe-run-selected', 'data'),
+)
+
+
+@group.callback(
+    Output('pipe-run-detail', 'children'),
+    Input('pipe-run-selected', 'data'),
+    State('pipe-detail-meta', 'data'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
 def load_pipe_run(run_id, meta, session_data):
     """The run chosen in the Runs tab: its timeline and its pipes, those the viewer may see named."""
     from meerschaum.api.dash import engine, pipeline_runs
@@ -100,12 +218,38 @@ def load_pipe_run(run_id, meta, session_data):
     return pipeline_runs.build_gantt_children(detail)
 
 
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'showRun'),
+    Output('pipe-run-detail', 'data-shown'),
+    Input('pipe-run-detail', 'children'),
+    prevent_initial_call=True,
+)
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'leaveRuns'),
+    Output('pipe-detail-dummy', 'title'),
+    Input('pipe-detail-tabs', 'active_tab'),
+)
+
+
+@group.callback(
+    Output('pipe-detail-tab-runs', 'tab_style'),
+    Input('pipe-detail-meta', 'data'),
+    State('session-store', 'data'),
+)
 def show_runs_tab(meta, session_data):
     """Runs appears only on instances that keep engine runs."""
     pipe = readable_pipe(meta, session_data)
     return {} if pipe_facts.runs_available(pipe.instance_connector) else {'display': 'none'}
 
 
+@group.callback(
+    Output('pipe-detail-tab-definition', 'tab_style'),
+    Input('pipe-detail-meta', 'data'),
+    Input('pipe-detail-edit', 'data'),
+    State('pipe-detail-tabs', 'active_tab'),
+    State('session-store', 'data'),
+)
 def show_definition_tab(meta, edit, active_tab, session_data):
     """
     Definition appears for a pipe that has one, in Edit mode, where it can be written, and while
@@ -122,170 +266,23 @@ def show_definition_tab(meta, edit, active_tab, session_data):
     return {} if defined else {'display': 'none'}
 
 
-def register_callbacks(app: Any) -> None:
-    """Register the Data tab's callbacks on `app` once."""
-    if getattr(app, '_mrsm_pipe_data_registered', False):
-        return
-    setattr(app, '_mrsm_pipe_data_registered', True)
-
-    app.callback(
-        Output('pipe-data-chart-result', 'data'),
-        Output('pipe-data-chart-alert', 'children'),
-        Input('pipe-data-chart-query', 'data'),
-        State('pipe-detail-meta', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(load_pipe_data_chart)
-
-    app.callback(
-        Output('pipe-data-table', 'children'),
-        Output('pipe-data-table-alert', 'children'),
-        Output('pipe-data-summary', 'children'),
-        Output('pipe-data-previous', 'disabled'),
-        Output('pipe-data-next', 'disabled'),
-        Input('pipe-data-table-query', 'data'),
-        State('pipe-detail-meta', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(load_pipe_data_table)
-
-    app.callback(
-        Output('pipe-data-csv', 'data'),
-        Output('pipe-data-download-alert', 'children'),
-        Input('pipe-data-download', 'n_clicks'),
-        State('pipe-data-table-query', 'data'),
-        State('pipe-detail-meta', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-        running=[(Output('pipe-data-download', 'disabled'), True, False)],
-    )(download_pipe_data)
-
-    ### One reader of the controls: it writes both queries, the view (kept across tabs and in the
-    ### URL) and whether Begin and End show.
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'collect'),
-        Output('pipe-data-chart-query', 'data'),
-        Output('pipe-data-table-query', 'data'),
-        Output('pipe-data-custom', 'hidden'),
-        Output('pipe-data-view', 'data'),
-        Output('pipe-data-zoom-out', 'style'),
-        Input('pipe-data-y', 'value', allow_optional=True),
-        Input('pipe-data-split', 'value', allow_optional=True),
-        Input('pipe-data-agg', 'value', allow_optional=True),
-        Input('pipe-data-kind', 'value', allow_optional=True),
-        Input('pipe-data-range', 'value', allow_optional=True),
-        Input('pipe-data-begin', 'value', allow_optional=True),
-        Input('pipe-data-end', 'value', allow_optional=True),
-        Input('pipe-data-params', 'data'),
-        Input('pipe-data-columns', 'value'),
-        Input('pipe-data-sort', 'data'),
-        Input('pipe-data-page', 'data'),
-        State('pipe-data-chart-query', 'data'),
-        State('pipe-data-table-query', 'data'),
-    )
-
-    ### A drag across the chart is a Custom range, and Zoom out is the range before it: the three
-    ### controls change together, so the rows are read once.
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'zoom'),
-        Output('pipe-data-range', 'value'),
-        Output('pipe-data-begin', 'value'),
-        Output('pipe-data-end', 'value'),
-        Input('pipe-data-graph', 'relayoutData'),
-        Input('pipe-data-zoom-out', 'n_clicks'),
-        prevent_initial_call=True,
-    )
-
-    ### The filters as chips and as the JSON of the Filter menu.
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'chips'),
-        Output('pipe-data-chips', 'children'),
-        Output('pipe-data-params-text', 'value'),
-        Output('pipe-data-filter-error', 'children'),
-        Input('pipe-data-params', 'data'),
-    )
-
-    ### The figure's colors are tokens: painted again when the theme changes (`pipe-data-theme`).
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'paint'),
-        Output('pipe-data-graph', 'figure'),
-        Output('pipe-data-drawn', 'children'),
-        Output('pipe-data-chart', 'data-panels'),
-        Input('pipe-data-chart-result', 'data'),
-        Input('pipe-data-theme', 'data'),
-        prevent_initial_call=True,
-    )
-
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'turn'),
-        Output('pipe-data-page', 'data'),
-        Input('pipe-data-previous', 'n_clicks'),
-        Input('pipe-data-next', 'n_clicks'),
-        State('pipe-data-table-query', 'data'),
-        prevent_initial_call=True,
-    )
-
-    ### The run chosen (or the URL's, `?tab=runs&run_id=`), marked in the table and shown under it.
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'openedRun'),
-        Output('pipe-run-selected', 'data'),
-        Input('pipe-runs-table', 'id'),
-    )
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'markRun'),
-        Output('pipe-runs-table', 'data-run'),
-        Input('pipe-run-selected', 'data'),
-    )
-    app.callback(
-        Output('pipe-run-detail', 'children'),
-        Input('pipe-run-selected', 'data'),
-        State('pipe-detail-meta', 'data'),
-        State('session-store', 'data'),
-        prevent_initial_call=True,
-    )(load_pipe_run)
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'showRun'),
-        Output('pipe-run-detail', 'data-shown'),
-        Input('pipe-run-detail', 'children'),
-        prevent_initial_call=True,
-    )
-    app.clientside_callback(
-        ClientsideFunction('mrsmPipeData', 'leaveRuns'),
-        Output('pipe-detail-dummy', 'title'),
-        Input('pipe-detail-tabs', 'active_tab'),
-    )
-
-    app.callback(
-        Output('pipe-detail-tab-runs', 'tab_style'),
-        Input('pipe-detail-meta', 'data'),
-        State('session-store', 'data'),
-    )(show_runs_tab)
-
-    app.callback(
-        Output('pipe-detail-tab-definition', 'tab_style'),
-        Input('pipe-detail-meta', 'data'),
-        Input('pipe-detail-edit', 'data'),
-        State('pipe-detail-tabs', 'active_tab'),
-        State('session-store', 'data'),
-    )(show_definition_tab)
-
-    ### A graph larger than its frame opens on this pipe.
-    app.clientside_callback(
-        """
-        function(id) {
-            let tries = 30;
-            const center = () => {
-                const frame = document.getElementById(id);
-                const item = frame && frame.querySelector('.pipe-lineage-this');
-                if (item) {
-                    frame.scrollTop = item.offsetTop - (frame.clientHeight - item.offsetHeight) / 2;
-                    frame.scrollLeft = item.offsetLeft - (frame.clientWidth - item.offsetWidth) / 2;
-                } else if (tries-- > 0) window.setTimeout(center, 50);
-            };
-            center();
-            return 'true';
-        }
-        """,
-        Output('pipe-lineage', 'data-opened'),
-        Input('pipe-lineage', 'id'),
-    )
+### A graph larger than its frame opens on this pipe.
+group.clientside_callback(
+    """
+    function(id) {
+        let tries = 30;
+        const center = () => {
+            const frame = document.getElementById(id);
+            const item = frame && frame.querySelector('.pipe-lineage-this');
+            if (item) {
+                frame.scrollTop = item.offsetTop - (frame.clientHeight - item.offsetHeight) / 2;
+                frame.scrollLeft = item.offsetLeft - (frame.clientWidth - item.offsetWidth) / 2;
+            } else if (tries-- > 0) window.setTimeout(center, 50);
+        };
+        center();
+        return 'true';
+    }
+    """,
+    Output('pipe-lineage', 'data-opened'),
+    Input('pipe-lineage', 'id'),
+)
