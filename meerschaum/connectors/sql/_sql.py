@@ -5,7 +5,7 @@
 Write DataFrames to tables: `SQLConnector.to_sql()` and its SQLAlchemy insert methods.
 
 `_read.py` and `_execute.py` hold the other raw SQL methods. Each runs through the Rust
-connector (`_native.py`) where the flavor and the call allow it.
+connector (modules listed in `_native.py`) where the flavor and the call allow it.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def to_sql(
     Upload a DataFrame's contents to the SQL server.
 
     The rows go through the connector's Rust connection pool (no SQLAlchemy) for every flavor in
-    `meerschaum.connectors.sql._native.NATIVE_SQL_FLAVORS`; a new table gets the column types
+    `meerschaum.connectors.sql._native_query.NATIVE_SQL_FLAVORS`; a new table gets the column types
     `pandas.DataFrame.to_sql()` would create (or `dtype`).
 
     Parameters

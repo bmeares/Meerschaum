@@ -41,8 +41,8 @@ def exec(
     Execute SQL code and return the result, e.g. when calling stored procedures.
 
     The statement runs on the connector's Rust connection pool for every flavor in
-    `meerschaum.connectors.sql._native.NATIVE_SQL_FLAVORS` (no SQLAlchemy needed), and the result
-    has the parts of SQLAlchemy's `CursorResult` that code written for Meerschaum 4 uses
+    `meerschaum.connectors.sql._native_query.NATIVE_SQL_FLAVORS` (no SQLAlchemy needed), and the
+    result has the parts of SQLAlchemy's `CursorResult` that code written for Meerschaum 4 uses
     (`fetchall()`, `first()`, `scalar()`, `mappings()`, `keys()`, `rowcount`, iteration, ...).
     `with_connection=True` (which returns a SQLAlchemy connection) uses SQLAlchemy.
 

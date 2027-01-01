@@ -27,7 +27,7 @@ frames): those fall back explicitly (a debug message names the reason).
 | Job | Module |
 | --- | --- |
 | Compile statements, bind parameters | `_native_bind.py` |
-| Run statements, transactions and reads | `_native_query.py` |
+| Which flavors use Rust; run statements, transactions and reads | `_native_query.py` |
 | Rows and results | `_native_results.py` |
 | Write frames | `_native_write.py` |
 | PEP 249 exceptions | `_native_errors.py` |

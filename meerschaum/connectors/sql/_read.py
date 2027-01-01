@@ -46,8 +46,8 @@ def read(
     Read a SQL query or table into a DataFrame (Polars or pandas, see `as_polars`).
 
     The query runs on the connector's Rust connection pool (the one `Pipe` methods use) for every
-    flavor in `meerschaum.connectors.sql._native.NATIVE_SQL_FLAVORS`, so no SQLAlchemy is needed;
-    the frame is the one Meerschaum 4 built with `pd.read_sql_query()` (same columns, dtypes and
+    flavor in `meerschaum.connectors.sql._native_query.NATIVE_SQL_FLAVORS`, so no SQLAlchemy is
+    needed; the frame is the one Meerschaum 4 built with `pd.read_sql_query()` (same columns, dtypes and
     values) when the result is pandas.
 
     Parameters

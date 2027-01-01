@@ -212,7 +212,7 @@ def _resolve_library(as_polars: Optional[bool], as_pandas: Optional[bool]) -> st
 
 
 # ------------------------------------------------------------------------------------------------
-# The connector methods (`_sql.py` dispatches here for flavors in `NATIVE_SQL_FLAVORS`)
+# The connector methods, which `_read.py` and `_execute.py` call when `uses_native()` is true
 
 def read(
     self,
@@ -235,7 +235,7 @@ def read(
     as_pandas: Optional[bool] = None,
     **kw: Any
 ) -> Any:
-    """`SQLConnector.read()` through the Rust connector (see `_sql.read` for the parameters)."""
+    """`SQLConnector.read()` through the Rust connector (see `_read.read` for the parameters)."""
     import time
     import traceback
     from meerschaum.utils._sql_identifiers import sql_item_name, truncate_item_name
@@ -455,7 +455,7 @@ def read(
 
 
 def value(self, query: Any, *args: Any, use_pandas: bool = False, **kw: Any) -> Any:
-    """`SQLConnector.value()` through the Rust connector (see `_sql.value`)."""
+    """`SQLConnector.value()` through the Rust connector (see `_read.value`)."""
     from meerschaum.connectors.sql._read_policy import _read_guard
     silent = kw.get('silent', False)
     debug = kw.get('debug', False)
@@ -534,7 +534,7 @@ def exec(
     close: Optional[bool] = None,
     **kw: Any
 ) -> Optional[NativeResult]:
-    """`SQLConnector.exec()` through the Rust connector (see `_sql.exec`)."""
+    """`SQLConnector.exec()` through the Rust connector (see `_execute.exec`)."""
     _ = close
     if debug:
         from meerschaum.utils.debug import dprint
