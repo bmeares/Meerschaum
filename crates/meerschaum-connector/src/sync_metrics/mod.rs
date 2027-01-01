@@ -8,10 +8,9 @@ use meerschaum_core::{Map, Pipe, Value};
 use meerschaum_kernel::enforce::{PipeInput, pipe_enforce_dtypes};
 use serde::{Deserialize, Serialize};
 
+use crate::engine_state::{doc_f64, doc_str};
 use crate::pipe_ops::Doc;
-use crate::sync_status::{
-    SyncOutcome, doc_bool, doc_dt, doc_f64, doc_str, doc_u64, static_context,
-};
+use crate::sync_status::{SyncOutcome, doc_bool, doc_dt, doc_u64, static_context};
 use crate::{ConnectorError, ConnectorResult, InstanceConnector, SyncOptions};
 
 mod query;

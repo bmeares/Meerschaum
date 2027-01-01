@@ -129,16 +129,7 @@ fn config(py: Python<'_>) -> PyResult<Arc<Config>> {
 /// fork, and a forked child must not reuse its parent's runtime threads.
 fn session() -> Session {
     static SESSION: Mutex<Option<(u32, Session)>> = Mutex::new(None);
-    let pid = std::process::id();
-    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((owner, session)) = slot.as_ref()
-        && *owner == pid
-    {
-        return session.clone();
-    }
-    let session = Session::with_runtime(crate::runtime::runtime().handle().clone());
-    *slot = Some((pid, session.clone()));
-    session
+    crate::facade::process_session(&SESSION)
 }
 
 fn value_err(message: impl Into<String>) -> PyErr {

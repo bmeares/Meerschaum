@@ -992,10 +992,7 @@ impl PyApiConnector {
         user: &Bound<'py, PyAny>,
         _kw: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let u = core_user(user)?;
-        let c = self.conn();
-        let res = block_on(py, async move { c.delete_user(&u).await });
-        success_to_py(py, &res)
+        crate::pipe_bridge::delete_user(py, self.conn(), user)
     }
 
     #[pyo3(signature = (user, **_kw))]
@@ -1150,10 +1147,7 @@ impl PyApiConnector {
         plugin: &Bound<'py, PyAny>,
         _kw: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let rec = plugin_record(plugin, false)?;
-        let c = self.conn();
-        let res = block_on(py, async move { c.delete_plugin(&rec).await });
-        success_to_py(py, &res)
+        crate::pipe_bridge::delete_plugin(py, self.conn(), plugin)
     }
 
     // -----------------------------------------------------------------------------------------

@@ -336,6 +336,16 @@ pub fn json_to_py<'py>(py: Python<'py>, value: &serde_json::Value) -> PyResult<B
 // ---------------------------------------------------------------------------------------------
 // Cells (kernel values)
 
+/// A Python `timedelta` as a chrono duration.
+pub(crate) fn py_timedelta(obj: &Bound<'_, PyAny>) -> PyResult<chrono::TimeDelta> {
+    let days: i64 = obj.getattr("days")?.extract()?;
+    let seconds: i64 = obj.getattr("seconds")?.extract()?;
+    let micros: i64 = obj.getattr("microseconds")?.extract()?;
+    Ok(chrono::TimeDelta::days(days)
+        + chrono::TimeDelta::seconds(seconds)
+        + chrono::TimeDelta::microseconds(micros))
+}
+
 /// Read a `tzinfo` into a [`TzInfo`] (zoneinfo keys, pytz zones, `datetime.timezone`, dateutil),
 /// falling back to the fixed offset at `dt`.
 fn tzinfo_from_py(

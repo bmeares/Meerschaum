@@ -1,8 +1,10 @@
 //! Python objects at the instance boundary: duck-typed `Pipe`, `User` and `Plugin` objects,
-//! datetime-axis bounds and `params` filters (design §4.4: the façade never `isinstance`-checks
-//! user objects, so every attribute is read with `getattr`).
+//! user and plugin deletion, datetime-axis bounds and `params` filters. As in design §4.4,
+//! the façade reads user attributes with `getattr` without checking `isinstance`.
 
-use meerschaum_connector::{DataQuery, DateBound, PluginRecord};
+use std::sync::Arc;
+
+use meerschaum_connector::{DataQuery, DateBound, InstanceConnector, PluginRecord};
 use meerschaum_core::users::User;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 use pyo3::exceptions::PyValueError;
@@ -11,6 +13,24 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::convert::{PyCtx, core_to_py, datetime_to_py, py_to_cell, py_to_core};
+use crate::runtime::block_on;
+
+/// The top-level raw parameters whose values differ between two maps (`after`'s values).
+pub(crate) fn changed_keys(before: &Map, after: &Map) -> Map {
+    after
+        .iter()
+        .filter(|(k, v)| before.get(*k) != Some(*v))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// An optional item in a pipe call context. Treat Python `None` like an absent key.
+pub(crate) fn context_item<'py>(
+    context: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    Ok(context.get_item(key)?.filter(|v| !v.is_none()))
+}
 
 /// Which view of a Python pipe's parameters the instance method reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,6 +316,28 @@ pub fn plugin_record(obj: &Bound<'_, PyAny>, full: bool) -> PyResult<PluginRecor
         }
     }
     Ok(rec)
+}
+
+/// Delete a Python `User` through its instance connector.
+pub(crate) fn delete_user<'py>(
+    py: Python<'py>,
+    conn: Arc<dyn InstanceConnector>,
+    user: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let u = core_user(user)?;
+    let res = block_on(py, async move { conn.delete_user(&u).await });
+    success_to_py(py, &res)
+}
+
+/// Delete a Python `Plugin` through its instance connector.
+pub(crate) fn delete_plugin<'py>(
+    py: Python<'py>,
+    conn: Arc<dyn InstanceConnector>,
+    plugin: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let rec = plugin_record(plugin, false)?;
+    let res = block_on(py, async move { conn.delete_plugin(&rec).await });
+    success_to_py(py, &res)
 }
 
 /// A list of strings into a Python list.

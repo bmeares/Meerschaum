@@ -21,7 +21,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyDict, PyString, PyTuple};
 
-use crate::convert::{PyCtx, core_to_py, py_to_core};
+use crate::convert::{PyCtx, core_to_py, py_timedelta, py_to_core};
 use crate::pipe_bridge::{ParamsView, bound_to_py, core_pipe, date_bound, success_to_py};
 use crate::runtime::block_on;
 use crate::sql_api::PySqlConnector;
@@ -392,16 +392,6 @@ pub fn get_parameters<'py>(
         symlinks.set_item(key, entry)?;
     }
     Ok((resolved, symlinks))
-}
-
-/// A Python `timedelta` as a chrono duration.
-fn py_timedelta(obj: &Bound<'_, PyAny>) -> PyResult<chrono::TimeDelta> {
-    let days: i64 = obj.getattr("days")?.extract()?;
-    let seconds: i64 = obj.getattr("seconds")?.extract()?;
-    let micros: i64 = obj.getattr("microseconds")?.extract()?;
-    Ok(chrono::TimeDelta::days(days)
-        + chrono::TimeDelta::seconds(seconds)
-        + chrono::TimeDelta::microseconds(micros))
 }
 
 fn chunk_interval_to_py<'py>(

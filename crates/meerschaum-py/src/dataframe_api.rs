@@ -21,20 +21,9 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::arrow_bridge::import_from_python;
 use crate::convert::PyCtx;
-use crate::pandas_bridge::{IndexSpec, OutSpec, frame_err, frame_to_pandas, frame_to_polars};
-
-/// A `{col: dtype}` mapping with `str()` of each key and value.
-fn str_map(obj: Option<&Bound<'_, PyAny>>) -> PyResult<IndexMap<String, String>> {
-    let mut out = IndexMap::new();
-    let Some(obj) = obj.filter(|o| !o.is_none()) else {
-        return Ok(out);
-    };
-    let dict = obj.cast::<PyDict>()?;
-    for (k, v) in dict.iter() {
-        out.insert(k.str()?.extract()?, v.str()?.extract()?);
-    }
-    Ok(out)
-}
+use crate::pandas_bridge::{
+    IndexSpec, OutSpec, frame_err, frame_to_pandas, frame_to_polars, str_map,
+};
 
 /// Import an Arrow producer, or a list / tuple of producers sharing one schema, into a kernel
 /// frame. A stream without batches keeps its columns (an empty batch with the schema).

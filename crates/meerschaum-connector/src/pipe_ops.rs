@@ -466,7 +466,8 @@ pub async fn get_doc<C: InstanceConnector + ?Sized>(
     Ok(docs.into_iter().next())
 }
 
-fn map_of(pairs: &[(&str, Value)]) -> Map {
+/// Build a pipe parameter or query map in field order.
+pub fn map_of(pairs: &[(&str, Value)]) -> Map {
     pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.clone()))

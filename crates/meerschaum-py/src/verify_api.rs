@@ -19,7 +19,6 @@
 //! The Python side (`meerschaum/core/Pipe/_verify.py`) hands over the connectors; there is no
 //! Python orchestration left for these cases (see `PARITY.md`).
 
-use chrono::Duration;
 use meerschaum_cli::dispatch::Runtime;
 use meerschaum_cli::native::Session;
 use meerschaum_cli::native::pipes::SelectedPipe;
@@ -34,7 +33,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyString, PyTuple};
 use std::io::Write;
 
-use crate::convert::PyCtx;
+use crate::convert::{PyCtx, py_timedelta};
 use crate::pipe_bridge::{ParamsView, core_pipe, date_bound, params_map, success_to_py};
 use crate::sql_api::PySqlConnector;
 
@@ -103,12 +102,7 @@ fn chunk_interval_arg(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option<ChunkIn
         return Ok(Some(ChunkIntervalArg::Int(obj.extract()?)));
     }
     if obj.hasattr("total_seconds")? && obj.hasattr("microseconds")? {
-        let days: i64 = obj.getattr("days")?.extract()?;
-        let seconds: i64 = obj.getattr("seconds")?.extract()?;
-        let micros: i64 = obj.getattr("microseconds")?.extract()?;
-        return Ok(Some(ChunkIntervalArg::Delta(
-            Duration::days(days) + Duration::seconds(seconds) + Duration::microseconds(micros),
-        )));
+        return Ok(Some(ChunkIntervalArg::Delta(py_timedelta(obj)?)));
     }
     Err(PyValueError::new_err(format!(
         "Invalid chunk_interval '{}'.",

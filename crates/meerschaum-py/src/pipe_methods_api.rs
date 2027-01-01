@@ -35,13 +35,15 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 
-use crate::convert::{PyCtx, py_to_core};
+use crate::convert::{PyCtx, py_timedelta, py_to_core};
 use crate::facade::{self, RegistryInput};
 use crate::pandas_bridge::{
     ColumnMode, FrameKind, IndexSpec, OutSpec, frame_from_py, frame_to_pandas, frame_to_polars,
-    frame_to_py,
+    frame_to_py, read_hints,
 };
-use crate::pipe_bridge::{ParamsView, bound_to_py, core_pipe, date_bound, params_map, str_list};
+use crate::pipe_bridge::{
+    ParamsView, bound_to_py, context_item, core_pipe, date_bound, params_map, str_list,
+};
 use crate::pipe_methods::{
     ChunkHook, ChunkPlan, Data, DedupArgs, FetchMode, Fetched, FilterOpts, GetDataArgs,
     HookOutcome, Reader,
@@ -116,13 +118,6 @@ fn rust_sql(obj: &Bound<'_, PyAny>) -> PyResult<Arc<SqlConnector>> {
         .get()
         .inner
         .clone())
-}
-
-fn context_item<'py>(
-    context: &Bound<'py, PyDict>,
-    key: &str,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    Ok(context.get_item(key)?.filter(|v| !v.is_none()))
 }
 
 fn columns_types_of(context: &Bound<'_, PyDict>) -> PyResult<Option<IndexMap<String, String>>> {
@@ -212,15 +207,6 @@ pub(crate) fn open(
 
 // ---------------------------------------------------------------------------------------------
 // Frames and documents back into Python
-
-/// The pandas dtype hints of a read (`read(dtype=...)` in v4: `to_pandas_dtype()` of the pipe's
-/// dtypes).
-fn read_hints(dtypes: &IndexMap<String, String>) -> IndexMap<String, String> {
-    dtypes
-        .iter()
-        .map(|(c, t)| (c.clone(), meerschaum_kernel::dtypes::to_pandas_dtype(t)))
-        .collect()
-}
 
 fn out_spec<'py>(hints: IndexMap<String, String>) -> OutSpec<'py> {
     OutSpec {
@@ -698,15 +684,6 @@ fn chunk_interval_arg(
         return Ok(Some(ChunkIntervalArg::Delta(py_timedelta(obj)?)));
     }
     Ok(Some(ChunkIntervalArg::Int(obj.extract::<i64>()?)))
-}
-
-fn py_timedelta(obj: &Bound<'_, PyAny>) -> PyResult<chrono::TimeDelta> {
-    let days: i64 = obj.getattr("days")?.extract()?;
-    let seconds: i64 = obj.getattr("seconds")?.extract()?;
-    let micros: i64 = obj.getattr("microseconds")?.extract()?;
-    Ok(chrono::TimeDelta::days(days)
-        + chrono::TimeDelta::seconds(seconds)
-        + chrono::TimeDelta::microseconds(micros))
 }
 
 // ---------------------------------------------------------------------------------------------

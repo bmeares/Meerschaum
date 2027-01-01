@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
+use meerschaum_connector::engine_state::run_has_name;
 use meerschaum_core::Map;
 use meerschaum_core::success::Bound;
 use serde::{Deserialize, Serialize};
@@ -331,29 +332,10 @@ pub fn new_named_run_id(name: &str) -> String {
 /// slug [`new_named_run_id`] made (characters other than ASCII letters, digits, `-`, `_` and `.`
 /// become `-`, at most 128).
 pub fn run_name(run_id: &str) -> Option<&str> {
-    let (rest, suffix) = run_id.rsplit_once('-')?;
+    let (rest, _) = run_id.rsplit_once('-')?;
     // `-YYYY-MM-DDTHH-MM-SS.ffffffZ` is 28 bytes.
-    let split = rest.len().checked_sub(28)?;
-    let (name, timestamp) = (rest.get(..split)?, rest.get(split + 1..)?);
-    (rest.as_bytes().get(split) == Some(&b'-')
-        && !name.is_empty()
-        && suffix.len() == 8
-        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
-        && chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H-%M-%S%.6fZ").is_ok())
-    .then_some(name)
-}
-
-/// Match a complete pipeline name before the generated timestamp and collision suffix.
-pub fn run_has_name(run_id: &str, name: &str) -> bool {
-    let Some(rest) = run_id.strip_prefix(&format!("{name}-")) else {
-        return false;
-    };
-    let Some((timestamp, suffix)) = rest.rsplit_once('-') else {
-        return false;
-    };
-    suffix.len() == 8
-        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
-        && chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H-%M-%S%.6fZ").is_ok()
+    let name = rest.get(..rest.len().checked_sub(28)?)?;
+    (!name.is_empty() && run_has_name(run_id, name)).then_some(name)
 }
 
 #[cfg(test)]

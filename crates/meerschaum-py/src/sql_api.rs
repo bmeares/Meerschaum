@@ -29,11 +29,11 @@ use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple};
 
 use crate::convert::{PyCtx, core_to_py, json_to_py, py_to_core};
 use crate::pandas_bridge::{
-    ColumnMode, IndexSpec, OutSpec, frame_from_py, frame_to_pandas, frame_to_polars,
+    ColumnMode, IndexSpec, OutSpec, frame_from_py, frame_to_pandas, frame_to_polars, read_hints,
 };
 use crate::pipe_bridge::{
-    ParamsView, bound_to_py, cached_columns_types, core_pipe, core_user, data_query, date_bound,
-    params_map, plugin_record, str_list, success_to_py,
+    ParamsView, bound_to_py, cached_columns_types, changed_keys, core_pipe, core_user, data_query,
+    date_bound, params_map, plugin_record, str_list, success_to_py,
 };
 use crate::runtime::block_on;
 
@@ -208,15 +208,6 @@ pub(crate) fn attributes_from_py(
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// The pandas dtype hints of a read (`read(dtype=...)` in v4: `to_pandas_dtype()` of the
-/// pipe's dtypes).
-fn read_hints(dtypes: &IndexMap<String, String>) -> IndexMap<String, String> {
-    dtypes
-        .iter()
-        .map(|(c, t)| (c.clone(), meerschaum_kernel::dtypes::to_pandas_dtype(t)))
-        .collect()
-}
-
 fn pandas_out<'py>(
     ctx: &PyCtx<'py>,
     frame: &Frame,
@@ -268,15 +259,6 @@ fn frame_docs_py<'py>(ctx: &PyCtx<'py>, frame: &Frame) -> PyResult<Bound<'py, Py
         out.append(d)?;
     }
     Ok(out)
-}
-
-/// `apply_patch_to_config`'s difference: the top-level keys whose values changed.
-fn changed_keys(before: &Map, after: &Map) -> Map {
-    after
-        .iter()
-        .filter(|(k, v)| before.get(*k) != Some(*v))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
 }
 
 /// `pipe_metadata_epoch()`: the number of pipe metadata writes (`register_pipe`, `edit_pipe`,
@@ -1464,10 +1446,7 @@ impl PySqlConnector {
         user: &Bound<'py, PyAny>,
         _kw: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let u = core_user(user)?;
-        let c = self.conn();
-        let res = block_on(py, async move { c.delete_user(&u).await });
-        success_to_py(py, &res)
+        crate::pipe_bridge::delete_user(py, self.conn(), user)
     }
 
     #[pyo3(signature = (user, **_kw))]
@@ -1617,9 +1596,6 @@ impl PySqlConnector {
         plugin: &Bound<'py, PyAny>,
         _kw: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyTuple>> {
-        let rec = plugin_record(plugin, false)?;
-        let c = self.conn();
-        let res = block_on(py, async move { c.delete_plugin(&rec).await });
-        success_to_py(py, &res)
+        crate::pipe_bridge::delete_plugin(py, self.conn(), plugin)
     }
 }

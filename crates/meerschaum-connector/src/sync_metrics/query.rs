@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{DateTime, TimeDelta, Utc};
 use meerschaum_core::{Map, Pipe, Value};
 
+use crate::engine_state::{doc_str, run_has_name};
 use crate::pipe_ops::{Doc, RenameAlias, read_rename_aliases, resolve_rename_alias};
-use crate::sync_status::{SyncOutcome, doc_bool, doc_dt, doc_str, doc_u64};
+use crate::sync_status::{SyncOutcome, doc_bool, doc_dt, doc_u64};
 use crate::{ConnectorError, ConnectorResult, DataQuery, DateBound, InstanceConnector};
 
 use super::registration::{RegistrationSnapshot, registration_snapshot};
@@ -104,11 +105,7 @@ fn names_of(
         && snapshots.is_none_or(Vec::is_empty)
         && query.visible_pipelines.is_none()
         && let (Some(name), Some(run_id)) = (&query.pipeline, doc_str(run, "run_id"))
-        && let Some(rest) = run_id.strip_prefix(&format!("{name}-"))
-        && let Some((stamp, suffix)) = rest.rsplit_once('-')
-        && suffix.len() == 8
-        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%dT%H-%M-%S%.6fZ").is_ok()
+        && run_has_name(&run_id, name)
     {
         names.push(name.clone());
     }

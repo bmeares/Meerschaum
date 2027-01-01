@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use meerschaum_connector::InstanceConnector;
+use meerschaum_connector::engine_state::run_has_name;
 use meerschaum_connector::pipe_ops::Doc;
 use meerschaum_connector_api::engine_pipes::EnginePipeQuery;
 use meerschaum_connector_api::models::{
@@ -757,7 +758,7 @@ pub fn run_belongs_to_pipeline(run: &RunRecord, name: &str) -> bool {
         .and_then(|d| d.as_array().cloned())
         .unwrap_or_default();
     if definitions.is_empty() {
-        return run_id_names_pipeline(&run.run_id, name);
+        return run_has_name(&run.run_id, name);
     }
     definitions
         .iter()
@@ -775,20 +776,6 @@ pub fn run_targets(run: &RunRecord) -> Vec<String> {
         }
         _ => Vec::new(),
     }
-}
-
-/// Whether `run_id` was generated for the Pipeline `name` (`<name>-<%Y-%m-%dT%H-%M-%S%.6fZ>-<8
-/// hex>`, `meerschaum_engine::runs::new_named_run_id`).
-fn run_id_names_pipeline(run_id: &str, name: &str) -> bool {
-    let Some(rest) = run_id.strip_prefix(&format!("{name}-")) else {
-        return false;
-    };
-    let Some((timestamp, suffix)) = rest.rsplit_once('-') else {
-        return false;
-    };
-    suffix.len() == 8
-        && suffix.bytes().all(|b| b.is_ascii_hexdigit())
-        && chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H-%M-%S%.6fZ").is_ok()
 }
 
 /// Engine state for the `/engine/*` routes. The shapes are `meerschaum_connector_api::models`.

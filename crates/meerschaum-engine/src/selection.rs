@@ -15,7 +15,7 @@ use meerschaum_core::static_config::{negation_prefix, separate_negation_values};
 use meerschaum_core::{Value, pyfmt::py_str};
 use serde::{Deserialize, Serialize};
 
-use crate::graph::{Edge, Graph, GraphError};
+use crate::graph::{Edge, Graph, GraphError, indexed_edges};
 use crate::node::{PipeRecord, PipeRef};
 
 /// How far to traverse: all the way, or `N` hops.
@@ -338,20 +338,12 @@ impl Subgraph {
 
     /// In-selection edges into a node.
     pub fn parent_edges<'a>(&'a self, pipe_ref: &PipeRef) -> impl Iterator<Item = &'a Edge> + 'a {
-        self.parents
-            .get(pipe_ref)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.edges[i])
+        indexed_edges(&self.edges, &self.parents, pipe_ref)
     }
 
     /// In-selection edges out of a node.
     pub fn child_edges<'a>(&'a self, pipe_ref: &PipeRef) -> impl Iterator<Item = &'a Edge> + 'a {
-        self.children
-            .get(pipe_ref)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.edges[i])
+        indexed_edges(&self.edges, &self.children, pipe_ref)
     }
 
     /// The subgraph without `remove` (a hold-back, see `RunOptions::hold`). Edges to and from

@@ -44,7 +44,9 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyT
 use crate::convert::{PyCtx, core_to_py, py_to_cell, py_to_core, qualname};
 use crate::facade::{self, RegistryInput};
 use crate::pandas_bridge::{ColumnMode, frame_from_py};
-use crate::pipe_bridge::{ParamsView, bound_to_py, core_pipe, date_bound, params_map};
+use crate::pipe_bridge::{
+    ParamsView, bound_to_py, changed_keys, core_pipe, date_bound, params_map,
+};
 use crate::sql_api::PySqlConnector;
 
 /// What [`input_from_py`] made of the caller's data.
@@ -373,15 +375,6 @@ fn sync_begin(ctx: &PyCtx<'_>, begin: Option<&Bound<'_, PyAny>>) -> PyResult<Syn
         Some(b) => SyncBegin::At(b),
         None => SyncBegin::Default,
     })
-}
-
-/// The top-level raw parameters whose values differ between two maps (`after`'s values).
-fn changed_keys(before: &Map, after: &Map) -> Map {
-    after
-        .iter()
-        .filter(|(k, v)| before.get(*k) != Some(*v))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
 }
 
 /// The registered parameters of a pipe, `None` when it is not registered or the read fails.

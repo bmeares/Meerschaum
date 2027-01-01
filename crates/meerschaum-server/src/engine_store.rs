@@ -16,7 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
-use meerschaum_connector::pipe_ops::{Doc, frame_to_docs};
+use meerschaum_connector::pipe_ops::{Doc, frame_to_docs, map_of};
 use meerschaum_connector::{ConnectorError, DataQuery, DateBound, InstanceConnector, SyncOptions};
 use meerschaum_connector_api::engine_pipes::{self, EnginePipeQuery};
 use meerschaum_connector_api::models::{
@@ -276,13 +276,6 @@ fn columns_of(metric: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn str_params(pairs: &[(&str, Value)]) -> Map {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.clone()))
-        .collect()
-}
-
 /// `status` of a run record from the stored `success`.
 fn run_status(success: Option<&KValue>) -> &'static str {
     match success {
@@ -340,7 +333,7 @@ impl EngineBackend for InstanceEngine {
         let cursors = self
             .read_docs(
                 "engine_cursors",
-                str_params(&[("child_ref", Value::Str(child_ref.into()))]),
+                map_of(&[("child_ref", Value::Str(child_ref.into()))]),
             )
             .await
             .unwrap_or_default();
@@ -355,7 +348,7 @@ impl EngineBackend for InstanceEngine {
         let mut entries: Vec<LedgerEntry> = self
             .read_docs(
                 "engine_ledger",
-                str_params(&[("pipe_ref", Value::List(parents))]),
+                map_of(&[("pipe_ref", Value::List(parents))]),
             )
             .await
             .unwrap_or_default()
@@ -412,7 +405,7 @@ impl EngineBackend for InstanceEngine {
         let docs = self
             .read_docs(
                 "engine_state",
-                str_params(&[("pipe_ref", Value::Str(pipe_ref.into()))]),
+                map_of(&[("pipe_ref", Value::Str(pipe_ref.into()))]),
             )
             .await
             .ok()?;
@@ -547,7 +540,7 @@ impl EngineBackend for InstanceEngine {
             let mut ids: Vec<String> = self
                 .read_docs(
                     "engine_nodes",
-                    str_params(&[("pipe_ref", Value::Str(pipe_ref.clone()))]),
+                    map_of(&[("pipe_ref", Value::Str(pipe_ref.clone()))]),
                 )
                 .await?
                 .iter()
@@ -664,7 +657,7 @@ impl EngineBackend for InstanceEngine {
             let nodes = self
                 .read_docs(
                     "engine_nodes",
-                    str_params(&[("run_id", Value::Str(run_id.clone()))]),
+                    map_of(&[("run_id", Value::Str(run_id.clone()))]),
                 )
                 .await?;
             runs.extend(nodes.iter().filter_map(|d| {
@@ -694,7 +687,7 @@ impl EngineBackend for InstanceEngine {
                 let last = self
                     .read_docs(
                         "engine_events",
-                        str_params(&[("run_id", Value::Str(e.run_id.clone()))]),
+                        map_of(&[("run_id", Value::Str(e.run_id.clone()))]),
                     )
                     .await
                     .unwrap_or_default()
@@ -740,7 +733,7 @@ impl EngineBackend for InstanceEngine {
             .read(
                 "engine_events",
                 DataQuery {
-                    params: Some(str_params(&[("run_id", Value::Str(run_id.to_string()))])),
+                    params: Some(map_of(&[("run_id", Value::Str(run_id.to_string()))])),
                     begin: since.map(DateBound::utc),
                     ..Default::default()
                 },
