@@ -81,6 +81,8 @@ def postgis_instance():
         port=service_port('postgis'),
         host='localhost',
         schema=SCHEMA,
+        ### Another module of this process may have dropped the schema: its connector remembers the tables.
+        refresh=True,
     )
     ### A failed CREATE owns nothing; never drop an existing schema on collision.
     assert conn.exec(f'CREATE SCHEMA "{SCHEMA}"') is not None

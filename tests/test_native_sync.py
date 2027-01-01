@@ -20,7 +20,6 @@ from tests._native_sync import (
     _untimed,
 )
 
-plugin_venvs = _native_sync.plugin_venvs
 postgis_instance = _native_sync.postgis_instance
 instance = _native_sync.instance
 native_calls = _native_sync.native_calls
