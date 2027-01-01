@@ -30,8 +30,8 @@ def _attributes(connector: Connector) -> Dict[str, Any]:
     """
     The attributes the native connector is built with (`meta` without `type` and `label`).
     """
-    from meerschaum.core.Pipe._native_sync import _connector_attributes
-    return _connector_attributes(connector)
+    from meerschaum._internal._connector_attributes import portable_attributes
+    return portable_attributes(connector)
 
 
 class NativeConnector(Connector):

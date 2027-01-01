@@ -1,8 +1,16 @@
-"""Connector attributes passed to Rust and Python workers."""
+"""Which attributes of a connector cross to Rust and to Python workers."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Dict
+
+
+def portable_attributes(connector: Any) -> Dict[str, Any]:
+    """The attributes used to rebuild the connector in another process."""
+    meta = dict(getattr(connector, 'meta', None) or {})
+    meta.pop('type', None)
+    meta.pop('label', None)
+    return {key: value for key, value in meta.items() if _plain_value(value)}
 
 
 def _plain_value(value: Any) -> bool:

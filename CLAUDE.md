@@ -137,7 +137,7 @@ Dependencies point down only; `meerschaum-core` is a leaf; `cli` and `py` are th
 | `_core/` | stdlib-only loader for `_native.abi3.so` (`AVAILABLE`, `LOAD_ERROR`, `CoreNotBuiltError`) |
 | `_internal/` | `binary.py` (CLI entry, `MRSM_BIN`, `self_command()`), `_facade.py`, `entry.py`, `_removed.py`, `team_scope.py`, `arguments/`, `shell/` |
 | `core/Pipe/` | the façade `Pipe` over `_core.Pipe`; `_live_parameters.py` provides the live `pipe.parameters` views |
-| `core/Pipeline/` | `_workflow.py` (`mrsm.Pipeline`), `_records.py` (`Plan`, `RunResult`, event decoding), `pipe.sync(parents=, children=)` |
+| `core/Pipeline/` | `_workflow.py` (`mrsm.Pipeline`: plan and run), `_registration.py` (`save()`, `rename()`, `schedule()`), `_selection.py` (pipes, refs and saved names), `_records.py` (`Plan`, `RunResult`, event decoding), `pipe.sync(parents=, children=)` |
 | `connectors/` | façades; `SQLConnector._rust_method()` builds one `_core.SqlConnector` per connector (rebuilt after a fork); raw SQL is in `connectors/sql/` `_read.py`, `_execute.py` and `_sql.py` (writes), over `_native.py` |
 | `utils/sql.py`, `utils/dtypes/sql.py` | SQL SDK entry points for `_sql_*.py` query builders and reflection, `_db_types.py` and `_sqlalchemy_types.py` mappings |
 | `plugins/` | SDK decorators, `_page.py` (page-contract figures) |

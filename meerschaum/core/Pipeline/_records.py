@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple, Union
 from ._engine import call
 from ._events import with_seconds
 from ._selection import _pipe_from_ref, _pipe_ref
-
-if TYPE_CHECKING:
-    from ._workflow import Pipeline
 
 #: Outcome counts `RunResult` totals over the nodes of a run.
 _RUN_TOTALS = ('inserted', 'updated', 'upserted', 'deleted')
@@ -133,7 +129,7 @@ class Plan:
     def __init__(
         self,
         data: Dict[str, Any],
-        pipeline: Optional['Pipeline'] = None,
+        pipeline: Optional[mrsm.Pipeline] = None,
         options: Optional[Dict[str, Any]] = None,
         unregistered: Optional[List[mrsm.Pipe]] = None,
     ):
@@ -222,7 +218,7 @@ class Plan:
         return f"Plan({len(self.nodes)} nodes)"
 
 
-def _unregistered_warning(pipe: mrsm.Pipe, pipeline: Optional['Pipeline']) -> str:
+def _unregistered_warning(pipe: mrsm.Pipe, pipeline: Optional[mrsm.Pipeline]) -> str:
     """The plan warning of a member pipe that is not registered."""
     owner = pipeline._owner_of(pipe) if pipeline is not None else None
     if owner is not None:
