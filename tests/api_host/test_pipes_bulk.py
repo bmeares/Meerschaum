@@ -16,14 +16,14 @@ from tests.api_host.test_access_console import SEED
 
 BULK_SEED = SEED + '''
 from unittest import mock
-from meerschaum.api.dash import execute, pipes_bulk
+from meerschaum.api.dash import execute, pipe_refs, pipes_bulk, pipes_cache
 from meerschaum.api.dash.callbacks import pipes_bulk as callbacks
 
 ### Everyone sees this one; only its team's managers change it.
 assert PIPES['shared'].set_access(edit='owner')[0]
 access.forget()
-REFS = {name: pipes_table.make_ref(INSTANCE, 'ac:src', pipe.metric_key, None) for name, pipe in PIPES.items()}
-GONE = pipes_table.make_ref(INSTANCE, 'ac:src', 'ac_gone', None)
+REFS = {name: pipe_refs.pipe_ref(INSTANCE, 'ac:src', pipe.metric_key, None) for name, pipe in PIPES.items()}
+GONE = pipe_refs.pipe_ref(INSTANCE, 'ac:src', 'ac_gone', None)
 STARTED = []
 
 def run_action(sysargs, username, **kwargs):
@@ -405,7 +405,7 @@ stamp = lambda ago: datetime.fromtimestamp(now - ago, timezone.utc).isoformat()
 bad = lambda ago: {'success': False, 'consecutive_failures': 1, 'last_failure': stamp(ago)}
 good = lambda ago: {'success': True, 'consecutive_failures': 0, 'last_attempt': stamp(ago)}
 def counted(who, records):
-    pipes_table.clear_cache()
+    pipes_cache.clear_cache()
     records = {REFS[name]: record for name, record in records.items()}
     mrsm.get_sync_statuses = lambda instance: records
     refs = [REFS[name] for name in ('data', 'every', 'ops')]

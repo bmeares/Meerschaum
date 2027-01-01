@@ -244,18 +244,18 @@ def load_inspector_section(selection, section, resolve, retry, session):
         elif section == 'parameters':
             body = html.Pre(json.dumps(pipe.parameters, indent=2, default=str))
         elif section == 'relations':
-            from meerschaum.api.dash.pipes import build_relations_body
-            body = build_relations_body(pipe)
+            from meerschaum.api.dash import pipe_relations
+            body = pipe_relations.build_relations_body(pipe)
         elif section == 'runs':
             body = build_runs_table(_engine.get_runs(pipe.instance_connector, pipe=ref, limit=30),
                                     table_id='pipeline-stage-runs-table', registry=str(pipe.instance_connector))
         else:
-            from meerschaum.api.dash import access, pipes_table
+            from meerschaum.api.dash import access, pipe_stats, pipes_table
             graph = _engine.plan_graph(pipe.instance_connector, [pipe], parents=1)
             planned = next((node for node in graph['nodes'] if node['pipe_ref'] == ref), {})
             sync_time = pipe.get_sync_time()
             body = [html.P(['Latest data: ', pipes_table.sync_time_text(
-                        pipes_table._sync_time_fields(sync_time, pipe=pipe))],
+                        pipe_stats._sync_time_fields(sync_time, pipe=pipe))],
                         title=(str(sync_time) if sync_time is not None else '')),
                     html.P(_engine.action_label(planned.get('action', ''))), html.P(planned.get('reason', '')),
                     _flush.build_flush_pending_controls(pipe, planned, access.resolve_viewer(session)),

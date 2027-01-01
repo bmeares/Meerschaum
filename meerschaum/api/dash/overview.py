@@ -27,7 +27,7 @@ from meerschaum.api import CHECK_UPDATE
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash import ui
+from meerschaum.api.dash import pipe_refs, ui
 
 #: How often (ms) the Overview refreshes its tiles.
 OVERVIEW_REFRESH_MS: int = 30 * 1000
@@ -77,11 +77,6 @@ READ_WORKERS: int = 6
 FAILED_STATUSES = frozenset({'failed', 'error', 'upstream_failed'})
 
 
-def pipe_ref(instance_keys: str, connector_keys: str, metric_key: str, location_key: Optional[str]) -> str:
-    """The engine's key of a pipe: `instance|connector_keys|metric_key|location_key`."""
-    return '|'.join((str(instance_keys), str(connector_keys), str(metric_key), str(location_key)))
-
-
 def get_sync_statuses(instance: Any, strict: bool = False) -> Dict[str, Dict[str, Any]]:
     """
     The last sync of every pipe on `instance` by `pipe_ref` (`mrsm.get_sync_statuses()`), or
@@ -128,7 +123,7 @@ def pipes_summary(
     if registrations is None:
         viewer = viewer if viewer is not None else access.current_viewer()
         registrations = access.visible_registrations(viewer, instance)
-    refs = [pipe_ref(str(instance), ck, mk, lk) for ck, mk, lk, _ in registrations if str(ck) != 'mrsm']
+    refs = [pipe_refs.pipe_ref(str(instance), ck, mk, lk) for ck, mk, lk, _ in registrations if str(ck) != 'mrsm']
     if statuses is None:
         statuses = get_sync_statuses(instance) if refs else {}
     summary = {'total': len(refs), **{state: 0 for state, _ in PIPE_STATES}}

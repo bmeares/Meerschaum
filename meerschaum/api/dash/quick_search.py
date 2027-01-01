@@ -85,9 +85,9 @@ def _pipe_item(row: Dict[str, Any], failing: Set[str]) -> Dict[str, Any]:
 
 def _failing_refs(instance: Any) -> Set[str]:
     """The pipes whose last sync failed (one read, kept for a few seconds); empty when unknown."""
-    from meerschaum.api.dash import pipes_table
+    from meerschaum.api.dash import pipe_stats, pipes_table
     try:
-        statuses = pipes_table.get_sync_statuses(instance)
+        statuses = pipe_stats.get_sync_statuses(instance)
     except Exception:
         return set()
     return {ref for ref, status in statuses.items() if pipes_table.status_kind({'status': status}) == 'failing'}

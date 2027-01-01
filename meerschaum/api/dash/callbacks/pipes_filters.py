@@ -13,7 +13,7 @@ from dash.dependencies import Input, Output, State
 from dash.exceptions import PreventUpdate
 
 from meerschaum.api.dash.callback_group import CallbackGroup
-from meerschaum.api.dash import access, pipes_table
+from meerschaum.api.dash import access, connectors, pipes_table
 
 group = CallbackGroup()
 
@@ -48,7 +48,7 @@ def init_pipes_filters(pathname, search, page_meta, session_data):
     if not is_table_path(pathname) or not viewer.can_read_pipes:
         raise PreventUpdate
     filters = pipes_table.filters_from_search(search)
-    instance_keys = (page_meta or {}).get('instance') or pipes_table.global_instance_keys()
+    instance_keys = (page_meta or {}).get('instance') or connectors.default_instance_keys()
     from meerschaum.api.dash import instances
     try:
         options = pipes_table.filter_options(

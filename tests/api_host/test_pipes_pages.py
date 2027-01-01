@@ -91,7 +91,7 @@ print('JSON:' + json.dumps(out))
 def test_table_rows_filters_search_sort_pages_and_slow_columns(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash import pipes_table as pt
+from meerschaum.api.dash import pipe_refs, pipe_stats, pipes_table as pt
 import pandas as pd
 make('tbl', 'alpha', columns={'datetime': 'ts'}, tags=['prod', 'gvl'])
 beta = make('tbl', 'beta', 'north', columns={'datetime': 'ts'}, tags=['prod'])
@@ -107,16 +107,16 @@ out['internal_asked'] = any(row['ck'] == 'mrsm' for row in pt.list_rows(instance
 out['tags_filter'] = [row['mk'] for row in pt.list_rows(instance, connector_keys=['tbl'], tags=['prod'])]
 out['search_target'] = [row['mk'] for row in pt.search_rows(rows, 'custom_g')]
 out['search_words'] = [row['mk'] for row in pt.search_rows(rows, 'TBL north')]
-stats = pt.compute_stats(str(instance), rows)
-beta_ref = pt.make_ref(str(instance), 'tbl', 'beta', 'north')
+stats = pipe_stats.compute_stats(str(instance), rows)
+beta_ref = pipe_refs.pipe_ref(str(instance), 'tbl', 'beta', 'north')
 out['beta_stats'] = {key: stats[beta_ref][key] for key in ('rows', 'estimated', 'sync_time')}
-out['never'] = pt.status_kind(stats[pt.make_ref(str(instance), 'tbl', 'alpha', None)])
+out['never'] = pt.status_kind(stats[pipe_refs.pipe_ref(str(instance), 'tbl', 'alpha', None)])
 out['by_rows_desc'] = [row['mk'] for row in pt.sort_rows(rows, stats, 'rows', False)]
 out['by_pipe_desc'] = [row['mk'] for row in pt.sort_rows(rows, stats, 'pipe', False)]
 ### Statuses (C2) by `pipe_ref`: failing, then never synced, then synced.
 fake = {
     beta_ref: {'success': True, 'last_success': '2026-01-03T00:00:00+00:00', 'consecutive_failures': 0},
-    pt.make_ref(str(instance), 'tbl', 'gamma', None): {
+    pipe_refs.pipe_ref(str(instance), 'tbl', 'gamma', None): {
         'success': False, 'consecutive_failures': 3, 'message': 'boom', 'last_failure': '2026-01-03T00:00:00+00:00'},
 }
 for ref, status in fake.items():
@@ -124,7 +124,7 @@ for ref, status in fake.items():
 out['by_status'] = [row['mk'] for row in pt.sort_rows(rows, stats, 'status', True)]
 out['failing'] = [row['mk'] for row in pt.filter_status(rows, stats, 'failing')]
 out['cells'] = [pt.status_cell(stats[ref])[0] for ref in sorted(fake)]
-out['failing_title'] = pt.status_cell(stats[pt.make_ref(str(instance), 'tbl', 'gamma', None)])[1]
+out['failing_title'] = pt.status_cell(stats[pipe_refs.pipe_ref(str(instance), 'tbl', 'gamma', None)])[1]
 ### Pages of the table.
 many = [dict(rows[0], ref=f'x|tbl|m{i:03d}|None', mk=f'm{i:03d}', search=f'm{i:03d}', order=('tbl', f'm{i:03d}', '', 'x'))
         for i in range(250)]
@@ -152,13 +152,13 @@ class Fake:
         self._rows, self.instance_connector = rows, type('C', (), {'flavor': flavor})()
     def get_rowcount(self, estimate=False):
         return self._rows
-out['estimated'] = [pt.get_rowcount(Fake(5_000_000, 'postgresql')), pt.get_rowcount(Fake(5_000_000, 'sqlite')),
-                    pt.get_rowcount(Fake(99_999, 'postgresql'))]
+out['estimated'] = [pipe_stats.get_rowcount(Fake(5_000_000, 'postgresql')), pipe_stats.get_rowcount(Fake(5_000_000, 'sqlite')),
+                    pipe_stats.get_rowcount(Fake(99_999, 'postgresql'))]
 class Old:
     instance_connector = type('C', (), {'flavor': 'postgresql'})()
     def get_rowcount(self):
         return 5_000_000
-out['no_estimate_kwarg'] = pt.get_rowcount(Old())
+out['no_estimate_kwarg'] = pipe_stats.get_rowcount(Old())
 ### Filters round-trip through the URL.
 search = pt.search_from_filters(['sql:main'], ['a b'], ['None'], ['x', 'y'], 'failing', instance='sql:other')
 out['search'] = search
@@ -196,7 +196,7 @@ print('JSON:' + json.dumps(out))
 def test_jobs_index_matches_sync_jobs_and_pipeline_schedules(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash import pipes_table as pt
+from meerschaum.api.dash import pipe_jobs, pipes_table as pt
 import meerschaum.jobs as jobs_module
 from meerschaum.core.Pipeline._saved import save_pipeline
 make('job', 'a', tags=['prod'])
@@ -233,7 +233,7 @@ fakes = {
 }
 jobs_module.get_jobs = lambda *args, **kwargs: fakes
 rows = pt.list_rows(instance, connector_keys=['job'])
-index = pt.get_jobs_index(str(instance), rows)
+index = pipe_jobs.get_jobs_index(str(instance), rows)
 out = {row['mk']: sorted(job['name'] for job in index.get(row['ref'], [])) for row in rows}
 summaries = {job['name']: job for jobs in index.values() for job in jobs}
 out['schedules'] = {name: summaries[name]['schedule'] for name in sorted(summaries)}
@@ -261,7 +261,7 @@ def test_pipe_tabs_edit_mode_and_actions(sandbox):
         'MRSM_SQL_ELSEWHERE': f"sqlite:///{root / 'elsewhere.db'}",
     }, code=SEED + '''
 import pandas as pd
-from meerschaum.api.dash import pipe_detail as pd_
+from meerschaum.api.dash import pipe_detail as pd_, pipe_stats
 from meerschaum.api.dash.pages import pipes as pages
 pipe = make('det', 'm', columns={'datetime': 'ts', 'id': 'station'}, dtypes={'value': 'float64'},
             tags=['t1'], fetch={'backtrack_minutes': 5})
@@ -288,11 +288,11 @@ out['empty_columns'] = [len(table.children[-1].children) for table in pages._wal
                         if getattr(table, 'id', '') == 'pipe-columns-table']
 out['overview'] = [text in overview for text in ('station', 'float64', 'declared', 'ts', "'t1'")]
 ### Count is offered only for an estimate.
-exact, table_rowcount = 'Count' in overview, pd_.pipes_table.get_rowcount
-pd_.pipes_table.get_rowcount = lambda pipe: (2_000_000, True)
+exact, table_rowcount = 'Count' in overview, pipe_stats.get_rowcount
+pipe_stats.get_rowcount = lambda pipe: (2_000_000, True)
 out['count'] = [exact, 'Count' in str(pd_.build_tab('overview', pipe, allowed=True)),
                 'Count' in str(pd_.build_tab('overview', pipe, allowed=False))]
-pd_.pipes_table.get_rowcount = table_rowcount
+pipe_stats.get_rowcount = table_rowcount
 definition = pd_.build_tab('definition', sql, allowed=True, edit=True)
 editor = next(node for node in pages._walk(definition) if isinstance(getattr(node, 'id', None), dict)
               and node.id.get('type') == 'sql-editor')
@@ -434,11 +434,11 @@ from dash._utils import AttributeDict
 from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import pipes as callbacks
-from meerschaum.api.dash import access, pipe_detail
+from meerschaum.api.dash.callbacks import new_pipe, pipe_detail as detail, pipes as callbacks, pipes_filters
+from meerschaum.api.dash import access, pipe_detail, pipe_refs
 pipe = make('cb', 'metric')
 meta = pipe_detail.meta_of(pipe)
-ref = pipe_detail.pipe_ref(pipe)
+ref = pipe_refs.ref_from_pipe(pipe)
 
 def trigger(prop_id, value=1):
     context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': prop_id, 'value': value}]}))
@@ -453,26 +453,26 @@ with mock.patch('meerschaum.api.dash.execute.run_action', fake_run):
     ### A Viewer may not sync (`pipes:write`): the callback refuses whatever the browser sends.
     as_viewer('cb-viewer', admin=False, role='viewer')
     trigger('pipe-action-sync.n_clicks')
-    store, alert, _ = callbacks.run_pipe_action(1, None, None, None, None, None, None, meta, {'session-id': 'x'})
-    out['refused'] = [store is callbacks.dash.no_update, 'may not sync' in str(alert)]
+    store, alert, _ = detail.run_pipe_action(1, None, None, None, None, None, None, meta, {'session-id': 'x'})
+    out['refused'] = [store is detail.dash.no_update, 'may not sync' in str(alert)]
     as_viewer('cb-admin')
     if True:
         trigger('pipe-action-sync.n_clicks')
-        store, alert, _ = callbacks.run_pipe_action(1, None, None, None, None, None, None, meta, {'session-id': 'x'})
+        store, alert, _ = detail.run_pipe_action(1, None, None, None, None, None, None, meta, {'session-id': 'x'})
         out['sync'] = [store['job'], store['stream'], store['action'], store['command']]
         trigger('pipe-confirm-button.n_clicks')
         try:
-            callbacks.run_pipe_action(None, None, 1, {'action': 'drop', 'ref': ref}, 'metri', None, None, meta, {'session-id': 'x'})
+            detail.run_pipe_action(None, None, 1, {'action': 'drop', 'ref': ref}, 'metri', None, None, meta, {'session-id': 'x'})
             out['mistyped'] = 'ran'
         except PreventUpdate:
             out['mistyped'] = 'prevented'
-        store, alert, is_open = callbacks.run_pipe_action(None, None, 1, {'action': 'drop', 'ref': ref}, ' metric ', None, None, meta, {'session-id': 'x'})
+        store, alert, is_open = detail.run_pipe_action(None, None, 1, {'action': 'drop', 'ref': ref}, ' metric ', None, None, meta, {'session-id': 'x'})
         out['drop'] = [store['action'], is_open, started[-1]]
         trigger('pipe-manage-delete.n_clicks')
-        opened = callbacks.open_pipe_confirm(None, None, 1, None, meta, {'session-id': 'x'})
+        opened = detail.open_pipe_confirm(None, None, 1, None, meta, {'session-id': 'x'})
         out['confirm'] = [opened[0], opened[1], opened[2], opened[4], opened[6]]
         trigger('pipe-manage-clear.n_clicks')
-        out['clear_bounds_shown'] = callbacks.open_pipe_confirm(1, None, None, None, meta, {'session-id': 'x'})[4] is False
+        out['clear_bounds_shown'] = detail.open_pipe_confirm(1, None, None, None, meta, {'session-id': 'x'})[4] is False
 ### Sorting: a header sorts by its column, again the other way.
 trigger('pipes-sort-click.data', {'column': 'rows', 'at': 1})
 out['sort_rows'] = callbacks.sort_pipes({'column': 'rows', 'at': 1}, 'pipe:asc', {'column': 'pipe', 'ascending': True})
@@ -486,21 +486,21 @@ trigger('pipes-sort-select.value', 'sync_time:asc')
 out['sort_select'] = callbacks.sort_pipes(None, 'sync_time:asc', {'column': 'pipe', 'ascending': True})[0]
 ### Filters become the URL; an unchanged URL does not update.
 trigger('pipes-tags-dropdown.value', ['a'])
-out['search'] = callbacks._pipes_filters.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, '', {'instance': 'x', 'global': 'x'})
+out['search'] = pipes_filters.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, '', {'instance': 'x', 'global': 'x'})
 try:
-    callbacks._pipes_filters.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, out['search'], {'instance': 'x', 'global': 'x'})
+    pipes_filters.update_location_on_pipes_filter_change(['sql:main'], [], [], ['a'], 'any', None, None, out['search'], {'instance': 'x', 'global': 'x'})
     out['unchanged'] = 'updated'
 except PreventUpdate:
     out['unchanged'] = 'prevented'
-out['deep_link'] = callbacks._pipes_filters.update_location_on_pipes_filter_change([], [], [], [], 'failing', None, None, '', {'instance': 'sql:b', 'global': 'sql:a'})
+out['deep_link'] = pipes_filters.update_location_on_pipes_filter_change([], [], [], [], 'failing', None, None, '', {'instance': 'sql:b', 'global': 'sql:a'})
 ### The owner filter is in the URL too.
-out['scope_link'] = callbacks._pipes_filters.update_location_on_pipes_filter_change([], [], [], [], 'any', None, 'mine', '', {'instance': 'x', 'global': 'x'})
+out['scope_link'] = pipes_filters.update_location_on_pipes_filter_change([], [], [], [], 'any', None, 'mine', '', {'instance': 'x', 'global': 'x'})
 ### Preview runs the query with the connector's credentials: only for those who may register pipes.
 previewed = []
 with mock.patch.object(access.Viewer, 'can_register_pipes', return_value=(False, 'Registering is off here.')), \
         mock.patch('meerschaum.api.dash.new_pipe.preview_query', lambda *args, **kwargs: previewed.append(args) or (None, '')):
     trigger('new-pipe-preview.n_clicks')
-    refused = callbacks.preview_new_pipe(1, 'sql:apihosttest', 'SELECT 1', str(instance), None, {'session-id': 'x'})
+    refused = new_pipe.preview_new_pipe(1, 'sql:apihosttest', 'SELECT 1', str(instance), None, {'session-id': 'x'})
     out['preview_refused'] = ['Registering is off here.' in str(refused[0]), previewed == []]
 print('JSON:' + json.dumps(out))
 '''))
@@ -574,7 +574,7 @@ from dash._utils import AttributeDict
 from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import pipes as callbacks
+from meerschaum.api.dash.callbacks import pipe_detail as callbacks
 from meerschaum.api.dash.pages import pipes as pages
 from meerschaum.api.dash import access, pipe_detail
 
@@ -694,7 +694,7 @@ from dash._utils import AttributeDict
 from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import pipes as callbacks
+from meerschaum.api.dash.callbacks import pipes as callbacks, pipes_filters
 from meerschaum.api.dash import pipes_table as pt
 from meerschaum.api.dash.pages import pipes as pages
 make('srch', 'store_1', tags=['retail'])
@@ -710,9 +710,9 @@ out['search'] = search
 out['q'] = pt.filters_from_search(search)['q']
 ### The filters keep the search box's text in the URL; Clear all drops it.
 trigger('pipes-tags-dropdown.value', ['retail'])
-out['with_text'] = callbacks._pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', None, None, '', meta, 'store_1')
+out['with_text'] = pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', None, None, '', meta, 'store_1')
 trigger('pipes-clear-all-button.n_clicks', 1)
-out['cleared'] = callbacks._pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', 1, 'mine', out['with_text'], meta, 'store_1')
+out['cleared'] = pipes_filters.update_location_on_pipes_filter_change(['srch'], [], [], ['retail'], 'any', 1, 'mine', out['with_text'], meta, 'store_1')
 ### A shared link fills the search box.
 layout = pages.layout('/dash/pipes', 'http://localhost/dash/pipes?q=store_1')
 out['box'] = next(node for node in pages._walk(layout) if getattr(node, 'id', None) == 'pipes-search').value
@@ -785,11 +785,11 @@ from dash.exceptions import PreventUpdate
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash.callbacks import pipes as callbacks
-from meerschaum.api.dash import pipes_table as pt
+from meerschaum.api.dash import pipe_stats, pipes_cache, pipes_table as pt
 make('html', "o'brien <b>&{x}", 'loc/with slash', tags=['t"1', '{t2}', 'two\\nlines'])
 make('html', 'plain')
 rows = pt.list_rows(instance, connector_keys=['html'])
-stats = pt.compute_stats(str(instance), rows)
+stats = pipe_stats.compute_stats(str(instance), rows)
 
 class Parser(HTMLParser):
     def __init__(self):
@@ -829,7 +829,7 @@ out = {
 }
 ### Each render hands the statistics callback its generation and page; it fills what is missing.
 meta = {'instance': str(instance), 'global': str(instance)}
-pt.clear_cache()
+pipes_cache.clear_cache()
 context_value.set(AttributeDict(**{'triggered_inputs': [{'prop_id': 'pipes-location.search', 'value': '?connector_keys=html'}]}))
 pipes_table_session = {'session-id': '00000000-0000-4000-8000-0000000b5f02'}
 as_viewer()

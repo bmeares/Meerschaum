@@ -20,7 +20,7 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import pipes_table, ui
+from meerschaum.api.dash import pipe_jobs, pipe_refs, pipe_stats, pipes_table, ui
 from meerschaum.api.dash.pipe_facts import definition_of, read_error, registration
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -64,10 +64,6 @@ SYNC_SOURCES: Dict[str, str] = {
 
 #: The page's classes (Edit mode adds `pipes-editing`).
 PAGE_CLASS: str = 'mrsm-page pipes-detail-page'
-
-
-def pipe_ref(pipe: mrsm.Pipe) -> str:
-    return pipes_table.make_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
 
 
 def meta_of(pipe: mrsm.Pipe) -> Dict[str, Any]:
@@ -405,7 +401,7 @@ def layout(
             id='pipe-detail-page',
             className=PAGE_CLASS,
             **{
-                'data-ref': pipe_ref(pipe),
+                'data-ref': pipe_refs.ref_from_pipe(pipe),
                 'data-edit': 'false',
                 'data-tab': tab,
             },
@@ -513,7 +509,7 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
     """The last sync, then the rows, times, target, tags and jobs, then the columns and indices."""
     from meerschaum.api.dash.pipes import build_indices_table, build_rowcount_button, get_target_label
     from meerschaum.api.dash import access, editors
-    ref, named = pipe_ref(pipe), editors.shown(access.current_viewer(), pipe)
+    ref, named = pipe_refs.ref_from_pipe(pipe), editors.shown(access.current_viewer(), pipe)
     try:
         exists = pipe.exists()
     except Exception:
@@ -521,7 +517,7 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
     rows, estimated, rows_error = 0, False, ''
     try:
         if exists:
-            rows, estimated = pipes_table.get_rowcount(pipe)
+            rows, estimated = pipe_stats.get_rowcount(pipe)
     except Exception as e:
         rows, rows_error = None, read_error(pipe, e)
     try:
@@ -529,9 +525,9 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
         oldest = pipe.get_sync_time(newest=False) if exists else None
     except Exception:
         newest, oldest = None, None
-    time_text = lambda value: pipes_table.sync_time_text(pipes_table._sync_time_fields(value, pipe=pipe))
+    time_text = lambda value: pipes_table.sync_time_text(pipe_stats._sync_time_fields(value, pipe=pipe))
     try:
-        jobs = pipes_table.get_jobs_index(str(pipe.instance_keys), [pipes_table._row_from_pipe(named)]).get(ref, [])
+        jobs = pipe_jobs.get_jobs_index(str(pipe.instance_keys), [pipes_table._row_from_pipe(named)]).get(ref, [])
     except Exception:
         jobs = []
 
@@ -556,7 +552,7 @@ def overview_tab(pipe: mrsm.Pipe, allowed: bool = False, can_sync: bool = False)
     if jobs:
         facts.append(_fact('Jobs', html.Div(pipes_table.job_badges(jobs), className='pipe-fact-list')))
     sections = [
-        last_sync(pipes_table.get_sync_status(pipe), has_data=bool(rows) or newest is not None, can_sync=can_sync),
+        last_sync(pipe_stats.get_sync_status(pipe), has_data=bool(rows) or newest is not None, can_sync=can_sync),
         html.Dl(facts, className='mrsm-panel pipe-facts'),
         ui.section('Columns', columns_table(named)),
     ]
@@ -647,10 +643,11 @@ def definition_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False) -
 
 def lineage_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False, viewer: Any = None) -> Any:
     """The graph of the pipes around this one; in Edit mode, its parents and children to change."""
-    from meerschaum.api.dash import pipe_lineage
-    from meerschaum.api.dash.pipes import _relation_rows, build_relations_body
+    from meerschaum.api.dash import pipe_lineage, pipe_relations
     try:
-        graph = pipe_lineage.build_lineage(pipe, viewer=viewer, relations=_relation_rows(pipe, viewer=viewer))
+        graph = pipe_lineage.build_lineage(
+            pipe, viewer=viewer, relations=pipe_relations._relation_rows(pipe, viewer=viewer),
+        )
     except Exception as e:
         graph = dbc.Alert(read_error(pipe, e), color='danger')
     explore = dcc.Link(
@@ -660,7 +657,7 @@ def lineage_tab(pipe: mrsm.Pipe, allowed: bool = False, edit: bool = False, view
     return html.Div([
         html.Div(explore, className='pipe-lineage-actions'),
         graph,
-        (ui.section('Parents and children', build_relations_body(pipe, authenticated=True, new_tab=False))
+        (ui.section('Parents and children', pipe_relations.build_relations_body(pipe, authenticated=True, new_tab=False))
          if allowed and edit else None),
     ])
 
@@ -672,7 +669,7 @@ def runs_tab(pipe: mrsm.Pipe) -> Any:
     """
     from meerschaum.api.dash import engine, pipeline_runs
     try:
-        runs = engine.get_runs(pipe.instance_connector, pipe=pipe_ref(pipe), limit=RUNS_LIMIT)
+        runs = engine.get_runs(pipe.instance_connector, pipe=pipe_refs.ref_from_pipe(pipe), limit=RUNS_LIMIT)
     except Exception as e:
         return dbc.Alert(read_error(pipe, e), color='danger')
     if not runs:

@@ -253,7 +253,7 @@ import flask
 from dash.exceptions import PreventUpdate
 from meerschaum import api
 from meerschaum.api.dash import pipes_table
-from meerschaum.api.dash.callbacks.pipes import open_pipe_access
+from meerschaum.api.dash.callbacks.pipe_detail import open_pipe_access
 
 team('tidelands', isolated=True, instance='sql:tidelands')
 member = sign_in('reserved-member', teams={'tidelands': 'member'})

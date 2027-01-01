@@ -275,13 +275,13 @@ def _bulk_actions():
 
 def layout(pathname=None, href=None):
     """The layout of a Pipes path (`/dash/pipes`, `/dash/pipes/new` or a pipe's page)."""
-    from meerschaum.api.dash import access, instances
-    from meerschaum.api.dash.pipes_table import filters_from_search, global_instance_keys
+    from meerschaum.api.dash import access, connectors, instances
+    from meerschaum.api.dash.pipes_table import filters_from_search
     query = urlparse(href or '').query
     filters = filters_from_search(query)
     requested = filters.get('instance', None)
     instance_keys, problem, instance_blocked = instances.page_instance(requested)
-    global_instance = global_instance_keys()
+    global_instance = connectors.default_instance_keys()
     parts = split_path(pathname)
 
     viewer = access.resolve_viewer({})

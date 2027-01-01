@@ -435,7 +435,7 @@ def test_retry_all_says_how_many_pipes_failed(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, RETRY_ALL + '''
 from datetime import datetime, timezone
-from meerschaum.api.dash import pipes_table
+from meerschaum.api.dash import pipe_stats
 from meerschaum.api.dash.jobs import JobSnapshot
 listed = {}
 job_pages.get_job_snapshots = lambda **kwargs: dict(listed)
@@ -446,7 +446,7 @@ def ended(state, failing, who='admin', refs=None, left=0):
     if state:
         listed['execute-1'] = JobSnapshot({'name': 'execute-1', **state})
     at = datetime.now(timezone.utc).isoformat()
-    pipes_table.get_sync_statuses = overview.get_sync_statuses = lambda instance, strict=False: {
+    pipe_stats.get_sync_statuses = overview.get_sync_statuses = lambda instance, strict=False: {
         name: {'consecutive_failures': int(name in failing), 'success': name not in failing,
                'last_failure': at, 'last_success': at, 'message': 'x'} for name in (hidden, shared)}
     _, disabled, store, alert = ask(who, [], prop='overview-retry-interval.n_intervals',

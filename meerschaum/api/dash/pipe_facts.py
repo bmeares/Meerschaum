@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, Optional, Tuple
-from meerschaum.api.dash import pipes_table
+from meerschaum.api.dash import pipes_cache, pipes_table
 
 #: The parameters any pipe may have; the rest configure what its connector or plugin fetches.
 COMMON_PARAMETERS = frozenset({
@@ -40,7 +40,7 @@ def registration(pipe: mrsm.Pipe) -> Tuple[Optional[bool], str]:
 
 def runs_available(instance: Any) -> bool:
     """Whether the instance keeps engine runs the console can read."""
-    cached = pipes_table._cache_get(('runs-available', str(instance)), 60.0)
+    cached = pipes_cache._cache_get(('runs-available', str(instance)), 60.0)
     if cached is not None:
         return cached
     from meerschaum.api.dash import engine
@@ -49,7 +49,7 @@ def runs_available(instance: Any) -> bool:
         available = True
     except Exception:
         available = False
-    pipes_table._cache_set(('runs-available', str(instance)), available)
+    pipes_cache._cache_set(('runs-available', str(instance)), available)
     return available
 
 

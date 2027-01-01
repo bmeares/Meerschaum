@@ -7,21 +7,21 @@ def test_integer_sync_times_use_declared_precision_and_keep_raw_values(sandbox):
     check(run_python(root, plugins, '''
 from datetime import datetime, timezone
 import meerschaum as mrsm
-from meerschaum.api.dash import pipes_table as table
+from meerschaum.api.dash import pipe_stats, pipes_table as table
 epoch = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp())
 for unit, scalar in [('second',1),('millisecond',1000),('microsecond',1000000),('nanosecond',1000000000),('minute',1/60),('hour',1/3600),('day',1/86400)]:
     value = round(epoch * scalar)
     pipe = mrsm.Pipe('sql:source','events',columns={'datetime':'ts'},dtypes={'ts':'int64'},precision=unit)
-    fields = table._sync_time_fields(value,pipe=pipe)
+    fields = pipe_stats._sync_time_fields(value,pipe=pipe)
     assert fields['sync_time_raw'] == str(value)
     assert fields['sync_time_sort'] == epoch, (unit,fields)
     assert table.sync_time_text(fields) == '2026-01-01 00:00 UTC', (unit,fields)
 counter = mrsm.Pipe('sql:source','sequence',columns={'datetime':'seq'},dtypes={'seq':'int64'})
-assert table.sync_time_text(table._sync_time_fields(42,pipe=counter)) == '42'
+assert table.sync_time_text(pipe_stats._sync_time_fields(42,pipe=counter)) == '42'
 pipe = mrsm.Pipe('sql:source','events',columns={'datetime':'ts'},precision='ms')
-assert table.sync_time_text(table._sync_time_fields(0,pipe=pipe)) == '1970-01-01 00:00 UTC'
-assert table.sync_time_text(table._sync_time_fields(-1000,pipe=pipe)) == '1969-12-31 23:59 UTC'
-assert table._sync_time_fields(10**30,pipe=pipe)['sync_time'] == str(10**30)
+assert table.sync_time_text(pipe_stats._sync_time_fields(0,pipe=pipe)) == '1970-01-01 00:00 UTC'
+assert table.sync_time_text(pipe_stats._sync_time_fields(-1000,pipe=pipe)) == '1969-12-31 23:59 UTC'
+assert pipe_stats._sync_time_fields(10**30,pipe=pipe)['sync_time'] == str(10**30)
 '''))
 
 

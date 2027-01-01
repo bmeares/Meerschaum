@@ -27,7 +27,7 @@ from meerschaum.api import CHECK_UPDATE
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 import dash_bootstrap_components as dbc
 
-from meerschaum.api.dash import overview, ui
+from meerschaum.api.dash import overview, pipe_refs, ui
 
 #: How many rows the list shows, and how many affected names a row lists.
 MAX_ITEMS: int = 8
@@ -232,7 +232,7 @@ def collect(
     from meerschaum.api.dash.pipe_refs import ref_label
     from meerschaum.api.dash.jobs import job_rights
     visible = {
-        overview.pipe_ref(str(instance), ck, mk, lk)
+        pipe_refs.pipe_ref(str(instance), ck, mk, lk)
         for ck, mk, lk, _ in registrations if str(ck) != 'mrsm'
     }
     pipes = {
@@ -364,7 +364,7 @@ def read_attention(
     retries: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """The rows to show, and how many there are of each kind."""
-    names = {overview.pipe_ref(str(instance), ck, mk, lk) for ck, mk, lk, _ in registrations}
+    names = {pipe_refs.pipe_ref(str(instance), ck, mk, lk) for ck, mk, lk, _ in registrations}
     known = {'pipe': names, 'pipeline': pipelines['latest'], 'job': jobs['jobs']}
     items = collect(viewer, instance, registrations, statuses, pipelines['latest'], jobs['jobs'], nodes)
     total = {kind: sum(1 for item in items if item['kind'] == kind) for kind, *_ in KINDS}
@@ -407,7 +407,7 @@ def complete(
     restricted = not (viewer.no_auth or viewer.is_admin)
     anonymize = Anonymizer(viewer, instance, refs=[]).text if restricted and items else None
     parameters = {
-        overview.pipe_ref(str(instance), ck, mk, lk): document
+        pipe_refs.pipe_ref(str(instance), ck, mk, lk): document
         for ck, mk, lk, document in registrations
     }
     runnable = (

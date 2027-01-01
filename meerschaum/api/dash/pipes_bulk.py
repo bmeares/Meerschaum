@@ -13,7 +13,7 @@ from __future__ import annotations
 from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import meerschaum as mrsm
-from meerschaum.api.dash import access, pipes_table
+from meerschaum.api.dash import access, pipe_refs, pipe_stats, pipes_cache, pipes_table
 
 #: The most pipes one job takes, the most one tag is changed on (each is read and saved while the
 #: page waits), and the most named in one refusal.
@@ -76,7 +76,7 @@ def check(
     for ref in refs:
         row = rows.get(ref)
         if row is None:
-            label, reason = pipes_table.pipe_label(*pipes_table.split_ref(ref)[1:]), "This pipe is not available."
+            label, reason = pipes_table.pipe_label(*pipe_refs.split_ref(ref)[1:]), "This pipe is not available."
         else:
             label, (success, reason) = row['label'], may_run(row['parameters'])
             if success:
@@ -389,7 +389,7 @@ def change_tag(viewer: Any, instance: Any, refs: List[str], tag: str, remove: bo
         except ValueError as e:
             return False, str(e)
 
-    if pipes_table.reads_concurrently(instance) and len(allowed) > 1:
+    if pipe_stats.reads_concurrently(instance) and len(allowed) > 1:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(8, len(allowed))) as pool:
             results = list(pool.map(change, allowed))
@@ -398,5 +398,5 @@ def change_tag(viewer: Any, instance: Any, refs: List[str], tag: str, remove: bo
     changed = sum(success is True for success, _ in results)
     refused += [(row['label'], reason) for row, (success, reason) in zip(allowed, results) if success is False]
     if changed:
-        pipes_table.clear_cache()
+        pipes_cache.clear_cache()
     return {**result, 'success': changed > 0 or not refused, 'count': changed, 'refused': refused}

@@ -26,15 +26,21 @@ api/dash/
 ├── performance.py     # the Performance page: totals, charts and tables of the recorded syncs
 ├── quick_search.py    # what Ctrl+K offers a viewer (`GET /dash/_quick-search`, assets/quick_search.js)
 ├── connector_listing.py  # the Connectors page's rows, secrets masked, and Test connection
-├── pipes_table.py     # the Pipes table: rows, filters in the URL, search/sort/pages, slow columns
-│                      #   (its HTML is pipes_table_html.py)
+├── pipes.py           # pipe cards, accordion sections and the editors shared with a pipe's page
+├── pipes_selectors.py # the Pipes navbar and dropdowns for keys and tags
+├── pipes_table.py     # the Pipes table's listing, URL filters, search, sort and pagination
+│                      #   (pipes_table_html.py renders the rows)
+├── pipes_cache.py     # viewer-specific listings, cached column values and invalidation
+├── pipe_stats.py      # row counts, sync times and last sync statuses
+├── pipe_jobs.py       # which jobs select a pipe directly or through a Pipeline
 ├── pipes_bulk.py      # Sync, Verify, Add tag and Remove tag on the selected pipes
 ├── pipe_detail.py     # a pipe's page: header actions, tabs, Manage dialogs (Copy, Clear, ...)
 ├── pipe_facts.py      # what that page asks first: registered? has a definition? keeps runs?
 ├── pipe_data.py       # its Data tab's chart; pipe_rows.py is the table of rows below it
 ├── pipe_lineage.py    # its Lineage tab: the graph of its parents and children
+├── pipe_relations.py  # visible parents and children and the editor for declared relationships
 ├── new_pipe.py        # New pipe: connectors, flavor-limited Preview, datetime guess, Register
-├── keys.py, pipes.py, jobs.py, plugins.py, tokens.py, users.py, connectors.py
+├── keys.py, jobs.py, plugins.py, tokens.py, users.py, connectors.py
 ├── job_form.py        # the New job dialog: its command and the schedule's next runs
 ├── job_logs.py        # the log viewer, and the line that says why a job failed
 ├── pipeline_canvas.py # a Pipeline's canvas, and its stages as a list for a phone
@@ -111,11 +117,12 @@ api/dash/
   (`pipe_lineage._unsynced`).
 - **Plugins** (`/dash/plugins`): Installed and Repository. Install packages (administrators only)
   runs `install required <plugin>` through `POST /execute`.
-- **Pipes** (`/dash/pipes`): `pages/pipes.py::layout` builds each page per request: the table
-  (`pipes_table.py`: keys, tags and targets from one `fetch_pipes_keys`, then the row estimate,
-  sync time, sync status and jobs of the rows on screen), `/dash/pipes/new` (`new_pipe.py`) and a
-  pipe's page (`pipe_detail.py`; its tabs reuse the pipe card's section builders in `pipes.py`
-  and their callbacks). Sync, Verify and the Manage actions run through `POST /execute` and
+- **Pipes** (`/dash/pipes`). `pages/pipes.py::layout` builds each page per request.
+  `callbacks/pipes.py` loads the table's keys, tags and targets from `pipes_table.py`, then
+  fills in the rows on screen with statistics from `pipe_stats.py` and jobs from `pipe_jobs.py`.
+  `callbacks/pipe_detail.py` handles a pipe's tabs and actions, `callbacks/new_pipe.py` handles
+  Preview and Register, and `callbacks/pipe_relations.py` edits parents and children on both
+  pipe cards and the Lineage tab. Sync, Verify and the Manage actions run through `POST /execute` and
   stream into the page (`assets/pipes.js`). A store that drives other callbacks has exactly one
   writer: under the app's `MultiplexerTransform`, a write through `allow_duplicate=True` updates
   the store but does not trigger the callbacks listening to it. Three more Dash lessons from these

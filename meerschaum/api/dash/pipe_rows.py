@@ -155,9 +155,9 @@ def summary_text(table: Dict[str, Any], exact: Optional[int] = None) -> str:
 
 def count_rows(pipe: mrsm.Pipe, query: Dict[str, Any], facts: Dict[str, Any]) -> Optional[int]:
     """The rows a table query matches, or `None` for a pipe too large to count for a label."""
-    from meerschaum.api.dash import pipes_table
+    from meerschaum.api.dash import pipe_stats
     try:
-        rows, estimated = pipes_table.get_rowcount(pipe)
+        rows, estimated = pipe_stats.get_rowcount(pipe)
         if estimated:
             return None
         params = check_params(facts, query.get('params'))

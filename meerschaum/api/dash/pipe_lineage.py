@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
-from meerschaum.api.dash import pipes_table, pipes_table_html, ui
+from meerschaum.api.dash import pipe_refs, pipe_stats, pipes_table, pipes_table_html, ui
 
 #: The most pipes drawn, this one included; the rest are counted.
 MAX_NODES: int = 60
@@ -31,14 +31,10 @@ NODE_WIDTH, NODE_HEIGHT = 250, 84
 GAP_X, GAP_Y = 56, 14
 
 
-def _ref(pipe: mrsm.Pipe) -> str:
-    return pipes_table.make_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
-
-
 def explore_href(pipe: mrsm.Pipe) -> str:
     """The Pipelines explorer on this pipe."""
     return (
-        '/dash/pipelines/explore?pipe=' + quote(_ref(pipe), safe='')
+        '/dash/pipelines/explore?pipe=' + quote(pipe_refs.ref_from_pipe(pipe), safe='')
         + '&instance=' + quote(str(pipe.instance_keys), safe='')
     )
 
@@ -84,12 +80,12 @@ def read_lineage(
     """
     `{nodes: [{ref, layer, kind}], edges: [(parent, child)]}`: layer 0 is this pipe, negative
     ones are upstream. `kind` is `pipe`, `unregistered`, `more` or `hidden` (the last two with a
-    `count`). Only pipes `viewer` may see are named. `relations` (`pipes._relation_rows`) has the
+    `count`). Only pipes `viewer` may see are named. `relations` (`pipe_relations._relation_rows`) has the
     declared parents and children that are not registered, which the engine leaves out.
     """
     from meerschaum.api.dash import access
     viewer = viewer if viewer is not None else access.current_viewer()
-    this = _ref(pipe)
+    this = pipe_refs.ref_from_pipe(pipe)
     sides = {True: _side(pipe, this, True, viewer), False: _side(pipe, this, False, viewer)}
     layers: Dict[str, Tuple[int, str]] = {this: (0, 'pipe')}
     edges = set()
@@ -102,7 +98,7 @@ def read_lineage(
         for row in rows if relation in ('parents', 'children') else ():
             if row.get('registered') is not False:
                 continue
-            ref, upstream = _ref(row['pipe']), relation == 'parents'
+            ref, upstream = pipe_refs.ref_from_pipe(row['pipe']), relation == 'parents'
             layers.setdefault(ref, (-1 if upstream else 1, 'unregistered'))
             edges.add((ref, this) if upstream else (this, ref))
 
@@ -135,7 +131,7 @@ def _states(refs: List[str]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[
     for keys in {ref.split('|', 1)[0] for ref in refs}:
         try:
             instance = get_instance(keys, strict=True)
-            statuses.update(pipes_table.get_sync_statuses(instance))
+            statuses.update(pipe_stats.get_sync_statuses(instance))
         except Exception:
             ### An instance that cannot be read has no states to show.
             continue
@@ -174,7 +170,7 @@ def _unsynced(
     ### The engine names the parent by its keys as they are, with its instance if that is another one.
     labels = {}
     for ref in statuses if held else ():
-        instance_keys, *keys = pipes_table.split_ref(ref)
+        instance_keys, *keys = pipe_refs.split_ref(ref)
         labels[instance_keys, ', '.join(f"'{key}'" for key in keys if key)] = ref
 
     def parent_synced(ref: str) -> bool:
@@ -254,7 +250,7 @@ def lineage_html(pipe: mrsm.Pipe, lineage: Dict[str, Any]) -> str:
     The graph as escaped HTML: nodes in reading order, upstream first. (`dccLink` keeps only
     its `href` and `title`, so the styles hang on the items.)
     """
-    esc, this = ui.esc, _ref(pipe)
+    esc, this = ui.esc, pipe_refs.ref_from_pipe(pipe)
     nodes, edges = lineage['nodes'], lineage['edges']
     size = _positions(nodes, edges)
     statuses, unsynced = _states([node['ref'] for node in nodes if node['kind'] == 'pipe'])
@@ -275,7 +271,7 @@ def lineage_html(pipe: mrsm.Pipe, lineage: Dict[str, Any]) -> str:
                 f'{body}</li>'
             )
             continue
-        instance, connector, metric, location = pipes_table.split_ref(node['ref'])
+        instance, connector, metric, location = pipe_refs.split_ref(node['ref'])
         title = pipes_table_html.pipe_title_html(connector, metric, location)
         if instance != str(pipe.instance_keys):
             title += f'<span className="pipe-lineage-instance">{esc(instance)}</span>'
