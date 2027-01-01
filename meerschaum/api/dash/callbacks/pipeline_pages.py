@@ -133,7 +133,6 @@ LIST_ACTIONS = (
 
 def build_list_entry(name, definition, registry, latest, schedules, may_sync=False, manage=(), never='Never run'):
     """One Pipeline's row, and the details its first button opens: its members and recent runs."""
-    from meerschaum.api.dash import pipe_refs
     targets = definition.get('targets', [])
     instance_keys = {ref.split('|', 1)[0] for ref in targets}
     status = str((latest or {}).get('status') or '')
@@ -629,8 +628,7 @@ def build_review(draft, result, registry) -> List[Any]:
     ]) for ref, role in sorted(result['tags'], key=lambda row: list(ROLE_LABELS).index(row[1]))]
     count = count_label(len(rows), 'pipe')
     if result['graph'].get('hidden'):
-        from meerschaum.api.dash.pipe_refs import hidden_label
-        count += ' and ' + hidden_label(int(result['graph']['hidden']))
+        count += ' and ' + pipe_refs.hidden_label(int(result['graph']['hidden']))
     return [
         html.Div([html.H2(pipeline_title(draft.get('name', '')), className='mrsm-section-title'),
                   html.Span(f'{count} on {registry}', className='mrsm-page-meta')],

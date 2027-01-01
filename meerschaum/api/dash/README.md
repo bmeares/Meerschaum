@@ -141,8 +141,8 @@ api/dash/
 - **Layers.** Modules here never import each other in a circle, inside functions either
   (`scripts/check_architecture.py`). What a viewer may do is built upward: `viewer` and
   `connector_listing`, then `instances`, then `access` (with `sql_guard` and `pipe_refs` below it, which
-  know no viewer), then `engine` and `pipe_writes`. Two modules that need one thing share a module
-  below both.
+  know no viewer) and `team_setup`, then `engine` and `pipe_writes`. Two modules that need one thing
+  share a module below both.
 
 - **One app, v4 paths.** `@dash_plugin` functions receive the console's `dash_app`; `@web_page`
   pages are pages of it at `/dash/<path>`, with the console's navbar. A page returning an HTML string

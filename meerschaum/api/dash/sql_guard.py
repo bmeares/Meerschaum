@@ -76,16 +76,18 @@ def definitions(parameters: Dict[str, Any]) -> List[str]:
     return out
 
 
-def hidden_tables_of(instance: Any, rows: List[Tuple[str, str, Optional[str], Any, bool]]) -> HiddenTables:
+def hidden_tables_of(
+    instance: Any, rows: Iterable[Tuple[str, str, Optional[str], Any, bool]],
+) -> HiddenTables:
     """
     The configured, default and physical targets of the hidden pipes among `rows` (every registered
     pipe of `instance`: its keys, its parameters and whether the viewer may see it), and the
-    backend's clipping rule.
+    backend's clipping rule. `rows` are read once the instance's context is there.
     """
     import meerschaum as mrsm
     from meerschaum import _core
     carrier = mrsm.Pipe('mrsm', 'access', instance=instance, temporary=True)
-    (names, limit, flavor), pipes = _core.access_hidden_tables(carrier, _context(carrier), rows)
+    (names, limit, flavor), pipes = _core.access_hidden_tables(carrier, _context(carrier), list(rows))
     return HiddenTables(names, limit, flavor, pipes)
 
 

@@ -55,7 +55,7 @@ def build_flush_pending_controls(
     if planned.get('action') not in FLUSH_PENDING_ACTIONS:
         return None
 
-    from meerschaum.api.dash import access, pipe_refs
+    from meerschaum.api.dash import access
 
     resolved_viewer = viewer if viewer is not None else access.current_viewer()
     ref = str(
