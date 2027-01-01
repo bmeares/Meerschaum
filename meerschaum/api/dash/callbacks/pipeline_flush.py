@@ -271,5 +271,3 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
         return alert_from_success_tuple((result['success'], msg))
     except Exception as exc:
         return alert_from_success_tuple((False, str(exc)))
-
-

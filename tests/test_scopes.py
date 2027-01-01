@@ -67,7 +67,7 @@ def test_admins_and_no_auth_are_allowed(non_admin_allowed):
 def test_dash_token_form_grants_all_scopes_with_a_star():
     """
     The console's "Grant all scopes" switch registers a literal `*`.
-    The callback is called in a fresh interpreter because importing it boots the Dash app.
+    The callback is called in a fresh interpreter because importing it loads Dash and the plugins.
     """
     import importlib.util
     import subprocess

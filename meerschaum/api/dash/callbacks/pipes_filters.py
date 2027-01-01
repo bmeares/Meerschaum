@@ -149,21 +149,6 @@ def _meaning(search: Optional[str], page_meta: Dict[str, Any]) -> Dict[str, Any]
     return {**filters, 'instance': filters['instance'] or page_meta.get('global')}
 
 
-@group.callback(
-    *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
-    Output('pipes-status-select', 'value'),
-    Output('pipes-search', 'value'),
-    Output('pipes-scope-select', 'value'),
-    Input('pipes-clear-all-button', 'n_clicks'),
-    prevent_initial_call=True,
-)
-def clear_pipes_filters(n_clicks):
-    """Clear all: no keys, tags, status, owner filter or search."""
-    if not n_clicks:
-        raise PreventUpdate
-    return [], [], [], [], 'any', '', 'all'
-
-
 ### The search is in the URL (`?q=`) so a searched table can be shared. Typing replaces the
 ### current history entry (the filters above add one per change). `dcc.Location` compares its
 ### props with the address bar and pushes its own `href` back when they differ, so its props are
@@ -194,3 +179,18 @@ group.clientside_callback(
     Output('pipes-search-url', 'children'),
     Input('pipes-search', 'value'),
 )
+
+
+@group.callback(
+    *[Output(dropdown_id, 'value', allow_duplicate=True) for _, dropdown_id in KEY_FILTERS],
+    Output('pipes-status-select', 'value'),
+    Output('pipes-search', 'value'),
+    Output('pipes-scope-select', 'value'),
+    Input('pipes-clear-all-button', 'n_clicks'),
+    prevent_initial_call=True,
+)
+def clear_pipes_filters(n_clicks):
+    """Clear all: no keys, tags, status, owner filter or search."""
+    if not n_clicks:
+        raise PreventUpdate
+    return [], [], [], [], 'any', '', 'all'

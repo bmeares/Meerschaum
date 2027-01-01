@@ -113,6 +113,85 @@ def download_pipe_data(clicks, query, meta, session_data):
     return dcc.send_string(csv['content'], csv['filename']), notice
 
 
+### One reader of the controls: it writes both queries, the view (kept across tabs and in the
+### URL) and whether Begin and End show.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'collect'),
+    Output('pipe-data-chart-query', 'data'),
+    Output('pipe-data-table-query', 'data'),
+    Output('pipe-data-custom', 'hidden'),
+    Output('pipe-data-view', 'data'),
+    Output('pipe-data-zoom-out', 'style'),
+    Input('pipe-data-y', 'value', allow_optional=True),
+    Input('pipe-data-split', 'value', allow_optional=True),
+    Input('pipe-data-agg', 'value', allow_optional=True),
+    Input('pipe-data-kind', 'value', allow_optional=True),
+    Input('pipe-data-range', 'value', allow_optional=True),
+    Input('pipe-data-begin', 'value', allow_optional=True),
+    Input('pipe-data-end', 'value', allow_optional=True),
+    Input('pipe-data-params', 'data'),
+    Input('pipe-data-columns', 'value'),
+    Input('pipe-data-sort', 'data'),
+    Input('pipe-data-page', 'data'),
+    State('pipe-data-chart-query', 'data'),
+    State('pipe-data-table-query', 'data'),
+)
+
+### A drag across the chart is a Custom range, and Zoom out is the range before it: the three
+### controls change together, so the rows are read once.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'zoom'),
+    Output('pipe-data-range', 'value'),
+    Output('pipe-data-begin', 'value'),
+    Output('pipe-data-end', 'value'),
+    Input('pipe-data-graph', 'relayoutData'),
+    Input('pipe-data-zoom-out', 'n_clicks'),
+    prevent_initial_call=True,
+)
+
+### The filters as chips and as the JSON of the Filter menu.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'chips'),
+    Output('pipe-data-chips', 'children'),
+    Output('pipe-data-params-text', 'value'),
+    Output('pipe-data-filter-error', 'children'),
+    Input('pipe-data-params', 'data'),
+)
+
+### The figure's colors are tokens: painted again when the theme changes (`pipe-data-theme`).
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'paint'),
+    Output('pipe-data-graph', 'figure'),
+    Output('pipe-data-drawn', 'children'),
+    Output('pipe-data-chart', 'data-panels'),
+    Input('pipe-data-chart-result', 'data'),
+    Input('pipe-data-theme', 'data'),
+    prevent_initial_call=True,
+)
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'turn'),
+    Output('pipe-data-page', 'data'),
+    Input('pipe-data-previous', 'n_clicks'),
+    Input('pipe-data-next', 'n_clicks'),
+    State('pipe-data-table-query', 'data'),
+    prevent_initial_call=True,
+)
+
+### The run chosen (or the URL's, `?tab=runs&run_id=`), marked in the table and shown under it.
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'openedRun'),
+    Output('pipe-run-selected', 'data'),
+    Input('pipe-runs-table', 'id'),
+)
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'markRun'),
+    Output('pipe-runs-table', 'data-run'),
+    Input('pipe-run-selected', 'data'),
+)
+
+
 @group.callback(
     Output('pipe-run-detail', 'children'),
     Input('pipe-run-selected', 'data'),
@@ -137,6 +216,20 @@ def load_pipe_run(run_id, meta, session_data):
     if not detail or all(node.get('pipe_ref') != ref for node in detail.get('nodes') or []):
         return ui.empty_state('This run is not available')
     return pipeline_runs.build_gantt_children(detail)
+
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'showRun'),
+    Output('pipe-run-detail', 'data-shown'),
+    Input('pipe-run-detail', 'children'),
+    prevent_initial_call=True,
+)
+
+group.clientside_callback(
+    ClientsideFunction('mrsmPipeData', 'leaveRuns'),
+    Output('pipe-detail-dummy', 'title'),
+    Input('pipe-detail-tabs', 'active_tab'),
+)
 
 
 @group.callback(
@@ -171,106 +264,6 @@ def show_definition_tab(meta, edit, active_tab, session_data):
         ### The tab itself says what could not be read.
         defined = True
     return {} if defined else {'display': 'none'}
-
-
-### One reader of the controls: it writes both queries, the view (kept across tabs and in the
-### URL) and whether Begin and End show.
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'collect'),
-    Output('pipe-data-chart-query', 'data'),
-    Output('pipe-data-table-query', 'data'),
-    Output('pipe-data-custom', 'hidden'),
-    Output('pipe-data-view', 'data'),
-    Output('pipe-data-zoom-out', 'style'),
-    Input('pipe-data-y', 'value', allow_optional=True),
-    Input('pipe-data-split', 'value', allow_optional=True),
-    Input('pipe-data-agg', 'value', allow_optional=True),
-    Input('pipe-data-kind', 'value', allow_optional=True),
-    Input('pipe-data-range', 'value', allow_optional=True),
-    Input('pipe-data-begin', 'value', allow_optional=True),
-    Input('pipe-data-end', 'value', allow_optional=True),
-    Input('pipe-data-params', 'data'),
-    Input('pipe-data-columns', 'value'),
-    Input('pipe-data-sort', 'data'),
-    Input('pipe-data-page', 'data'),
-    State('pipe-data-chart-query', 'data'),
-    State('pipe-data-table-query', 'data'),
-)
-
-
-### A drag across the chart is a Custom range, and Zoom out is the range before it: the three
-### controls change together, so the rows are read once.
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'zoom'),
-    Output('pipe-data-range', 'value'),
-    Output('pipe-data-begin', 'value'),
-    Output('pipe-data-end', 'value'),
-    Input('pipe-data-graph', 'relayoutData'),
-    Input('pipe-data-zoom-out', 'n_clicks'),
-    prevent_initial_call=True,
-)
-
-
-### The filters as chips and as the JSON of the Filter menu.
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'chips'),
-    Output('pipe-data-chips', 'children'),
-    Output('pipe-data-params-text', 'value'),
-    Output('pipe-data-filter-error', 'children'),
-    Input('pipe-data-params', 'data'),
-)
-
-
-### The figure's colors are tokens: painted again when the theme changes (`pipe-data-theme`).
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'paint'),
-    Output('pipe-data-graph', 'figure'),
-    Output('pipe-data-drawn', 'children'),
-    Output('pipe-data-chart', 'data-panels'),
-    Input('pipe-data-chart-result', 'data'),
-    Input('pipe-data-theme', 'data'),
-    prevent_initial_call=True,
-)
-
-
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'turn'),
-    Output('pipe-data-page', 'data'),
-    Input('pipe-data-previous', 'n_clicks'),
-    Input('pipe-data-next', 'n_clicks'),
-    State('pipe-data-table-query', 'data'),
-    prevent_initial_call=True,
-)
-
-
-### The run chosen (or the URL's, `?tab=runs&run_id=`), marked in the table and shown under it.
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'openedRun'),
-    Output('pipe-run-selected', 'data'),
-    Input('pipe-runs-table', 'id'),
-)
-
-
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'markRun'),
-    Output('pipe-runs-table', 'data-run'),
-    Input('pipe-run-selected', 'data'),
-)
-
-
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'showRun'),
-    Output('pipe-run-detail', 'data-shown'),
-    Input('pipe-run-detail', 'children'),
-    prevent_initial_call=True,
-)
-
-
-group.clientside_callback(
-    ClientsideFunction('mrsmPipeData', 'leaveRuns'),
-    Output('pipe-detail-dummy', 'title'),
-    Input('pipe-detail-tabs', 'active_tab'),
-)
 
 
 ### A graph larger than its frame opens on this pipe.

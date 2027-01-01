@@ -102,7 +102,7 @@ def public_callback(func):
     """
     Mark a console callback public: the API host runs it for visitors without a session.
     Only the login and registration callbacks are; plugins use `@web_callback(..., public=True)`
-    or `@dash_plugin(public=True)`. Place it above `@dash_app.callback(...)`.
+    or `@dash_plugin(public=True)`. Place it above `@group.callback(...)`.
     """
     from meerschaum.plugins import _mark_public_callback
     return _mark_public_callback(func)
