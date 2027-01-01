@@ -140,7 +140,8 @@ Dependencies point down only; `meerschaum-core` is a leaf; `cli` and `py` are th
 | `core/Pipeline/` | `_workflow.py` (`mrsm.Pipeline`: plan and run), `_registration.py` (`save()`, `rename()`, `schedule()`), `_selection.py` (pipes, refs and saved names), `_records.py` (`Plan`, `RunResult`, event decoding), `pipe.sync(parents=, children=)` |
 | `connectors/` | façades; `SQLConnector._rust_method()` builds one `_core.SqlConnector` per connector (rebuilt after a fork); raw SQL is in `connectors/sql/` `_read.py`, `_execute.py` and `_sql.py` (writes), over `_native.py` |
 | `utils/sql.py`, `utils/dtypes/sql.py` | SQL SDK entry points for `_sql_*.py` query builders and reflection, `_db_types.py` and `_sqlalchemy_types.py` mappings |
-| `plugins/` | SDK decorators, `_page.py` (page-contract figures) |
+| `plugins/` | `_registry.py` (what plugins registered), `_registration.py` (actions, hooks, API routes), `_web.py` (console pages and callbacks), `_imports.py` and `_discovery.py` (finding and importing plugins), `_page.py` (page-contract figures) |
+| `utils/packages/` | `attempt_import` and `pip_install` in `__init__.py`; `_discovery.py` (what is installed), `_versions.py`, `_install.py` (install plans, locks, uv), `_modules.py` (importing by path) |
 | `worker/`, `api/host/`, `api/dash/` | the Python worker; the FastAPI host; the Dash console (`build_dash_app()` builds the one app; each `callbacks/` module declares a `CallbackGroup`, registered by `callbacks/__init__.py`; the Pipes pages start in `pages/pipes.py`; map in `api/dash/README.md`; `tests/console` drives it) |
 | `api/`, `actions/`, `utils/`, `config/` | what is left of the v4 packages: SDK helpers and façades over `_core`. See "Removed in 5.0" in the migration guide |
 
