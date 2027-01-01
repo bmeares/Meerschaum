@@ -32,10 +32,7 @@ pub fn from_runtime(runtime: &mut crate::dispatch::Runtime<'_>) -> Result<Vec<u8
             .map_err(|_| "The producer has no source grants.")?,
     )
     .map_err(|_| "Invalid host-selected source grants.")?;
-    let reserved = crate::actions::CORE_ACTIONS
-        .iter()
-        .map(|action| action.name.to_string())
-        .collect();
+    let reserved = crate::actions::reserved_actions();
     let seed = match &catalog.placement {
         Placement::Remote => Validated::decode(
             &bytes,
@@ -516,10 +513,7 @@ fn project_observed(
         }
         plugin.metadata = Some(metadata);
     }
-    let reserved = crate::actions::CORE_ACTIONS
-        .iter()
-        .map(|action| action.name.to_string())
-        .collect();
+    let reserved = crate::actions::reserved_actions();
     let bytes =
         serde_json::to_vec(&catalog).map_err(|_| "Could not encode confined plugin metadata.")?;
     match &catalog.placement {

@@ -423,10 +423,7 @@ impl RuntimeFactory for Factory {
                     .as_deref()
                     .or(update.discovery_catalog_sha256.as_deref())
                     .ok_or(RuntimeError)?;
-                let reserved = crate::actions::CORE_ACTIONS
-                    .iter()
-                    .map(|action| action.name.to_string())
-                    .collect();
+                let reserved = crate::actions::reserved_actions();
                 let store =
                     crate::executor::plugins::Store::new(&root).map_err(|_| RuntimeError)?;
                 let catalog = store
@@ -560,10 +557,7 @@ impl RuntimeFactory for Factory {
         &self,
         delivery: meerschaum_server::executor::plugin_delivery::Delivery,
     ) -> Result<String, RuntimeError> {
-        let reserved = crate::actions::CORE_ACTIONS
-            .iter()
-            .map(|action| action.name.to_string())
-            .collect();
+        let reserved = crate::actions::reserved_actions();
         let catalog = delivery
             .validate(
                 delivery.catalog.team_id,
@@ -632,7 +626,7 @@ impl RuntimeFactory for Factory {
         let handle = tokio::runtime::Handle::current();
         let (router, resources) = tokio::task::spawn_blocking(move || {
             let plugin_binding = PluginBinding {team_id:configuration.team_id,generation:configuration.generation,grants:configuration.plugins.clone()};
-            let reserved = crate::actions::CORE_ACTIONS.iter().map(|action|action.name.to_string()).collect();
+            let reserved = crate::actions::reserved_actions();
             let catalog = configuration.catalog_sha256.as_ref().map(|digest| {
                 crate::executor::plugins::Store::new(&control_root)?.read_catalog(digest,meerschaum_server::executor::plugins::Expected {
                     team_id:configuration.team_id,generation:configuration.generation,grants:&configuration.plugins,reserved_actions:&reserved,
