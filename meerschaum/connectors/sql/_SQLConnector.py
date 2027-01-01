@@ -104,16 +104,15 @@ class SQLConnector(InstanceConnector):
     """
 
     from ._create_engine import flavor_configs, create_engine
-    from ._sql import (
-        read,
-        value,
+    from ._read import read, value
+    from ._execute import (
         exec,
         execute,
-        to_sql,
         exec_queries,
         get_connection,
         _cleanup_connections,
     )
+    from ._sql import to_sql
     from meerschaum.utils.sql import test_connection
     from ._fetch import fetch, get_pipe_metadef
     from ._cli import cli, _cli_exit
@@ -578,7 +577,7 @@ class SQLConnector(InstanceConnector):
         pool and SQLAlchemy both open (`_shared_memory_database`), so `Pipe` methods and
         `read()` / `exec()` / `.engine` see the same tables.
         `read`, `exec`, `exec_queries`, `value` and `to_sql` run on this connector too (raw SQL,
-        `_native.NATIVE_SQL_FLAVORS`); only `.engine` (and the calls that hand out or take
+        `_native_query.NATIVE_SQL_FLAVORS`); only `.engine` (and the calls that hand out or take
         SQLAlchemy objects) stays SQLAlchemy.
 
         The Rust connector (and its pool) is built once per process: a forked child (a job

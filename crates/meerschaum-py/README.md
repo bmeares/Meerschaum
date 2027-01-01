@@ -56,8 +56,8 @@ above. Raw SQL (`read`, `exec`, `exec_queries`, `value`, `to_sql`, rc15 Q53) goe
 `sql_query`, `sql_execute`, `sql_execute_many`, `sql_begin` and `sql_to_sql` (`src/sql_raw_api.rs`:
 `SqlFrame` batches keep what each flavor's DBAPI returns, `SqlFrame.to_pandas()` is the frame
 `pd.read_sql_query()` builds from those values, `SqlTx` is an open transaction) for every flavor
-in `meerschaum/connectors/sql/_native.py::NATIVE_SQL_FLAVORS`; only `.engine` and `get_tables()`
-(SQLAlchemy objects) stay SQLAlchemy (D16); `sync_pipe_inplace` (SQL-to-SQL syncs on the same instance) stays Python for now
+in `meerschaum/connectors/sql/_native_query.py::NATIVE_SQL_FLAVORS`; only `.engine` and
+`get_tables()` (SQLAlchemy objects) stay SQLAlchemy (D16); `sync_pipe_inplace` (SQL-to-SQL syncs on the same instance) stays Python for now
 and reaches the routed methods through `self`. `sync_pipe` writes the parameter changes v4's
 `sync_pipe` makes (`autoincrement`, numeric `dtypes`) back into the Python pipe's in-memory
 parameters (`update_parameters(..., persist=False)`, Rust already persisted them) and clears the
