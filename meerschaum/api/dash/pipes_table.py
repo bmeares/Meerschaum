@@ -5,17 +5,15 @@
 """
 The Pipes page (`/dash/pipes`): a searchable, sortable table of the instance's pipes.
 
-The table loads in two steps so it shows up fast: the pipes' keys, tags, targets and last syncs come
-from one bulk read each (`listing`, `get_sync_statuses`), then the row estimates and sync times are
-read for the rows on screen (`compute_stats`). Both stay on the server: the browser holds which
-rows it asked for, never the rows. `pipes_table_html.py` draws them.
+The table loads in two steps. The listing supplies keys, tags and targets in one bulk read.
+`pipe_stats.py` reads sync statuses and fills the slow columns for the rows on screen.
+The caches stay on the server in `pipes_cache.py`. `pipes_table_html.py` draws the rows.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from collections import OrderedDict
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, quote_plus
 
@@ -23,8 +21,7 @@ import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Dict, List, Optional, Tuple
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import editors, ui
-from meerschaum.api.dash.viewer import register_invalidation_hook
+from meerschaum.api.dash import editors, pipes_cache, ui
 
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 #: Rows per page of the table.
@@ -63,85 +60,15 @@ SCOPE_FILTERS: Tuple[Tuple[str, str], ...] = (
     ('teams', 'My teams'),
 )
 
-#: Instance flavors whose row estimate is always the exact count (C1).
-EXACT_ROWCOUNT_FLAVORS = frozenset({'sqlite', 'duckdb', 'geopackage'})
-
-#: Below this many rows an estimate falls back to the exact count (C1).
-EXACT_ROWCOUNT_BELOW: int = 100_000
-
 #: How long (seconds) a viewer's listing is reused while they search, sort and page (opening the
 #: page reads it again), and how many listings are kept.
 LISTING_TTL_SECONDS: float = 60.0
 MAX_LISTINGS: int = 32
 
-#: How long (seconds) statistics, sync statuses and the jobs index are reused. Older statistics
-#: are shown until they are read again.
-STATS_TTL_SECONDS: float = 30.0
-STATS_KEPT_SECONDS: float = 600.0
-STATUSES_TTL_SECONDS: float = 10.0
-JOBS_TTL_SECONDS: float = 30.0
-
-_cache_lock = threading.Lock()
-_cache: Dict[Any, Tuple[float, Any]] = {}
-_listings_lock = threading.Lock()
-_listings: 'OrderedDict[Any, Dict[str, Any]]' = OrderedDict()
-
-
-def _cache_get(key: Any, ttl: float) -> Any:
-    with _cache_lock:
-        entry = _cache.get(key, None)
-    if entry is None:
-        return None
-    stored_at, value = entry
-    if time.monotonic() - stored_at > ttl:
-        with _cache_lock:
-            _cache.pop(key, None)
-        return None
-    return value
-
-
-def _cache_set(key: Any, value: Any) -> None:
-    now = time.monotonic()
-    with _cache_lock:
-        if len(_cache) > 20_000:
-            for stale_key in [k for k, (at, _) in _cache.items() if now - at > 300]:
-                _cache.pop(stale_key, None)
-        _cache[key] = (now, value)
-
-
-def clear_cache(ref: Optional[str] = None) -> None:
-    """Forget the listings, and the cached statistics (of one pipe, or of every pipe)."""
-    with _listings_lock:
-        _listings.clear()
-    with _cache_lock:
-        if ref is None:
-            _cache.clear()
-            return
-        for key in [k for k in _cache if isinstance(k, tuple) and len(k) > 1 and k[1] == ref]:
-            _cache.pop(key, None)
-
 
 # ------------------------------------------------------------------------------------------------
 # Keys and labels
 # ------------------------------------------------------------------------------------------------
-
-def make_ref(
-    instance_keys: str,
-    connector_keys: str,
-    metric_key: str,
-    location_key: Optional[str],
-) -> str:
-    """The engine's `pipe_ref`: `instance|connector_keys|metric_key|location_key`."""
-    return '|'.join((
-        str(instance_keys), str(connector_keys), str(metric_key), str(location_key),
-    ))
-
-
-def split_ref(ref: str) -> Tuple[str, str, str, Optional[str]]:
-    """The keys of a `pipe_ref` (`'None'` is no location)."""
-    instance_keys, connector_keys, metric_key, location_key = ref.split('|', 3)
-    return instance_keys, connector_keys, metric_key, (None if location_key == 'None' else location_key)
-
 
 def pipe_path(
     connector_keys: str,
@@ -213,15 +140,6 @@ def error_text(error: Any, connector: Any = None) -> str:
         return scrub(text, collect_secrets(attributes))
     except Exception:
         return text
-
-
-def global_instance_keys() -> str:
-    """
-    The console's global instance (the instance selector's cookie), else the viewer's team
-    instance, else the API's (`meerschaum.api.dash.connectors.default_instance_keys`).
-    """
-    from meerschaum.api.dash.connectors import default_instance_keys
-    return default_instance_keys()
 
 
 # ------------------------------------------------------------------------------------------------
@@ -339,10 +257,11 @@ def _row(
     target: str,
     parameters: Dict[str, Any],
 ) -> Dict[str, Any]:
+    from meerschaum.api.dash import pipe_refs
     from meerschaum.api.dash.access import EVERYONE
     access_fields = _access_fields(parameters)
     return {
-        'ref': make_ref(instance_keys, ck, mk, lk),
+        'ref': pipe_refs.pipe_ref(instance_keys, ck, mk, lk),
         'ck': ck,
         'mk': mk,
         'lk': lk,
@@ -449,26 +368,17 @@ def listing(
         viewer.is_admin, viewer.no_auth, frozenset(viewer.permissions),
         frozenset(viewer.teams.items()), repr(viewer.grants),
     )
-    with _listings_lock:
-        entry = _listings.setdefault(key, {'lock': threading.Lock(), 'at': None, 'rows': []})
-        _listings.move_to_end(key)
-        while len(_listings) > MAX_LISTINGS:
-            _listings.popitem(last=False)
+    with pipes_cache._listings_lock:
+        entry = pipes_cache._listings.setdefault(key, {'lock': threading.Lock(), 'at': None, 'rows': []})
+        pipes_cache._listings.move_to_end(key)
+        while len(pipes_cache._listings) > MAX_LISTINGS:
+            pipes_cache._listings.popitem(last=False)
     ### The callbacks of one page load share one read.
     with entry['lock']:
         if entry['at'] is None or time.monotonic() - entry['at'] > max_age:
             entry['rows'] = _read_listing(instance, viewer, internal)
             entry['at'] = time.monotonic()
         return entry['rows']
-
-
-def _forget_listings(username: Optional[str]) -> None:
-    """Read every listing again once anyone's rights change."""
-    with _listings_lock:
-        _listings.clear()
-
-
-register_invalidation_hook(_forget_listings)
 
 
 def list_rows(
@@ -484,6 +394,7 @@ def list_rows(
     The rows of `listing()` matching the keys and tags. The internal `mrsm` pipes are left out
     unless `mrsm` is asked for.
     """
+    from meerschaum.api.dash.pipe_jobs import _tags_match, _values_match
     connector_keys = [str(ck) for ck in (connector_keys or [])]
     rows: List[Dict[str, Any]] = []
     if connector_keys != ['mrsm']:
@@ -530,496 +441,6 @@ def filter_options(instance: Any, viewer: Any = None, max_age: float = 0.0) -> D
         {tag for row in rows for tag in row['tags']},
     )
     return {key: sorted(values, key=str.lower) for key, values in zip(KEY_FILTERS, options)}
-
-
-def _remember_pipe(ref: str, pipe: mrsm.Pipe) -> None:
-    """Keep the pipe (its parameters are cached) for the statistics that follow."""
-    _cache_set(('pipe', ref), pipe)
-
-
-def get_pipe(ref: str) -> mrsm.Pipe:
-    """The pipe of a `pipe_ref`: the one just read, else a new `Pipe`."""
-    pipe = _cache_get(('pipe', ref), 120.0)
-    if pipe is not None:
-        return pipe
-    instance_keys, connector_keys, metric_key, location_key = split_ref(ref)
-    pipe = mrsm.Pipe(connector_keys, metric_key, location_key, instance=instance_keys)
-    _remember_pipe(ref, pipe)
-    return pipe
-
-
-# ------------------------------------------------------------------------------------------------
-# Statistics (the slow columns)
-# ------------------------------------------------------------------------------------------------
-
-def _accepts_keyword(func: Any, name: str) -> bool:
-    import inspect
-    try:
-        parameters = inspect.signature(func).parameters
-    except (TypeError, ValueError):
-        return False
-    return name in parameters or any(
-        parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
-    )
-
-
-def get_rowcount(pipe: mrsm.Pipe, estimate: bool = True) -> Tuple[int, bool]:
-    """
-    Return `(rows, estimated)`: the database's row estimate when the instance can give one
-    (`pipe.get_rowcount(estimate=True)`), else the exact count. `estimated` says whether the
-    number may be approximate (the exact count is used below `EXACT_ROWCOUNT_BELOW` rows and for
-    SQLite, DuckDB and GeoPackage instances).
-    """
-    use_estimate = estimate and _accepts_keyword(pipe.get_rowcount, 'estimate')
-    if use_estimate:
-        try:
-            rows = pipe.get_rowcount(estimate=True)
-        except TypeError:
-            use_estimate = False
-            rows = pipe.get_rowcount()
-    else:
-        rows = pipe.get_rowcount()
-    rows = int(rows or 0)
-    flavor = str(getattr(pipe.instance_connector, 'flavor', '') or '')
-    estimated = bool(
-        use_estimate
-        and flavor not in EXACT_ROWCOUNT_FLAVORS
-        and rows >= EXACT_ROWCOUNT_BELOW
-    )
-    return rows, estimated
-
-
-def _to_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(timezone.utc)
-
-
-def _sync_time_fields(value: Any, pipe: Optional[mrsm.Pipe] = None) -> Dict[str, Any]:
-    raw = None
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and pipe is not None:
-        try:
-            parameters = pipe.get_parameters(apply_symlinks=False) or {}
-            if parameters.get('precision') and parameters.get('columns', {}).get('datetime'):
-                from meerschaum.utils.dtypes import (
-                    MRSM_PRECISION_UNITS_SCALARS, MRSM_PRECISION_UNITS_ALIASES,
-                )
-                declared = parameters['precision']
-                unit = declared if isinstance(declared, str) else declared.get('unit')
-                unit = unit or pipe.precision['unit']
-                unit = MRSM_PRECISION_UNITS_ALIASES.get(unit, unit)
-                timestamp = datetime.fromtimestamp(value / MRSM_PRECISION_UNITS_SCALARS[unit], timezone.utc)
-                raw, value = str(value), timestamp
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
-            pass
-    if value is None:
-        return {'sync_time': None, 'sync_time_sort': None}
-    if isinstance(value, datetime):
-        value = _to_utc(value)
-        text = value.isoformat()
-        try:
-            sort_key = value.replace(tzinfo=timezone.utc).timestamp() if value.tzinfo is None else value.timestamp()
-        except (OverflowError, OSError, ValueError):
-            sort_key = None
-        return {'sync_time': text, 'sync_time_sort': sort_key, **({'sync_time_raw': raw} if raw is not None else {})}
-    if isinstance(value, (int, float)):
-        return {'sync_time': str(value), 'sync_time_sort': float(value)}
-    return {'sync_time': str(value), 'sync_time_sort': None}
-
-
-def _pipe_stats(row: Dict[str, Any], instance: Any) -> Dict[str, Any]:
-    """The slow columns of one row: its rows (and whether estimated) and its sync time."""
-    ref = row['ref']
-    cached = _cached_stats(ref)
-    if cached is not None and not cached.get('stale'):
-        return cached
-    stats: Dict[str, Any] = {
-        'rows': None,
-        'estimated': False,
-        'sync_time': None,
-        'sync_time_sort': None,
-        'error': None,
-    }
-    try:
-        if row.get('parameters') is not None:
-            ### The listing read the parameters: the pipe does not read them again.
-            pipe = mrsm.Pipe(row['ck'], row['mk'], row['lk'], instance=instance, parameters=row['parameters'])
-            pipe._cache_value('_attributes_sync_time', time.time(), memory_only=True)
-        else:
-            pipe = get_pipe(ref)
-        try:
-            stats['rows'], stats['estimated'] = get_rowcount(pipe)
-        except Exception as e:
-            stats['error'] = str(e)
-        stats.update(_sync_time_fields(pipe.get_sync_time(), pipe=pipe))
-    except Exception as e:
-        stats['error'] = stats['error'] or str(e)
-    _cache_set(('stats', ref), (time.monotonic(), stats))
-    return stats
-
-
-def _cached_stats(ref: str) -> Optional[Dict[str, Any]]:
-    """The statistics last read (`stale` once they should be read again), or `None`."""
-    cached = _cache_get(('stats', ref), STATS_KEPT_SECONDS)
-    if cached is None:
-        return None
-    read_at, stats = cached
-    return {**stats, 'stale': True} if time.monotonic() - read_at > STATS_TTL_SECONDS else stats
-
-
-def known_stats(instance: Any, rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """
-    What is known of `rows` without reading any pipe: each one's last sync (one bulk read) and,
-    once they were read, its rows and sync time (`rows` is absent until then).
-    """
-    statuses = get_sync_statuses(instance)
-    return {
-        row['ref']: {**(_cached_stats(row['ref']) or {}), 'status': statuses.get(row['ref'], None)}
-        for row in rows
-    }
-
-
-def get_sync_statuses(instance: Any) -> Dict[str, Dict[str, Any]]:
-    """
-    The last sync of every pipe on `instance`, keyed by `pipe_ref`
-    (`mrsm.get_sync_statuses()`, C2); empty when this build does not record them.
-    """
-    instance_keys = str(instance)
-    cached = _cache_get(('statuses', instance_keys), STATUSES_TTL_SECONDS)
-    if cached is not None:
-        return cached
-    getter = getattr(mrsm, 'get_sync_statuses', None)
-    if getter is None:
-        try:
-            from meerschaum.core.Pipe._status import get_sync_statuses as getter
-        except Exception:
-            getter = None
-    statuses: Dict[str, Dict[str, Any]] = {}
-    if getter is not None:
-        try:
-            result = getter(instance=instance) or {}
-        except TypeError:
-            result = getter(instance) or {}
-        except Exception:
-            result = {}
-        if isinstance(result, dict):
-            statuses = {str(ref): dict(status) for ref, status in result.items() if isinstance(status, dict)}
-        elif isinstance(result, list):
-            statuses = {
-                str(status.get('pipe_ref')): dict(status)
-                for status in result
-                if isinstance(status, dict) and status.get('pipe_ref')
-            }
-    _cache_set(('statuses', instance_keys), statuses)
-    return statuses
-
-
-def get_sync_status(pipe: mrsm.Pipe) -> Optional[Dict[str, Any]]:
-    """The last sync of one pipe (`pipe.get_sync_status()`, C2), or `None`."""
-    getter = getattr(pipe, 'get_sync_status', None)
-    if getter is not None:
-        try:
-            status = getter()
-            return dict(status) if isinstance(status, dict) else None
-        except Exception:
-            return None
-    ref = make_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
-    return get_sync_statuses(pipe.instance_connector).get(ref, None)
-
-
-def _parse_job_args(sysargs: List[str]) -> Optional[Dict[str, Any]]:
-    from meerschaum._internal.arguments import parse_arguments
-    try:
-        return parse_arguments(list(sysargs))
-    except Exception:
-        return None
-    except SystemExit:
-        return None
-
-
-def _values_match(value: Optional[str], selected: Optional[List[Any]]) -> bool:
-    """Whether a key matches a job's `-c` / `-m` / `-l` values (`_` negates)."""
-    if not selected:
-        return True
-    value = 'None' if value is None else str(value)
-    selected = ['None' if item is None else str(item) for item in selected]
-    includes = [item for item in selected if not item.startswith('_')]
-    excludes = [item[1:] for item in selected if item.startswith('_')]
-    if value in excludes:
-        return False
-    return not includes or value in includes
-
-
-def _tags_match(pipe_tags: List[str], selected: Optional[List[str]]) -> bool:
-    """Whether a pipe's tags match a job's `-t` values (any value; `a,b` needs both; `_` negates)."""
-    if not selected:
-        return True
-    pipe_tags = set(pipe_tags or [])
-    includes, excludes = [], []
-    for item in selected:
-        item = str(item)
-        (excludes if item.startswith('_') else includes).append(item.lstrip('_'))
-    if any(tag in pipe_tags for tag in excludes):
-        return False
-    if not includes:
-        return True
-    return any(all(part in pipe_tags for part in group.split(',') if part) for group in includes)
-
-
-def _job_summary(
-    job: Any,
-    args: Dict[str, Any],
-    via: Optional[str] = None,
-    command: Optional[str] = None,
-) -> Dict[str, Any]:
-    schedule = args.get('schedule', None)
-    if not schedule and args.get('loop'):
-        min_seconds = args.get('min_seconds', None)
-        try:
-            seconds = float(min_seconds)
-            min_seconds = int(seconds) if seconds.is_integer() else seconds
-        except (TypeError, ValueError):
-            pass
-        schedule = f"every {min_seconds} s" if min_seconds else 'continuously'
-    try:
-        status = str(job.status)
-    except Exception:
-        status = ''
-    if command is None:
-        try:
-            command = ' '.join(str(arg) for arg in (job.sysargs or []))
-        except Exception:
-            command = ''
-    return {
-        'name': str(job.name),
-        'status': status,
-        'schedule': str(schedule) if schedule else '',
-        'command': command,
-        'via': via,
-    }
-
-
-def get_jobs_index(instance_keys: str, rows: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """
-    The jobs that sync each row's pipe: `sync pipes` and `verify pipes` jobs (or such commands of
-    an action chain, `a + b : --loop`) whose keys, tags and instance select it, and the jobs of
-    saved Pipelines (`sync pipelines NAME`) that list it. Console executions are left out. Cached
-    for `JOBS_TTL_SECONDS`.
-    """
-    cached = _cache_get(('jobs', instance_keys), JOBS_TTL_SECONDS)
-    if cached is None:
-        cached = _jobs_selections(instance_keys)
-        _cache_set(('jobs', instance_keys), cached)
-    selections, pipelines_jobs = cached
-    index: Dict[str, List[Dict[str, Any]]] = {}
-    for row in rows:
-        for selection, summary in selections:
-            if (
-                _values_match(row['ck'], selection.get('connector_keys'))
-                and _values_match(row['mk'], selection.get('metric_keys'))
-                and _values_match(row['lk'], selection.get('location_keys'))
-                and _tags_match(row['tags'], selection.get('tags'))
-            ):
-                jobs = index.setdefault(row['ref'], [])
-                if all(job['name'] != summary['name'] for job in jobs):
-                    jobs.append(summary)
-    if pipelines_jobs:
-        try:
-            from meerschaum.core.Pipeline._saved import list_pipelines
-            definitions = list_pipelines(mrsm.get_connector(instance_keys)) or {}
-        except Exception:
-            definitions = {}
-        refs = {row['ref'] for row in rows}
-        for name, summaries in pipelines_jobs.items():
-            targets = set((definitions.get(name) or {}).get('targets') or [])
-            for ref in targets & refs:
-                jobs = index.setdefault(ref, [])
-                for summary in summaries:
-                    if all(job['name'] != summary['name'] for job in jobs):
-                        jobs.append(summary)
-    return _visible_jobs_index(index)
-
-
-def _visible_jobs_index(index: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
-    """Keep the jobs the current viewer may see (the selections are cached for every viewer)."""
-    try:
-        from meerschaum.api.dash import access
-        viewer = access.current_viewer()
-        if viewer.no_auth or viewer.is_admin:
-            return index
-        from meerschaum.api.dash.jobs import get_job_snapshots
-        visible = set(access.filter_jobs(viewer, get_job_snapshots() or {}))
-    except Exception:
-        return {}
-    filtered = {
-        ref: [job for job in jobs if job['name'] in visible]
-        for ref, jobs in index.items()
-    }
-    return {ref: jobs for ref, jobs in filtered.items() if jobs}
-
-
-#: The commands whose jobs sync the pipes they select (the Jobs column).
-SYNCING_COMMANDS: Tuple[Tuple[str, str], ...] = (
-    ('sync', 'pipes'), ('sync', 'pipe'), ('verify', 'pipes'), ('verify', 'pipe'),
-)
-PIPELINE_COMMANDS: Tuple[Tuple[str, str], ...] = (('sync', 'pipelines'), ('sync', 'pipeline'))
-
-
-def _job_commands(sysargs: List[str]) -> Tuple[List[List[str]], List[str], str]:
-    """
-    `(commands, chain_args, command_text)` of a job: an action chain's commands (`a + b : --loop`,
-    stored as `chain ... -P {...}`) and the flags after its `:`, else the job's one command.
-    """
-    import shlex
-    from meerschaum._internal.arguments._parse_arguments import (
-        compress_pipeline_sysargs, split_pipeline_sysargs, split_chained_sysargs,
-    )
-    compressed = compress_pipeline_sysargs(list(sysargs))
-    main, chain_args = split_pipeline_sysargs(compressed)
-    commands = [command for command in split_chained_sysargs(main) if command]
-    return commands, list(chain_args), shlex.join(compressed)
-
-
-def _job_instance(job: Any, default_instance: str) -> str:
-    """
-    The instance a job's commands use without `-i`: the `meerschaum:instance` of the job's own
-    `MRSM_PATCH` / `MRSM_CONFIG` (a compose project's `config:`), else the server's.
-    """
-    import json
-    try:
-        env = dict(job.env or {})
-    except Exception:
-        env = {}
-    from meerschaum import _core
-    for key in ('MRSM_PATCH', 'MRSM_CONFIG'):
-        try:
-            ### 5.1: the variable, or the file its `*_FILE` form names.
-            patch = json.loads(_core.environment_patch_text(key, env=env) or '{}')
-        except (TypeError, ValueError):
-            continue
-        instance = ((patch.get('meerschaum', None) or {}) if isinstance(patch, dict) else {}).get('instance', None)
-        if instance:
-            return str(instance)
-    return default_instance
-
-
-def _jobs_selections(instance_keys: str) -> Tuple[List[Tuple[Dict[str, Any], Dict[str, Any]]], Dict[str, List[Dict[str, Any]]]]:
-    try:
-        from meerschaum.jobs import get_jobs
-        jobs = get_jobs() or {}
-    except Exception:
-        return [], {}
-    try:
-        from meerschaum.api.dash.jobs import is_automatic_job
-    except Exception:
-        is_automatic_job = lambda job: str(getattr(job, 'name', '')).startswith('execute-')
-    default_instance = str(mrsm.get_config('meerschaum', 'instance'))
-    selections = []
-    pipelines_jobs: Dict[str, List[Dict[str, Any]]] = {}
-    for job in jobs.values():
-        try:
-            if is_automatic_job(job):
-                continue
-            commands, chain_args, command_text = _job_commands(list(job.sysargs or []))
-        except Exception:
-            continue
-        job_default_instance = None
-        for command in commands:
-            if tuple(command[:2]) not in SYNCING_COMMANDS + PIPELINE_COMMANDS:
-                continue
-            args = _parse_job_args(command + chain_args)
-            if not args:
-                continue
-            action = [str(word) for word in (args.get('action') or [])]
-            if job_default_instance is None:
-                job_default_instance = _job_instance(job, default_instance)
-            job_instance = str(args.get('mrsm_instance') or args.get('instance') or job_default_instance)
-            if job_instance != str(instance_keys):
-                continue
-            if tuple(action[:2]) in SYNCING_COMMANDS:
-                selections.append((args, _job_summary(job, args, command=command_text)))
-            elif tuple(action[:2]) in PIPELINE_COMMANDS and len(action) > 2:
-                for name in action[2:]:
-                    pipelines_jobs.setdefault(name, []).append(
-                        _job_summary(job, args, via=name, command=command_text)
-                    )
-    return selections, pipelines_jobs
-
-
-def allowed_rows(
-    instance_keys: str,
-    rows: List[Dict[str, Any]],
-    viewer: Any = None,
-) -> List[Dict[str, Any]]:
-    """
-    The rows (as a page's store sent them back) of pipes on `instance_keys` that `viewer` may
-    see: a store is the browser's, so its refs are checked again before anything is read.
-    """
-    from meerschaum.api.dash import access
-    viewer = viewer if viewer is not None else access.current_viewer()
-    prefix = str(instance_keys) + '|'
-    rows = [
-        row for row in (rows or [])
-        if isinstance(row, dict) and str(row.get('ref', '')).startswith(prefix)
-    ]
-    refs = access.visible_refs(viewer, instance_keys)
-    if refs is None:
-        return rows
-    return [row for row in rows if row['ref'] in refs]
-
-
-def reads_concurrently(instance: Any) -> bool:
-    """Whether threads help: an embedded database answers in this process, where they take turns."""
-    return (
-        bool(getattr(instance, 'IS_THREAD_SAFE', False))
-        and str(getattr(instance, 'flavor', '') or '') not in EXACT_ROWCOUNT_FLAVORS
-    )
-
-
-def compute_stats(
-    instance_keys: str,
-    rows: List[Dict[str, Any]],
-    workers: int = 8,
-    viewer: Any = None,
-    budget: Optional[float] = None,
-) -> Dict[str, Dict[str, Any]]:
-    """
-    The slow columns of `rows`: `{pipe_ref: {rows, estimated, sync_time, sync_time_sort, error,
-    status, jobs}}`, computed concurrently when that helps the instance. Only rows of pipes
-    `viewer` may see on that instance are computed (`allowed_rows`), and only those started
-    within `budget` seconds.
-    """
-    from meerschaum.api.dash.instances import get_instance
-    try:
-        instance = get_instance(instance_keys, strict=True)
-    except Exception:
-        return {}
-    instance_keys = str(instance)
-    rows = allowed_rows(instance_keys, rows, viewer=viewer)
-    if not rows:
-        return {}
-    deadline = None if budget is None else time.monotonic() + budget
-
-    def read(row):
-        return _pipe_stats(row, instance) if deadline is None or time.monotonic() < deadline else None
-
-    if reads_concurrently(instance) and len(rows) > 1:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(workers, len(rows))) as pool:
-            results = list(pool.map(read, rows))
-    else:
-        results = [read(row) for row in rows]
-    statuses = get_sync_statuses(instance)
-    jobs = get_jobs_index(instance_keys, rows)
-    return {
-        row['ref']: {
-            **stats,
-            'status': statuses.get(row['ref'], None),
-            'jobs': jobs.get(row['ref'], []),
-        }
-        for row, stats in zip(rows, results)
-        if stats is not None
-    }
 
 
 # ------------------------------------------------------------------------------------------------

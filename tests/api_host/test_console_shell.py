@@ -532,7 +532,7 @@ import json
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import meerschaum as mrsm
-from meerschaum.api.dash import dash_app, overview
+from meerschaum.api.dash import dash_app, overview, pipe_refs
 
 instance = mrsm.get_connector('sql:apihosttest')
 for metric in ('alpha', 'beta', 'gamma'):
@@ -543,7 +543,7 @@ internal = mrsm.Pipe('mrsm', 'pipeline', 'shell-line', instance=instance)
 if internal.get_id() is None:
     internal.register()
 
-ref = lambda metric: overview.pipe_ref(str(instance), 'shell', metric, None)
+ref = lambda metric: pipe_refs.pipe_ref(str(instance), 'shell', metric, None)
 recently = lambda minutes: (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
 statuses = {
     ref('alpha'): {'consecutive_failures': 2, 'success': False,

@@ -16,7 +16,7 @@ from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
 from meerschaum.api.dash.callback_group import CallbackGroup
-from meerschaum.api.dash import access, pipes_bulk, pipes_table, ui, instances
+from meerschaum.api.dash import access, pipe_stats, pipes_bulk, pipes_cache, pipes_table, ui, instances
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -89,7 +89,7 @@ def select_matching_pipes(n_clicks, rows_store, search, status, scope, sort, ses
     viewer, _, _ = _selection(rows_store, None, session_data)
     instance, rows = pipes_table.store_rows(rows_store, viewer=viewer)
     matching, _, _, _ = pipes_table.visible_rows(
-        rows, pipes_table.known_stats(instance, rows), search, status,
+        rows, pipe_stats.known_stats(instance, rows), search, status,
         column=str((sort or {}).get('column') or 'pipe'), ascending=bool((sort or {}).get('ascending', True)),
         page_size=pipes_bulk.MAX_SELECTED, scope=scope, me=pipes_table.viewer_summary(viewer),
     )
@@ -122,7 +122,7 @@ def run_on_selected_pipes(sync_clicks, verify_clicks, selection, rows_store, ses
     count = pipes_bulk.count_text(result['count'])
     job = result['job']
     if job is None:
-        pipes_table.clear_cache()
+        pipes_cache.clear_cache()
         return {'action': action, 'at': time.time()}, result_alert(result, f"{done} {count}.")
     return (
         {
@@ -178,7 +178,7 @@ def finish_selected_pipes(check, started, session_data):
     count = pipes_bulk.count_text(int(started.get('count') or 0))
     failed = unknown = pipes = 0
     if success is not None and isinstance(started.get('refs'), list):
-        pipes_table.clear_cache()
+        pipes_cache.clear_cache()
         failed, unknown, pipes = pipes_bulk.outcomes_since(viewer, started['refs'], started.get('at'))
     some = 0 < failed < pipes
     unread = f"The result of {pipes_bulk.count_text(unknown)} is not known"

@@ -19,7 +19,7 @@ import json
 import meerschaum as mrsm
 from meerschaum.api import get_api_connector
 from meerschaum.api.dash import engine
-from meerschaum.api.dash.pipes import (
+from meerschaum.api.dash.pipe_relations import (
     add_pipe_relation, remove_pipe_relation, build_relations_body, _relation_rows,
 )
 
@@ -113,7 +113,7 @@ from dash.exceptions import PreventUpdate
 from dash._callback_context import context_value
 from dash._utils import AttributeDict
 from meerschaum.api import get_api_connector
-from meerschaum.api.dash.callbacks import pipes as callbacks
+from meerschaum.api.dash.callbacks import pipe_relations as callbacks
 
 instance = get_api_connector()
 a = mrsm.Pipe('cb', 'a', instance=instance)

@@ -159,7 +159,7 @@ def test_a_pipe_page_shows_what_the_viewer_may_do_and_hides_another_teams_pipe(s
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash.callbacks import pipes as callbacks
+from meerschaum.api.dash.callbacks import pipe_detail as callbacks
 
 ACTIONS = ('pipe-action-sync', 'pipe-action-verify', 'pipe-edit-toggle', 'pipe-manage-copy',
            'pipe-manage-access', 'pipe-manage-locks', 'pipe-manage-clear', 'pipe-manage-drop',
@@ -236,7 +236,7 @@ def test_access_and_locks_are_checked_on_the_server_and_a_lock_says_how_to_unloc
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash.callbacks import pipes as callbacks
+from meerschaum.api.dash.callbacks import pipe_detail as callbacks
 pipe = make('ac_dialogs', {'team': 'data'})
 meta = pipe_detail.meta_of(pipe)
 out = {}
@@ -331,7 +331,7 @@ def test_new_pipe_belongs_to_its_viewer_and_their_team(sandbox):
     out = extract_json(run_python(root, plugins, SEED + '''
 import os
 from meerschaum.api.dash import new_pipe
-from meerschaum.api.dash.callbacks import pipes as callbacks
+from meerschaum.api.dash.callbacks import new_pipe as callbacks
 out = {}
 member = access.resolve_viewer(SESSIONS['member'])
 options, value = new_pipe.team_options(member)

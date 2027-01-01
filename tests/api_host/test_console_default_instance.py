@@ -45,7 +45,7 @@ import flask
 import plotly.utils
 from meerschaum.connectors import get_connector
 from tests.quick_users import User
-from meerschaum.api.dash import components, connectors, pipes as pipes_module, pipes_table
+from meerschaum.api.dash import components, connectors, pipes_selectors
 from meerschaum.api.dash.callbacks import dashboard as dashboard_cb
 
 team('fb-alpha', isolated=True, instance='sql:fbalpha', connectors=['sql:fbalpha'])
@@ -93,14 +93,13 @@ for who, session in SESSIONS.items():
             web_connector = str(connectors.get_web_connector(states))
         finally:
             context_value.reset(token)
-        navbar = plain(pipes_module.build_pipes_navbar())
+        navbar = plain(pipes_selectors.build_pipes_navbar())
         pages_select = plain(components.build_pages_instance_select())
         out[who] = {
             'keys_callback': result[4],
             'keys_alerts': [str(alert) for alert in (result[5] or [])],
             'web_connector': web_connector,
             'default': connectors.default_instance_keys(),
-            'pipes_table': pipes_table.global_instance_keys(),
             'pipes_navbar': find_id(navbar, 'pipes-instance-select')['props']['value'],
             'instance_dropdown': find_id(pages_select, 'pages-instance-select')['props']['value'],
         }
@@ -111,8 +110,7 @@ print('JSON:' + json.dumps(out, default=str))
         got = out[who]
         assert got['keys_alerts'] == [], (who, got['keys_alerts'])
         for fallback in (
-            'keys_callback', 'web_connector', 'default', 'pipes_table', 'pipes_navbar',
-            'instance_dropdown',
+            'keys_callback', 'web_connector', 'default', 'pipes_navbar', 'instance_dropdown',
         ):
             assert got[fallback] == keys, (who, fallback, got)
 

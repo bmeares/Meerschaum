@@ -21,6 +21,11 @@ def pipe_ref(instance_keys: str, connector_keys: Any, metric_key: Any, location_
     return '|'.join((str(instance_keys), str(connector_keys), str(metric_key), str(location_key)))
 
 
+def ref_from_pipe(pipe: mrsm.Pipe) -> str:
+    """The engine's reference for a Pipe, including its instance."""
+    return pipe_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
+
+
 def split_ref(pipe_ref: str) -> Tuple[str, str, str, Optional[str]]:
     """
     Split a `pipe_ref` (`instance|connector_keys|metric_key|location_key`).

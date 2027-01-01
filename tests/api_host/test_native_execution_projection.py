@@ -241,13 +241,13 @@ from dash._callback_context import context_value
 from dash._utils import AttributeDict
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash.callbacks import execute as buttons, pipes as detail
+from meerschaum.api.dash.callbacks import execute as buttons, pipe_detail as detail
 from meerschaum.api import host as api_host
-from meerschaum.api.dash import execute, components, pipe_detail
+from meerschaum.api.dash import execute, components, pipe_detail, pipe_refs
 
 pipe = SimpleNamespace(connector_keys='manual:source', metric_key='metric', location_key=None, instance_keys='sql:fixture')
 meta = pipe_detail.meta_of(pipe)
-ref = pipe_detail.pipe_ref(pipe)
+ref = pipe_refs.ref_from_pipe(pipe)
 selected = replace(viewer, permissions=viewer.permissions | {'actions:execute'})
 calls = []
 

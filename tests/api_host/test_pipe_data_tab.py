@@ -176,7 +176,7 @@ def test_only_a_viewer_who_may_see_the_pipe_reads_its_rows(sandbox):
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
 from meerschaum.api.dash import pipe_detail
-from meerschaum.api.dash.callbacks import pipe_data as callbacks, pipes as page_callbacks
+from meerschaum.api.dash.callbacks import pipe_data as callbacks, pipe_detail as page_callbacks
 context_value.set(AttributeDict(**{'triggered_inputs': []}))
 sessions = {
     'admin': sign_in('pdt-admin', user_type='admin'),
@@ -385,7 +385,7 @@ def test_lineage_is_bounded_and_hides_what_the_viewer_may_not_see(sandbox):
     out = extract_json(run_python(root, plugins, SEED + '''
 from meerschaum.api.dash import access, pipe_detail, pipe_lineage
 from meerschaum.api.dash.pages import pipes as pages
-from meerschaum.api.dash.pipes import build_relations_body
+from meerschaum.api.dash.pipe_relations import build_relations_body
 source = make('source')
 middle = make('middle', parents=["Pipe('pdt', 'source')"])
 for i in range(6):
@@ -426,10 +426,10 @@ def test_lineage_shows_a_newer_run_that_did_not_sync_the_pipe(sandbox):
     """A child held back by its failed parent is `Upstream failed`, as on the Pipeline's page."""
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash import engine, pipe_lineage
-from meerschaum.api.dash.pipes_table import get_sync_statuses
+from meerschaum.api.dash import engine, pipe_lineage, pipe_refs
+from meerschaum.api.dash.pipe_stats import get_sync_statuses
 parent, child = make('up', 5), make('down', 5, parents=["Pipe('pdt', 'up')"])
-P, C = pipe_lineage._ref(parent), pipe_lineage._ref(child)
+P, C = pipe_refs.ref_from_pipe(parent), pipe_refs.ref_from_pipe(child)
 at = lambda hour: f'2026-01-02T{hour:02}:00:00Z'
 stage = lambda ref, hour, status='upstream_failed', reason=None: {
     'pipe_ref': ref, 'run_started': at(hour), 'status': status,
