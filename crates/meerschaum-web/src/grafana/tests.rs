@@ -1,6 +1,10 @@
 //! Tests for the Grafana settings, team organizations, users and the reverse proxy's headers.
 
+use super::headers::forwarded_headers;
 use super::*;
+use axum::http::{HeaderMap, HeaderValue};
+use meerschaum_core::access::{self, TEAM_GRAFANA_ATTRIBUTE, Team, TeamRole};
+use meerschaum_core::{Map, Value};
 
 fn section(json: &str) -> Map {
     Value::from_json_str(json).unwrap().to_map()
