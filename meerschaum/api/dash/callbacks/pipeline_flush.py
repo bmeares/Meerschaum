@@ -9,8 +9,6 @@ Quick-actions and plan-view helpers for `flush_pending` nodes on the Pipelines p
 from __future__ import annotations
 
 import json
-import uuid
-from datetime import datetime, timezone
 
 import dash
 from dash.dependencies import Input, Output, State, MATCH
@@ -33,10 +31,6 @@ FALLBACK_POLL_MS: int = 5000
 NODE_RUN_STREAM_WAIT: int = 30
 #: Planned actions that wait for explicit flush approval or definition acceptance.
 FLUSH_PENDING_ACTIONS = frozenset({'flush_pending', 'rebuild_pending'})
-
-
-def _new_run_id(kind: str) -> str:
-    return f"{datetime.now(timezone.utc):%Y-%m-%dT%H-%M-%SZ}-{kind}-{uuid.uuid4().hex[:12]}"
 
 
 def build_flush_pending_controls(
@@ -191,7 +185,7 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
     permissions, edit rights, and locks on the server side.
     """
     from meerschaum.api.dash import access
-    from meerschaum.api.dash.execute import run_action
+    from meerschaum.api.dash.execute import new_console_run_id, run_action
 
     triggered = dash.ctx.triggered_id
     if not isinstance(triggered, dict):
@@ -225,7 +219,7 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
         if not allowed:
             raise PermissionError(reason)
 
-        run_id = _new_run_id('flush' if mode == 'flush' else 'accept')
+        run_id = new_console_run_id('flush' if mode == 'flush' else 'accept')
         args = build_flush_sysargs(pipe, mode, run_id)
         metadata = {
             'run_id': run_id,

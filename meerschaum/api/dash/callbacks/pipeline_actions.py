@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs, quote
-
 import dash
 import dash_bootstrap_components as dbc
 from dash import Input, Output, State, html
@@ -13,17 +11,9 @@ from meerschaum.api.dash import engine, instances, pipeline_access
 from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api.dash.callbacks.pipeline_editor import propose_edge
 from meerschaum.api.dash.components import alert_from_success_tuple
+from meerschaum.api.dash.pipeline_management import pipeline_path
 
 group = CallbackGroup()
-
-
-def pipeline_path(name):
-    """The detail page of a Pipeline."""
-    return '/dash/pipelines/' + quote(str(name), safe='')
-
-
-def _instance(search):
-    return instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
 
 
 @group.callback(
@@ -40,7 +30,8 @@ def render_plan(is_open, definition, search, session):
     from meerschaum.api.dash.callbacks.pipelines import build_plan_table
     try:
         from meerschaum.api.dash.pipeline_editing import make_pipe
-        graph = engine.plan_graph(_instance(search), [make_pipe(ref) for ref in definition.get('targets', [])],
+        instance = instances.instance_from_search(search)
+        graph = engine.plan_graph(instance, [make_pipe(ref) for ref in definition.get('targets', [])],
                                   parents=definition.get('parents'), children=definition.get('children'))
         return [build_plan_table(graph, viewer=pipeline_access.viewer_of(session)), *[dbc.Alert(str(message), color='warning') for message in graph['warnings']]]
     except Exception as exc:
@@ -63,10 +54,11 @@ def copy_selection(clicks, new_name, definition, search, session):
         viewer = pipeline_access.viewer_of(session)
         if not viewer.can('pipes:register'):
             raise PermissionError('Your account may not register Pipelines.')
-        pipeline_access.require_members_rights(session, definition['name'], _instance(search), 'pipes:read')
+        instance = instances.instance_from_search(search)
+        pipeline_access.require_members_rights(session, definition['name'], instance, 'pipes:read')
         ### The copy belongs to the viewer from its first registration.
         from meerschaum.api.dash import pipe_writes
-        copy_pipeline(definition['name'], new_name, _instance(search),
+        copy_pipeline(definition['name'], new_name, instance,
                       access=pipe_writes.new_access(viewer))
         dash.set_props('pipeline-copy-modal', {'is_open': False})
         dash.set_props('pipelines-navigate', {'data': pipeline_path(new_name)})
@@ -88,8 +80,9 @@ def rename_selection(clicks, new_name, definition, search, session):
     from meerschaum.core.Pipeline._saved import rename_pipeline, validate_name
     try:
         validate_name(new_name or '')
-        pipeline_access.require_pipeline_rights(session, definition['name'], _instance(search), 'pipes:write')
-        rename_pipeline(definition['name'], new_name, _instance(search),
+        instance = instances.instance_from_search(search)
+        pipeline_access.require_pipeline_rights(session, definition['name'], instance, 'pipes:write')
+        rename_pipeline(definition['name'], new_name, instance,
                         expected_revision=definition.get('revision'))
         dash.set_props('pipeline-rename-modal', {'is_open': False})
         dash.set_props('pipelines-navigate', {'data': pipeline_path(new_name)})

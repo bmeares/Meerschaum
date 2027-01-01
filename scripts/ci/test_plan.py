@@ -56,7 +56,8 @@ def plan(files: list[str], *, full: bool = False, requested: str = '', passed: l
             any(word in normalized.lower() for word in ('token', 'team', 'cache', 'instance', 'credential'))
             or normalized in ('meerschaum/api/dash/components.py', 'meerschaum/api/dash/callbacks/users.py',
                               'meerschaum/api/__init__.py', 'meerschaum/api/dash/viewer.py',
-                              'meerschaum/api/dash/access.py', 'meerschaum/core/User/_User.py')
+                              'meerschaum/api/dash/access.py', 'meerschaum/api/dash/account_access.py',
+                              'meerschaum/api/dash/pipeline_access.py', 'meerschaum/core/User/_User.py')
         ):
             selected.add('mssql-valkey')
         for lane, names in BACKENDS.items():

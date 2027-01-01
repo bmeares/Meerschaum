@@ -113,7 +113,7 @@ def manage_selection(delete_clicks, draft_save, name, selected, draft, current, 
     pipeline_access.require_session(session)
     completed = []
     try:
-        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.instance_from_search(search)
         from meerschaum.core.Pipeline._saved import _mutation_lock, validate_name
         with _mutation_lock(instance):
             validate_name(selected if dash.ctx.triggered_id == 'pipeline-delete-confirm' else name or selected)
@@ -232,7 +232,7 @@ def manage_jobs(pipeline, ticks, create, starts, stops, name, schedule, workers,
     from meerschaum.jobs import Job, get_jobs
     message = None
     try:
-        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.instance_from_search(search)
         jobs = get_jobs()
         def belongs(job):
             args = job.sysargs
@@ -308,7 +308,7 @@ def copy_job_settings(clicks, pipeline, search, session):
     if source is None:
         raise PreventUpdate
     args = source.sysargs
-    instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+    instance = instances.instance_from_search(search)
     if (args[:3] not in (['sync', 'pipeline', pipeline], ['sync', 'pipelines', pipeline]) or '-i' not in args
             or args.index('-i') + 1 >= len(args) or args[args.index('-i') + 1] != str(instance)):
         raise PreventUpdate
@@ -337,7 +337,7 @@ def select_or_run_pipeline(run_clicks, name, search, session):
     from meerschaum.core.Pipeline._saved import validate_name
     try:
         validate_name(name)
-        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.instance_from_search(search)
         ### Every member it would sync must be the viewer's to change.
         pipeline_access.require_members_rights(session, name, instance, 'pipes:write')
         definition = list_pipelines(instance).get(name)
@@ -477,7 +477,7 @@ def analyze_selection(analyze, apply, name, proposal, search, session):
     if not name:
         return [], None, alert_from_success_tuple((False, 'Select a registered Pipeline first.'))
     try:
-        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.instance_from_search(search)
         ### Analyze lists every pipe the Pipeline reaches, and Apply edits their tags: both are for
         ### a viewer who may change each of them.
         pipeline_access.require_members_rights(session, name, instance, 'pipes:write')

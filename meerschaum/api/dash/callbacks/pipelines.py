@@ -430,7 +430,7 @@ def render_pipeline_graph(pathname, definition, draft, refresh, prefs, search, s
         raise PreventUpdate
     if not definition:
         return []
-    instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+    instance = instances.instance_from_search(search)
     try:
         valid_draft = draft and draft.get('definition_id') == definition.get('id', definition.get('name'))
         selection = draft if valid_draft else definition
@@ -524,7 +524,7 @@ def render_pipelines(pathname, search, definition, live_run, selected_run, node_
                          *filters.values()))):
         raise PreventUpdate
     try:
-        instance = instances.get_instance(parse_qs((search or '').lstrip('?')).get('instance', [None])[0])
+        instance = instances.instance_from_search(search)
         runs = _engine.get_runs(
             instance,
             run_id=None,
@@ -694,8 +694,7 @@ def render_events(store, n_intervals, stage, search, session_data, run_tick=None
     if not run_id or not _may_read(session_data):
         return ''
     try:
-        rows = _engine.get_run_events(instances.get_instance(
-            parse_qs((search or '').lstrip('?')).get('instance', [None])[0]), run_id)
+        rows = _engine.get_run_events(instances.instance_from_search(search), run_id)
     except Exception as e:
         return f"Events unavailable: {e}"
     lines = [_engine.describe_event(row) for row in rows
