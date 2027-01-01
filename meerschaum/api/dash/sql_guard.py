@@ -10,7 +10,7 @@ says which pipes are hidden from one, and `pipe_writes.check_parameters()` check
 
 from __future__ import annotations
 
-from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional, Tuple
+from meerschaum.utils.typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 DEFINITION_KEYS: Tuple[Tuple[str, ...], ...] = (
     ('fetch', 'definition'), ('definition',), ('query',), ('sql',),
@@ -77,17 +77,15 @@ def definitions(parameters: Dict[str, Any]) -> List[str]:
 
 
 def hidden_tables_of(
-    instance: Any, rows: Iterable[Tuple[str, str, Optional[str], Any, bool]],
+    carrier: Any, read_rows: Callable[[], List[Tuple[str, str, Optional[str], Any, bool]]],
 ) -> HiddenTables:
     """
-    The configured, default and physical targets of the hidden pipes among `rows` (every registered
-    pipe of `instance`: its keys, its parameters and whether the viewer may see it), and the
-    backend's clipping rule. `rows` are read once the instance's context is there.
+    The configured, default and physical targets of the hidden pipes among `read_rows()` (every
+    registered pipe of the instance of `carrier`, any pipe on it: its keys, its parameters and
+    whether the viewer may see it), and the backend's clipping rule.
     """
-    import meerschaum as mrsm
     from meerschaum import _core
-    carrier = mrsm.Pipe('mrsm', 'access', instance=instance, temporary=True)
-    (names, limit, flavor), pipes = _core.access_hidden_tables(carrier, _context(carrier), list(rows))
+    (names, limit, flavor), pipes = _core.access_hidden_tables(carrier, _context(carrier), read_rows())
     return HiddenTables(names, limit, flavor, pipes)
 
 

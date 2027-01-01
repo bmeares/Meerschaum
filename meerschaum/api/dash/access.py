@@ -461,13 +461,12 @@ def hidden_tables(viewer: Viewer, instance: Any) -> sql_guard.HiddenTables:
     if viewer.no_auth or viewer.is_admin:
         return sql_guard.HiddenTables()
     conn = instance if not isinstance(instance, str) else mrsm.get_connector(instance)
+    carrier = mrsm.Pipe('mrsm', 'access', instance=conn, temporary=True)
     visible = pipe_visibility(viewer, conn)
-
-    def rows():
-        for ck, mk, lk, parameters in registered_pipes(conn):
-            yield ck, mk, lk, parameters, visible(parameters)
-
-    return sql_guard.hidden_tables_of(conn, rows())
+    return sql_guard.hidden_tables_of(carrier, lambda: [
+        (ck, mk, lk, parameters, visible(parameters))
+        for ck, mk, lk, parameters in registered_pipes(conn)
+    ])
 
 
 def check_pipe_targets(viewer: Viewer, pipe: Any, parameters: Dict[str, Any]) -> Optional[str]:
