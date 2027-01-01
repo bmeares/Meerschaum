@@ -36,7 +36,7 @@ def validate_execution_defaults(defaults):
 @contextmanager
 def _mutation_lock(instance, pipe=None):
     """Backend leases serialize CLI/SDK revisions and shared member tag ownership."""
-    from meerschaum.core.Pipeline import _pipe_ref
+    from meerschaum.core.Pipeline._selection import _pipe_ref
     from meerschaum.core.Pipeline._engine import build_request, get_core
     if pipe is None:
         pipe = mrsm.Pipe('mrsm', 'pipeline_registry', instance=instance)
@@ -169,7 +169,7 @@ def _write(definition, instance=None, create=False, registration_parameters=None
 
 
 def _refs(targets, instance):
-    from meerschaum.core.Pipeline import _pipe_ref, _pipe_from_ref
+    from meerschaum.core.Pipeline._selection import _pipe_ref, _pipe_from_ref
     refs = []
     for target in targets:
         if isinstance(target, mrsm.Pipe):
@@ -298,7 +298,7 @@ def _change_tag_locked(pipe, tag, owner, add):
 
 def analyze_pipeline(name, instance=None):
     """Resolve the native graph and preview tag edits, without any writes."""
-    from meerschaum.core.Pipeline import _pipe_from_ref
+    from meerschaum.core.Pipeline._selection import _pipe_from_ref
     definition = _read(name, instance)
     proposal = {'name': name, 'registry': definition['registry'], 'definition': definition,
                 'revision': definition['revision'], 'resolved': [], 'changes': [], 'shared': {},
@@ -363,7 +363,7 @@ def analyze_pipeline(name, instance=None):
 @_locked_registry
 def apply_pipeline_analysis(proposal, instance=None):
     """Apply an explicitly approved proposal; reject changes to its inputs since preview."""
-    from meerschaum.core.Pipeline import _pipe_from_ref
+    from meerschaum.core.Pipeline._selection import _pipe_from_ref
     instance = instance or proposal['registry']
     current = analyze_pipeline(proposal['name'], instance)
     if current['fingerprint'] != proposal.get('fingerprint'):
@@ -411,7 +411,7 @@ def apply_pipeline_analysis(proposal, instance=None):
 
 
 def _remove_owned_tags(definition):
-    from meerschaum.core.Pipeline import _pipe_from_ref
+    from meerschaum.core.Pipeline._selection import _pipe_from_ref
     errors = []
     for association in definition['tag_associations']:
         ref, tag = association['pipe_ref'], association['tag']
@@ -506,7 +506,7 @@ def copy_pipeline(name, new_name, instance=None, *, access=None):
 
 def load_pipeline(name, instance=None):
     """The saved Pipeline `name` (`mrsm.Pipeline(name, instance=instance)`)."""
-    from meerschaum.core.Pipeline import Pipeline
+    from meerschaum.core.Pipeline._workflow import Pipeline
     definition = _read(name, instance)
     return Pipeline._from_definitions(
         [definition], registration(name, instance).instance_connector,

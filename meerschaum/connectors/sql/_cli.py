@@ -44,14 +44,10 @@ def cli(
     No SQLAlchemy engine or database connection is needed to launch an external client.
     """
     from meerschaum import _core
-    from meerschaum._internal.entry import _plain_value
+    from meerschaum._internal._connector_attributes import portable_attributes
 
-    attributes = dict(self.meta)
-    attributes.pop('type', None)
-    attributes.pop('label', None)
-    context = {'attributes': {str(self): {
-        key: value for key, value in attributes.items() if _plain_value(value)
-    }}}
+    attributes = portable_attributes(dict(self.meta))
+    context = {'attributes': {str(self): attributes}}
     arguments = ['sql', self.label]
     if debug:
         arguments.append('--debug')

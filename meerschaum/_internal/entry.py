@@ -18,17 +18,7 @@ import shlex
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import SuccessTuple, List, Optional, Dict, Callable, Any, Union
-
-
-def _plain_value(value: Any) -> bool:
-    """Whether a connector attribute is data that can cross to Rust and to a worker."""
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return True
-    if isinstance(value, (list, tuple)):
-        return all(_plain_value(item) for item in value)
-    if isinstance(value, dict):
-        return all(isinstance(k, str) and _plain_value(v) for k, v in value.items())
-    return False
+from meerschaum._internal._connector_attributes import portable_attributes
 
 
 def _is_configured(connector_type: str, label: str, connector: Any = None) -> bool:
@@ -90,12 +80,7 @@ def adhoc_context() -> Optional[Dict[str, Any]]:
             if connector is None or _is_configured(connector_type, label, connector):
                 continue
             keys = f'{connector_type}:{label}'
-            meta = dict(getattr(connector, 'meta', None) or {})
-            meta.pop('type', None)
-            meta.pop('label', None)
-            context['attributes'][keys] = {
-                key: value for key, value in meta.items() if _plain_value(value)
-            }
+            context['attributes'][keys] = portable_attributes(getattr(connector, 'meta', None))
             if connector_type == 'sql':
                 try:
                     ### The Rust connector's pool connects lazily and its methods ask for the

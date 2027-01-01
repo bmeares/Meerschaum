@@ -26,7 +26,7 @@ def _rust_verify_context(
     and source, as the Rust SQL connectors this process holds, and the attributes of the
     connectors it defined ad hoc), or `(None, reason)` when a connector has no native driver.
     """
-    from meerschaum.core.Pipe._sync import _native_context
+    from meerschaum.core.Pipe._native_sync import _native_context
     context, reason = _native_context(pipe, debug=debug)
     if context is None:
         return None, reason

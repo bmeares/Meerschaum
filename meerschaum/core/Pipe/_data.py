@@ -67,7 +67,7 @@ def _rust_context(
     SQL connector with no usable Rust driver (an unknown flavor, a missing Oracle client library)
     raises `RuntimeError`.
     """
-    from meerschaum.core.Pipe._sync import _native_context
+    from meerschaum.core.Pipe._native_sync import _native_context
     context, reason = _native_context(self, debug=debug)
     if context is None:
         raise RuntimeError(f"Cannot use the instance of {self}: {reason}.")
