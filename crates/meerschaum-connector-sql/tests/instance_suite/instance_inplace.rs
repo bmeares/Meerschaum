@@ -1,4 +1,4 @@
-//! `sync_pipe_inplace` (the `test_sync_inplace*` cases of `tests/test_sync.py`): a `sql:` pipe
+//! `sync_pipe_inplace` (`tests/test_sync_inplace.py`): a `sql:` pipe
 //! whose definition reads another pipe's table on the same instance is synced without reading
 //! rows into memory.
 //!

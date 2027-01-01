@@ -38,7 +38,9 @@ What the test harnesses need that their errors do not tell you. The isolation ru
   defaults to `api,timescaledb`, needs `pytest-xdist` and `pytest-cache`, and exits before pytest
   on an unknown key.
 - Oracle recordings (`tests/oracle/*.json`) replay the deleted parity-phase Python mode and cannot
-  be re-recorded; pandas-major-dependent tests list themselves in `pandas_dependent`.
+  be re-recorded. Tests that depend on a pandas major version list themselves in `pandas_dependent`.
+  When a replay moves, map its new module to its recorded name in `tests/_oracle.py`
+  (`RECORDED_MODULES`). Both the lookup and the CI replay marks use this map.
 - `tests/console` (Playwright, opt-in with `MRSM_TEST_CONSOLE=1`) starts real `mrsm start api`
   servers on random ports with the `w7_*` plugins; it needs `target/debug/mrsm`,
   `meerschaum[dash,sql,pandas]` and Chromium (`tests/console/build_native.sh` builds the native
