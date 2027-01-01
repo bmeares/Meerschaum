@@ -1231,16 +1231,24 @@ fn install_rust_plugins_builds_without_python_and_rolls_back_failed_updates() {
         "name = \"rusty\"\nversion = \"0.0.0\"\n",
     )
     .unwrap();
-    let files: Vec<(String, String)> = std::fs::read_dir(&generated)
-        .unwrap()
-        .flatten()
-        .map(|entry| {
-            (
-                format!("rusty/{}", entry.file_name().to_string_lossy()),
-                std::fs::read_to_string(entry.path()).unwrap(),
-            )
-        })
-        .collect();
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut folders = vec![generated.clone()];
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+        {
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&generated).unwrap().to_string_lossy();
+            files.push((
+                format!("rusty/{}", name.replace('\\', "/")),
+                std::fs::read_to_string(&path).unwrap(),
+            ));
+        }
+    }
     repo.publish(
         "rusty",
         archive(
