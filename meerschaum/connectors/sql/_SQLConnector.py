@@ -104,16 +104,15 @@ class SQLConnector(InstanceConnector):
     """
 
     from ._create_engine import flavor_configs, create_engine
-    from ._sql import (
-        read,
-        value,
+    from ._read import read, value
+    from ._execute import (
         exec,
         execute,
-        to_sql,
         exec_queries,
         get_connection,
         _cleanup_connections,
     )
+    from ._sql import to_sql
     from meerschaum.utils.sql import test_connection
     from ._fetch import fetch, get_pipe_metadef
     from ._cli import cli, _cli_exit

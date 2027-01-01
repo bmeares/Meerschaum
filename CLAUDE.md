@@ -138,7 +138,8 @@ Dependencies point down only; `meerschaum-core` is a leaf; `cli` and `py` are th
 | `_internal/` | `binary.py` (CLI entry, `MRSM_BIN`, `self_command()`), `_facade.py`, `entry.py`, `_removed.py`, `team_scope.py`, `arguments/`, `shell/` |
 | `core/Pipe/` | the façade `Pipe` over `_core.Pipe`; `_live_parameters.py` provides the live `pipe.parameters` views |
 | `core/Pipeline/` | `mrsm.Pipeline`, `Plan`, `RunResult`, `pipe.sync(parents=, children=)`, event decoding |
-| `connectors/` | façades; `SQLConnector._rust_method()` builds one `_core.SqlConnector` per connector (rebuilt after a fork) |
+| `connectors/` | façades; `SQLConnector._rust_method()` builds one `_core.SqlConnector` per connector (rebuilt after a fork); raw SQL is in `connectors/sql/` `_read.py`, `_execute.py` and `_sql.py` (writes), over `_native.py` |
+| `utils/sql.py`, `utils/dtypes/sql.py` | SQL SDK entry points for `_sql_*.py` query builders and reflection, `_db_types.py` and `_sqlalchemy_types.py` mappings |
 | `plugins/` | SDK decorators, `_page.py` (page-contract figures) |
 | `worker/`, `api/host/`, `api/dash/` | the Python worker; the FastAPI host; the Dash console (`build_dash_app()` builds the one app; each `callbacks/` module declares a `CallbackGroup`, registered by `callbacks/__init__.py`; the Pipes pages start in `pages/pipes.py`; map in `api/dash/README.md`; `tests/console` drives it) |
 | `api/`, `actions/`, `utils/`, `config/` | what is left of the v4 packages: SDK helpers and façades over `_core`. See "Removed in 5.0" in the migration guide |
