@@ -83,6 +83,16 @@ def test_what_each_event_runs():
     assert included(['./requirements/api.txt', 'crates/meerschaum-web/src/lib.rs']) == ['console', 'fresh-venv']
 
 
+def test_a_change_to_a_shared_test_module_brings_back_the_files_that_import_it():
+    assert included(['tests/_native_sync.py']) == ['tests/_native_sync.py'] + [
+        f'tests/test_native_sync{name}.py' for name in ('', '_instances', '_sources')]
+    assert included(['tests/_api_connector.py']) == [
+        'tests/_api_connector.py', 'tests/test_api_connector.py', 'tests/test_api_connector_client.py']
+    ### `_binary.py` reaches the upgrade tests through `_postgres_stack.py`, and the browser suite.
+    assert {'console', 'tests/console/test_plugin_pages.py', 'tests/test_upgrade_postgres.py'} <= set(
+        included(['tests/_binary.py']))
+
+
 def test_the_summary_counts_what_was_left_out(tmp_path, monkeypatch):
     summary = tmp_path / 'summary.md'
     monkeypatch.setenv('GITHUB_STEP_SUMMARY', str(summary))

@@ -1,4 +1,6 @@
-//! `tests/test_pipes_dtypes.py` against the SQL instance connector (one test per flavor).
+//! SQL instance connector dtype cases (one test per flavor) from `tests/test_pipes_dtypes.py`,
+//! `tests/test_pipes_datetime_dtypes.py`, `tests/test_pipes_inplace_dtypes.py` and
+//! `tests/test_pipes_geometry_dtypes.py`.
 
 #[allow(unused_imports)]
 use crate::common;

@@ -11,9 +11,9 @@ at phone width. Opt-in (`MRSM_TEST_CONSOLE=1`); see `tests/console/conftest.py`.
 import pytest
 
 from tests.console.conftest import CONNECTOR_SECRET, Tab
-from tests.console.test_console import SETUP_PIPES, _errors, _wait_text
+from tests.console._page_interactions import SETUP_PIPES, _errors, _wait_text
 
-#: The pipes of `test_console.py`, synced without reading a row count first.
+#: The shared parent and child pipes, synced without reading a row count first.
 SHELL_SETUP = SETUP_PIPES.replace('if parent.get_rowcount() == 0:\n    ', 'if True:\n    ')
 
 pytestmark = pytest.mark.console

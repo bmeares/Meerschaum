@@ -38,7 +38,7 @@ def test_unknown_and_cross_family_backends_fail_closed():
 
 def test_live_unparameterized_tests_are_assigned_to_their_service():
     assert assignment('tests/test_utils_cache.py::test_valkey_backend_is_shared', {}) == 'mssql-valkey'
-    assert assignment('tests/test_native_sync.py::test_postgres_numeric_special_values_read_back_like_v4', {}) == 'postgres'
+    assert assignment('tests/test_native_sync_instances.py::test_postgres_numeric_special_values_read_back_like_v4', {}) == 'postgres'
     assert assignment('tests/example.py::test_pipe', {}, ('postgis_instance',)) == 'postgres'
 
 

@@ -1,14 +1,13 @@
-//! Port of `tests/test_sync.py` (data shapes only) against the SQL instance connector, one test
+//! Port of the data shapes in `tests/test_sync.py` and `tests/test_sync_indices.py`, one test
 //! per flavor (SQLite always; the container flavors when their `MRSM_TEST_*_URI` is set).
 //!
 //! Not ported (one line each):
 //! - `test_sync_engine`: drives the `actions['sync']` engine.
-//! - `test_sync_inplace`, `test_sync_inplace_upsert`, `test_sync_inplace_no_datetime`: need
-//!   `sync_pipe_inplace` (not ported yet).
+//! - `tests/test_sync_inplace.py` is covered by `instance_inplace.rs`.
 //! - `test_sync_dask_dataframe`, `test_sync_polars_dataframe`, `test_sync_polars_upsert`: dask /
 //!   polars inputs.
-//! - `test_no_null_indices` (in-place half), `test_sync_sql_small_chunksize`,
-//!   `test_mixed_datetime_dtypes_sql`: `sql:` source fetch / in-place syncs through another
+//! - `test_no_null_indices` (in-place half) and `tests/test_sync_sql_source.py`:
+//!   SQL source fetch / in-place syncs through another
 //!   connector; the instance-side half of `test_no_null_indices` is kept below.
 //! - `test_sync_pipes_listen_stays_alive_until_stop`: threads / `--listen`.
 

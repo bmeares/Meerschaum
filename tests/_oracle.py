@@ -17,7 +17,7 @@ These are recordings of that Python mode (the v4 code path of the parity-phase t
 output of the released v4.1.4, and they cannot be re-recorded: the code that produced them is
 gone. The crate fixtures independently preserve released v4.1.4 results.
 
-Recordings live in `tests/oracle/<module>.json`, one file per test module, as type-tagged JSON
+Recordings live in `tests/oracle/<module>.json`, one file per original test module, as tagged JSON
 (read without `pickle`): `{"format": 1, "recorded_with": {"pandas": "3.0.6"},
 "pandas_dependent": [node id prefix, ...], "nodes": {node id: [value, ...]}}`.
 Each node id is `tests/<file>::<test>[<params>]` and the list holds the values of the test's
@@ -46,10 +46,17 @@ from typing import Any, Dict, List
 import pytest
 
 #: On a test whose recorded cases repeat what the module's other tests show: CI replays them for releases
-#: and nightly, and on a pull request that changes the recordings or the test file.
+#: and nightly, and on a pull request that changes the recordings, how they are compared, or the test file.
 replay = pytest.mark.deferred(
     to='release', group='recordings', reason='replays recorded v4 results; the unmarked cases cover a pull request',
 )
+# Recordings keep the node IDs they had when the Python mode was removed.
+RECORDED_MODULES = {
+    'test_native_sync_instances': 'test_native_sync',
+    'test_native_sync_sources': 'test_native_sync',
+    'test_pipe_connector_hooks_native': 'test_pipe_methods_native',
+}
+
 #: The tests of the two largest recordings that `tests/conftest.py` marks so.
 REPLAYS = {
     'test_native_sync': '''
@@ -79,7 +86,8 @@ GET_DATA_SMOKE = ('all', 'begin_end', 'desc_limit', 'docs_select', 'params_negat
 def is_replay(item) -> bool:
     """Whether `REPLAYS` names a collected test."""
     name = getattr(item, 'originalname', item.name)
-    return name in REPLAYS.get(item.path.stem, ()) and not (
+    module = RECORDED_MODULES.get(item.path.stem, item.path.stem)
+    return name in REPLAYS.get(module, ()) and not (
         name == 'test_get_data' and item.callspec.params['case'] in GET_DATA_SMOKE)
 
 
@@ -89,10 +97,11 @@ _counters: Dict[str, int] = {}
 
 
 def _node() -> str:
-    """The node id of the running test, relative to `tests/` whatever the pytest rootdir is."""
+    """The original recorded node id, relative to `tests/` whatever the pytest rootdir is."""
     node = os.environ.get('PYTEST_CURRENT_TEST', '').rsplit(' (', 1)[0]
     module, separator, rest = node.partition('::')
-    return 'tests/' + pathlib.PurePosixPath(module).name + separator + rest
+    stem = pathlib.PurePosixPath(module).stem
+    return 'tests/' + RECORDED_MODULES.get(stem, stem) + '.py' + separator + rest
 
 
 def _path(node: str) -> pathlib.Path:

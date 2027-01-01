@@ -15,7 +15,7 @@ import json
 import pytest
 
 from tests.console.conftest import Server, Tab, USERNAME, PASSWORD, CONNECTOR_SECRET
-from tests.console.test_console import SETUP_PIPES, _set_editor, _wait_text, _errors
+from tests.console._page_interactions import SETUP_PIPES, _set_editor, _wait_text, _errors
 
 pytestmark = pytest.mark.console
 
