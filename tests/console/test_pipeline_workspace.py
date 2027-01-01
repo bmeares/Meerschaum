@@ -1,7 +1,7 @@
 """Exercise the Pipelines pages (list, detail, New pipeline, explorer) in the actual Dash renderer."""
 import pytest
 from tests.console._shots import shot
-from tests.console.test_console import SETUP_PIPES, _wait_text, _errors
+from tests.console._page_interactions import SETUP_PIPES, _wait_text, _errors
 
 pytestmark = pytest.mark.console
 

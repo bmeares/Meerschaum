@@ -20,7 +20,7 @@ import time
 import pytest
 
 from tests.console.conftest import USERNAME, PASSWORD, Server, Tab, mrsm_binary
-from tests.console.test_console import SETUP_PIPES
+from tests.console._page_interactions import SETUP_PIPES
 
 pytestmark = pytest.mark.console
 

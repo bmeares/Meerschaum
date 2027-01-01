@@ -1,7 +1,7 @@
 """Pipelines pages on a phone (dark dropdowns) and lazily loaded Runs that never flash the page."""
 import pytest
 from tests.console._shots import shot
-from tests.console.test_console import SETUP_PIPES, _errors
+from tests.console._page_interactions import SETUP_PIPES, _errors
 
 pytestmark = pytest.mark.console
 

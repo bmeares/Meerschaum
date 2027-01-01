@@ -4,7 +4,7 @@ The Pipelines page follows a running sync over the Rust server's
 instead of polling the run's persisted detail.
 """
 import pytest
-from tests.console.test_console import SETUP_PIPES, _wait_text, _errors
+from tests.console._page_interactions import SETUP_PIPES, _wait_text, _errors
 
 pytestmark = pytest.mark.console
 

@@ -7,7 +7,7 @@ import pytest
 
 from tests.console.conftest import Server, Tab, show_canvas
 from tests.console._shots import shot
-from tests.console.test_console import SETUP_PIPES
+from tests.console._page_interactions import SETUP_PIPES
 
 pytestmark = pytest.mark.console
 PARENT = 'sql:w7console|sql:w7console|w7parent|None'

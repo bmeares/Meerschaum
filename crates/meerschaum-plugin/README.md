@@ -226,7 +226,7 @@ Host integration is done (see "Hosting" below). The `mrsm` binary tests in
 `crates/meerschaum-cli/tests/native_plugins_suite/native_plugins.rs` and `native_e2e.rs` drive the examples end to
 end (actions, hooks around a real sync, routes served by `start api`, a native plugin replacing a
 Python plugin of the same name, rejection of corrupt or wrong-ABI libraries, the manifest cache),
-and `tests/console/test_console.py` renders a native page in Chromium. Examples: `native_demo` (source,
+and `tests/console/test_plugin_pages.py` renders a native page in Chromium. Examples: `native_demo` (source,
 instance, action, hooks, routes, page), `native_probe` (a plain fetch source whose hooks append to
 `NATIVE_PROBE_LOG`, for asserting the built-in sync path), `native_api` (`api_routes` and MCP
 tools, resources and prompts; `tests/integration/api_mcp.rs`, `meerschaum-cli/tests/native_api_mcp.rs`) and `bad_abi`. `tests/integration/source.rs` covers source plugins with a stand-in `cargo`;

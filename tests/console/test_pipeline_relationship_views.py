@@ -1,7 +1,7 @@
 """Pipeline context, compact history, and execution view switching in real browsers."""
 import pytest
 
-from tests.console.test_console import SETUP_PIPES, _errors, _open_lineage
+from tests.console._page_interactions import SETUP_PIPES, _errors, _open_lineage
 from tests.console.test_pipelines_mobile_and_lazy_runs import PARENT, CHILD
 
 pytestmark = pytest.mark.console

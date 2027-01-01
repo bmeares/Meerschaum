@@ -11,7 +11,7 @@ sheet. `tests/api_host/test_quick_search.py` checks the server's answers. Opt-in
 import pytest
 
 from tests.console.conftest import Tab
-from tests.console.test_console import SETUP_PIPES, _errors
+from tests.console._page_interactions import SETUP_PIPES, _errors
 
 pytestmark = pytest.mark.console
 

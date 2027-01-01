@@ -2,7 +2,7 @@
 
 import pytest
 
-from tests.console.test_console import _errors, _wait_text
+from tests.console._page_interactions import _errors, _wait_text
 
 pytestmark = pytest.mark.console
 
