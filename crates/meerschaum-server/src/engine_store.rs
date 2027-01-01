@@ -210,7 +210,7 @@ fn kv_json(v: &KValue) -> Json {
     }
 }
 
-fn doc_str(doc: &Doc, key: &str) -> Option<String> {
+fn doc_json_str(doc: &Doc, key: &str) -> Option<String> {
     match kv_json(doc.get(key)?) {
         Json::Null => None,
         Json::String(s) => Some(s),
@@ -339,7 +339,7 @@ impl EngineBackend for InstanceEngine {
             .unwrap_or_default();
         let parents: Vec<Value> = cursors
             .iter()
-            .filter_map(|d| doc_str(d, "parent_ref"))
+            .filter_map(|d| doc_json_str(d, "parent_ref"))
             .map(Value::Str)
             .collect();
         if parents.is_empty() {
@@ -355,7 +355,7 @@ impl EngineBackend for InstanceEngine {
             .iter()
             .filter_map(|d| {
                 Some(LedgerEntry {
-                    pipe_ref: doc_str(d, "pipe_ref")?,
+                    pipe_ref: doc_json_str(d, "pipe_ref")?,
                     seq: doc_int(d, "seq")?,
                     created: doc_dt(d, "created")?,
                     begin: bound_from_store(d.get("begin")),
@@ -412,7 +412,7 @@ impl EngineBackend for InstanceEngine {
         let doc = docs.first()?;
         Some(EngineState {
             pipe_ref: pipe_ref.to_string(),
-            definition_hash: doc_str(doc, "definition_hash"),
+            definition_hash: doc_json_str(doc, "definition_hash"),
             extra: record_extra(doc, &["pipe_ref", "definition_hash"]),
         })
     }
@@ -544,7 +544,7 @@ impl EngineBackend for InstanceEngine {
                 )
                 .await?
                 .iter()
-                .filter_map(|d| doc_str(d, "run_id"))
+                .filter_map(|d| doc_json_str(d, "run_id"))
                 .filter(|id| filter.run_id.as_ref().is_none_or(|wanted| wanted == id))
                 .collect();
             ids.sort();
@@ -603,7 +603,7 @@ impl EngineBackend for InstanceEngine {
             for d in &docs {
                 let Some(run) = (|| {
                     Some(RunRecord {
-                        run_id: doc_str(d, "run_id")?,
+                        run_id: doc_json_str(d, "run_id")?,
                         pipe_ref: None,
                         started: doc_dt(d, "started")?,
                         finished: doc_dt(d, "finished"),
@@ -662,11 +662,11 @@ impl EngineBackend for InstanceEngine {
                 .await?;
             runs.extend(nodes.iter().filter_map(|d| {
                 Some(RunRecord {
-                    run_id: doc_str(d, "run_id")?,
-                    pipe_ref: doc_str(d, "pipe_ref"),
+                    run_id: doc_json_str(d, "run_id")?,
+                    pipe_ref: doc_json_str(d, "pipe_ref"),
                     started: doc_dt(d, "started")?,
                     finished: doc_dt(d, "finished"),
-                    status: doc_str(d, "status").unwrap_or_default(),
+                    status: doc_json_str(d, "status").unwrap_or_default(),
                     extra: record_extra(
                         d,
                         &["run_id", "pipe_ref", "started", "finished", "status"],

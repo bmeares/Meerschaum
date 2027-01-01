@@ -60,8 +60,9 @@ Both config datetime representations and YAML offset errors use
 - `connector::engine_state` matches pipeline names in run IDs and reads strings and numbers
   from engine rows. `connector::pipe_ops::map_of` builds parameter maps.
 - `engine::graph::indexed_edges` walks the incoming or outgoing edges of a graph or selection.
-- In `meerschaum-py`, `facade::process_session` refreshes each pool after a fork.
-  `pipe_bridge` reads context, compares parameters and dispatches user and plugin deletions.
+- In `meerschaum-py`, `facade::process_session` builds a new session after a fork.
+  `pipe_bridge` reads context, compares parameters and deletes users and plugins for the SQL
+  and API connectors.
   `pandas_bridge` converts dtype maps and read hints. `convert` reads Python timedeltas.
 
 ### Job executors: client injection (`jobs -> api` is not an edge)

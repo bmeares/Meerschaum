@@ -58,7 +58,7 @@ pub fn merged_config(py: Python<'_>) -> PyResult<Config> {
     crate::config_api::live_config(py)
 }
 
-/// Rebuild a session on first use after a fork. The engine and façade own separate pools.
+/// Rebuild a session on first use after a fork. The engine and façade cache separate sessions.
 pub(crate) fn process_session(cache: &Mutex<Option<(u32, Session)>>) -> Session {
     let pid = std::process::id();
     let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
