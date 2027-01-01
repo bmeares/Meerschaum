@@ -82,6 +82,17 @@ Python extension (`meerschaum-py/src/config_api.rs`) owns the one live `dict` (`
 Python code mutates the dictionaries `get_config` returns; each call loads the keys it needs into a throwaway
 `ConfigState`, runs the rule, and writes back only the changed top-level keys. Never add a second config store.
 
+### CLI planning and action inputs
+
+- `cli/src/executor/client/scoped_state.rs` bounds and rechecks engine reads. Metadata and job
+  scopes supply authorization and watermark rules. `executor::jobs::Record::matches_binding`
+  checks callback identity for both commit paths.
+- `cli/src/actions.rs` owns reserved action names. `native/mod.rs` reads argument values and action
+  words, `native/terminal.rs` drains process output and `upgrade_postgres/stackcfg.rs` splits volumes.
+- `core::pipe::matches_keys` compares pipe identities for compose and plugin leases.
+  `engine::stream::StreamKwargs` holds subscription arguments for both plugin registries.
+  `connector::windows::verification_end` advances the newest bound for CLI and Python verification.
+
 ### SQL column types
 
 Reflection, transaction-bound sync and in-place sync use

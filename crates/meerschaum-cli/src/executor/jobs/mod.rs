@@ -8,6 +8,7 @@
 //! canonical commit transitions, `schedules` advances each saved graph's schedule, and
 //! `source_tests` covers source ceilings across role changes.
 
+use meerschaum_server::executor::pipe_operation::CallbackBinding;
 use std::path::Path;
 
 use meerschaum_core::SuccessTuple;
@@ -108,6 +109,13 @@ fn first_revision() -> u64 {
 }
 
 impl Record {
+    /// Match this launch and context revision to a callback grant.
+    pub(super) fn matches_binding(&self, binding: &CallbackBinding) -> bool {
+        self.callback == Some(binding.grant)
+            && self.remote_name == format!("mrsm-{}", binding.launch.simple())
+            && self.context_revision == binding.context_revision
+    }
+
     /// Private typed discoveries bind an explicit archive or genuine Host source placement.
     /// Expiry belongs to admission; an expired retained record remains readable for cleanup.
     pub(crate) fn discovery_placement(&self) -> bool {

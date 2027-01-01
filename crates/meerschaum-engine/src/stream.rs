@@ -297,6 +297,22 @@ pub struct StreamMessage {
 /// The sending side handed to [`StreamSource::subscribe`].
 pub type StreamSender = mpsc::Sender<StreamMessage>;
 
+/// Keyword arguments for future subscriptions in a connector registry.
+#[derive(Default)]
+pub struct StreamKwargs(std::sync::RwLock<Map>);
+
+impl StreamKwargs {
+    /// Replace the arguments used by new subscriptions.
+    pub fn set(&self, kwargs: Map) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = kwargs;
+    }
+
+    /// Borrow the arguments while constructing a stream source.
+    pub fn read(&self) -> std::sync::RwLockReadGuard<'_, Map> {
+        self.0.read().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// A push source (`IS_STREAMING = True`, `subscribe(pipe, sink)`, §5.6).
 #[async_trait]
 pub trait StreamSource: Send + Sync {

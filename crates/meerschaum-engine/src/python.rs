@@ -32,7 +32,7 @@ pub struct PythonRegistry {
     config: EngineConfig,
     callbacks: Arc<NativeCallbacks>,
     legacy_streams: AtomicBool,
-    stream_kwargs: RwLock<Map>,
+    stream_kwargs: crate::stream::StreamKwargs,
     hook_reporter: RwLock<Option<HookReporter>>,
 }
 
@@ -51,7 +51,7 @@ impl PythonRegistry {
             manifest,
             config,
             legacy_streams: AtomicBool::new(false),
-            stream_kwargs: RwLock::new(Map::new()),
+            stream_kwargs: Default::default(),
             hook_reporter: RwLock::new(None),
             callbacks: Arc::new(NativeCallbacks {
                 registry: registry.clone(),
@@ -67,10 +67,7 @@ impl PythonRegistry {
 
     /// Set CLI / plugin keyword arguments for subscriptions created by this registry.
     pub fn set_stream_kwargs(&self, kwargs: Map) {
-        *self
-            .stream_kwargs
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = kwargs;
+        self.stream_kwargs.set(kwargs);
     }
 
     /// Report hook results through the host's output formatter. Installing a sink does not
@@ -125,11 +122,7 @@ impl PythonRegistry {
             stream_workers: self.stream_workers.clone(),
             pool: self.pool.clone(),
             keys: keys.into(),
-            kwargs: self
-                .stream_kwargs
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            kwargs: self.stream_kwargs.read().clone(),
             callbacks: self.callbacks(),
             pending: Arc::new(Mutex::new(HashMap::new())),
             next: Arc::new(AtomicU64::new(1)),

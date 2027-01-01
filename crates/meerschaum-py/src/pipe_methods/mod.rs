@@ -251,17 +251,6 @@ fn sub_interval(b: &DateBound, interval: &ChunkInterval) -> Option<DateBound> {
     }
 }
 
-/// `bound + 1` past the maximum: an integer plus one, a datetime plus a minute.
-fn just_past(b: DateBound) -> DateBound {
-    match b {
-        DateBound::Int(i) => DateBound::Int(i + 1),
-        DateBound::Datetime(dt) => DateBound::Datetime(DateTimeValue {
-            utc: dt.utc + Duration::minutes(1),
-            tz: dt.tz,
-        }),
-    }
-}
-
 impl Reader {
     /// The engine environment (the pieces of `Pipe` logic the engine shares).
     pub fn env(&self) -> SyncEnv<'_> {
@@ -1148,7 +1137,7 @@ impl Reader {
             end = self
                 .get_sync_time(pipe, None, true, false, false, false)
                 .await?
-                .map(just_past);
+                .map(meerschaum_connector::windows::verification_end);
         }
         // `get_chunk_bounds(bounded=..., begin=..., end=...)`: the sync times stand in for an
         // unset bound.

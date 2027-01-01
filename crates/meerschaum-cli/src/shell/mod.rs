@@ -32,6 +32,7 @@ pub mod toolbar;
 pub mod updates;
 mod webterm;
 
+use crate::native::action_words;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -490,11 +491,7 @@ pub fn shell_command(
 /// `do_help(line)`.
 pub fn do_help(line: &str, rt: &mut Runtime<'_>) {
     let args = parse_line(line, &rt.dates);
-    let mut action: Vec<String> = args
-        .get("action")
-        .and_then(PyValue::as_list)
-        .map(|l| l.iter().map(PyValue::py_str).collect())
-        .unwrap_or_default();
+    let mut action: Vec<String> = action_words(&args);
     // `cmd.Cmd` passes the text after the command word.
     if action.first().map(String::as_str) == Some("help") {
         action.remove(0);
@@ -614,13 +611,6 @@ pub fn shell_command_doc(name: &str) -> &'static str {
     }
 }
 
-fn words_of(args: &ArgsMap) -> Vec<String> {
-    args.get("action")
-        .and_then(PyValue::as_list)
-        .map(|l| l.iter().map(PyValue::py_str).collect())
-        .unwrap_or_default()
-}
-
 /// `Shell.precmd(line)` followed by the command: run one line.
 ///
 /// The session validates the plugin trees once per prompt: the next prompt's completion data
@@ -711,11 +701,11 @@ fn run_line_with(
             kwargs.insert("debug".into(), PyValue::Bool(state.debug));
         }
     }
-    if chained_kwargs.is_empty() || words_of(&chained_kwargs[0]).is_empty() {
+    if chained_kwargs.is_empty() || action_words(&chained_kwargs[0]).is_empty() {
         return (Control::Continue, false);
     }
     for kwargs in &mut chained_kwargs {
-        let mut action = words_of(kwargs);
+        let mut action = action_words(kwargs);
         if action.first().map(String::as_str) == Some("mrsm") {
             action.remove(0);
             if action.is_empty() {
@@ -727,7 +717,7 @@ fn run_line_with(
 
     // Shell commands and help run directly (v4's `positional_only` path and the actions the
     // shell adds to the registry).
-    let first = words_of(&chained_kwargs[0]);
+    let first = action_words(&chained_kwargs[0]);
     let main = first[0].as_str();
     if main == "help" {
         do_help(&line, rt);
@@ -769,7 +759,7 @@ fn run_line_with(
     let executor_default = default_executor(rt);
     let mut sysargs_to_execute: Vec<String> = Vec::new();
     for (i, kwargs) in chained_kwargs.iter_mut().enumerate() {
-        let mut action = words_of(kwargs);
+        let mut action = action_words(kwargs);
         let main_name = actions::get_main_action_name(&action, CORE_ACTIONS);
         let main_name = match main_name {
             Some(n) => n.to_string(),
@@ -777,7 +767,7 @@ fn run_line_with(
             // words nobody claims run as shell commands.
             None => match crate::python::manifest(rt) {
                 Ok(manifest) if crate::python::action_name(&action, &manifest).is_some() => {
-                    words_of(kwargs)[0].clone()
+                    action_words(kwargs)[0].clone()
                 }
                 Err(error) if restricted::active() => {
                     let clean = crate::executor::jobs::LogSanitizer::default().push(&error.message);

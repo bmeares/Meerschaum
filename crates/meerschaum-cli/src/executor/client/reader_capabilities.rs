@@ -1,5 +1,6 @@
 //! Inert reader classification: no jobs, imports, bearer issuance, store or epoch creation.
 use super::Controller;
+use crate::actions::reserved_actions;
 use meerschaum_core::access::{Team, can_use_plugin};
 use meerschaum_server::{
     access::Access,
@@ -417,11 +418,4 @@ fn regular(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         }
         Ok(bytes)
     }
-}
-
-fn reserved_actions() -> BTreeSet<String> {
-    crate::actions::CORE_ACTIONS
-        .iter()
-        .map(|action| action.name.to_string())
-        .collect()
 }

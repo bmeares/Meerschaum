@@ -6,6 +6,7 @@
 //! terminal) reaches only `mrsm`, which turns it into a stop request ([`super::signals`]); the
 //! running step then kills its child and the command puts things back.
 
+use crate::native::terminal::drain;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -454,14 +455,6 @@ fn shell_words(args: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn drain<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let _ = stream.read_to_end(&mut buffer);
-        buffer
-    })
 }
 
 /// `docker ps` answers.

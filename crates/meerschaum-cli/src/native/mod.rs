@@ -239,6 +239,11 @@ pub fn words(args: &ArgsMap, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The parsed action and its positional arguments.
+pub(crate) fn action_words(args: &ArgsMap) -> Vec<String> {
+    words(args, "action")
+}
+
 /// An integer argument.
 pub fn int(args: &ArgsMap, key: &str) -> Option<i64> {
     match args.get(key) {
