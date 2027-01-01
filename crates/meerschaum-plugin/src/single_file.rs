@@ -676,6 +676,40 @@ fn inline_module<'a>(
     Ok((brace, items))
 }
 
+// Mirror the guest module tree, including the source shared with the packaged SDK.
+macro_rules! runtime_sources {
+    ($($path:literal),* $(,)?) => {
+        &[$(($path, include_str!(concat!("single_file/", $path)))),*]
+    };
+}
+
+const RUNTIME_SOURCES: &[(&str, &str)] = runtime_sources![
+    "runtime.rs",
+    "runtime_tx.rs",
+    "runtime/api.rs",
+    "runtime/base64.rs",
+    "runtime/bound.rs",
+    "runtime/executor.rs",
+    "runtime/export.rs",
+    "runtime/host.rs",
+    "runtime/mcp.rs",
+    "runtime/page.rs",
+    "runtime/pipe.rs",
+    "runtime/request.rs",
+    "runtime/sdk.rs",
+    "runtime/streams.rs",
+    "runtime/subscribe.rs",
+    "runtime/values.rs",
+    "shared/bound.rs",
+    "shared/handles.rs",
+    "shared/outputs.rs",
+    "shared/pipe_metadata.rs",
+    "shared/query.rs",
+    "shared/reply.rs",
+    "shared/routes.rs",
+    "shared/sql_params.rs",
+];
+
 /// Generate the crate for `file` into `directory` and return what the file declares about
 /// itself (its version is the plugin's version).
 pub(crate) fn prepare(file: &Path, name: &str, directory: &Path) -> Result<SingleFileMetadata> {
@@ -974,14 +1008,6 @@ strip = "debuginfo"
         ("Cargo.toml", toml::to_string(&cargo).map_err(error)?),
         ("lib.rs", wrapper),
         ("user.rs", user_source),
-        (
-            "runtime.rs",
-            include_str!("single_file/runtime.rs").to_owned(),
-        ),
-        (
-            "runtime_tx.rs",
-            include_str!("single_file/runtime_tx.rs").to_owned(),
-        ),
         ("rows_abi.rs", include_str!("rows_abi.rs").to_owned()),
         (
             "abi.rs",
@@ -991,18 +1017,26 @@ strip = "debuginfo"
             ),
         ),
     ] {
-        let path = directory.join(filename);
-        if std::fs::read_to_string(&path).ok().as_ref() != Some(&contents) {
-            std::fs::write(path, contents).map_err(error)?;
-        }
+        write_source(directory, filename, &contents)?;
+    }
+    for &(filename, contents) in RUNTIME_SOURCES {
+        write_source(directory, filename, contents)?;
     }
     if let Some(lock) = lock {
-        let path = directory.join("Cargo.lock");
-        if std::fs::read_to_string(&path).ok().as_ref() != Some(&lock) {
-            std::fs::write(path, lock).map_err(error)?;
-        }
+        write_source(directory, "Cargo.lock", &lock)?;
     }
     Ok(declared)
+}
+
+fn write_source(directory: &Path, filename: &str, contents: &str) -> Result<()> {
+    let path = directory.join(filename);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(contents) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(error)?;
+        }
+        std::fs::write(path, contents).map_err(error)?;
+    }
+    Ok(())
 }
 
 /// The embedded runtime, compiled into this crate for its unit tests.

@@ -94,8 +94,8 @@ impl Transaction {
     ) -> Result<SuccessTuple> {
         let args = json!({
             "replace": true,
-            "begin": bound_json(begin.as_ref()),
-            "end": bound_json(end.as_ref()),
+            "begin": Bound::json(begin.as_ref()),
+            "end": Bound::json(end.as_ref()),
             "params": params,
         });
         host_tuple(self.pipe_call(pipe, "tx_sync_pipe", args, data.into_frame()?)?)

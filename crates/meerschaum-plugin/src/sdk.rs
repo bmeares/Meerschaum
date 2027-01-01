@@ -24,21 +24,7 @@ pub struct Request {
     pub context: Value,
 }
 
-pub struct Reply {
-    pub value: Value,
-    pub data: Option<Frame>,
-}
-impl Reply {
-    pub fn json(value: Value) -> Self {
-        Self { value, data: None }
-    }
-    pub fn data(data: Option<Frame>) -> Self {
-        Self {
-            value: Value::Null,
-            data,
-        }
-    }
-}
+include!("single_file/shared/reply.rs");
 
 /// Implement fetch and sync as for a source connector. Instance methods, actions, setup,
 /// register, subscribe and hooks use `call`, with the exact method name and JSON context.
@@ -462,23 +448,7 @@ impl FetchOutput for Vec<Value> {
     }
 }
 
-impl FetchOutput for Frame {
-    fn into_frame(self) -> Result<Option<Frame>> {
-        Ok(Some(self))
-    }
-}
-
-impl FetchOutput for Option<Frame> {
-    fn into_frame(self) -> Result<Option<Frame>> {
-        Ok(self)
-    }
-}
-
-impl<T: FetchOutput> FetchOutput for Result<T> {
-    fn into_frame(self) -> Result<Option<Frame>> {
-        self?.into_frame()
-    }
-}
+include!("single_file/shared/outputs.rs");
 
 /// Accepted results of a single-file `sync` function.
 pub trait SyncOutput {
@@ -498,12 +468,6 @@ impl<S: Into<String>> SyncOutput for (bool, S) {
         .into_success()
     }
 }
-impl<T: SyncOutput> SyncOutput for Result<T> {
-    fn into_success(self) -> Result<Value> {
-        self?.into_success()
-    }
-}
-
 impl Request {
     /// A typed Pipe view with host operations available during this invocation.
     pub fn pipe(&self) -> Result<crate::Pipe<'_>> {
