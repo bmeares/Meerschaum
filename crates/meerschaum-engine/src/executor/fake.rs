@@ -11,7 +11,7 @@ use crate::events::EventKind;
 use crate::node::PipeRef;
 use crate::state::{MemoryState, StateWriter};
 
-use super::{SyncExecutor, SyncRequest};
+use super::contract::{SyncExecutor, SyncRequest};
 
 /// One scripted attempt of the [`FakeExecutor`].
 #[derive(Debug, Clone)]
