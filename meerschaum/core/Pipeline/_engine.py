@@ -129,7 +129,7 @@ def connector_attributes(connector: Any) -> Optional[Dict[str, Any]]:
     if getattr(connector, 'type', None) != 'sql':
         return None
     from meerschaum._internal._connector_attributes import portable_attributes
-    attributes = portable_attributes(connector)
+    attributes = portable_attributes(getattr(connector, 'meta', None))
     attributes.update({key: connector.__dict__.get(key, None) for key in _SQL_ATTRIBUTES})
     attributes['schema'] = getattr(connector, 'schema', None)
     database = str(attributes.get('database') or '')

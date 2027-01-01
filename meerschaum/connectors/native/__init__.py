@@ -31,7 +31,7 @@ def _attributes(connector: Connector) -> Dict[str, Any]:
     The attributes the native connector is built with (`meta` without `type` and `label`).
     """
     from meerschaum._internal._connector_attributes import portable_attributes
-    return portable_attributes(connector)
+    return portable_attributes(getattr(connector, 'meta', None))
 
 
 class NativeConnector(Connector):

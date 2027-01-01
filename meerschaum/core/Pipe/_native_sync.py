@@ -83,7 +83,9 @@ def _native_context(self, debug: bool = False) -> Tuple[Optional[Dict[str, Any]]
     ### A native plugin's connector type is resolved by the core's native registry from the
     ### config, never by a Python worker: it is not passed on.
     if not getattr(instance_connector, 'IS_NATIVE', False):
-        context['attributes'][str(instance_connector)] = portable_attributes(instance_connector)
+        context['attributes'][str(instance_connector)] = portable_attributes(
+            getattr(instance_connector, 'meta', None)
+        )
 
     ### The source: connectors this process already holds are shared with the native flow
     ### (a SQL source keeps its pool); every other source is built by keys, from the
@@ -102,7 +104,7 @@ def _native_context(self, debug: bool = False) -> Tuple[Optional[Dict[str, Any]]
                     context['connectors'][connector_keys] = held._core_connector()
                 except RuntimeError as e:
                     return None, _no_rust_driver('the source', e)
-            context['attributes'][connector_keys] = portable_attributes(held)
+            context['attributes'][connector_keys] = portable_attributes(getattr(held, 'meta', None))
     return context, ''
 
 

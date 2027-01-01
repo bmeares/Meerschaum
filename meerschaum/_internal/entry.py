@@ -80,7 +80,7 @@ def adhoc_context() -> Optional[Dict[str, Any]]:
             if connector is None or _is_configured(connector_type, label, connector):
                 continue
             keys = f'{connector_type}:{label}'
-            context['attributes'][keys] = portable_attributes(connector)
+            context['attributes'][keys] = portable_attributes(getattr(connector, 'meta', None))
             if connector_type == 'sql':
                 try:
                     ### The Rust connector's pool connects lazily and its methods ask for the

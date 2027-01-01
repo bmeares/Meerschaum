@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 
-def portable_attributes(connector: Any) -> Dict[str, Any]:
-    """The attributes used to rebuild the connector in another process."""
-    meta = dict(getattr(connector, 'meta', None) or {})
+def portable_attributes(meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The attributes in a connector's `meta` that rebuild it in another process."""
+    meta = dict(meta or {})
     meta.pop('type', None)
     meta.pop('label', None)
     return {key: value for key, value in meta.items() if _plain_value(value)}
