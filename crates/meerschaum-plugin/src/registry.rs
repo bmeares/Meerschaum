@@ -77,7 +77,14 @@ impl NativePlugins {
                 eprintln!("Warning: {warning}");
             }
             for item in &discovery.skipped {
-                eprintln!("Warning: {}", item.message());
+                if std::env::var_os("MRSM_DAEMON_ID").is_some() {
+                    eprintln!(
+                        "Warning: Skipping native plugin at '{}'.",
+                        item.directory.display()
+                    );
+                } else {
+                    eprintln!("Warning: {}", item.message());
+                }
             }
         }
         let failures_for = |skipped: &[discovery::Skipped]| {
@@ -131,6 +138,15 @@ impl NativePlugins {
             manifest: Value::Null,
             loaded: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// A previous version is usable, but installing these sources must still roll back.
+    pub fn build_warning(&self, name: &str) -> Option<&str> {
+        self.candidates
+            .iter()
+            .find(|c| c.name == name)?
+            .warning
+            .as_deref()
     }
 
     /// Discovery or loading error for a native plugin that could not be selected.

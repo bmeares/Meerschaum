@@ -463,3 +463,25 @@ def test_non_administrators_cannot_create_or_edit_plugins(plugins_server, browse
         assert not tab.errors, tab.errors
     finally:
         context.close()
+
+
+def test_rust_build_failure_shows_the_diagnostic(plugins_server, browser):
+    """A malformed single file stops in the Rust parser before Cargo downloads anything."""
+    name = 'meter_edit'
+    source = plugins_server.plugins / f'{name}.rs'
+    source.write_text('fn unfinished(')
+    context, tab = _new_tab(browser, plugins_server, 1440)
+    page = tab.page
+    try:
+        tab.login(path='/dash')
+        tab.goto(f'/dash/plugins/installed/{name}', '#plugin-source-content')
+        page.locator('.plugin-source-edit').click()
+        _replace_editor_text(page, 'fn broken(')
+        page.locator('.plugin-source-save').click()
+        page.locator('#plugin-source-save-alert').wait_for(timeout=60000)
+        message = page.inner_text('#plugin-source-save-alert')
+        assert 'Failed to build' in message and 'invalid Rust plugin' in message, message
+        assert not tab.errors, tab.errors
+    finally:
+        context.close()
+        source.unlink(missing_ok=True)

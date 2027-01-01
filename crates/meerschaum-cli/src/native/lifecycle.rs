@@ -213,11 +213,6 @@ pub(super) fn all_plugin_names(rt: &mut Runtime<'_>, args: &ArgsMap) -> Vec<Stri
     selected_plugins(rt, &ctx, &no_names)
 }
 
-/// Whether a plugin is a native (C-ABI) one.
-pub(super) fn plugin_is_native(rt: &mut Runtime<'_>, name: &str) -> bool {
-    is_native(rt, name)
-}
-
 /// The installed plugin names and which of them are native.
 fn is_installed(rt: &mut Runtime<'_>, ctx: &Context, name: &str) -> bool {
     plugin_files::native_plugin_path(&ctx.plugins_dirs, name).is_some()
@@ -421,9 +416,13 @@ fn plugin_requirements(rt: &mut Runtime<'_>, ctx: &Context, name: &str) -> Vec<S
         return entry.required.clone();
     }
     // A single-file Rust plugin declares `const REQUIRED: &[&str] = &[...];`.
-    if let Some(file) =
-        plugin_files::native_plugin_path(&ctx.plugins_dirs, name).filter(|path| path.is_file())
-    {
+    if let Some(file) = plugin_files::native_plugin_path(&ctx.plugins_dirs, name).and_then(|path| {
+        if path.is_file() {
+            Some(path)
+        } else {
+            meerschaum_plugin::source::packaged_single_file(&path)
+        }
+    }) {
         return meerschaum_plugin::source::single_file_metadata(&file)
             .map(|metadata| metadata.required)
             .unwrap_or_default();
@@ -757,10 +756,15 @@ fn http_reason(status: u16) -> &'static str {
     }
 }
 
+struct Release {
+    archive: Vec<u8>,
+    source: Option<Vec<u8>>,
+}
+
 /// What a download produced.
 enum Download {
     /// The archive.
-    Archive(Vec<u8>),
+    Archive(Release),
     /// The server answered with a message instead (`install_plugin` returns it as is).
     Message(SuccessTuple),
 }
@@ -779,10 +783,14 @@ fn download_plugin(
     };
     // The Python connector returns transport and server errors directly. The CLI mirrors
     // wget's messages (below). Both install the same negotiated archive.
+    let response = session(rt).block_on(connector.plugin_release(name, ctx.mode.unpacks()));
     if ctx.connector_download {
-        return match session(rt).block_on(connector.download_installable_plugin(name)) {
+        return match response.and_then(|(r, source)| {
+            APIConnector::plugin_archive_response(name, r)
+                .map(|archive| Release { archive, source })
+        }) {
             Ok(bytes) => {
-                cache(&bytes).map_err(|e| ActionError::new("OSError", e.to_string()))?;
+                cache(&bytes.archive).map_err(|e| ActionError::new("OSError", e.to_string()))?;
                 Ok(Download::Archive(bytes))
             }
             Err(error) => Ok(Download::Message(SuccessTuple::fail(error.to_string()))),
@@ -802,14 +810,12 @@ fn download_plugin(
         .map(|p| format!(":{}", meerschaum_core::pyfmt::py_str(p)))
         .unwrap_or_default();
     let url = format!("{}://{}{port}{r_url}", attr("protocol"), attr("host"));
-    let session = session(rt);
-    let response = session.block_on(connector.get(&r_url, APIConnector::plugin_install_options()));
-    let response = match response {
-        Ok(response) if response.status == 200 => response,
+    let (response, source) = match response {
+        Ok((response, source)) if response.status == 200 => (response, source),
         other => {
             // `wget` prints the exception, then raises `Failed to download from '<url>'.`
             let detail = match &other {
-                Ok(response) => format!(
+                Ok((response, _)) => format!(
                     "HTTP Error {}: {}",
                     response.status,
                     http_reason(response.status)
@@ -820,7 +826,7 @@ fn download_plugin(
             let mut message = format!("Failed to download from '{url}'.");
             // A repository hides a plugin the caller's isolated team was not granted behind a
             // `404`; say so when the caller signed in (an anonymous `404` is just missing).
-            if matches!(&other, Ok(response) if response.status == 404)
+            if matches!(&other, Ok((response, _)) if response.status == 404)
                 && connector.has_credentials()
             {
                 message.push('\n');
@@ -834,7 +840,10 @@ fn download_plugin(
     };
     let _ = cache(&response.bytes);
     if is_binary(&response.bytes) {
-        return Ok(Download::Archive(response.bytes));
+        return Ok(Download::Archive(Release {
+            archive: response.bytes,
+            source,
+        }));
     }
     let fail = format!("Failed to download binary for plugin '{name}'.");
     let message = match response.json() {
@@ -962,7 +971,7 @@ fn install_archive(
     ctx: &Context,
     keys: &str,
     name: &str,
-    archive: &[u8],
+    archive: &Release,
     force: bool,
     skip_deps: bool,
 ) -> Result<SuccessTuple, ActionError> {
@@ -1007,24 +1016,41 @@ fn install_archive(
     };
 
     // Post-install `setup()`, outside the package lock (a worker installing packages takes it).
-    refresh(rt);
     if ctx.mode.unpacks() {
         // An unpack install runs none of the plugin's code.
         plugin_files::write_origin(&install_dir, &ctx.origins_filename, name, keys);
         return Ok(result);
     }
+    // Setup must run the new code. Ordinary discovery may still serve a previous
+    // library, so wait for this installation's build before refreshing the manifest.
+    let native = plugin_files::native_plugin_path(std::slice::from_ref(&install_dir), name);
+    if let Some(path) = &native
+        && let Err(reason) = session(rt).verify_source(rt.config(), path, name)
+    {
+        let detail = if meerschaum_jobs::ownership::current_job_name().is_some() {
+            format!("Could not build native plugin '{name}'.")
+        } else {
+            reason
+        };
+        return Ok(rollback_failed(
+            rt,
+            &mut rollback,
+            name,
+            SuccessTuple::fail(detail),
+        ));
+    }
+    refresh(rt);
     let success_msg = result.message.clone();
     let kwargs: meerschaum_core::Map =
         [("debug".to_string(), meerschaum_core::Value::Bool(ctx.debug))]
             .into_iter()
             .collect();
-    let setup =
-        if plugin_files::native_plugin_path(std::slice::from_ref(&install_dir), name).is_some() {
-            native_setup(rt, name, &kwargs)
-        } else {
-            python_setup(rt, name, &kwargs)
-        }
-        .unwrap_or_else(|e| SuccessTuple::fail(e.message));
+    let setup = if native.is_some() {
+        native_setup(rt, name, &kwargs)
+    } else {
+        python_setup(rt, name, &kwargs)
+    }
+    .unwrap_or_else(|e| SuccessTuple::fail(e.message));
     let result = if setup.success {
         SuccessTuple::ok(success_msg)
     } else {
@@ -1085,7 +1111,7 @@ fn place_archive(
     ctx: &Context,
     keys: &str,
     name: &str,
-    archive: &[u8],
+    archive: &Release,
     force: bool,
     skip_deps: bool,
     rollback: &mut Rollback,
@@ -1118,7 +1144,7 @@ fn place_archive(
         })
         .unwrap_or_default();
 
-    if let Err(error) = plugin_files::extract_archive(archive, &temp_dir) {
+    if let Err(error) = plugin_files::extract_archive(&archive.archive, &temp_dir) {
         warn(rt, &error);
         return Ok(Placed::Done(SuccessTuple::fail(format!(
             "Failed to extract plugin '{name}'."
@@ -1231,6 +1257,33 @@ fn place_archive(
             return Err(ActionError::new("OSError", error.to_string()));
         }
         let source = temp_dir.join(&first);
+        let combined = if native
+            && is_dir
+            && source
+                .join(meerschaum_plugin::discovery::library_name(name))
+                .is_file()
+            && !source.join("Cargo.toml").is_file()
+        {
+            let staged = archive
+                .source
+                .as_deref()
+                .and_then(|bytes| plugin_files::stage_native_source(&source, name, bytes).ok());
+            if staged.is_none() {
+                warn(
+                    rt,
+                    &format!(
+                        "Installing prebuilt plugin '{name}' without source. Update or reinstall to try again."
+                    ),
+                );
+            }
+            staged
+        } else {
+            None
+        };
+        let source = combined
+            .as_ref()
+            .map(|stage| stage.path().join(name))
+            .unwrap_or(source);
         let destination = install_dir.join(&first);
         let moved = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(&install_dir)?;

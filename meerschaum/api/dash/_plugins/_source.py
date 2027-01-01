@@ -13,7 +13,7 @@ from meerschaum.api.dash._plugins._fs import (
     MAX_ARCHIVE_BYTES, MAX_ENTRIES, MAX_FILE_BYTES, MAX_FILES, MAX_SCAN_BYTES, MAX_TOKEN_RUNS,
     SOURCE_MODES, SourceChanged, TOKEN_STYLES, _save_lock, decode_source_bytes,
     installed_source_files, installed_source_target, is_safe_plugin_name, read_file_no_follow,
-    relative_source_path, replace_file_cas, source_digest,
+    relative_source_path, replace_file_cas, rust_source, source_digest,
 )
 from meerschaum.api.dash._plugins._placement import (
     authoring_lock, authoring_target, check_team_source,
@@ -169,6 +169,9 @@ def save_source(
             root, relative = installed_source_target(
                 name, selected, plugins_dirs, max_entries=max_entries, max_files=max_files,
             )
+            _, refusal = rust_source(name, plugins_dirs, rights=rights)
+            if refusal:
+                return False, refusal, None
             replace_file_cas(root, relative, data, expected, limit=max_file_bytes)
     except SourceChanged:
         return False, (

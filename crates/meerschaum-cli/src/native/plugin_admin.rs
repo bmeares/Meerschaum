@@ -34,8 +34,7 @@ use crate::value::{ArgsMap, PyValue};
 
 use super::ask::{Ask, ask};
 use super::lifecycle::{
-    all_plugin_names, exception, named_repository, plugin_installed, plugin_is_native, refresh,
-    repo_connector,
+    all_plugin_names, exception, named_repository, plugin_installed, refresh, repo_connector,
 };
 use super::plugin_files::{
     is_native_plugin_dir, native_plugin_path, native_source, native_version, plugin_file,
@@ -103,12 +102,16 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
                 failure = Some(e.to_string());
             }
         }
+        let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
+        let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
         for dir in &dirs {
             let source = dir.join(format!("{name}.rs"));
             if source.is_file() {
                 removed = true;
                 if let Err(e) = std::fs::remove_file(&source) {
                     failure.get_or_insert(e.to_string());
+                } else {
+                    meerschaum_plugin::source::forget_last_good(&builds, name, &source);
                 }
             }
             let native = dir.join(name);
@@ -116,6 +119,8 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
                 removed = true;
                 if let Err(e) = std::fs::remove_dir_all(&native) {
                     failure.get_or_insert(e.to_string());
+                } else {
+                    meerschaum_plugin::source::forget_last_good(&builds, name, &native);
                 }
             }
         }
@@ -377,6 +382,35 @@ pub fn edit_file(rt: &mut Runtime<'_>, path: &Path) -> Result<bool, ActionError>
 // verify plugins
 // ---------------------------------------------------------------------------------------------
 
+/// Job logs can be read by people who cannot read source. Only the source
+/// editor reads this bounded diagnostic, after rechecking the author's rights.
+fn verification_diagnostic(
+    rt: &mut Runtime<'_>,
+    name: &str,
+    detail: &str,
+    single: bool,
+    previous: bool,
+) -> Option<String> {
+    if meerschaum_jobs::ownership::current_job_name().is_none() {
+        return Some(detail.to_string());
+    }
+    if single
+        && let Some(dir) =
+            meerschaum_jobs::ownership::current_job_dir(&rt.config().paths().root_dir)
+        && let Ok(mut file) = std::fs::File::create_new(dir.join("plugin-build.json"))
+    {
+        let mut start = detail.len().saturating_sub(64 * 1024);
+        while !detail.is_char_boundary(start) {
+            start += 1;
+        }
+        let _ = serde_json::to_writer(
+            &mut file,
+            &serde_json::json!({"plugin":name, "detail":&detail[start..]}),
+        );
+    }
+    previous.then(|| format!("The previous version of '{name}' is still in use."))
+}
+
 /// `verify plugins [names]`: check that each plugin imports.
 pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let action = words(args, "action");
@@ -399,19 +433,61 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let text = rt.with_formatter(|f| f.print_options(&names, &opts));
     rt.print(&text);
 
-    // A fresh worker imports every plugin again, so a package installed since is seen.
+    let dirs = plugins_dirs(rt);
     let session = session(rt);
+    let mut native_results = std::collections::HashMap::new();
+    for requested in &names {
+        let name = plugin_name(requested)?;
+        if let Some(path) = native_plugin_path(&dirs, &name) {
+            native_results.insert(
+                name.clone(),
+                session.verify_source(rt.config(), &path, &name),
+            );
+        }
+    }
+    // A fresh worker imports every plugin again, so a package installed since is seen.
     let manifest = session
         .reload_plugins(rt.config())
         .map_err(|e| ActionError::new("WorkerError", e.message))?;
+    let natives = session.native_plugins(rt.config())?;
     let mut failed: Vec<String> = Vec::new();
+    let mut diagnostics = Vec::new();
     for requested in &names {
         let name = plugin_name(requested)?;
-        let imported = manifest
-            .plugins
-            .get(&name)
-            .is_some_and(|p| p.import_error.is_none())
-            || (plugin_is_native(rt, &name) && !manifest.plugins.contains_key(&name));
+        let imported = if let Some(result) = native_results.get(&name) {
+            if let Some(detail) = result
+                .as_ref()
+                .err()
+                .map(String::as_str)
+                .or_else(|| natives.build_warning(&name))
+                .or_else(|| {
+                    (!natives.contains(&name)).then(|| {
+                        natives
+                            .failure_for(&name)
+                            .unwrap_or("Native plugin did not load.")
+                    })
+                })
+            {
+                if let Some(message) = verification_diagnostic(
+                    rt,
+                    &name,
+                    detail,
+                    names.len() == 1,
+                    natives.contains(&name),
+                ) {
+                    diagnostics.push(message);
+                }
+                false
+            } else {
+                true
+            }
+        } else {
+            manifest
+                .plugins
+                .get(&name)
+                .is_some_and(|p| p.import_error.is_none())
+                || natives.contains(&name)
+        };
         if !imported {
             failed.push(name.clone());
         }
@@ -442,6 +518,10 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
             items_str(&failed)
         )
     };
+    let message = std::iter::once(message)
+        .chain(diagnostics)
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(SuccessTuple { success, message })
 }
 
@@ -785,7 +865,9 @@ pub fn plugin_archive(dirs: &[PathBuf], name: &str, debug: bool) -> Result<Vec<u
     }
     let native = native_plugin_path(dirs, name);
     let file = native
-        .clone()
+        .as_deref()
+        .and_then(meerschaum_plugin::source::packaged_single_file)
+        .or_else(|| native.clone())
         .or_else(|| plugin_file(dirs, name))
         .ok_or_else(|| exception(format!("Could not find file for plugin '{name}'.")))?;
     let is_dir = file.is_dir() || file.file_name().is_some_and(|n| n == "__init__.py");
@@ -883,6 +965,11 @@ fn walk_files_inner(dir: &Path, prefix: &str, out: &mut Vec<String>, native: boo
         if native
             && (matches!(name.as_str(), "target" | "__pycache__")
                 || (name.starts_with('.') && name != ".cargo")
+                || (dir.join("Cargo.toml").is_file()
+                    && matches!(
+                        entry.path().extension().and_then(|s| s.to_str()),
+                        Some("dll" | "dylib" | "so")
+                    ))
                 || entry.file_type().is_ok_and(|t| t.is_symlink()))
         {
             continue;

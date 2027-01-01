@@ -3,7 +3,7 @@ use crate::{
     LoadedPlugin, Result, error,
     host::validate_manifest,
     source::compiler::CompilerPolicy,
-    source::{self, SourceBuild},
+    source::{self, SourceBuild, recovery},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -112,6 +112,7 @@ impl Skip {
 struct BuildRoot<'a> {
     directory: Option<&'a Path>,
     policy: &'a CompilerPolicy,
+    verify: bool,
 }
 
 impl BuildRoot<'_> {
@@ -134,6 +135,13 @@ impl BuildRoot<'_> {
     }
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn read_candidate(
     directory: &Path,
     seen: &HashMap<String, PathBuf>,
@@ -141,11 +149,7 @@ fn read_candidate(
 ) -> std::result::Result<Option<Candidate>, Skip> {
     if directory.is_file() && directory.extension().is_some_and(|ext| ext == "rs") {
         let name = directory.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
+        if !valid_name(name) {
             return Err(Skip::invalid("invalid Rust plugin filename"));
         }
         if let Some(first) = seen.get(name) {
@@ -155,40 +159,7 @@ fn read_candidate(
                 first.display()
             )));
         }
-        let compiler = build_root.policy.selected().map_err(Skip::source)?;
-        let generated = build_root
-            .resolve()
-            .map_err(Skip::invalid)?
-            .join(name)
-            .join("source");
-        let declared = crate::single_file::prepare_with_compiler(
-            directory,
-            name,
-            &generated,
-            compiler.as_deref(),
-        )
-        .map_err(Skip::invalid)?;
-        let mut candidate = source_candidate(
-            &generated,
-            Descriptor {
-                name: name.into(),
-                version: declared.version.unwrap_or_else(|| "0.0.0".into()),
-            },
-            generated.join(library_name(name)),
-            build_root,
-        )?;
-        if let Some(candidate) = &mut candidate {
-            candidate.directory = directory.to_path_buf();
-            if let Some(build) = &mut candidate.build {
-                build.shared_target = Some(
-                    build_root
-                        .resolve()
-                        .map_err(Skip::invalid)?
-                        .join(".single_file_target"),
-                );
-            }
-        }
-        return Ok(candidate);
+        return single_candidate(directory, directory, name, build_root);
     }
     let descriptor = directory.join("plugin.toml");
     if !descriptor.is_file() {
@@ -199,22 +170,33 @@ fn read_candidate(
             "Confined native packages are unsupported by the pinned single-file compiler.".into(),
         ));
     }
-    let desc: Descriptor = toml::from_str(
-        &std::fs::read_to_string(&descriptor)
-            .map_err(error)
-            .map_err(Skip::invalid)?,
-    )
-    .map_err(error)
-    .map_err(Skip::invalid)?;
-    if desc.name.is_empty()
-        || !desc
-            .name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        || desc.version.is_empty()
-    {
-        return Err(Skip::invalid("invalid native plugin descriptor"));
-    }
+    let parsed = std::fs::read_to_string(&descriptor)
+        .map_err(Skip::invalid)
+        .and_then(|text| toml::from_str::<Descriptor>(&text).map_err(Skip::invalid))
+        .and_then(|desc| {
+            if !valid_name(&desc.name) || desc.version.is_empty() {
+                return Err(Skip::invalid("invalid native plugin descriptor"));
+            }
+            Ok(desc)
+        });
+    let desc = match parsed {
+        Ok(desc) => desc,
+        Err(skip) => {
+            // An edit may have broken the descriptor itself. Use only a known
+            // installation's identity, never an invalid name as a cache path.
+            let name = directory
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if valid_name(name)
+                && !seen.contains_key(name)
+                && (source::is_source_crate(directory) || directory.join(source::SHIPPED).is_file())
+            {
+                return recover(directory, name, build_root, Err(skip));
+            }
+            return Err(skip);
+        }
+    };
     if let Some(first) = seen.get(&desc.name) {
         return Err(Skip::invalid(format!(
             "duplicate native plugin '{}'; selected {}",
@@ -223,10 +205,21 @@ fn read_candidate(
         )));
     }
     let library = directory.join(library_name(&desc.name));
-    let is_source = source::is_source_crate(directory);
-    // A library shipped next to the sources wins unless a build input is newer than it.
-    let prebuilt =
-        library.is_file() && !(is_source && source::sources_newer_than(directory, &library));
+    let single = source::packaged_single_file(directory);
+    let is_source = source::is_source_crate(directory) || single.is_some();
+    let record = directory.join(source::SHIPPED);
+    let prebuilt = library.is_file()
+        && (!is_source
+            || if record.exists() {
+                let current = source::source_fingerprint(directory).map_err(Skip::invalid)?;
+                source::shipped_source(directory).is_some_and(|saved| {
+                    saved.fingerprint == current
+                        && saved.name == desc.name
+                        && saved.version == desc.version
+                })
+            } else {
+                !source::sources_newer_than(directory, &library)
+            });
     if prebuilt || !is_source {
         if !library.is_file() {
             return Err(Skip::invalid(format!(
@@ -245,14 +238,109 @@ fn read_candidate(
             warning: None,
         }));
     }
-    source_candidate(directory, desc, library, build_root)
+    if let Some(file) = single {
+        return single_candidate(&file, directory, &desc.name, build_root);
+    }
+    let name = desc.name.clone();
+    recover(
+        directory,
+        &name,
+        build_root,
+        source_candidate(directory, desc, build_root),
+    )
+}
+
+fn recover(
+    directory: &Path,
+    name: &str,
+    root: &BuildRoot<'_>,
+    result: std::result::Result<Option<Candidate>, Skip>,
+) -> std::result::Result<Option<Candidate>, Skip> {
+    let Err(skip) = result else { return result };
+    if !root.verify && !root.policy.is_confined() {
+        let target = root.resolve().map_err(Skip::invalid)?.join(name);
+        if let Some(ready) = recovery::fallback(
+            directory,
+            name,
+            &target,
+            "the current source could not be built",
+        ) {
+            if !skip.source_crate {
+                let _ = source::write_stamp(&target, recovery::LOG, &skip.reason);
+            }
+            return Ok(Some(ready));
+        }
+    }
+    Err(skip)
+}
+
+fn single_candidate(
+    file: &Path,
+    directory: &Path,
+    name: &str,
+    build_root: &BuildRoot<'_>,
+) -> std::result::Result<Option<Candidate>, Skip> {
+    let target = build_root
+        .resolve()
+        .map_err(|e| Skip::source(e.to_string()))?
+        .join(name);
+    // Generation rewrites files in Cargo's input tree. Serialize it with compilation.
+    let wait = build_root.verify;
+    let _lock = if build_root.policy.is_confined() {
+        None
+    } else {
+        match recovery::lock(&target, wait).map_err(Skip::invalid)? {
+            Some(lock) => Some(lock),
+            None => {
+                if !wait
+                    && let Some(ready) =
+                        recovery::fallback(directory, name, &target, "a build is running")
+                {
+                    return Ok(Some(ready));
+                }
+                recovery::lock(&target, true).map_err(Skip::invalid)?
+            }
+        }
+    };
+    let result = (|| {
+        let compiler = build_root.policy.selected().map_err(Skip::source)?;
+        let generated = target.join("source");
+        let declared = crate::single_file::prepare_with_compiler(
+            file,
+            name,
+            &generated,
+            compiler.as_deref(),
+            compiler.as_ref().map(|_| target.as_path()),
+        )
+        .map_err(Skip::invalid)?;
+        let mut candidate = source_candidate(
+            &generated,
+            Descriptor {
+                name: name.into(),
+                version: declared.version.unwrap_or_else(|| "0.0.0".into()),
+            },
+            build_root,
+        )?;
+        if let Some(candidate) = &mut candidate {
+            candidate.directory = directory.to_path_buf();
+            if let Some(build) = &mut candidate.build {
+                build.shared_target = Some(
+                    build_root
+                        .resolve()
+                        .map_err(Skip::invalid)?
+                        .join(".single_file_target"),
+                );
+            }
+        }
+        Ok(candidate)
+    })();
+    recover(directory, name, build_root, result)
 }
 
 /// A source plugin: validate the crate and decide whether its library needs building.
 fn source_candidate(
     directory: &Path,
     desc: Descriptor,
-    shipped_library: PathBuf,
     build_root: &BuildRoot<'_>,
 ) -> std::result::Result<Option<Candidate>, Skip> {
     let info = source::read_crate(directory).map_err(Skip::invalid)?;
@@ -312,18 +400,17 @@ fn source_candidate(
             });
             Ok(Some(candidate))
         }
-        // No toolchain: a stale shipped library is still better than none.
-        None if shipped_library.is_file() => Ok(Some(Candidate {
-            fingerprint: fingerprint(directory).map_err(Skip::invalid)?,
-            library: shipped_library,
-            source_crate: false,
-            warning: Some(format!(
-                "Using native plugin at '{}': its library is older than the sources and was not \
-                 rebuilt (no `cargo` was found on PATH)",
-                directory.display()
-            )),
-            ..candidate
-        })),
+        None if !build_root.verify
+            && compiler.is_none()
+            && directory.join(library_name(&desc.name)).is_file() =>
+        {
+            Ok(recovery::fallback(
+                directory,
+                &desc.name,
+                &target_dir,
+                "its library is older than the sources and was not rebuilt (no Cargo found)",
+            ))
+        }
         None => Err(Skip::source(format!(
             "it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or ship {})",
             library_name(&desc.name)
@@ -345,6 +432,7 @@ pub fn discover_report(directories: &[PathBuf]) -> Discovery {
         directories,
         &BuildRoot {
             directory: None,
+            verify: false,
             policy: &CompilerPolicy::Ambient,
         },
     )
@@ -367,6 +455,7 @@ pub fn discover_report_in_with_policy(
         directories,
         &BuildRoot {
             directory: Some(build_dir),
+            verify: false,
             policy,
         },
     )
@@ -425,17 +514,111 @@ fn scan(directories: &[PathBuf], build_root: &BuildRoot<'_>) -> Discovery {
     found
 }
 
+/// Unlike ordinary discovery, explicit verification waits for the current source
+/// and reports its diagnostic even if a previous library is available.
+pub fn verify_source(
+    directory: &Path,
+    name: &str,
+    build_dir: &Path,
+    policy: &CompilerPolicy,
+) -> std::result::Result<(), String> {
+    let root = BuildRoot {
+        directory: Some(build_dir),
+        policy,
+        verify: true,
+    };
+    let mut candidate = read_candidate(directory, &HashMap::new(), &root)
+        .map_err(|skip| skip.reason)?
+        .ok_or("Missing native descriptor.")?;
+    if candidate.name != name {
+        return Err("The plugin name differs from its descriptor.".into());
+    }
+    if let Some(spec) = candidate.build.take() {
+        build_candidate(&mut candidate, spec, true)?;
+    }
+    Ok(())
+}
+
+fn build_candidate(
+    candidate: &mut Candidate,
+    mut spec: SourceBuild,
+    wait: bool,
+) -> std::result::Result<(), String> {
+    let ambient = !spec.compiler_required && spec.compiler.is_none();
+    let target = spec.target_dir.clone();
+    let fallback =
+        |reason| recovery::fallback(&candidate.directory, &candidate.name, &target, reason);
+    let _lock = match recovery::lock(&target, wait).map_err(|e| e.to_string())? {
+        Some(lock) => Some(lock),
+        None => {
+            if ambient && let Some(ready) = fallback("a build is running") {
+                *candidate = ready;
+                return Ok(());
+            }
+            recovery::lock(&target, true).map_err(|e| e.to_string())?
+        }
+    };
+    let result = (|| {
+        // Another process may have published this build while we waited.
+        let directory = spec
+            .manifest_path
+            .parent()
+            .ok_or("missing manifest directory")?;
+        if spec.shared_target.is_some() {
+            let file = source::packaged_single_file(&candidate.directory)
+                .unwrap_or_else(|| candidate.directory.clone());
+            let metadata = crate::single_file::prepare_with_compiler(
+                &file,
+                &candidate.name,
+                directory,
+                spec.compiler.as_deref(),
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            candidate.version = metadata.version.unwrap_or_else(|| "0.0.0".into());
+        }
+        spec.fingerprint = source::build_fingerprint(directory, spec.compiler.as_deref())
+            .map_err(|e| e.to_string())?;
+        if source::build_is_current(&target, &candidate.library, &spec.fingerprint) {
+            return Ok(spec.fingerprint.clone());
+        }
+        if source::build_failed_before(&target, &spec.fingerprint) {
+            return Err(std::fs::read_to_string(target.join(recovery::LOG)).unwrap_or_default());
+        }
+        recovery::invalidate(&target).map_err(|e| e.to_string())?;
+        source::build_locked(&candidate.name, &spec, &candidate.library)
+    })();
+    match result {
+        Ok(fingerprint) => {
+            candidate.fingerprint = fingerprint;
+            if ambient {
+                recovery::preserve(candidate, &target).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        Err(reason) => {
+            if ambient
+                && !wait
+                && let Some(ready) = fallback("the current build failed")
+            {
+                *candidate = ready;
+                return Ok(());
+            }
+            Err(reason)
+        }
+    }
+}
+
 impl Discovery {
     /// Build the source plugins whose library is missing or out of date with
-    /// `cargo build --release`. A build failure moves the plugin to `skipped` with the last
-    /// lines of cargo's stderr; the other plugins are unaffected. Plugins whose build is
-    /// current are not touched.
+    /// `cargo build --release`. Keep an ambient plugin's previous library on failure.
+    /// Without a usable fallback the plugin moves to `skipped` with the compiler error.
     pub fn build_pending(&mut self) {
         let mut ready = Vec::with_capacity(self.candidates.len());
         for mut candidate in std::mem::take(&mut self.candidates) {
             if let Some(spec) = candidate.build.take() {
-                match source::build(&candidate.name, &spec, &candidate.library) {
-                    Ok(fingerprint) => candidate.fingerprint = fingerprint,
+                match build_candidate(&mut candidate, spec, false) {
+                    Ok(()) => (),
                     Err(reason) => {
                         self.skipped.push(Skipped {
                             directory: candidate.directory,
@@ -482,7 +665,7 @@ pub fn fingerprint(root: &Path) -> Result<String> {
             let kind = entry.file_type().map_err(error)?;
             if entry.file_name() == "__pycache__"
                 || path.extension().is_some_and(|e| e == "pyc")
-                || (kind.is_dir() && entry.file_name().to_string_lossy().starts_with('.'))
+                || entry.file_name().to_string_lossy().starts_with('.')
             {
                 continue;
             }

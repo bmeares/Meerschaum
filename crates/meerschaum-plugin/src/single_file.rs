@@ -713,7 +713,7 @@ const RUNTIME_SOURCES: &[(&str, &str)] = runtime_sources![
 /// Generate the crate for `file` into `directory` and return what the file declares about
 /// itself (its version is the plugin's version).
 pub(crate) fn prepare(file: &Path, name: &str, directory: &Path) -> Result<SingleFileMetadata> {
-    prepare_with_compiler(file, name, directory, None)
+    prepare_with_compiler(file, name, directory, None, None)
 }
 
 pub(crate) fn prepare_with_compiler(
@@ -721,6 +721,7 @@ pub(crate) fn prepare_with_compiler(
     name: &str,
     directory: &Path,
     compiler: Option<&dyn crate::source::compiler::SourceCompiler>,
+    lock_target: Option<&Path>,
 ) -> Result<SingleFileMetadata> {
     let source = std::fs::read_to_string(file).map_err(error)?;
     let parsed = syn::parse_file(&source)
@@ -996,6 +997,12 @@ strip = "debuginfo"
     let lock = compiler
         .map(|compiler| compiler.lockfile(name).map_err(error))
         .transpose()?;
+    // Confined discovery must reject unsupported inputs before creating any
+    // cache files. Compilation and ambient discovery already hold this lock.
+    let _guard = lock_target
+        .map(|target| crate::source::recovery::lock(target, true))
+        .transpose()
+        .map_err(error)?;
     std::fs::create_dir_all(directory).map_err(error)?;
     for (filename, contents) in [
         (

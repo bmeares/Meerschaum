@@ -502,3 +502,31 @@ def installed_source_target(
     root, candidate, info = installed_plugin_location(name, plugins_dirs)
     relative = candidate.name if info['layout'] == 'file' else candidate.name + '/' + selected
     return root, relative
+
+
+NO_SOURCE = 'No Rust source is installed. Update or reinstall this plugin from a repository that provides source.'
+NO_CARGO = 'Editing Rust plugins requires Cargo on the server.'
+
+
+def rust_source(name, plugins_dirs=None, *, rights=None):
+    """Return (is Rust, edit refusal) from the installed entry, never a browser filename."""
+    from meerschaum import _core
+    root, path, info = installed_plugin_location(name, plugins_dirs)
+    if info['kind'] != 'Rust':
+        return False, None
+    if info['layout'] != 'file' and not (
+        (path / 'Cargo.toml').is_file()
+        or ((path / '.mrsm-shipped-source').is_file() and (path / f'{name}.rs').is_file())
+    ):
+        return True, NO_SOURCE
+    from meerschaum.config import paths
+    if root == (paths.ROOT_DIR_PATH / 'team_plugins').resolve():
+        if info['layout'] != 'file':
+            return True, 'The confined Rust compiler supports single-file plugins only.'
+        if rights is not None and not rights.viewer.is_isolated:
+            return True, 'Select the isolated writing team to build this plugin.'
+    if not _core.plugin_cargo_available():
+        return True, NO_CARGO
+    if name.startswith('-'):
+        return True, 'Rust plugin names starting with a dash cannot be built here.'
+    return True, None

@@ -428,11 +428,11 @@ pub(super) async fn select(
     state: &crate::state::AppState,
     name: &str,
     target: &str,
-    source: Vec<u8>,
-) -> Result<Vec<u8>, ApiError> {
+    source: &[u8],
+) -> Result<Option<(Vec<u8>, String)>, ApiError> {
     let path = directory(&super::archive_path(state, name)).join(format!("native-{target}"));
     if !tokio::fs::try_exists(&path).await.map_err(io_error)? {
-        return Ok(source);
+        return Ok(None);
     }
     let conn = state.instance();
     let record = super::record(name);
@@ -445,10 +445,11 @@ pub(super) async fn select(
         .await
         .map_err(|e| ApiError::exception("get_plugin_version", e))?;
     if let (Some(owner), Some(version)) = (owner, version) {
-        let key = release_key(&owner, &version, &meerschaum_core::sha256::digest(&source));
+        let digest = meerschaum_core::sha256::digest(source);
+        let key = release_key(&owner, &version, &digest);
         if let Some(binary) = read(path, key).await? {
-            return Ok(binary);
+            return Ok(Some((binary, digest)));
         }
     }
-    Ok(source)
+    Ok(None)
 }

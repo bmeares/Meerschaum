@@ -432,3 +432,61 @@ print('JSON:' + json.dumps(out))
     assert out['stale'] == 'changed'
     assert out['link'].startswith('ValueError: Linked source paths')
     assert out['leftovers'] == ['__init__.py', 'link']
+
+
+def test_rust_save_starts_a_private_server_build_and_requires_cargo(plugins_dir):
+    root, plugins = plugins_dir
+    (plugins / 'meter.rs').write_text('fn meter() {}')
+    (plugins / 'binary').mkdir()
+    (plugins / 'binary/plugin.toml').write_text('name="binary"')
+    result = _run(root, plugins, '''
+from types import SimpleNamespace
+from unittest.mock import patch
+from meerschaum import _core
+from meerschaum.api.dash.callbacks import plugins as page
+from meerschaum.api.dash._plugins import _build, _fs, _lifecycle
+from meerschaum.api.dash._plugins._policy import rights_for_session
+admin = sign_in('rust-editor', user_type='admin')
+reader = sign_in('rust-reader', role='operator')
+context = {'kind': 'installed', 'name': 'meter', 'edit': {'path': 'meter.rs'}}
+data = {'path': 'meter.rs', 'editing': True, 'digest': _fs.source_digest(b'fn meter() {}')}
+def save(session):
+    return page.plugin_source_action([1], 'meter.rs', context, data, 'broken', session)
+trigger = SimpleNamespace(triggered_id={'action': 'save'}, triggered=[{'value': 1}])
+with patch.object(page.dash, 'callback_context', trigger), patch.object(
+    _lifecycle, 'start_plugin_run', return_value=((True, 'Started'), 'execute-aabbccdd')
+) as start:
+    save(reader)
+    assert not start.called
+    with patch.object(_core, 'plugin_cargo_available', return_value=False):
+        assert _fs.rust_source('binary')[1] == _fs.NO_SOURCE
+        assert 'Cargo' in save(admin)[1].children
+        preview = page.show_plugin_source('meter.rs', context, admin)
+        edit = next(button for button in preview.children[0].children if 'plugin-source-edit' in getattr(button, 'className', ''))
+        assert edit.disabled and 'Cargo' in edit.title
+        assert not start.called
+    with patch.object(_core, 'plugin_cargo_available', return_value=True):
+        closed, alert = save(admin)
+    start.assert_called_once_with('build', 'meter', 'rust-editor', session_id=admin['session-id'])
+    assert closed['edit'] is None and 'Building' in alert[1].children.children
+record = {'origin':'console_plugins', 'owner':'rust-editor', 'plugin':'meter', 'action':'build'}
+job = SimpleNamespace(exists=lambda:True, status='running', sysargs=['verify','plugins','meter'],
+                      get_daemon_properties=lambda:{'mrsm_execution':record})
+def poll(session):
+    return _build.build_result('execute-aabbccdd', rights_for_session(session), job_loader=lambda name:job)
+assert poll(admin) is None
+job.status, job.result = 'stopped', (True, 'ok')
+assert poll(admin)[0]
+from meerschaum.config import paths
+import json
+diagnostic = paths.DAEMON_RESOURCES_PATH / 'execute-aabbccdd' / 'plugin-build.json'
+diagnostic.parent.mkdir(parents=True, exist_ok=True)
+diagnostic.write_text(json.dumps({'plugin': 'meter', 'detail': 'expected expression'}))
+job.result = (False, "The previous version of 'meter' is still in use.")
+success, message, detail = poll(admin)
+assert not success and 'previous version' in message and detail == 'expected expression'
+assert poll(reader)[2] is None
+record['owner'] = 'rust-reader'
+assert poll(reader)[2] is None
+''')
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -55,6 +55,9 @@ pub fn native_source(path: &Path) -> Option<PathBuf> {
     if path.is_file() {
         return Some(path.to_path_buf());
     }
+    if let Some(file) = meerschaum_plugin::source::packaged_single_file(path) {
+        return Some(file);
+    }
     let manifest = std::fs::read_to_string(path.join("Cargo.toml")).ok()?;
     let cargo: toml::Value = toml::from_str(&manifest).ok()?;
     let relative = cargo
@@ -62,6 +65,14 @@ pub fn native_source(path: &Path) -> Option<PathBuf> {
         .and_then(|lib| lib.get("path"))
         .and_then(toml::Value::as_str)
         .unwrap_or("src/lib.rs");
+    if !Path::new(relative).components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return None;
+    }
     let source = path.join(relative);
     source.is_file().then_some(source)
 }
@@ -69,6 +80,8 @@ pub fn native_source(path: &Path) -> Option<PathBuf> {
 /// Native descriptors carry versions without importing the plugin; a single `.rs` file declares
 /// `const VERSION: &str = "...";` (none when it does not).
 pub fn native_version(path: &Path) -> Option<String> {
+    let single = meerschaum_plugin::source::packaged_single_file(path);
+    let path = single.as_deref().unwrap_or(path);
     if path.is_file() {
         return meerschaum_plugin::source::single_file_metadata(path)
             .ok()?
@@ -485,6 +498,31 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Extract into a second tree. The target package supplies the library and runtime
+/// assets, and stays intact if any part of the source archive is unusable.
+pub(super) fn stage_native_source(
+    binary: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let stage = tempfile::tempdir_in(binary.parent().ok_or("missing package parent")?)?;
+    extract_archive(bytes, stage.path())?;
+    let package = stage.path().join(name);
+    let single = stage.path().join(format!("{name}.rs"));
+    if std::fs::read_dir(stage.path())?.count() != 1 {
+        return Err("unexpected archive members".into());
+    }
+    if single.is_file() {
+        std::fs::create_dir(&package)?;
+        std::fs::rename(&single, package.join(format!("{name}.rs")))?;
+    } else if !package.join("Cargo.toml").is_file() || native_source(&package).is_none() {
+        return Err("missing crate sources".into());
+    }
+    copy_path(binary, &package)?;
+    meerschaum_plugin::source::record_shipped_source(&package)?;
+    Ok(stage)
+}
+
 /// `os.path.abspath`: make absolute and collapse `.` and `..` lexically.
 fn absolute_lexical(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
@@ -834,6 +872,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(native_version(&file), Some("2.0.1".into()));
+        let package = dir.path().join("rusty");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("plugin.toml"), "name='rusty'\nversion='1.0.0'").unwrap();
+        std::fs::copy(&file, package.join("rusty.rs")).unwrap();
+        meerschaum_plugin::source::record_shipped_source(&package).unwrap();
+        assert_eq!(native_version(&package), Some("2.0.1".into()));
         std::fs::write(&file, "#[make_action]\nfn go() {}\n").unwrap();
         assert_eq!(native_version(&file), None);
     }

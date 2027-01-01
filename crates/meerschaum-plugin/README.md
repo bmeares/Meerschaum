@@ -101,7 +101,7 @@ during a build is included in the stamped fingerprint, so it does not cause a re
 the `plugin.toml` name and `[lib] crate-type` must contain `cdylib`; otherwise the plugin is
 skipped as invalid. Without `cargo` the plugin is skipped with `Warning: Skipping native plugin
 at '<dir>': it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or
-ship lib<name>.<ext>)`; a failed build is skipped with the last 20 lines of cargo's stderr. The
+ship lib<name>.<ext>)`; a failed build without an earlier library reports the tail of Cargo’s stderr. The
 other plugins still load.
 
 * **Fingerprint.** For a source plugin `Candidate::fingerprint` is the content hash of
@@ -114,10 +114,11 @@ other plugins still load.
   (`<build>/<name>/release/lib<libname>.<ext>`; hyphens in the package name become underscores);
   `Candidate::source_crate` is true and the manifest entry gets a `library` field with the path.
 * **Failed builds are remembered.** A failed build writes `<build>/<name>/mrsm-build-failed` with the
-  source fingerprint; until the sources change or the build directory is deleted the plugin is skipped
-  with `the last build failed; edit the sources or delete '<dir>' to retry` and cargo is not run.
-* **A shipped library.** If `lib<name>.<ext>` exists next to the sources it is used unless a build
-  input is newer than it; when it is stale and there is no `cargo`, it is still used, with a warning
+  source fingerprint. Until the sources change or the build directory is deleted, discovery
+  uses the last successful library or the shipped library with a warning, if available.
+  `mrsm verify plugins <name>` reports the current build’s error even when a library is usable.
+* **A shipped library.** A repository install records the source fingerprint beside
+  `lib<name>.<ext>`. Without a record, the library is used unless a build input is newer than it; when it is stale and there is no `cargo`, it is still used, with a warning
   (`Using native plugin at '<dir>': its library is older than the sources and was not rebuilt`).
 * **API.** `discover_report` / `discover_report_in(dirs, build_dir)` only scan: a source plugin that
   needs building comes back with `Candidate::build` set and no library yet.

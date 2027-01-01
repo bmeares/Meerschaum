@@ -11,6 +11,9 @@ use crate::{Result, error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub mod compiler;
+pub(crate) mod recovery;
+pub use recovery::forget_last_good;
+
 use compiler::{CompileRequest, SourceCompiler};
 use std::{
     ffi::OsString,
@@ -19,6 +22,52 @@ use std::{
     sync::Arc,
     time::SystemTime,
 };
+
+pub(crate) const SHIPPED: &str = ".mrsm-shipped-source";
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ShippedSource {
+    pub name: String,
+    pub version: String,
+    pub fingerprint: String,
+}
+
+pub(crate) fn shipped_source(directory: &Path) -> Option<ShippedSource> {
+    serde_json::from_slice(&std::fs::read(directory.join(SHIPPED)).ok()?).ok()
+}
+
+/// Bind a repository library to the extracted sources, independent of archive mtimes.
+pub fn record_shipped_source(directory: &Path) -> Result<()> {
+    let text = std::fs::read_to_string(directory.join("plugin.toml")).map_err(error)?;
+    let descriptor: toml::Value = toml::from_str(&text).map_err(error)?;
+    let field = |key: &str| {
+        descriptor
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| error("invalid plugin descriptor"))
+    };
+    let record = ShippedSource {
+        name: field("name")?,
+        version: field("version")?,
+        fingerprint: source_fingerprint(directory)?,
+    };
+    write_stamp(
+        directory,
+        SHIPPED,
+        &serde_json::to_string(&record).map_err(error)?,
+    )
+    .map_err(error)
+}
+
+/// A canonical single-file plugin installed inside its binary package.
+pub fn packaged_single_file(directory: &Path) -> Option<PathBuf> {
+    if is_source_crate(directory) || !directory.join(SHIPPED).is_file() {
+        return None;
+    }
+    let file = directory.join(format!("{}.rs", directory.file_name()?.to_str()?));
+    file.is_file().then_some(file)
+}
 
 /// A source plugin whose library still has to be built.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +132,9 @@ pub fn read_crate(directory: &Path) -> Result<CrateInfo> {
         .and_then(|n| n.as_str())
         .unwrap_or(&package_name)
         .replace('-', "_");
+    if library_name.is_empty() || library_name.contains(['/', '\\', ':', '\0']) {
+        return Err(error("invalid library name in Cargo.toml"));
+    }
     let cdylib = lib
         .and_then(|l| l.get("crate-type").or_else(|| l.get("crate_type")))
         .and_then(|t| t.as_array())
@@ -258,6 +310,15 @@ pub fn build(
     spec: &SourceBuild,
     library: &Path,
 ) -> std::result::Result<String, String> {
+    let _lock = recovery::lock(&spec.target_dir, true).map_err(|e| e.to_string())?;
+    build_locked(name, spec, library)
+}
+
+pub(crate) fn build_locked(
+    name: &str,
+    spec: &SourceBuild,
+    library: &Path,
+) -> std::result::Result<String, String> {
     if spec.compiler_required && spec.compiler.is_none() {
         return Err("The confined build lost its host-owned compiler policy.".into());
     }
@@ -354,7 +415,7 @@ fn run_cargo(name: &str, spec: &SourceBuild, library: &Path) -> std::result::Res
 }
 
 /// Write `<target_dir>/<file>` atomically (a unique temporary sibling, then rename).
-fn write_stamp(target_dir: &Path, file: &str, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_stamp(target_dir: &Path, file: &str, content: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(target_dir)?;
     let temp = target_dir.join(format!("{file}.{}.tmp", std::process::id()));
     std::fs::write(&temp, content)

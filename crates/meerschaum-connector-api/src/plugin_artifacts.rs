@@ -4,6 +4,8 @@
 pub const HOST_TARGET: &str = env!("MRSM_PLUGIN_TARGET");
 /// A GET with this header accepts a matching native archive or the ordinary source archive.
 pub const TARGET_HEADER: &str = "x-mrsm-plugin-target";
+/// Returned only with a target archive, binding it to its canonical source.
+pub const SOURCE_HEADER: &str = "x-mrsm-plugin-source-sha256";
 /// The repository's maximum compressed archive (including the multipart envelope on upload).
 pub const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 

@@ -97,9 +97,11 @@ def _request(
     return False, "The server answered with something unexpected.", answer
 
 
-def start_plugin_action(action: str, plugin: str, username: Optional[str]) -> Tuple[SuccessTuple, Optional[str]]:
+def start_plugin_action(
+    action: str, plugin: str, username: Optional[str], *, session_id: Optional[str] = None,
+) -> Tuple[SuccessTuple, Optional[str]]:
     """
-    Ask the server to start the plugin `action` (`install`, `reinstall`, `update`, `uninstall`)
+    Ask the server to start the plugin `action` (`install`, `reinstall`, `update`, `uninstall`, `build`)
     on `plugin` as `username`'s console run. Returns `((success, message), job name)`.
     """
     success, message, body = _request(
@@ -107,6 +109,7 @@ def start_plugin_action(action: str, plugin: str, username: Optional[str]) -> Tu
         f"/execute/plugins/{_quote(plugin)}",
         username,
         {'action': str(action)},
+        session_id=session_id,
     )
     job = body.get('job') if isinstance(body, dict) else None
     if success and not job:

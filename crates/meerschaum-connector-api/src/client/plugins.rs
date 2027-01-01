@@ -133,6 +133,59 @@ impl APIConnector {
             .await
     }
 
+    /// Negotiate the target archive, then fetch only the source bound to that release.
+    /// Retain a usable binary even if the second request or the single retry fails.
+    pub async fn plugin_release(
+        &self,
+        name: &str,
+        unpack: bool,
+    ) -> ConnectorResult<(ApiResponse, Option<Vec<u8>>)> {
+        use crate::plugin_artifacts::{MAX_ARCHIVE_BYTES, SOURCE_HEADER};
+        use meerschaum_core::sha256;
+        let url = plugin_r_url(name);
+        let options = if unpack {
+            RequestOptions::default()
+        } else {
+            Self::plugin_install_options()
+        };
+        if options.headers.is_empty() {
+            return Ok((self.get(&url, options).await?, None));
+        }
+        let bounded = self.with_response_byte_limit(MAX_ARCHIVE_BYTES);
+        let fetch = || bounded.request_with_headers(super::Method::Get, &url, options.clone());
+        let (mut response, mut headers) = fetch().await?;
+        for attempt in 0..2 {
+            let Some(digest) = headers
+                .get(SOURCE_HEADER)
+                .and_then(|h| h.to_str().ok())
+                .filter(|s| sha256::valid_digest(s) && response.status == 200)
+            else {
+                break;
+            };
+            let Ok(source) = bounded.download_plugin(name).await else {
+                break;
+            };
+            if sha256::digest(&source) == digest {
+                return Ok((response, Some(source)));
+            }
+            if attempt == 0
+                && let Ok((next, fields)) = fetch().await
+                && next.status == 200
+                && fields
+                    .get(SOURCE_HEADER)
+                    .and_then(|h| h.to_str().ok())
+                    .is_some_and(sha256::valid_digest)
+                && next.bytes.starts_with(&[0x1f, 0x8b])
+            {
+                response = next;
+                headers = fields;
+            } else {
+                break;
+            }
+        }
+        Ok((response, None))
+    }
+
     /// Download the archive for an installation using the same error contract as a plain download.
     pub async fn download_installable_plugin(&self, name: &str) -> ConnectorResult<Vec<u8>> {
         self.download_plugin_with(name, Self::plugin_install_options())
@@ -145,6 +198,11 @@ impl APIConnector {
         options: RequestOptions,
     ) -> ConnectorResult<Vec<u8>> {
         let r = self.get(&plugin_r_url(name), options).await?;
+        Self::plugin_archive_response(name, r)
+    }
+
+    /// Decode the repository's ordinary archive or error response.
+    pub fn plugin_archive_response(name: &str, r: ApiResponse) -> ConnectorResult<Vec<u8>> {
         let is_text = r.content_type.contains("json");
         if is_text || !r.ok() {
             let fail = format!("Failed to download binary for plugin '{name}'.");

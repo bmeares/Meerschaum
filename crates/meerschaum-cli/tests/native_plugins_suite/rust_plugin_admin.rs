@@ -209,7 +209,7 @@ fn register_rust_uploads_sources_and_keeps_dependency_metadata() {
         &env,
     );
     assert!(run.success, "{}", run.text());
-    // Read paths only: the real shipped library is binary.
+    // The canonical release must exclude the shipped binary.
     let upload = repo.upload("native_demo").unwrap();
     let start = upload.windows(2).position(|w| w == [0x1f, 0x8b]).unwrap();
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&upload[start..]));
@@ -244,7 +244,30 @@ fn register_rust_uploads_sources_and_keeps_dependency_metadata() {
     let mut decoder = flate2::bufread::GzDecoder::new(gzip);
     decoder.read_to_end(&mut Vec::new()).unwrap();
     let compressed_len = gzip.len() - decoder.get_ref().len();
-    repo.publish("native_demo", gzip[..compressed_len].to_vec());
+    assert!(!paths.iter().any(|p| {
+        p.ends_with(&meerschaum_plugin::discovery::library_name("native_demo"))
+            || p.contains(".mrsm-shipped")
+    }));
+    let binary = Home::new();
+    install_native_demo(&binary.plugins);
+    let target = meerschaum_cli::native::plugin_admin::plugin_archive(
+        std::slice::from_ref(&binary.plugins),
+        "native_demo",
+        false,
+    )
+    .unwrap();
+    let canonical = &gzip[..compressed_len];
+    repo.publish("native_demo", canonical.to_vec());
+    repo.target(
+        "native_demo",
+        target,
+        meerschaum_core::sha256::digest(canonical),
+    );
+    let env = [
+        (key.as_str(), value.as_str()),
+        NO_PYTHON,
+        ("CARGO", "/missing/cargo"),
+    ];
     let receiver = Home::new();
     let run = receiver.run_with(
         &["install", "plugins", "native_demo", "-r", "api:loop"],
@@ -437,11 +460,127 @@ async fn plugin_artifact_installs_from_a_real_repository_without_cargo() {
     let installed = install();
     assert!(installed.success, "{}", installed.text());
     assert!(receiver.plugins.join("hello/plugin.toml").is_file());
+    assert_eq!(
+        std::fs::read_to_string(receiver.plugins.join("hello/hello.rs")).unwrap(),
+        source
+    );
+    #[cfg(unix)]
+    {
+        let receipt = receiver.root.join("edited.rs");
+        let edit = receiver.run_input(
+            &["edit", "plugins", "hello"],
+            "\n",
+            &[
+                (
+                    "EDITOR",
+                    r#"sh -c 'cp "$1" "$MRSM_TEST_EDITOR_RECEIPT"' --"#,
+                ),
+                ("MRSM_TEST_EDITOR_RECEIPT", receipt.to_str().unwrap()),
+                ("CARGO", "/missing/cargo"),
+                NO_PYTHON,
+            ],
+        );
+        assert!(edit.success, "{}", edit.text());
+        assert_eq!(std::fs::read_to_string(receipt).unwrap(), source);
+    }
+    let archived = meerschaum_cli::native::plugin_admin::plugin_archive(
+        std::slice::from_ref(&receiver.plugins),
+        "hello",
+        false,
+    )
+    .unwrap();
+    let mut unpacked = tar::Archive::new(flate2::read::GzDecoder::new(&archived[..]));
+    let files: Vec<_> = unpacked
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().into_owned())
+        .collect();
+    assert_eq!(files, [std::path::PathBuf::from("hello.rs")]);
     let ran = receiver.run_with(&["greet"], &env);
     assert!(
         ran.success && ran.text().contains("from the prebuilt plugin"),
         "{}",
         ran.text()
     );
+    let removed = receiver.run_with(&["uninstall", "plugins", "hello", "--yes"], &env);
+    assert!(
+        removed.success && !receiver.plugins.join("hello").exists(),
+        "{}",
+        removed.text()
+    );
     serving.abort();
+}
+
+#[test]
+fn missing_or_mismatched_source_keeps_the_binary_without_cargo() {
+    let publisher = Home::new();
+    install_native_demo(&publisher.plugins);
+    let target = meerschaum_cli::native::plugin_admin::plugin_archive(
+        std::slice::from_ref(&publisher.plugins),
+        "native_demo",
+        false,
+    )
+    .unwrap();
+    for mismatch in [false, true] {
+        let home = Home::new();
+        let repo = Repo::start();
+        if mismatch {
+            repo.publish("native_demo", archive(&[("native_demo.rs", "bad")]));
+            repo.target("native_demo", target.clone(), "0".repeat(64));
+        } else {
+            repo.publish("native_demo", target.clone());
+        }
+        let (key, value) = repo.connector("loop");
+        let run = home.run_with(
+            &["install", "plugins", "native_demo", "-r", "api:loop"],
+            &[(&key, &value), NO_PYTHON, ("CARGO", "/missing/cargo")],
+        );
+        assert!(
+            run.success && run.text().contains("without source"),
+            "{}",
+            run.text()
+        );
+        assert_eq!(
+            repo.count("/plugins/native_demo"),
+            if mismatch { 4 } else { 1 }
+        );
+        assert!(!home.plugins.join("native_demo/native_demo.rs").exists());
+        assert!(
+            home.plugins
+                .join("native_demo")
+                .join(meerschaum_plugin::discovery::library_name("native_demo"))
+                .is_file()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_rejects_failed_source_even_with_a_shipped_library() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    install_native_demo(&home.plugins);
+    home.write_plugin(
+        "native_demo/Cargo.toml",
+        "[package]\nname='native_demo'\n[lib]\ncrate-type=['cdylib']\n",
+    );
+    let dir = home.plugins.join("native_demo");
+    meerschaum_plugin::source::record_shipped_source(&dir).unwrap();
+    home.write_plugin("native_demo/src/lib.rs", "bad");
+    let cargo = home.root.join("cargo");
+    std::fs::write(
+        &cargo,
+        "#!/bin/sh\necho 'error: invalid expression' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = home.run_with(
+        &["verify", "plugins", "native_demo"],
+        &[NO_PYTHON, ("CARGO", cargo.to_str().unwrap())],
+    );
+    assert!(
+        !run.success && run.text().contains("invalid expression"),
+        "{}",
+        run.text()
+    );
 }

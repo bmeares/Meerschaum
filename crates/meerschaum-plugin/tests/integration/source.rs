@@ -320,8 +320,108 @@ fn a_failed_build_is_remembered_until_the_sources_change_or_the_build_dir_is_rem
     let mut fourth = fx.scan(Some(&failing));
     fourth.build_pending();
     assert_eq!(fx.builds(), 3);
-    assert!(fx.scan(Some(&working)).candidates.is_empty());
+    let previous = fx.scan(Some(&working));
+    assert!(previous.skipped.is_empty());
+    assert!(
+        previous.candidates[0]
+            .warning
+            .as_ref()
+            .unwrap()
+            .contains("mrsm-build-error.txt")
+    );
+    assert!(previous.candidates[0].build.is_none());
     std::fs::remove_dir_all(fx.build_dir()).unwrap();
     let retry = fx.scan(Some(&working));
     assert!(retry.skipped.is_empty() && retry.candidates[0].build.is_some());
+}
+
+#[test]
+fn shipped_record_lock_and_failed_rebuild_keep_a_working_library() {
+    let fx = Fixture::new();
+    let dir = fx.crate_dir("native_demo", "native_demo", true);
+    let shipped = dir.join(discovery::library_name("native_demo"));
+    std::fs::copy(library("native_demo"), &shipped).unwrap();
+    meerschaum_plugin::source::record_shipped_source(&dir).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&shipped)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let original = fx.scan(None);
+    assert!(original.candidates[0].build.is_none());
+    let descriptor = dir.join("plugin.toml");
+    let saved = std::fs::read(&descriptor).unwrap();
+    std::fs::write(&descriptor, "version = ").unwrap();
+    let broken = fx.scan(None);
+    assert_eq!(broken.candidates[0].library, shipped);
+    assert!(broken.candidates[0].warning.is_some());
+    std::fs::write(&descriptor, saved).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "// changed").unwrap();
+    let mut changed = fx.scan(Some(&fx.fake_cargo(true)));
+    assert_ne!(
+        discovery::manifest_cache_key(&original.candidates),
+        discovery::manifest_cache_key(&changed.candidates)
+    );
+    changed.build_pending();
+    assert_eq!(changed.candidates[0].library, shipped);
+    assert!(changed.candidates[0].warning.is_some());
+    std::fs::write(dir.join("src/lib.rs"), "// good").unwrap();
+    let mut built = fx.scan(Some(&fx.fake_cargo(false)));
+    built.build_pending();
+    let output = &built.candidates[0].library;
+    std::fs::write(output, "damaged by next build").unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "// later").unwrap();
+    let lock = std::fs::File::open(fx.build_dir().join("native_demo/mrsm-build.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut busy = fx.scan(Some(&fx.fake_cargo(true)));
+    busy.build_pending();
+    assert!(
+        busy.candidates[0]
+            .warning
+            .as_deref()
+            .unwrap()
+            .contains("running")
+    );
+    assert_eq!(fx.builds(), 2);
+    drop(lock);
+    let mut failed = fx.scan(Some(&fx.fake_cargo(true)));
+    failed.build_pending();
+    let previous = &failed.candidates[0];
+    assert_ne!(previous.library, shipped);
+    assert_eq!(
+        std::fs::read(&previous.library).unwrap(),
+        std::fs::read(&shipped).unwrap()
+    );
+    meerschaum_plugin::source::forget_last_good(&fx.build_dir(), "native_demo", &dir);
+    assert!(!previous.library.exists());
+    assert_eq!(fx.scan(None).candidates[0].library, shipped);
+    assert_eq!(fx.builds(), 3);
+}
+
+#[test]
+fn overlapping_requests_build_the_latest_edit_only_once() {
+    let fx = Fixture::new();
+    let dir = fx.crate_dir("native_demo", "native_demo", true);
+    let cargo = fx.fake_cargo(false);
+    let mut first = fx.scan(Some(&cargo));
+    std::fs::write(dir.join("src/lib.rs"), "// second save").unwrap();
+    let mut second = fx.scan(Some(&cargo));
+    std::thread::scope(|scope| {
+        scope.spawn(|| first.build_pending());
+        second.build_pending();
+    });
+    assert!(first.skipped.is_empty(), "{:?}", first.skipped);
+    assert!(second.skipped.is_empty(), "{:?}", second.skipped);
+    assert_eq!(fx.builds(), 1);
+    let latest = fx.scan(Some(&cargo));
+    assert!(latest.candidates[0].build.is_none());
+    assert_eq!(
+        first.candidates[0].fingerprint,
+        latest.candidates[0].fingerprint
+    );
+    assert_eq!(
+        second.candidates[0].fingerprint,
+        latest.candidates[0].fingerprint
+    );
 }

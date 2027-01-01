@@ -3,7 +3,7 @@
 mod artifacts;
 pub(crate) mod teams;
 
-use meerschaum_connector_api::plugin_artifacts::{TARGET_HEADER, valid_target};
+use meerschaum_connector_api::plugin_artifacts::{SOURCE_HEADER, TARGET_HEADER, valid_target};
 use std::path::PathBuf;
 
 use axum::Router;
@@ -443,10 +443,21 @@ async fn get_plugin(ctx: Ctx, Path(name): Path<String>) -> ApiResult {
     let path = archive_path(&ctx.state, &name);
     match tokio::fs::read(&path).await {
         Ok(mut bytes) => {
-            if let Some(target) = target.filter(|_| caller.is_none()) {
-                bytes = artifacts::select(&ctx.state, &name, target, bytes).await?;
+            let mut digest = None;
+            if let Some(target) = target.filter(|_| caller.is_none())
+                && let Some((binary, hash)) =
+                    artifacts::select(&ctx.state, &name, target, &bytes).await?
+            {
+                bytes = binary;
+                digest = Some(hash);
             }
             let mut resp = (StatusCode::OK, bytes).into_response();
+            if let Some(hash) = digest {
+                resp.headers_mut().insert(
+                    SOURCE_HEADER,
+                    HeaderValue::from_str(&hash).expect("hex digest"),
+                );
+            }
             resp.headers_mut().insert(
                 header::VARY,
                 HeaderValue::from_static("authorization, x-mrsm-plugin-target"),

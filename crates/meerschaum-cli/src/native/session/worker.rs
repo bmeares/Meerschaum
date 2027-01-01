@@ -397,6 +397,25 @@ impl Session {
         self.manifest(config)
     }
 
+    /// Verify one native source with the same trusted compiler as normal discovery.
+    pub(crate) fn verify_source(
+        &self,
+        config: &Config,
+        path: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        let compiler = self
+            .source_compiler
+            .get_or_init(|| crate::team::sandbox::source_compiler_policy().unwrap_or_default());
+        let cache = crate::native_plugins::cache_path(&config.paths().root_dir);
+        meerschaum_plugin::discovery::verify_source(
+            path,
+            name,
+            &meerschaum_plugin::discovery::build_dir_for_cache(&cache),
+            compiler,
+        )
+    }
+
     /// `reload`: rebuild the Python manifest unconditionally in a fresh worker, re-open the
     /// native plugins and recycle the worker pool.
     pub fn reload_plugins(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {

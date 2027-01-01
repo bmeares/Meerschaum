@@ -30,7 +30,8 @@ import dash_bootstrap_components as dbc
 
 from meerschaum.api.dash import ui
 from meerschaum.api.dash.components import alert_from_success_tuple
-from meerschaum.api.dash._plugins import _lifecycle
+from meerschaum.api.dash._plugins import _build, _lifecycle
+from meerschaum.api.dash._plugins._fs import rust_source
 from meerschaum.api.dash._plugins._placement import can_edit_source
 from meerschaum.api.dash._plugins._archives import suggested_name
 from meerschaum.api.dash._plugins._policy import rights_for_session
@@ -185,9 +186,16 @@ def show_plugin_source(selected, context, session):
     try:
         source, digest = _lifecycle.read_source_with_digest(kind, context.get('name'), selected, rights)
         editable = kind == 'installed' and can_edit_source(rights, context.get('name'))
+        refusal = (
+            rust_source(context.get('name'), rights=rights)[1] if editable else None
+        )
         editing = context.get('edit')
-        in_editor = bool(editable and isinstance(editing, dict) and editing.get('path') == selected)
-        return source_preview(selected, source, digest=digest, editable=editable, editing=in_editor)
+        in_editor = bool(
+            editable and not refusal and isinstance(editing, dict) and editing.get('path') == selected
+        )
+        return source_preview(
+            selected, source, digest=digest, editable=editable, editing=in_editor, refusal=refusal,
+        )
     except PermissionError:
         return 'Plugin source is not available to your account.'
     except Exception:
@@ -232,7 +240,42 @@ def plugin_source_action(clicks, selected, context, data, text, session):
     )
     if not success:
         return no_update, _source_alert(False, message)
-    return closed, _source_alert(True, message)
+    name = context.get('name')
+    try:
+        native, _ = rust_source(name)
+    except (OSError, ValueError):
+        return closed, _source_alert(False, f"{message} The installed plugin changed. Reopen it.")
+    if not native:
+        return closed, _source_alert(True, message)
+    (started, detail), job = _lifecycle.start_plugin_run(
+        'build', name, rights.viewer.username, session_id=(session or {}).get('session-id'),
+    )
+    if not started or not job:
+        return closed, _source_alert(False, f"{message} Could not start the build. {detail}")
+    # Each save replaces the previous poller, so its result cannot replace a later save's.
+    return closed, [
+        dcc.Interval(id={'type': 'plugin-build-poll', 'job': job}, interval=1000),
+        html.Div(
+            dbc.Alert(f"{message} Building plugin '{name}'…", color='info'),
+            id={'type': 'plugin-build-result', 'job': job},
+        ),
+    ]
+
+
+@group.callback(
+    Output({'type': 'plugin-build-result', 'job': MATCH}, 'children'),
+    Output({'type': 'plugin-build-poll', 'job': MATCH}, 'disabled'),
+    Input({'type': 'plugin-build-poll', 'job': MATCH}, 'n_intervals'),
+    State({'type': 'plugin-build-poll', 'job': MATCH}, 'id'),
+    State('session-store', 'data'),
+    prevent_initial_call=True,
+)
+def watch_source_build(ticks, poll, session):
+    result = _build.build_result(poll.get('job'), rights_for_session(session))
+    if result is None:
+        raise PreventUpdate
+    success, message, detail = result
+    return _source_alert(success, [message, html.Pre(detail)] if detail else message), True
 
 
 def _source_alert(success: bool, message: str):

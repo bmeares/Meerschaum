@@ -149,6 +149,7 @@ pub fn bootstrap_plugin<'py>(
 
 /// Register the bindings.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(plugin_cargo_available, m)?)?;
     m.add_function(wrap_pyfunction!(bootstrap_plugin_choices, m)?)?;
     m.add_function(wrap_pyfunction!(bootstrap_plugin, m)?)?;
     m.add_function(wrap_pyfunction!(plugin_archive, m)?)?;
@@ -215,4 +216,10 @@ pub fn plugin_archive<'py>(
     out.set_item("version", version)?;
     out.set_item("description", description)?;
     Ok(out)
+}
+
+/// Whether the native plugin builder can find Cargo on this host.
+#[pyfunction]
+fn plugin_cargo_available() -> bool {
+    meerschaum_plugin::source::find_cargo().is_some()
 }

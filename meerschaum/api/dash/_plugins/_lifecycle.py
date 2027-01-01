@@ -552,6 +552,8 @@ def start_plugin_run(
     action: str,
     name: str,
     username: Optional[str],
+    *,
+    session_id: Optional[str] = None,
 ) -> Tuple[SuccessTuple, Optional[str]]:
     """
     Ask the Main API to start the plugin `action` (`install`, `reinstall`, `update`,
@@ -563,11 +565,13 @@ def start_plugin_run(
     """
     if not is_safe_plugin_name(name):
         return (False, f"Invalid plugin name '{name}'."), None
-    if action not in ACTION_WORDS:
+    if action != 'build' and action not in ACTION_WORDS:
         return (False, f"Unknown plugin action '{action}'."), None
     from meerschaum.api.dash._server_jobs import start_package_install, start_plugin_action
     if action == 'packages':
         return start_package_install(name, username)
+    if action == 'build':
+        return start_plugin_action(action, name, username, session_id=session_id or '')
     return start_plugin_action(action, name, username)
 
 
@@ -593,6 +597,8 @@ def plugin_run_record(job: Any, username: Optional[str]) -> Optional[Dict[str, s
     if record.get('origin') != 'console_plugins':
         return None
     plugin, action = record.get('plugin'), record.get('action')
+    if action == 'build' and is_safe_plugin_name(plugin) and sysargs == ['verify', 'plugins', plugin]:
+        return {'plugin': plugin, 'action': action}
     if not is_safe_plugin_name(plugin) or action not in ('install', 'reinstall', 'update', 'uninstall'):
         return None
     verb = 'uninstall' if action == 'uninstall' else 'install'
@@ -634,6 +640,8 @@ def reconcile_plugin_run(
             exists = bool(is_visible(job))
         ### Only a plugin run this console started for this user is reconciled.
         record = plugin_run_record(job, viewer.username) if exists else None
+        if record and record['action'] == 'build':
+            return {'status': 'denied'}
         exists = exists and record is not None
         if exists:
             props = (

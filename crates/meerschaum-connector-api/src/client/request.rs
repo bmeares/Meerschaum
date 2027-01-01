@@ -323,6 +323,15 @@ impl APIConnector {
         r_url: &str,
         opts: RequestOptions,
     ) -> ConnectorResult<ApiResponse> {
+        Ok(self.request_with_headers(method, r_url, opts).await?.0)
+    }
+
+    pub(super) async fn request_with_headers(
+        &self,
+        method: Method,
+        r_url: &str,
+        opts: RequestOptions,
+    ) -> ConnectorResult<(ApiResponse, reqwest::header::HeaderMap)> {
         if meerschaum_connector::mutation::current().is_some() && !method.is_safe() {
             let handshake = method == Method::Post
                 && !opts.use_token
@@ -338,7 +347,7 @@ impl APIConnector {
         let replay = (self.request_authentication.is_none() && opts.use_token && method.is_safe())
             .then(|| opts.clone());
         let (response, sent) = self.send_request(method, r_url, opts).await?;
-        if response.status != 401 {
+        if response.0.status != 401 {
             return Ok(response);
         }
         let Some(sent) = sent else {
@@ -386,7 +395,7 @@ impl APIConnector {
         method: Method,
         r_url: &str,
         opts: RequestOptions,
-    ) -> ConnectorResult<(ApiResponse, Option<String>)> {
+    ) -> ConnectorResult<((ApiResponse, reqwest::header::HeaderMap), Option<String>)> {
         let url = self.request_url(r_url, &opts.query);
         let mut sent = None;
         let mut req = self
@@ -464,7 +473,7 @@ impl APIConnector {
             .build()
             .map_err(|e| ConnectorError::Backend(e.to_string()))?;
         self.authenticate_request(&mut request)?;
-        let response = self.http.execute(request).await.map_err(|e| {
+        let mut response = self.http.execute(request).await.map_err(|e| {
             if let Some(message) = self.connect_failure(&e) {
                 return ConnectorError::Backend(message);
             }
@@ -484,13 +493,17 @@ impl APIConnector {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
+        let headers = std::mem::take(response.headers_mut());
         let bytes = self.response_bytes(response).await?;
         Ok((
-            ApiResponse {
-                status,
-                content_type,
-                bytes,
-            },
+            (
+                ApiResponse {
+                    status,
+                    content_type,
+                    bytes,
+                },
+                headers,
+            ),
             sent,
         ))
     }

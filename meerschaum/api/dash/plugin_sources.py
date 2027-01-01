@@ -75,6 +75,13 @@ def build_source_browser(
         return None
     try:
         files = _lifecycle.source_files(kind, name, rights)
+        if kind == 'installed':
+            from ._plugins._fs import NO_SOURCE, rust_source
+            _, refusal = rust_source(name, rights=rights)
+            if refusal == NO_SOURCE:
+                return ui.section('Source', dbc.Alert(refusal, color='secondary'))
+            if refusal:
+                edit = False
     except Exception:
         return dbc.Alert('Source preview is unavailable for this plugin.', color='secondary')
     if not files:
@@ -148,7 +155,7 @@ def source_tree(files, selected):
     return html.Nav(branch(tree), className='plugin-source-tree', **{'aria-label': 'Plugin files'})
 
 
-def _source_action_button(action: str, label: str, icon: str, style: str):
+def _source_action_button(action: str, label: str, icon: str, style: str, refusal=None):
     """Edit, Save or Cancel in a file's toolbar (`callbacks/plugins.py::plugin_source_action`)."""
     from dash import html
     from meerschaum.api.dash.components import build_icon
@@ -158,7 +165,9 @@ def _source_action_button(action: str, label: str, icon: str, style: str):
         n_clicks=0,
         id={'type': 'plugin-source-action', 'action': action},
         className=f'btn btn-sm {style} plugin-source-action plugin-source-{action}',
-        title=label,
+        title=refusal or label,
+        disabled=bool(refusal),
+        style=({'pointerEvents': 'auto'} if refusal else {}),
     )
 
 
@@ -168,6 +177,7 @@ def source_preview(
     digest: Optional[str] = None,
     editable: bool = False,
     editing: bool = False,
+    refusal: Optional[str] = None,
 ):
     """
     One file: its toolbar and its code, which the browser fills from `plugin-source-data`
@@ -231,7 +241,7 @@ def source_preview(
         data = {**_lifecycle.source_tokens(path, source), 'digest': digest, 'editing': False}
         toolbar = [logo, html.Code(path), html.Span(f'{lines:,} lines', className='text-muted')]
         if editable:
-            toolbar.append(_source_action_button('edit', 'Edit', 'edit', 'btn-outline-secondary'))
+            toolbar.append(_source_action_button('edit', 'Edit', 'edit', 'btn-outline-secondary', refusal))
         code = html.Div(
             html.Pre(html.Code(id='plugin-source-code', className='language-' + data['mode'])),
             className='plugin-source-code',

@@ -1,4 +1,4 @@
-//! `POST /execute/plugins/{name}` with `{"action": "install" | "reinstall" | "update" | "uninstall"}`:
+//! `POST /execute/plugins/{name}` with `{"action": "install" | "reinstall" | "update" | "uninstall" | "build"}`:
 //! the console's plugin lifecycle runs, admitted and started by this server for the caller.
 //!
 //! The Python API host never starts a job itself: a member's team job needs the native host's
@@ -49,7 +49,16 @@ const FULL_INSTALL_TOKEN_MINUTES: i64 = 30;
 
 pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     let body = parse_json_body(&body_bytes(body, ctx.state.config.limits.body).await?)?;
-    let caller = crate::access::require(&ctx.state, &ctx.headers, &["plugins:read"]).await?;
+    let caller = if body
+        .as_ref()
+        .and_then(|b| b.get("action"))
+        .and_then(Json::as_str)
+        == Some("build")
+    {
+        crate::access::require_fresh(&ctx.state, &ctx.headers, &["plugins:read"]).await?
+    } else {
+        crate::access::require(&ctx.state, &ctx.headers, &["plugins:read"]).await?
+    };
     let action = match &body {
         Some(Json::Object(object))
             if object.len() == 1 && object.get("action").is_some_and(Json::is_string) =>
@@ -58,7 +67,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
             PluginAction::parse(text).ok_or_else(|| {
                 invalid(
                     &["body", "action"],
-                    "Input should be 'install', 'reinstall', 'update' or 'uninstall'",
+                    "Input should be 'install', 'reinstall', 'update', 'uninstall' or 'build'",
                     json!(text),
                 )
             })?
@@ -79,7 +88,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
     let isolated = check_rights(&ctx.state, &caller, &name, action).await?;
     let job_name = new_execution_name();
     debug_assert!(job_name.starts_with(JOB_PREFIX));
-    let unpack = isolated && action != PluginAction::Uninstall;
+    let unpack = isolated && !matches!(action, PluginAction::Uninstall | PluginAction::Build);
     let mut properties = Map::new();
     if unpack {
         // An unpack install from this server (ADR 0015): the member's run, with no team. The
@@ -90,13 +99,22 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
     } else {
         crate::routes::jobs::stamp_caller(&mut properties, &caller);
         crate::routes::jobs::mark_team_execution(&ctx.state, &mut properties, &caller).await;
+        if action == PluginAction::Build
+            && isolated
+            && !properties.contains_key(job_access::TEAM_EXECUTION_KEY)
+        {
+            return Err(ApiError::new(
+                403,
+                "The team's confined build environment is unavailable.",
+            ));
+        }
     }
     properties.insert(
         "mrsm_execution".into(),
         Value::Map(console_run_record(&username, &name, action, unpack)),
     );
     let repository = match action {
-        PluginAction::Uninstall => None,
+        PluginAction::Uninstall | PluginAction::Build => None,
         PluginAction::Install | PluginAction::Reinstall => {
             Some(plugin_unpack::REPOSITORY.to_string())
         }
@@ -109,6 +127,9 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
         })?),
     };
     let sysargs: Vec<String> = match &repository {
+        None if action == PluginAction::Build => {
+            ["verify", "plugins", &name].map(String::from).to_vec()
+        }
         None => ["uninstall", "plugins", &name, "--yes"]
             .map(String::from)
             .to_vec(),
@@ -184,6 +205,9 @@ async fn check_rights(
     name: &str,
     action: PluginAction,
 ) -> Result<bool, ApiError> {
+    if action == PluginAction::Build {
+        return check_build(state, caller, name).await;
+    }
     if caller.no_auth || (caller.full_admin() && caller.manages_every_plugin()) {
         return Ok(false);
     }
@@ -235,6 +259,106 @@ async fn check_rights(
                 )));
             }
         }
+    }
+    Ok(isolated)
+}
+
+/// Match the editor's authoring and placement rules. A team-store source is
+/// never passed to a host job, even for an administrator.
+async fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<bool, ApiError> {
+    let refused = || ApiError::new(403, "You may not build this plugin here.");
+    if caller.no_auth
+        || !state.config.registration_plugins
+        || name.starts_with(['-', '_'])
+        || name == "mrsm"
+        || caller.username().is_none()
+    {
+        return Err(refused());
+    }
+    let isolated = if caller.manages_every_plugin() {
+        if !caller.full_admin() || state.config.no_webterm || !caller.has("webterm:use") {
+            return Err(refused());
+        }
+        false
+    } else {
+        if !state.config.actions_non_admin
+            || !rules::can_use_plugin(&caller.principal, name)
+            || !caller.principal.grants.plugins.contains(name)
+        {
+            return Err(refused());
+        }
+        let teams = state.instance().get_teams().await.map_err(|_| refused())?;
+        let writer = caller
+            .team_records
+            .iter()
+            .filter(|team| team.may_write_plugins())
+            .min_by_key(|team| team.name != caller.primary_team)
+            .ok_or_else(refused)?;
+        let writer = teams
+            .iter()
+            .find(|team| team.name == writer.name && team.id == writer.id)
+            .ok_or_else(refused)?;
+        if !writer.may_write_plugins()
+            || writer.id.as_deref().is_none_or(str::is_empty)
+            || (!caller.principal.is_admin
+                && !writer
+                    .members
+                    .contains_key(caller.username().unwrap_or_default()))
+            || !writer.granted_plugins().iter().any(|p| p == name)
+            || teams
+                .iter()
+                .any(|t| t.name != writer.name && t.granted_plugins().iter().any(|p| p == name))
+            || (writer.is_isolated() && writer.name != caller.primary_team)
+            || (!writer.is_isolated()
+                && (caller.principal.is_isolated()
+                    || caller
+                        .team_records
+                        .iter()
+                        .any(|t| t.name == caller.primary_team && t.is_isolated())))
+        {
+            return Err(refused());
+        }
+        writer.is_isolated()
+    };
+    let dirs = &state.config.plugins_dirs;
+    let store = plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
+    if let Ok(resolved) = store.canonicalize() {
+        for dir in dirs {
+            if let Ok(host) = dir.canonicalize()
+                && (resolved.starts_with(&host) || host.starts_with(&resolved))
+            {
+                return Err(refused());
+            }
+        }
+    }
+    let selected = if isolated {
+        if installed_on_host(dirs, name).map_err(|_| refused())? || store.is_symlink() {
+            return Err(refused());
+        }
+        &store
+    } else {
+        dirs.iter()
+            .find(|dir| installed_on_host(std::slice::from_ref(dir), name).unwrap_or(true))
+            .ok_or_else(refused)?
+    };
+    let single = selected.join(format!("{name}.rs"));
+    let package = selected.join(name);
+    if single.is_symlink()
+        || package.is_symlink()
+        || (isolated && (package.exists() || selected.join(format!("{name}.py")).exists()))
+    {
+        return Err(refused());
+    }
+    if !single.is_file()
+        && !(package.join("plugin.toml").is_file()
+            && (package.join("Cargo.toml").is_file()
+                || (package.join(".mrsm-shipped-source").is_file()
+                    && package.join(format!("{name}.rs")).is_file())))
+    {
+        return Err(ApiError::new(
+            400,
+            "This plugin has no installed Rust source.",
+        ));
     }
     Ok(isolated)
 }

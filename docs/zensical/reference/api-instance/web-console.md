@@ -126,6 +126,8 @@ See [Teams, Access and Locks](/reference/actions/teams-and-access/).
 - **Pipelines (`/dash/pipelines`):** Visual DAG **Canvas** and **Runs** timeline ([Visualization](/reference/pipelines/visualization/#running-a-pipeline-in-the-console)). Nodes waiting for flush approval expose **Flush** (`--yes`) and **Accept definition** (`--skip-flush`) actions in the pipe inspector and Plan dialog, gated by `pipes:write`, pipe edit rights, and pipe locks.
 - **Plugins (`/dash/plugins`):** Browse **Installed** and **Repository** plugins, inspect source, edit/upload via **New plugin**, publish, install missing packages, and install/uninstall as tracked runs.
 
+For [Rust plugins](../plugins/rust-plugins.md), **Save** starts a background build and shows the result in **Source**. Editing requires Cargo on the server. If only the binary is installed, update or reinstall to get the matching source. Restart the API and running jobs to pick up a successful build.
+
 <img src="/assets/screenshots/web-console-plugins.png" alt="Plugins page">
 
 ## Jobs
