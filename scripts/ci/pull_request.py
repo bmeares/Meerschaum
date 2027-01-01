@@ -5,6 +5,8 @@ the browser suite on. A test file that the change edits always runs whole, and s
 edited shared module of the tests (`tests/**/_name.py`).
 """
 
+import ast
+import functools
 from pathlib import Path
 import re
 
@@ -19,17 +21,28 @@ GROUPS = {
     'timescaledb_ha': r'.*timescale.*',
 }
 TEST_FILE = re.compile(r'tests/[\w/]+\.py')
-SHARED_MODULE = re.compile(r'tests/(?:\w+/)*(_\w+)\.py')
+SHARED_MODULE = re.compile(r'tests/(?:\w+/)*_[a-z]\w*\.py')
+
+
+@functools.cache
+def _imports():
+    """The full names that each Python file of the tests imports."""
+    return {
+        file.relative_to(REPO).as_posix(): {
+            name for node in ast.walk(ast.parse(file.read_text()))
+            if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names
+            for name in (getattr(node, 'module', None) or alias.name, f"{getattr(node, 'module', '')}.{alias.name}")
+        }
+        for file in REPO.glob('tests/**/*.py')
+    }
 
 
 def importers(path):
-    """The test files that import this shared module of the tests, directly or through another one."""
-    sources = {file.relative_to(REPO).as_posix(): file.read_text() for file in REPO.glob('tests/**/*.py')}
+    """The files of the tests that import this shared module, directly or through another one."""
     found, queue = set(), [path]
     while queue:
-        name = SHARED_MODULE.fullmatch(queue.pop())[1]
-        users = {file for file, text in sources.items()
-                 if re.search(rf'^\s*(?:from|import) .*\b{name}\b', text, re.MULTILINE)} - found
+        module = queue.pop().removesuffix('.py').replace('/', '.')
+        users = {file for file, names in _imports().items() if module in names} - found
         found |= users
         queue += filter(SHARED_MODULE.fullmatch, users)
     return found
@@ -37,11 +50,11 @@ def importers(path):
 
 def included(files):
     """The groups and the test files of these changed paths, as `--mrsm-include` takes them."""
-    paths = [path.removeprefix('./') for path in files]
+    paths = {path.removeprefix('./') for path in files}
+    paths = paths.union(*(importers(path) for path in paths if SHARED_MODULE.fullmatch(path)))
     return sorted(
         {name for name, pattern in GROUPS.items() if any(re.fullmatch(pattern, path) for path in paths)}
         | {path for path in paths if TEST_FILE.fullmatch(path)}
-        | {file for path in paths if SHARED_MODULE.fullmatch(path) for file in importers(path)}
     )
 
 

@@ -86,10 +86,11 @@ def test_what_each_event_runs():
 def test_a_change_to_a_shared_test_module_brings_back_the_files_that_import_it():
     assert included(['tests/_native_sync.py']) == ['tests/_native_sync.py'] + [
         f'tests/test_native_sync{name}.py' for name in ('', '_instances', '_sources')]
-    console = included(['tests/console/_page_interactions.py'])
-    assert {'console', 'tests/console/test_pipeline_relationship_views.py'} <= set(console)
-    assert 'tests/test_sync.py' not in console
-    assert 'tests/api_host/test_team_settings.py' in included(['tests/api_host/_helpers.py'])
+    assert included(['tests/_api_connector.py']) == [
+        'tests/_api_connector.py', 'tests/test_api_connector.py', 'tests/test_api_connector_client.py']
+    ### `_binary.py` reaches the upgrade tests through `_postgres_stack.py`, and the browser suite.
+    assert {'console', 'tests/console/test_plugin_pages.py', 'tests/test_upgrade_postgres.py'} <= set(
+        included(['tests/_binary.py']))
 
 
 def test_the_summary_counts_what_was_left_out(tmp_path, monkeypatch):
