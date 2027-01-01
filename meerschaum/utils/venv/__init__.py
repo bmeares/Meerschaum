@@ -2,9 +2,7 @@
 # -*- coding: utf-8 -*-
 # vim:fenc=utf-8
 
-"""
-Manage virtual environments.
-"""
+"""Create, verify and locate virtual environments and own the process activation state."""
 
 from __future__ import annotations
 
@@ -12,9 +10,11 @@ import sys
 import pathlib
 
 from meerschaum.utils.typing import Optional, Union, Dict, List, Tuple
-from meerschaum.utils.threading import RLock, get_ident
+from meerschaum.utils.threading import RLock
 from meerschaum._internal.team_scope import in_prepared_team_scope
 from meerschaum.utils.venv import _upgrade
+from ._activation import LOCKS, activate_venv, ensure_default_venvs, deactivate_venv, is_venv_active
+from ._execution import CREATE_NEW_PROCESS_GROUP, venv_executable, venv_exec
 
 __all__ = sorted([
     'activate_venv', 'deactivate_venv', 'init_venv',
@@ -24,17 +24,13 @@ __all__ = sorted([
 ])
 __pdoc__ = {'Venv': True}
 
-LOCKS = {
-    'sys.path': RLock(),
-    'active_venvs': RLock(),
-    'venvs_active_counts': RLock(),
-}
-
+# The read-only base and lifecycle tests replace these bindings on this module.
+# Activation reads active_venvs, active_venvs_order, threads_active_venvs, inside_venv,
+# init_venv, venv_exists and venv_target_path here at call time.
 active_venvs = set()
 active_venvs_counts: Dict[str, int] = {}
 active_venvs_order: List[Optional[str]] = []
 threads_active_venvs: Dict[int, 'set[str]'] = {}
-CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
 def _venvs_cache_path() -> pathlib.Path:
@@ -51,300 +47,6 @@ def _venvs_cache_path() -> pathlib.Path:
         path.mkdir(parents=True, exist_ok=True)
         return path
     return paths.VENVS_CACHE_RESOURCES_PATH
-
-
-def activate_venv(
-    venv: Optional[str] = 'mrsm',
-    color: bool = True,
-    force: bool = False,
-    init_if_not_exists: bool = True,
-    debug: bool = False,
-    **kw
-) -> bool:
-    """
-    Create a virtual environment (if it doesn't exist) and add it to `sys.path` if necessary.
-
-    Parameters
-    ----------
-    venv: Optional[str], default 'mrsm'
-        The virtual environment to activate.
-
-    color: bool, default True
-        If `True`, include color in debug text.
-
-    init_if_not_exists: bool, default True
-        If `True`, create the virtual environment if it does not exist.
-
-    force: bool, default False
-        If `True`, do not exit early even if the venv is currently active.
-
-    debug: bool, default False
-        Verbosity toggle.
-
-    Returns
-    -------
-    A bool indicating whether the virtual environment was successfully activated.
-
-    """
-    thread_id = get_ident()
-    import sys
-    import os
-    # API-only execution uses host-prepared private sites. Import activation must never
-    # verify/recreate interpreters or implicitly launch an installer. Explicit installation
-    # remains a separate operation subject to the process's existing confinement.
-    if os.environ.get('MRSM_API_EXECUTION') == '1':
-        init_if_not_exists = False
-    ### Isolated team processes keep their own venvs (`MRSM_VENVS_DIR`): skip creating missing ones,
-    ### upgrade stale-interpreter copies.
-    sandboxed_missing = (
-        venv is not None
-        and in_prepared_team_scope()
-        and not (venv_exists(venv, debug=debug) or _upgrade.config_path(venv).exists())
-    )
-    if venv is not None and init_if_not_exists and not sandboxed_missing:
-        init_venv(venv=venv, debug=debug)
-        _upgrade.install_requirements_if_upgraded(venv, debug=debug)
-
-    with LOCKS['active_venvs']:
-        base_fallback = False
-        try:
-            target_path = venv_target_path(venv, debug=debug, allow_nonexistent=True)
-        except OSError as error:
-            import errno
-            import site
-            from meerschaum._internal.static import STATIC_CONFIG
-            if (
-                venv is not None
-                or inside_venv()
-                or os.environ.get(STATIC_CONFIG['environment']['runtime']) == 'portable'
-                or error.errno not in (errno.EACCES, errno.EROFS)
-            ):
-                raise
-            ### Activating the base interpreter does not install anything. If its user site
-            ### cannot be created, reuse an existing global site already visible to it.
-            ### Keep venv_target_path(None) strict for callers that need an install target.
-            base_sites = set(site.getsitepackages())
-            target_path = next((
-                pathlib.Path(path)
-                for path in sys.path
-                if path in base_sites and pathlib.Path(path).is_dir()
-            ), None)
-            if target_path is None:
-                raise
-            base_fallback = True
-
-        if (
-            not target_path.exists()
-            and venv is not None
-            and init_if_not_exists
-            and not sandboxed_missing
-        ):
-            init_venv(venv=venv, force=True, debug=debug)
-
-        if not target_path.exists():
-            if init_if_not_exists:
-                return False
-            raise EnvironmentError(f"Could not activate virtual environment '{venv}'.")
-
-        if thread_id not in threads_active_venvs:
-            threads_active_venvs[thread_id] = {}
-        active_venvs.add(venv)
-        if venv not in threads_active_venvs[thread_id]:
-            threads_active_venvs[thread_id][venv] = 1
-        else:
-            threads_active_venvs[thread_id][venv] += 1
-
-        target = target_path.as_posix()
-        if (
-            active_venvs_order
-            and active_venvs_order[0] == venv
-            and target in sys.path
-            and not force
-        ):
-            return True
-
-        if venv in active_venvs_order or base_fallback:
-            try:
-                sys.path.remove(target)
-            except Exception:
-                pass
-            try:
-                active_venvs_order.remove(venv)
-            except Exception:
-                pass
-
-        if venv is not None:
-            sys.path.insert(0, target)
-        else:
-            if sys.path and sys.path[0] in (os.getcwd(), ''):
-                sys.path.insert(1, target)
-            else:
-                sys.path.insert(0, target)
-        try:
-            active_venvs_order.insert(0, venv)
-        except Exception:
-            pass
-
-    return True
-
-
-def ensure_default_venvs(debug: bool = False) -> bool:
-    """
-    Put the shared `'mrsm'` virtual environment on `sys.path` (when it exists and is not already
-    there), the way v4 left it for plugin code.
-
-    In v4 every process that ran plugin code had imported `meerschaum` and called
-    `attempt_import(..., venv='mrsm')` long before the first plugin was imported, so the
-    shared `mrsm` venv (where a dependency-free `pip install meerschaum` puts pandas and
-    friends on first use) was always visible: a plugin with its own `required` venv could still
-    `import pandas`. The order v4 produced is: the plugin's venv(s) first, then the base
-    interpreter's site-packages, then `<root>/venvs/mrsm`, then the rest of `sys.path`. The
-    plugin venv is activated later (on top), so this activates `'mrsm'` and then the base
-    interpreter (`venv=None`), exactly as v4's `attempt_import` calls did.
-
-    This never creates a virtual environment and never installs anything
-    (`MRSM_NO_AUTO_INSTALL` is unaffected): without a `mrsm` venv there is nothing to expose.
-
-    Returns
-    -------
-    A bool indicating whether the `mrsm` venv is on `sys.path` afterwards.
-    """
-    import sys
-    try:
-        target_path = venv_target_path('mrsm', allow_nonexistent=True, debug=debug)
-        target = target_path.as_posix()
-        if not target_path.exists():
-            return False
-        with LOCKS['sys.path']:
-            if target not in sys.path:
-                activate_venv('mrsm', init_if_not_exists=False, debug=debug)
-            if target not in sys.path:
-                return False
-            try:
-                base = venv_target_path(None, debug=debug).as_posix()
-            except (Exception, SystemExit):
-                return True
-            ### The base interpreter's site-packages come before the `mrsm` venv (v4:
-            ### `activate_venv(None)` ran after `activate_venv('mrsm')`).
-            index = sys.path.index(target)
-            if base != target and base not in sys.path[:index]:
-                sys.path.insert(index, base)
-                active_venvs.add(None)
-            return True
-    except (Exception, SystemExit):
-        return False
-
-
-def deactivate_venv(
-    venv: str = 'mrsm',
-    color: bool = True,
-    debug: bool = False,
-    previously_active_venvs: Union['set[str]', List[str], None] = None,
-    force: bool = False,
-    **kw
-) -> bool:
-    """
-    Remove a virtual environment from `sys.path` (if it's been activated).
-
-    Parameters
-    ----------
-    venv: str, default 'mrsm'
-        The virtual environment to deactivate.
-
-    color: bool, default True
-        If `True`, include color in debug text.
-
-    debug: bool, default False
-        Verbosity toggle.
-
-    previously_active_venvs: Union[Set[str], List[str], None]
-        If provided, skip deactivating if a virtual environment is in this iterable.
-
-    force: bool, default False
-        If `True`, forcibly deactivate the virtual environment.
-        This may cause issues with other threads, so be careful!
-
-    Returns
-    -------
-    Return a bool indicating whether the virtual environment was successfully deactivated.
-
-    """
-    import sys
-    thread_id = get_ident()
-    if venv is None:
-        if venv in active_venvs:
-            active_venvs.remove(venv)
-        return True
-
-    if previously_active_venvs and venv in previously_active_venvs and not force:
-        return True
-
-    with LOCKS['active_venvs']:
-        if venv in threads_active_venvs.get(thread_id, {}):
-            new_count = threads_active_venvs[thread_id][venv] - 1
-            if new_count > 0 and not force:
-                threads_active_venvs[thread_id][venv] = new_count
-                return True
-            else:
-                del threads_active_venvs[thread_id][venv]
-
-        if not force:
-            for other_thread_id, other_venvs in threads_active_venvs.items():
-                if other_thread_id == thread_id:
-                    continue
-                if venv in other_venvs:
-                    return True
-        else:
-            to_delete = [other_thread_id for other_thread_id in threads_active_venvs]
-            for other_thread_id in to_delete:
-                del threads_active_venvs[other_thread_id]
-
-        if venv in active_venvs:
-            active_venvs.remove(venv)
-
-    if sys.path is None:
-        return False
-
-    target = venv_target_path(venv, allow_nonexistent=True, debug=debug).as_posix()
-    with LOCKS['sys.path']:
-        if target in sys.path:
-            try:
-                sys.path.remove(target)
-            except Exception:
-                pass
-            try:
-                active_venvs_order.remove(venv)
-            except Exception:
-                pass
-
-    return True
-
-
-def is_venv_active(
-    venv: str = 'mrsm',
-    color : bool = True,
-    debug: bool = False
-) -> bool:
-    """
-    Check if a virtual environment is active.
-
-    Parameters
-    ----------
-    venv: str, default 'mrsm'
-        The virtual environment to check.
-
-    color: bool, default True
-        If `True`, include color in debug text.
-
-    debug: bool, default False
-        Verbosity toggle.
-
-    Returns
-    -------
-    A bool indicating whether the virtual environment `venv` is active.
-
-    """
-    return venv in active_venvs
 
 
 verified_venvs = set()
@@ -744,110 +446,6 @@ def init_venv(
     return True
 
 
-def venv_executable(venv: Optional[str] = 'mrsm') -> str:
-    """
-    The Python interpreter executable for a given virtual environment.
-    """
-    import sys
-    import platform
-    import meerschaum.config.paths as paths
-    return (
-        sys.executable if venv is None
-        else str(
-            paths.VIRTENV_RESOURCES_PATH
-            / venv
-            / (
-                'bin' if platform.system() != 'Windows'
-                else 'Scripts'
-            ) / (
-                'python'
-                + str(sys.version_info.major)
-                + '.'
-                + str(sys.version_info.minor)
-            )
-        )
-    )
-
-
-def venv_exec(
-    code: str,
-    venv: Optional[str] = 'mrsm',
-    env: Optional[Dict[str, str]] = None,
-    with_extras: bool = False,
-    as_proc: bool = False,
-    capture_output: bool = True,
-    debug: bool = False,
-) -> Union[bool, Tuple[int, bytes, bytes], 'subprocess.Popen']:
-    """
-    Execute Python code in a subprocess via a virtual environment's interpeter.
-    Return `True` if the code successfully executes, `False` on failure.
-
-    Parameters
-    ----------
-    code: str
-        The Python code to excecute.
-
-    venv: str, default 'mrsm'
-        The virtual environment to use to get the path for the Python executable.
-        If `venv` is `None`, use the default `sys.executable` path.
-
-    env: Optional[Dict[str, str]], default None
-        Optionally specify the environment variables for the subprocess.
-        Defaults to `os.environ`.
-
-    with_extras: bool, default False
-        If `True`, return a tuple of the exit code, stdout bytes, and stderr bytes.
-
-    as_proc: bool, default False
-        If `True`, return the `subprocess.Popen` object instead of executing.
-
-    Returns
-    -------
-    By default, return a bool indicating success.
-    If `as_proc` is `True`, return a `subprocess.Popen` object.
-    If `with_extras` is `True`, return a tuple of the exit code, stdout bytes, and stderr bytes.
-
-    """
-    import os
-    import subprocess
-    import platform
-    from meerschaum.utils.debug import dprint
-    from meerschaum.utils.process import _child_processes
-
-    executable = venv_executable(venv=venv)
-    cmd_list = [executable, '-c', code]
-    if env is None:
-        env = os.environ
-    if debug:
-        dprint(str(cmd_list))
-    if not with_extras and not as_proc:
-        return subprocess.call(cmd_list, env=env) == 0
-
-    stdout, stderr = (None, None) if not capture_output else (subprocess.PIPE, subprocess.PIPE)
-    group_kwargs = (
-        {
-            'preexec_fn': os.setsid,
-        } if platform.system() != 'Windows'
-        else {
-            'creationflags': CREATE_NEW_PROCESS_GROUP,
-        }
-    )
-    process = subprocess.Popen(
-        cmd_list,
-        stdout=stdout,
-        stderr=stderr,
-        stdin=sys.stdin,
-        env=env,
-        **group_kwargs
-    )
-    if as_proc:
-        _child_processes.append(process)
-        return process
-    stdout, stderr = process.communicate()
-    exit_code = process.returncode
-    return exit_code, stdout, stderr
-
-
 def venv_exists(venv: Union[str, None], debug: bool = False) -> bool:
     """
     Determine whether a virtual environment has been created.
@@ -931,7 +529,7 @@ def venv_target_path(
                     if not dist_path.exists():
                         continue
                     return dist_path
-                
+
                 raise EnvironmentError("Could not determine the dist-packages directory.")
 
             return site_path
