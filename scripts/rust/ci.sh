@@ -208,6 +208,8 @@ step_disk_guard() {
 step_fmt() {
   log "cargo fmt --all --check"
   cargo fmt --all --check
+  log "rustfmt --check on the plugin sources that cargo fmt misses, because include! pulls them in"
+  rustfmt --edition 2024 --check crates/meerschaum-plugin/src/single_file/{runtime_tx,shared/*}.rs
   log "Packaging metadata and generated dependency tables"
   python3 -I "$REPO/scripts/check_packaging.py"
 }

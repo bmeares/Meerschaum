@@ -104,8 +104,9 @@ impl RouteResponse {
 }
 
 /// Return types accepted from a route handler: a [`RouteResponse`], a JSON `Value` (served as
-/// `application/json`), a `String` (`text/plain`), `(u16, T)` to set the status, or any of these
-/// in a `Result` (an `Err` is a `500 {"detail": message}`).
+/// `application/json`), a `String` or `&str` (`text/plain`), a `Vec<u8>`
+/// (`application/octet-stream`), `(u16, T)` to set the status, or any of these in a `Result` (an
+/// `Err` is a `500 {"detail": message}`).
 pub trait IntoRouteResponse {
     fn into_route_response(self) -> Result<RouteResponse>;
 }
