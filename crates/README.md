@@ -76,8 +76,11 @@ their own resolver or none.
 ### Validation and credentials
 
 - `core::sha256` hashes bytes and checks lowercase digests. `core::users::random_hex_token`
-  generates temporary credentials. `core::protected::attributes_mark_protected` reads API and
-  Valkey attributes. `core::team_scope::create_private_dir_once` creates private directories.
+  generates passwords and tokens. `core::protected::attributes_mark_protected` reads API and
+  Valkey attributes.
+- `core::team_scope::create_private_dir` creates directories that only their owner can open.
+  It also recovers from a root-owned folder left by Docker. The web terminal uses
+  `create_private_dir_once`, which leaves existing paths in place.
 - `core::connect::describe_seconds` formats timeouts and retries. `core::access::lock_list`
   formats lock names.
 - `server::identifier` checks ASCII names. `server::execute_policy::normalize` prepares words

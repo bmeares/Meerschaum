@@ -584,6 +584,8 @@ mod tests {
         assert!(policy.session_grant("bob", "alice_s").is_none());
         // A new grant for the session replaces the old one.
         let again = policy.grant_for_session("alice", "alice_s");
+        assert_eq!(again.len(), 64);
+        assert_ne!(again, token);
         assert!(policy.username(&token).is_none());
         policy.forget_session("alice_s");
         assert!(policy.username(&again).is_none());
@@ -592,11 +594,6 @@ mod tests {
         assert_eq!(policy.username(&token).as_deref(), Some("bob"));
         drop(guard);
         assert!(policy.username(&token).is_none());
-        assert_ne!(
-            meerschaum_core::users::random_hex_token(),
-            meerschaum_core::users::random_hex_token()
-        );
-        assert_eq!(meerschaum_core::users::random_hex_token().len(), 64);
     }
 
     #[cfg(unix)]

@@ -565,7 +565,8 @@ pub fn generate_password(length: usize) -> Result<String, PasswordError> {
     Ok(out)
 }
 
-/// Two UUIDs in simple form, yielding 64 lowercase hexadecimal characters.
+/// A generated password or token: 64 lowercase hexadecimal characters (two random UUIDs), safe
+/// inside a SQL literal, a URI and YAML.
 pub fn random_hex_token() -> String {
     format!(
         "{}{}",
