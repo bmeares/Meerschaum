@@ -9,6 +9,7 @@ from meerschaum.utils.typing import Any, Callable, Dict, List, Optional, Union
 from meerschaum.utils.warnings import warn
 from ._create_engine import import_pandas_for_sql, import_sqlalchemy
 from ._read_policy import (
+    _chunk_hook_arguments,
     SKIP_READ_TRANSACTION_FLAVORS, _HeldIterator, _disallow_chunks_flavors,
     _max_chunks_flavors, _read_guard, _read_only_connection,
 )
@@ -336,15 +337,9 @@ def _sqlalchemy_read(
             return None
         raise PermissionError(refusal)
 
-    def _get_chunk_args_kwargs(_chunk):
-        return filter_arguments(
-            chunk_hook,
-            _chunk,
-            workers=workers,
-            chunksize=chunksize,
-            debug=debug,
-            **kw
-        )
+    _get_chunk_args_kwargs = _chunk_hook_arguments(
+        filter_arguments, chunk_hook, workers, chunksize, debug, kw,
+    )
 
     chunk_list = []
     chunk_hook_results = []

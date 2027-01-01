@@ -246,6 +246,7 @@ def read(
     from meerschaum.utils.warnings import warn
     from meerschaum.utils.debug import dprint
     from meerschaum.connectors.sql._read_policy import (
+        _chunk_hook_arguments,
         _disallow_chunks_flavors, _max_chunks_flavors, _read_guard,
     )
 
@@ -379,15 +380,9 @@ def read(
                 close()
         return _iterate()
 
-    def _get_chunk_args_kwargs(_chunk):
-        return filter_arguments(
-            chunk_hook,
-            _chunk,
-            workers=workers,
-            chunksize=chunksize,
-            debug=debug,
-            **kw
-        )
+    _get_chunk_args_kwargs = _chunk_hook_arguments(
+        filter_arguments, chunk_hook, workers, chunksize, debug, kw,
+    )
 
     def _process_chunk(_chunk, _retry_on_failure: bool = True):
         chunk_args, chunk_kwargs = _get_chunk_args_kwargs(_chunk)

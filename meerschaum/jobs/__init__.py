@@ -431,24 +431,3 @@ def get_executor_keys_from_context() -> str:
     Otherwise return `'local'`.
     """
     return _native.core().jobs_executor_keys_from_context()
-
-
-def _install_healthcheck_job() -> SuccessTuple:
-    """
-    Install the systemd job which checks local jobs.
-    """
-    from meerschaum.config import get_config
-
-    enable_healthcheck = get_config('system', 'experimental', 'systemd_healthcheck')
-    if not enable_healthcheck:
-        return False, "Local healthcheck is disabled."
-
-    if get_executor_keys_from_context() != 'systemd':
-        return False, "Not running systemd."
-
-    job = Job(
-        '.local-healthcheck',
-        ['restart', 'jobs', '-e', 'local', '--loop', '--min-seconds', '60'],
-        executor_keys='systemd',
-    )
-    return job.start()

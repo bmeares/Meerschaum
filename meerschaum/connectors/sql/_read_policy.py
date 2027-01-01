@@ -1,4 +1,4 @@
-"""Apply protected read rules and flavor-specific limits on read transactions and chunk sizes."""
+"""Apply SQL read protections and flavor limits and prepare arguments for chunk hooks."""
 
 from __future__ import annotations
 
@@ -119,3 +119,17 @@ class _HeldIterator:
             self.close()
         except Exception:
             pass
+
+
+def _chunk_hook_arguments(filter_arguments, chunk_hook, workers, chunksize, debug, kw):
+    """Build the argument filter shared by native and SQLAlchemy chunk readers."""
+    def _get_chunk_args_kwargs(_chunk):
+        return filter_arguments(
+            chunk_hook,
+            _chunk,
+            workers=workers,
+            chunksize=chunksize,
+            debug=debug,
+            **kw
+        )
+    return _get_chunk_args_kwargs
