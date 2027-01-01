@@ -133,20 +133,6 @@ def dprint(
         print(premsg + msg, file=sys.stderr)
 
 
-def _checkpoint(
-    _progress: Optional['rich.progress.Progress'] = None,
-    _task: Optional[int] = None,
-    _total: Optional[int] = None,
-    **kw
-) -> None:
-    """If the `_progress` and `_task` objects are provided, increment the task by one step.
-    If `_total` is provided, update the total instead.
-    """
-    if _progress is not None and _task is not None:
-        _kw = {'total': _total} if _total is not None else {'advance': 1}
-        _progress.update(_task, **_kw)
-
-
 def trace(browser: bool = True):
     """
     Open a web-based debugger to trace the execution of the program.

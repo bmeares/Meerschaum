@@ -36,6 +36,7 @@ api/dash/
 ├── performance.py     # the Performance page: totals, charts and tables of the recorded syncs
 ├── quick_search.py    # what Ctrl+K offers a viewer (`GET /dash/_quick-search`, assets/quick_search.js)
 ├── connector_listing.py  # the Connectors page's rows, secrets masked, and Test connection
+├── _connector_masking.py  # redact connector settings, URIs and connection errors
 ├── pipes.py           # pipe cards, accordion sections and the editors shared with a pipe's page
 ├── pipes_selectors.py # the Pipes navbar and dropdowns for keys and tags
 ├── pipes_table.py     # the Pipes table's listing, URL filters, search, sort and pagination
@@ -51,6 +52,7 @@ api/dash/
 ├── pipe_relations.py  # visible parents and children and the editor for declared relationships
 ├── new_pipe.py        # New pipe: connectors, flavor-limited Preview, datetime guess, Register
 ├── keys.py, plugins.py, tokens.py, users.py, connectors.py
+├── _user_records.py   # user and team records, visibility and changes
 ├── jobs.py            # job permissions, snapshots, status and run times
 ├── job_views.py       # job cards, the Jobs and Runs tables, a job's page and controls
 ├── job_form.py        # the New job dialog: its command and the schedule's next runs
@@ -59,6 +61,7 @@ api/dash/
 ├── pipeline_runs.py   # a run's state, duration, changes and why it failed
 ├── execute.py         # console run IDs and what Exec, a pipe's Manage menu and "Follow logs" run
 ├── engine.py          # the Syncing Engine's graph, runs, Gantt bars and events (pipelines page)
+├── _engine_views.py   # graph layouts, Gantt figures, labels and event text
 ├── run_history.py     # private registry evidence, public records and stopped workers
 ├── timestamps.py      # pipe and run timestamps, with their original time zones
 ├── session_store.py   # the session store shared with the Rust server's terminal (5 s cache)
@@ -74,7 +77,8 @@ api/dash/
 ├── teams.py           # the instance's teams: records, members, create / rename / delete
 ├── team_setup.py      # what a team is created with: storage, grants, Grafana
 ├── _plugins/          # the Dash-free plugin core: rights (_policy), files (_fs, _archives),
-│                      #   lifecycle (_lifecycle); plugins.py, plugin_sources.py and
+│                      #   source editing (_source), lifecycle (_lifecycle)
+│                      #   plugins.py, plugin_sources.py and
 │                      #   plugin_publish.py are its pages
 ├── webterm.py         # the terminal iframe (`/webterm/<session id>`) and its controls
 ├── _support.py        # stand-ins for the v4 internals v5 deleted (get_job, get_pipe_query, ...)

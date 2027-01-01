@@ -52,7 +52,7 @@ Owner: `crates/meerschaum-cli/src/native/verify.rs`.
 **Flush**:
 Dropping (or clearing, when bounded) a pipe's stored data and re-syncing it from its source;
 performed atomically via a shadow-table swap where supported.
-Owner: `crates/meerschaum-cli/src/native/residual.rs` (`flush_pipes`); engine plan action
+Owner: `crates/meerschaum-cli/src/native/residual/flush.rs` (`flush_pipes`); engine plan action
 `crates/meerschaum-engine/src/plan.rs`.
 _Avoid_: rebuild (kept as a compatibility synonym for engine wire names and legacy parameters).
 
@@ -106,7 +106,7 @@ Owner: `crates/meerschaum-jobs/src/job.rs`.
 
 **Daemon**:
 A job's on-disk state and its detached supervisor process.
-Owner: `crates/meerschaum-jobs/src/daemon/mod.rs`, `supervisor.rs`.
+Owner: `crates/meerschaum-jobs/src/daemon/mod.rs`, `supervisor/unix.rs`.
 
 **Admission gate**:
 The per-root startup gate every job passes before its worker starts: file-lock slots, jitter and

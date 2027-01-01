@@ -2,6 +2,10 @@
 //! every start and restart, and which resolver may own a supervisor's lifecycle.
 
 use super::*;
+use crate::Launcher;
+use crate::daemon::{JobsContext, LaunchEnvironment};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 struct CurrentLaunch(std::sync::atomic::AtomicBool);

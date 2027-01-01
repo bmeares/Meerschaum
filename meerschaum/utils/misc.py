@@ -33,7 +33,7 @@ from ._text import (
     truncate_string_sections, truncate_text_for_display, to_snake_case,
 )
 from ._files import (
-    _pyinstaller_traverse_dir, get_last_n_lines, tail, make_symlink, is_symlink,
+    get_last_n_lines, tail, make_symlink, is_symlink,
     safely_extract_tar, get_directory_size,
 )
 

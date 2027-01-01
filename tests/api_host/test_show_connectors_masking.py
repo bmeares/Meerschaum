@@ -4,7 +4,7 @@
 
 """
 `mrsm show connectors` masks connector attributes by the rules of the web console's Connectors
-page (`meerschaum.api.dash.connector_listing`): the CLI's Rust port
+page (`meerschaum.api.dash._connector_masking`): the CLI's Rust port
 (`crates/meerschaum-cli/src/native/connector_mask.rs`) and the console's helper must agree. The
 CLI draws its mask in ASCII (`******`), the console as `••••••`.
 

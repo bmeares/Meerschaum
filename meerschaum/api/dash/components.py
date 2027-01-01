@@ -3,7 +3,7 @@
 # vim:fenc=utf-8
 
 """
-Custom components of the web console (v4's, on the v5 façade).
+Build and personalize the web console navigation bar and shared page components.
 """
 
 from __future__ import annotations

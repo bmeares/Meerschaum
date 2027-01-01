@@ -1,4 +1,6 @@
 use super::*;
+use crate::config::Seconds;
+use crate::startup::StartupPolicy;
 
 #[cfg(unix)]
 #[test]
@@ -30,10 +32,10 @@ fn typed_result_protocol_bounds_ascii_escapes_and_non_bmp_without_raising_ordina
         assert!(encoded.len() > ResultProtocol::Ordinary.envelope_limit());
         assert!(encoded.len() <= ResultProtocol::Metadata.envelope_limit());
         std::fs::write(&path, &encoded).unwrap();
-        assert!(!imp::read_result_file(&path).unwrap().0);
+        assert!(!result::read_result_file(&path).unwrap().0);
         for protocol in [ResultProtocol::Metadata, ResultProtocol::Extension] {
             std::fs::write(&path, &encoded).unwrap();
-            let result = imp::read_result_file_with_protocol(&path, protocol).unwrap();
+            let result = result::read_result_file_with_protocol(&path, protocol).unwrap();
             assert!(result.0 && result.1 == message);
         }
     }
@@ -41,7 +43,7 @@ fn typed_result_protocol_bounds_ascii_escapes_and_non_bmp_without_raising_ordina
     for protocol in [ResultProtocol::Metadata, ResultProtocol::Extension] {
         std::fs::write(&path, envelope(&oversized)).unwrap();
         assert!(
-            !imp::read_result_file_with_protocol(&path, protocol)
+            !result::read_result_file_with_protocol(&path, protocol)
                 .unwrap()
                 .0
         );
@@ -51,11 +53,12 @@ fn typed_result_protocol_bounds_ascii_escapes_and_non_bmp_without_raising_ordina
     let encoded = envelope(&message);
     assert!(encoded.len() > ResultProtocol::Ordinary.envelope_limit());
     std::fs::write(&path, &encoded).unwrap();
-    let result = imp::read_result_file_with_protocol(&path, ResultProtocol::Registration).unwrap();
+    let result =
+        result::read_result_file_with_protocol(&path, ResultProtocol::Registration).unwrap();
     assert!(result.0 && result.1 == message);
     std::fs::write(&path, envelope(&"x".repeat(limit + 1))).unwrap();
     assert!(
-        !imp::read_result_file_with_protocol(&path, ResultProtocol::Registration)
+        !result::read_result_file_with_protocol(&path, ResultProtocol::Registration)
             .unwrap()
             .0
     );
@@ -67,22 +70,25 @@ fn unsafe_or_malformed_worker_result_is_a_failure_instead_of_exit_success() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("result.json");
     assert!(
-        imp::read_result_file(&path).is_none(),
+        result::read_result_file(&path).is_none(),
         "Missing legacy result retains exit-status behavior."
     );
     std::fs::write(&path, br#"[true,"owned"]"#).unwrap();
-    assert_eq!(imp::read_result_file(&path), Some((true, "owned".into())));
+    assert_eq!(
+        result::read_result_file(&path),
+        Some((true, "owned".into()))
+    );
     for bytes in [b"malformed".as_slice(), br#"[true,123]"#] {
         std::fs::write(&path, bytes).unwrap();
-        assert!(!imp::read_result_file(&path).unwrap().0);
+        assert!(!result::read_result_file(&path).unwrap().0);
     }
     let outside = root.path().join("outside.json");
     std::fs::write(&outside, br#"[true,"outside"]"#).unwrap();
     symlink(&outside, &path).unwrap();
-    assert!(!imp::read_result_file(&path).unwrap().0);
+    assert!(!result::read_result_file(&path).unwrap().0);
     assert_eq!(std::fs::read(&outside).unwrap(), br#"[true,"outside"]"#);
     std::fs::write(&path, vec![b'x'; 2 * 1024 * 1024 + 1]).unwrap();
-    assert!(!imp::read_result_file(&path).unwrap().0);
+    assert!(!result::read_result_file(&path).unwrap().0);
 }
 
 #[test]
@@ -155,14 +161,14 @@ fn pid_file_guard_removes_owned_pids_and_preserves_newer_launches() {
     // Removes own PID on early exit / drop.
     std::fs::write(&pid_path, "1111").unwrap();
     {
-        let _guard = imp::PidFileGuard::new(pid_path.clone(), 1111, None);
+        let _guard = unix::PidFileGuard::new(pid_path.clone(), 1111, None);
     }
     assert!(!pid_path.exists());
 
     // Removes tracked worker PID on drop.
     std::fs::write(&pid_path, "2222").unwrap();
     {
-        let mut guard = imp::PidFileGuard::new(pid_path.clone(), 1111, None);
+        let mut guard = unix::PidFileGuard::new(pid_path.clone(), 1111, None);
         guard.track_worker(2222);
     }
     assert!(!pid_path.exists());
@@ -170,7 +176,7 @@ fn pid_file_guard_removes_owned_pids_and_preserves_newer_launches() {
     // Preserves PID file when superseded by another launch's PID.
     std::fs::write(&pid_path, "3333").unwrap();
     {
-        let mut guard = imp::PidFileGuard::new(pid_path.clone(), 1111, None);
+        let mut guard = unix::PidFileGuard::new(pid_path.clone(), 1111, None);
         guard.track_worker(2222);
     }
     assert_eq!(std::fs::read_to_string(&pid_path).unwrap(), "3333");

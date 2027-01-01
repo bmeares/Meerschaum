@@ -3,7 +3,7 @@
 # vim:fenc=utf-8
 
 """
-Interact with Pipes metadata via SQLConnector.
+Expose Pipe metadata and data operations on SQLConnector.
 """
 from __future__ import annotations
 from datetime import datetime

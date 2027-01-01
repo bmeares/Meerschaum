@@ -233,17 +233,3 @@ def poll_process(
         watchdog_thread.cancel()
 
     return proc.poll()
-
-
-def _stop_process(
-    proc: subprocess.Popen,
-    timeout_seconds: int = 8,
-):
-    """
-    Stop a `subproccess.Popen` object.
-    """
-    proc.terminate()
-    try:
-        proc.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        proc.kill()

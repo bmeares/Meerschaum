@@ -3,7 +3,7 @@
 Status: accepted (5.2). Supersedes [`docs/design/v5.0.0.md`](../design/v5.0.0.md) R12 and §5.3
 (`rebuild` semantics). Sources: `crates/meerschaum-engine/src/plan.rs`,
 `crates/meerschaum-engine/src/ledger.rs`, `crates/meerschaum-connector-sql/src/instance/`,
-`crates/meerschaum-cli/src/native/residual.rs`.
+`crates/meerschaum-cli/src/native/residual/flush.rs`.
 
 ## Context
 
