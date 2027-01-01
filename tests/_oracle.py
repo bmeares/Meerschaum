@@ -46,7 +46,7 @@ from typing import Any, Dict, List
 import pytest
 
 #: On a test whose recorded cases repeat what the module's other tests show: CI replays them for releases
-#: and nightly, and on a pull request that changes the recordings or the test file.
+#: and nightly, and on a pull request that changes the recordings, how they are compared, or the test file.
 replay = pytest.mark.deferred(
     to='release', group='recordings', reason='replays recorded v4 results; the unmarked cases cover a pull request',
 )

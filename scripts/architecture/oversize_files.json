@@ -8,14 +8,5 @@
  "meerschaum/api/dash/callbacks/pipeline_management.py": 1065,
  "meerschaum/api/dash/callbacks/users.py": 1164,
  "meerschaum/api/dash/engine.py": 1085,
- "meerschaum/api/dash/jobs.py": 1116,
- "tests/api_host/test_team_isolation.py": 1004,
- "tests/console/test_console.py": 1125,
- "tests/test_actions_facade.py": 1070,
- "tests/test_api_connector.py": 1168,
- "tests/test_native_sync.py": 1592,
- "tests/test_pipe_methods_native.py": 1361,
- "tests/test_pipes_dtypes.py": 1460,
- "tests/test_sync.py": 1561,
- "tests/test_upgrade_postgres.py": 1277
+ "meerschaum/api/dash/jobs.py": 1116
 }

@@ -10,7 +10,7 @@ GROUPS = {
     'console': r'meerschaum/api/dash/.*|crates/meerschaum-web/.*|tests/console/.*',
     'fresh-venv': r'requirements/.*|meerschaum/utils/packages/.*|meerschaum/api/host/.*',
     'native-plugin': r'crates/meerschaum-plugin/.*|crates/meerschaum-py/src/.*plugin.*',
-    'recordings': r'tests/_oracle\.py|tests/oracle/.*',
+    'recordings': r'tests/_(oracle|native_sync|native_pipe_methods)\.py|tests/oracle/.*',
     'api': r'crates/meerschaum-connector-api/.*|meerschaum/connectors/api/.*',
     'timescaledb_ha': r'.*timescale.*',
 }

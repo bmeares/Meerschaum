@@ -81,6 +81,8 @@ def test_what_each_event_runs():
     assert selection('schedule', [], True)['scope'] == 'nightly'
     assert set(pytest_shard.REPEATED_FLAVORS) <= GROUPS.keys()
     assert included(['./requirements/api.txt', 'crates/meerschaum-web/src/lib.rs']) == ['console', 'fresh-venv']
+    for helper in ('tests/_native_sync.py', 'tests/_native_pipe_methods.py'):
+        assert included([helper]) == ['recordings', helper]
 
 
 def test_the_summary_counts_what_was_left_out(tmp_path, monkeypatch):
