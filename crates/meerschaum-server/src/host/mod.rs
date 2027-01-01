@@ -370,15 +370,6 @@ impl HostEndpoint {
     }
 }
 
-/// A fresh per-start token for the host (256 random bits, hex).
-pub fn new_proxy_token() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 /// The host's status route (`GET /_mrsm/host/status`, internal token): `{"console": {"mounted":
 /// bool, "reason": str|null, "dash_version": str|null}}`.
 pub const STATUS_PATH: &str = "/_mrsm/host/status";
@@ -1145,7 +1136,7 @@ impl HostSupervisor {
                 }
                 Ok(HostEndpoint::Unix {
                     socket: self.socket.clone(),
-                    token: Some(new_proxy_token()),
+                    token: Some(meerschaum_core::users::random_hex_token()),
                 })
             }
             HostTransport::Tcp => {
@@ -1154,7 +1145,7 @@ impl HostSupervisor {
                 let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
                 let addr = listener.local_addr()?;
                 drop(listener);
-                let token = new_proxy_token();
+                let token = meerschaum_core::users::random_hex_token();
                 Ok(HostEndpoint::Tcp { addr, token })
             }
         }

@@ -794,7 +794,7 @@ fn greeting() -> ResourceContents {
             assert!(
                 saved["factory_receipt"][field]
                     .as_str()
-                    .is_some_and(meerschaum_server::executor::factory_artifacts::valid_digest)
+                    .is_some_and(meerschaum_core::sha256::valid_digest)
             );
         }
         let (status, repeated) = response(client.get(url).bearer_auth(&bob)).await;

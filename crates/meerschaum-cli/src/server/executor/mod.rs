@@ -332,7 +332,7 @@ impl RuntimeFactory for Factory {
             else {
                 return Err(RuntimeError);
             };
-            Some(meerschaum_server::executor::plugins::sha256(
+            Some(meerschaum_core::sha256::digest(
                 &serde_json::to_vec(catalog).map_err(|_| RuntimeError)?,
             ))
         } else {
@@ -414,7 +414,7 @@ impl RuntimeFactory for Factory {
                         else {
                             return Err(RuntimeError);
                         };
-                        Ok(meerschaum_server::executor::plugins::sha256(
+                        Ok(meerschaum_core::sha256::digest(
                             &serde_json::to_vec(catalog).map_err(|_| RuntimeError)?,
                         ))
                     })

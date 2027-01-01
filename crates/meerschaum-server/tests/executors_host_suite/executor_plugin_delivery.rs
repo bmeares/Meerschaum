@@ -57,7 +57,7 @@ impl Fixture {
                 "probe".into(),
                 meerschaum_server::executor::source_ceiling::Fingerprint::Archive {
                     source_kind: plugins::SourceKind::PythonModule,
-                    archive_sha256: plugins::sha256(&archive),
+                    archive_sha256: meerschaum_core::sha256::digest(&archive),
                 },
             )]),
         };
@@ -98,7 +98,7 @@ impl Fixture {
             self.team_id,
             self.generation,
             "probe",
-            &plugins::sha256(&self.archive),
+            &meerschaum_core::sha256::digest(&self.archive),
         )
         .await
         .unwrap()
@@ -120,7 +120,7 @@ async fn read_only_extension_source_can_pull_only_under_its_command_purpose_and_
             fixture.team_id,
             fixture.generation,
             "probe",
-            &plugins::sha256(&fixture.archive),
+            &meerschaum_core::sha256::digest(&fixture.archive),
         )
         .await;
         if !allowed {
@@ -152,7 +152,7 @@ async fn read_only_extension_source_can_pull_only_under_its_command_purpose_and_
                 fixture.team_id,
                 fixture.generation,
                 "ungranted",
-                &plugins::sha256(&fixture.archive)
+                &meerschaum_core::sha256::digest(&fixture.archive)
             )
             .await
             .is_err()
@@ -299,7 +299,7 @@ async fn exact_plugin_pull_is_bounded_authenticated_and_never_adopts_a_general_p
             Uuid::new_v4(),
             fixture.generation,
             "probe",
-            &plugins::sha256(&fixture.archive)
+            &meerschaum_core::sha256::digest(&fixture.archive)
         )
         .await
         .is_err()
@@ -312,7 +312,7 @@ async fn exact_plugin_pull_is_bounded_authenticated_and_never_adopts_a_general_p
             fixture.team_id,
             fixture.generation,
             "ungranted",
-            &plugins::sha256(&fixture.archive)
+            &meerschaum_core::sha256::digest(&fixture.archive)
         )
         .await
         .is_err()

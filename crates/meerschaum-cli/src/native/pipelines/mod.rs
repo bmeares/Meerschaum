@@ -7,7 +7,6 @@ use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 use meerschaum_engine::{PipeRef, Selection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
-use sha2::{Digest, Sha256};
 
 use super::pipes::{SelectedPipe, build_pipe, defaults};
 use super::{Instance, flag, session, words};

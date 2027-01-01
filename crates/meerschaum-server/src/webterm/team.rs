@@ -18,8 +18,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use super::{
-    MAX_SOCKET_PATH, TermMode, TmuxMux, TmuxProfile, TmuxSettings, create_private_dir,
-    restricted_tmux, tmux_output,
+    MAX_SOCKET_PATH, TermMode, TmuxMux, TmuxProfile, TmuxSettings, restricted_tmux, tmux_output,
 };
 use crate::AppState;
 
@@ -47,13 +46,7 @@ impl Stamp {
                 .map(str::to_string),
             sandbox: shell_var(shell, meerschaum_core::team_scope::sandbox::SPEC_VAR)
                 .and_then(|path| std::fs::read(path).ok())
-                .map(|rules| {
-                    use sha2::Digest;
-                    sha2::Sha256::digest(rules)
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                }),
+                .map(|rules| meerschaum_core::sha256::digest(&rules)),
             revocations: revocations(team),
             plugin_changes: count(plugin_changes(), team),
         }
@@ -197,7 +190,7 @@ pub fn team_socket_path(socket: &Path, team: &str) -> Option<PathBuf> {
             .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
             .collect::<String>();
         let dir = std::env::temp_dir().join(format!("mrsm-webterm-{user}"));
-        create_private_dir(&dir).ok()?;
+        meerschaum_core::team_scope::create_private_dir_once(&dir).ok()?;
         let root: String = sha2::Sha256::digest(socket.to_string_lossy().as_bytes())
             .iter()
             .take(4)

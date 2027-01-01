@@ -61,13 +61,6 @@ fn failure() -> String {
     "The owned native compiler snapshot is incomplete or invalid.".into()
 }
 
-fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 #[cfg(unix)]
 fn relative(path: &str) -> bool {
     !path.is_empty()
@@ -150,7 +143,7 @@ impl Compiler {
     /// template whose sole local package is mrsm_native_source version 0.0.0.
     pub(crate) fn open(root: &Path, identity: &str, anchor: &Path) -> Result<Self, String> {
         let anchor = compiler_anchor(anchor)?;
-        if !meerschaum_server::executor::plugins::valid_digest(identity)
+        if !meerschaum_core::sha256::valid_digest(identity)
             || !std::fs::symlink_metadata(root)
                 .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
         {
@@ -158,7 +151,7 @@ impl Compiler {
         }
         let root = root.canonicalize().map_err(|_| failure())?;
         let manifest_bytes = read(&root, "compiler.json", MAX_MANIFEST)?;
-        if digest(&manifest_bytes) != identity {
+        if meerschaum_core::sha256::digest(&manifest_bytes) != identity {
             return Err(failure());
         }
         let manifest: Manifest = serde_json::from_slice(&manifest_bytes).map_err(|_| failure())?;
@@ -230,7 +223,7 @@ impl Compiler {
             if !(path.starts_with("toolchain/")
                 || path.starts_with("vendor/")
                 || path == "Cargo.lock")
-                || !meerschaum_server::executor::plugins::valid_digest(expected)
+                || !meerschaum_core::sha256::valid_digest(expected)
             {
                 return Err(failure());
             }

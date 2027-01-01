@@ -527,7 +527,7 @@ def profile_probe(action=None, **kw):
         .append_data(&mut header, "api_probe.py", plugin.as_bytes())
         .unwrap();
     let archive_bytes = archive_builder.into_inner().unwrap().finish().unwrap();
-    let archive_sha256 = meerschaum_server::executor::plugins::sha256(&archive_bytes);
+    let archive_sha256 = meerschaum_core::sha256::digest(&archive_bytes);
     *archive.lock().unwrap() = archive_bytes;
     let source_catalog = meerschaum_server::executor::plugins::Catalog {
         placement: Default::default(),
@@ -545,7 +545,7 @@ def profile_probe(action=None, **kw):
         )]),
     };
     let source_digest =
-        meerschaum_server::executor::plugins::sha256(&serde_json::to_vec(&source_catalog).unwrap());
+        meerschaum_core::sha256::digest(&serde_json::to_vec(&source_catalog).unwrap());
     let configuration = Configuration {
         catalog_sha256: None,
         team_id,

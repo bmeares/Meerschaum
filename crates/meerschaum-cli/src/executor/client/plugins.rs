@@ -518,7 +518,7 @@ pub(super) fn metadata_compiler(
 ) -> Result<Option<String>, String> {
     if trusted
         .as_ref()
-        .is_some_and(|identity| !plugins::valid_digest(identity))
+        .is_some_and(|identity| !meerschaum_core::sha256::valid_digest(identity))
     {
         return Err("The host-selected compiler identity is invalid.".into());
     }
@@ -539,7 +539,7 @@ pub(super) fn metadata_compiler(
         return Ok(trusted);
     }
     match trusted {
-        Some(identity) if plugins::valid_digest(&identity) => Ok(Some(identity)),
+        Some(identity) if meerschaum_core::sha256::valid_digest(&identity) => Ok(Some(identity)),
         _ => Err(
             "Confined Rust metadata requires its host-selected attested offline compiler.".into(),
         ),
@@ -575,7 +575,7 @@ pub(super) fn source_catalog(
         sources.insert(
             name.clone(),
             plugins::Plugin {
-                archive_sha256: plugins::sha256(&bytes),
+                archive_sha256: meerschaum_core::sha256::digest(&bytes),
                 kind: source_kind(name, &bytes)?,
                 metadata: None,
             },

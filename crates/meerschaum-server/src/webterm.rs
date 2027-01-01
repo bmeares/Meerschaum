@@ -239,7 +239,7 @@ pub fn job_context_vars() -> Vec<String> {
     .into_iter()
     .cloned()
     .chain(JOB_CONTEXT_VARS.iter().map(|var| var.to_string()))
-    .filter(|var| valid_env_name(var))
+    .filter(|var| crate::identifier::is_identifier(var))
     .collect();
     vars.sort();
     vars.dedup();
@@ -417,7 +417,7 @@ impl WebtermConfig {
             std::fs::symlink_metadata(&state_dir)
                 .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
         } else {
-            create_private_dir(&state_dir).is_ok()
+            meerschaum_core::team_scope::create_private_dir_once(&state_dir).is_ok()
         };
         if state_ready {
             shell.env.push((

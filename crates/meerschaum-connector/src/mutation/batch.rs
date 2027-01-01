@@ -34,10 +34,7 @@ impl NativeBatch {
         if reference.len() > 2048
             || reference.split('|').count() != 4
             || reference.chars().any(char::is_control)
-            || request_sha256.len() != 64
-            || !request_sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !meerschaum_core::sha256::valid_digest(&request_sha256)
         {
             return Err("The native batch lost its exact host-owned request identity.".into());
         }
@@ -199,10 +196,7 @@ impl NativeBatchReceipt {
         if stream.is_nil()
             || batch.is_nil()
             || ordinal == 0
-            || sha256.len() != 64
-            || !sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !meerschaum_core::sha256::valid_digest(&sha256)
         {
             return Err("The native receipt lost its exact Main identity.".into());
         }

@@ -3,7 +3,6 @@
 use super::CallbackBinding;
 use meerschaum_core::Value;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -11,21 +10,12 @@ const MAX_NODES: usize = 256;
 fn refused() -> String {
     "This native batch has an issued, unknown or undelivered outcome; it cannot be replayed as new work.".into()
 }
-fn sha(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 fn digest(value: &impl Serialize) -> Result<String, String> {
     let bytes = serde_json::to_vec(value).map_err(|_| refused())?;
     if bytes.len() > 1024 * 1024 {
         return Err(refused());
     }
-    Ok(Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(meerschaum_core::sha256::digest(&bytes))
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,7 +64,7 @@ impl Context {
             || self.reference.split('|').count() != 4
             || self.reference.chars().any(char::is_control)
             || self.registration.is_null()
-            || !sha(&self.window_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.window_sha256)
         {
             return Err(refused());
         }
@@ -104,7 +94,7 @@ impl Receipt {
         structural: bool,
     ) -> Result<Self, String> {
         if !selector.valid()
-            || !sha(&effect_sha256)
+            || !meerschaum_core::sha256::valid_digest(&effect_sha256)
             || affected.len() > 4096
             || affected
                 .iter()
@@ -124,7 +114,7 @@ impl Receipt {
     }
     fn valid(&self) -> bool {
         self.selector.valid()
-            && sha(&self.effect_sha256)
+            && meerschaum_core::sha256::valid_digest(&self.effect_sha256)
             && self.affected.len() <= 4096
             && self
                 .affected
@@ -316,12 +306,12 @@ impl Batches {
                 || stream.id.is_nil()
                 || stream.next == 0
                 || stream.retired_through >= stream.next
-                || !stream.audit_sha256.is_empty() && !sha(&stream.audit_sha256)
+                || !stream.audit_sha256.is_empty()
+                    && !meerschaum_core::sha256::valid_digest(&stream.audit_sha256)
                 || stream.retired_through > 0 && stream.audit_sha256.is_empty()
-                || stream
-                    .last_delivery_sha256
-                    .as_ref()
-                    .is_some_and(|digest| stream.last_retired.is_none() || !sha(digest))
+                || stream.last_delivery_sha256.as_ref().is_some_and(|digest| {
+                    stream.last_retired.is_none() || !meerschaum_core::sha256::valid_digest(digest)
+                })
                 || (stream.retired_through > 0) != stream.last_retired.is_some()
                 || stream.last_retired.as_ref().is_some_and(|last| {
                     !last.valid()
@@ -345,13 +335,13 @@ impl Batches {
                     || active.selector.stream != stream.id
                     || active.selector.ordinal <= stream.retired_through
                     || active.selector.ordinal.checked_add(1) != Some(stream.next)
-                    || !sha(&active.request_sha256)
+                    || !meerschaum_core::sha256::valid_digest(&active.request_sha256)
                     || matches!(active.phase, Phase::Reserved) != (active.claim.is_none())
                     || active.claim.is_some_and(|id| id.is_nil())
                     || active
                         .effect_sha256
                         .as_ref()
-                        .is_some_and(|value| !sha(value))
+                        .is_some_and(|value| !meerschaum_core::sha256::valid_digest(value))
                     || matches!(
                         active.phase,
                         Phase::Prepared | Phase::Committed | Phase::AcceptedAwaitingDelivery
@@ -380,7 +370,7 @@ impl Batches {
     ) -> Result<Issue, String> {
         self.validate()?;
         context.validate()?;
-        if !sha(&request_sha256) {
+        if !meerschaum_core::sha256::valid_digest(&request_sha256) {
             return Err(refused());
         }
         if !self.nodes.contains_key(&context.reference) && self.nodes.len() >= MAX_NODES {
@@ -559,7 +549,9 @@ impl Batches {
     /// In the SAME durable Catalog write as actual Journal::prepare, before COMMIT.
     pub fn prepared(&mut self, claim: &Claim, effect_sha256: String) -> Result<(), String> {
         self.validate()?;
-        if claim.started.load(std::sync::atomic::Ordering::Acquire) != 1 || !sha(&effect_sha256) {
+        if claim.started.load(std::sync::atomic::Ordering::Acquire) != 1
+            || !meerschaum_core::sha256::valid_digest(&effect_sha256)
+        {
             return Err(refused());
         }
         let active = self.active_owned(claim)?;

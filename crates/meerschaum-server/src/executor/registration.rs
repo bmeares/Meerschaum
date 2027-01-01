@@ -74,7 +74,7 @@ impl Registration {
                             || path.starts_with('/')
                             || path.contains('\\')
                             || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-                            || !plugins::valid_digest(digest)
+                            || !meerschaum_core::sha256::valid_digest(digest)
                     })
                 {
                     return Err(ApiError::new(403, "Invalid registration source snapshot."));
@@ -121,9 +121,10 @@ impl Registration {
 
     pub fn digest(&self) -> Result<String, ApiError> {
         self.validate()?;
-        Ok(plugins::sha256(&serde_json::to_vec(self).map_err(
-            |_| ApiError::new(403, "Invalid registration descriptor."),
-        )?))
+        Ok(meerschaum_core::sha256::digest(
+            &serde_json::to_vec(self)
+                .map_err(|_| ApiError::new(403, "Invalid registration descriptor."))?,
+        ))
     }
 
     pub fn pipe(&self) -> Result<Pipe, ApiError> {

@@ -158,7 +158,7 @@ impl Operation {
 
     pub fn digest(&self) -> Result<String, ApiError> {
         self.validated()?;
-        Ok(plugins::sha256(
+        Ok(meerschaum_core::sha256::digest(
             &serde_json::to_vec(self).map_err(|_| refused())?,
         ))
     }
@@ -536,7 +536,9 @@ mod host_placement_tests {
         let source_digest = operation.validated().unwrap().source_digest().unwrap();
         assert_eq!(
             source_digest,
-            plugins::sha256(&serde_json::to_vec(&operation.source_catalog()).unwrap()),
+            meerschaum_core::sha256::digest(
+                &serde_json::to_vec(&operation.source_catalog()).unwrap()
+            ),
             "Remote source-only hashing must retain this same serialized shape"
         );
         let update = super::super::environment::Update {

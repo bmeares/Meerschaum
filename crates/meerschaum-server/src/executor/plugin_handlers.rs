@@ -128,9 +128,9 @@ pub fn handler_id(
     source_sha256: &str,
     selector: &Selector,
 ) -> Result<String, String> {
-    if !plugins::valid_digest(catalog_sha256)
+    if !meerschaum_core::sha256::valid_digest(catalog_sha256)
         || !plugins::valid_name(plugin)
-        || !plugins::valid_digest(source_sha256)
+        || !meerschaum_core::sha256::valid_digest(source_sha256)
     {
         return Err("Invalid extension source binding.".into());
     }
@@ -139,15 +139,15 @@ pub fn handler_id(
         serde_json::to_vec(&(catalog_sha256, plugin, source_sha256, selector))
             .map_err(|_| "Invalid typed extension selector.")?,
     );
-    Ok(plugins::sha256(&bytes))
+    Ok(meerschaum_core::sha256::digest(&bytes))
 }
 
 impl Registry {
     /// A handler has exactly one explicit content identity. Files are never fake archives.
     pub fn content_digest(&self) -> Result<&str, String> {
         match (self.archive_sha256.as_str(), self.files_sha256.as_deref()) {
-            (archive, None) if plugins::valid_digest(archive) => Ok(archive),
-            ("", Some(files)) if plugins::valid_digest(files) => Ok(files),
+            (archive, None) if meerschaum_core::sha256::valid_digest(archive) => Ok(archive),
+            ("", Some(files)) if meerschaum_core::sha256::valid_digest(files) => Ok(files),
             _ => Err("The extension registry requires one exact source identity.".into()),
         }
     }
@@ -318,7 +318,7 @@ impl Invocation {
     ) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|_| "Invalid extension request.")?;
         if bytes.len() > MAX_INPUT_BYTES
-            || !plugins::valid_digest(&self.catalog_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.catalog_sha256)
             || !plugins::valid_name(&self.plugin)
             || self.catalog_sha256 != expected_catalog_sha256
             || self.plugin != registry.plugin

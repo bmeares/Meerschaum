@@ -94,7 +94,8 @@ pub fn connect_timeout(attribute: Option<&str>) -> Duration {
         .unwrap_or_else(|| Duration::from_secs_f64(DEFAULT_CONNECT_TIMEOUT_SECS))
 }
 
-fn describe_seconds(limit: Duration) -> String {
+/// Display a connection timeout or retry delay in seconds.
+pub fn describe_seconds(limit: Duration) -> String {
     let secs = limit.as_secs_f64();
     if (secs - secs.round()).abs() < 0.05 {
         format!("{} s", secs.round() as u64)

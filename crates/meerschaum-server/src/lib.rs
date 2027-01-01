@@ -50,6 +50,7 @@ pub mod execute_access;
 pub mod execute_policy;
 pub mod executor;
 pub mod host;
+mod identifier;
 pub mod json;
 pub mod lifecycle;
 pub mod mcp;

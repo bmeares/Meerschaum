@@ -13,7 +13,6 @@ use meerschaum_server::executor::environment::{Profile, Target, Update};
 use meerschaum_server::executor::terminal::TerminalSessions;
 use meerschaum_server::webterm::{SessionLookup, ShellCommand};
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 use uuid::Uuid;
 
 mod api_job;
@@ -180,10 +179,7 @@ fn identity_digest(
         serde_json::to_vec(&(id, revision, identity))
     }
     .map_err(|_| "Could not identify the canonical runtime.")?;
-    Ok(sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(meerschaum_core::sha256::digest(&bytes))
 }
 
 fn stop_generation(
@@ -690,7 +686,7 @@ impl Contexts {
                     };
                     serde_json::to_vec(catalog)
                         .ok()
-                        .map(|bytes| meerschaum_server::executor::plugins::sha256(&bytes))
+                        .map(|bytes| meerschaum_core::sha256::digest(&bytes))
                 })
             });
         if update.profile != Profile::Api || selected.as_deref() != Some(digest.as_str()) {

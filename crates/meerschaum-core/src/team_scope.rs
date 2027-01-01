@@ -614,7 +614,8 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-fn create_private_dir_once(dir: &Path) -> std::io::Result<()> {
+/// Create the directory and restrict its Unix permissions without moving existing paths.
+pub fn create_private_dir_once(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {

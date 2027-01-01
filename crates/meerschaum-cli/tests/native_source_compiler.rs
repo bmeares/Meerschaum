@@ -154,7 +154,7 @@ mod fixture {
         let compiler_sha = std::env::var("MRSM_TEST_EXECUTOR_COMPILER_SHA256")
             .expect("provide its exact host-pinned manifest SHA256");
         assert!(snapshot.is_absolute());
-        assert!(plugins::valid_digest(&compiler_sha));
+        assert!(meerschaum_core::sha256::valid_digest(&compiler_sha));
         let parent =
             PathBuf::from(std::env::var_os("MRSM_ROOT_DIR").expect("use the isolated test runner"));
         for configured in [false, true] {

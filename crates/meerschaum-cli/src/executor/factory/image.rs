@@ -31,7 +31,7 @@ impl VerifiedImage {
         if decoded.identity(&manifest).map_err(|_| refused())? != identity
             || !image
                 .strip_prefix("sha256:")
-                .is_some_and(artifacts::valid_digest)
+                .is_some_and(meerschaum_core::sha256::valid_digest)
         {
             return Err(refused());
         }
@@ -60,7 +60,7 @@ impl VerifiedImage {
     ) -> Result<Self, String> {
         if !image
             .strip_prefix("sha256:")
-            .is_some_and(artifacts::valid_digest)
+            .is_some_and(meerschaum_core::sha256::valid_digest)
         {
             return Err(refused());
         }
@@ -268,7 +268,7 @@ mod tests {
     fn manifest() -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({"schema":1,"release":crate::VERSION,
             "architecture":"x86_64","cli":{"path":artifacts::CLI_PATH,
-            "bytes":20,"sha256":artifacts::digest(&elf())},"sdk":null,"compiler":null}))
+            "bytes":20,"sha256":meerschaum_core::sha256::digest(&elf())},"sdk":null,"compiler":null}))
         .unwrap()
     }
     fn archive(cli: &[u8], writable: bool, duplicate: bool) -> Vec<u8> {
@@ -323,7 +323,10 @@ mod tests {
             &mut Cursor::new(bytes),
         )
         .unwrap();
-        assert_eq!(image.identity().cli_sha256, artifacts::digest(&elf()));
+        assert_eq!(
+            image.identity().cli_sha256,
+            meerschaum_core::sha256::digest(&elf())
+        );
         assert!(image.identity().sdk_sha256.is_none());
     }
     #[test]

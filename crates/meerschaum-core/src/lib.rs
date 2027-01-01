@@ -53,6 +53,7 @@ pub mod protected;
 pub mod pyfmt;
 pub mod python_guard;
 pub mod self_exe;
+pub mod sha256;
 pub mod shlex;
 pub mod static_config;
 pub mod success;

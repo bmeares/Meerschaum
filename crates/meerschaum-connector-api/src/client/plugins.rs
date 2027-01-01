@@ -4,7 +4,7 @@
 use meerschaum_core::{Map, SuccessTuple, Value};
 
 use crate::pipe_ops;
-use crate::plugin_artifacts::{HOST_TARGET, TARGET_HEADER, valid_source_digest, valid_target};
+use crate::plugin_artifacts::{HOST_TARGET, TARGET_HEADER, valid_target};
 use crate::routes::{self, plugin_r_url};
 use crate::traits::{ConnectorError, ConnectorResult, PluginRecord};
 use crate::wire::QueryValue;
@@ -61,7 +61,10 @@ impl APIConnector {
         target: &str,
         archive: Vec<u8>,
     ) -> SuccessTuple {
-        if !valid_target(target) || !valid_source_digest(source_sha256) || version.is_empty() {
+        if !valid_target(target)
+            || !meerschaum_core::sha256::valid_digest(source_sha256)
+            || version.is_empty()
+        {
             return SuccessTuple::fail(
                 "A native plugin artifact needs a Rust target, version and lowercase source SHA-256.",
             );

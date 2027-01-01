@@ -406,7 +406,7 @@ assert all(proof.values()),proof
             plugins: BTreeMap::from([(
                 name.clone(),
                 meerschaum_server::executor::plugins::Plugin {
-                    archive_sha256: meerschaum_server::executor::plugins::sha256(bytes),
+                    archive_sha256: meerschaum_core::sha256::digest(bytes),
                     kind: meerschaum_server::executor::plugins::SourceKind::PythonModule,
                     metadata: None,
                 },
@@ -414,7 +414,7 @@ assert all(proof.values()),proof
         };
         digests.insert(
             name.clone(),
-            meerschaum_server::executor::plugins::sha256(&serde_json::to_vec(&catalog).unwrap()),
+            meerschaum_core::sha256::digest(&serde_json::to_vec(&catalog).unwrap()),
         );
         let credentials = BTreeMap::from([(
             name.clone(),

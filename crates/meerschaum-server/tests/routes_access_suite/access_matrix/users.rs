@@ -675,7 +675,7 @@ async fn plugin_artifacts_belong_to_the_owner_and_exact_source_release() {
     const NAME: &str = "demo";
     const TARGET: &str = "x86_64-unknown-linux-gnu";
     const SOURCE: &[u8] = b"registered source";
-    let digest = meerschaum_server::executor::plugins::sha256(SOURCE);
+    let digest = meerschaum_core::sha256::digest(SOURCE);
     let target_uri = format!("/plugins/{NAME}/artifacts/{TARGET}?version=1&source_sha256={digest}");
     async fn upload(f: &Fixture, token: &str, uri: &str, bytes: &[u8]) -> Resp {
         let mut body = b"--plugin\r\nContent-Disposition: form-data; name=\"archive\"; filename=\"demo.tar.gz\"\r\n\r\n".to_vec();

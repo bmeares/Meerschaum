@@ -42,9 +42,7 @@ pub(super) fn matches(receipt: Option<&Receipt>, pin_digest: Option<&str>) -> bo
         (None, None) => true,
         (Some(receipt), Some(digest)) => {
             receipt.pin_sha256 == digest
-                && meerschaum_server::executor::factory_artifacts::valid_digest(
-                    &receipt.native_receipt_sha256,
-                )
+                && meerschaum_core::sha256::valid_digest(&receipt.native_receipt_sha256)
         }
         _ => false,
     }

@@ -73,6 +73,17 @@ the server side of the same routes is `meerschaum-server`'s `JobsBackend`, imple
 executors in `meerschaum-cli` (`jobs_backend.rs`). Hosts other than the CLI (the Python extension) install
 their own resolver or none.
 
+### Validation and credentials
+
+- `core::sha256` hashes bytes and checks lowercase digests. `core::users::random_hex_token`
+  generates temporary credentials. `core::protected::attributes_mark_protected` reads API and
+  Valkey attributes. `core::team_scope::create_private_dir_once` creates private directories.
+- `core::connect::describe_seconds` formats timeouts and retries. `core::access::lock_list`
+  formats lock names.
+- `server::identifier` checks ASCII names. `server::execute_policy::normalize` prepares words
+  for separate policy and access checks. `web::grafana::publishing` owns Grafana organization
+  requests through `GrafanaClient::admin`.
+
 ### The config registry (`meerschaum_core::config`)
 
 `ConfigState` owns every config rule (file selection, YAML/JSON read and write, defaults, `MRSM{}` substitution and

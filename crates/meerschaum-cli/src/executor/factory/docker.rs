@@ -97,7 +97,7 @@ impl Docker<'_> {
         let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| refused())?;
         let id = value["Id"]
             .as_str()
-            .filter(|value| artifacts::valid_digest(value))
+            .filter(|value| meerschaum_core::sha256::valid_digest(value))
             .ok_or_else(refused)?;
         if value["Name"] != format!("/{name}")
             || value["Image"] != image
@@ -171,7 +171,7 @@ pub(crate) fn selected(root: &Path, reference: &str) -> Result<Option<Selection>
     if !selection
         .image
         .strip_prefix("sha256:")
-        .is_some_and(artifacts::valid_digest)
+        .is_some_and(meerschaum_core::sha256::valid_digest)
     {
         return Err(refused());
     }
@@ -187,7 +187,7 @@ pub(crate) fn selected(root: &Path, reference: &str) -> Result<Option<Selection>
 fn image_directory(root: &Path, image: &str) -> Result<PathBuf, String> {
     let digest = image
         .strip_prefix("sha256:")
-        .filter(|value| artifacts::valid_digest(value))
+        .filter(|value| meerschaum_core::sha256::valid_digest(value))
         .ok_or_else(refused)?;
     Ok(crate::executor::factory::install::directory(root)
         .join("images")
@@ -366,7 +366,7 @@ pub(crate) fn inspect(
         .to_string();
     if !image
         .strip_prefix("sha256:")
-        .is_some_and(artifacts::valid_digest)
+        .is_some_and(meerschaum_core::sha256::valid_digest)
     {
         return Err(refused());
     }
@@ -398,7 +398,7 @@ pub(crate) fn inspect(
             15,
         )?;
         let id = std::str::from_utf8(&created).map_err(|_| refused())?.trim();
-        if !artifacts::valid_digest(id) {
+        if !meerschaum_core::sha256::valid_digest(id) {
             return Err(refused());
         }
         let copied = docker.bytes(

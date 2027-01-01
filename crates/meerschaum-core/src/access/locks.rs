@@ -418,10 +418,11 @@ pub fn check_lock(locks: &Locks, op: impl Into<LockOp>) -> Result<(), String> {
     if held.is_empty() {
         return Ok(());
     }
-    Err(format!("{LOCK_REFUSAL_MARKER}{})", names_of(&held)))
+    Err(format!("{LOCK_REFUSAL_MARKER}{})", lock_list(&held)))
 }
 
-fn names_of(locks: &[Lock]) -> String {
+/// The lock names, comma-separated (`drop, sync`, with `all` kept as-is).
+pub fn lock_list(locks: &[Lock]) -> String {
     locks
         .iter()
         .map(|l| l.name())
@@ -444,7 +445,7 @@ pub fn unlock_command(pipe: &Pipe, locks: &[Lock]) -> String {
         cmd.push_str(&format!(" -i {}", pipe.instance_keys()));
     }
     if !locks.is_empty() {
-        cmd.push_str(&format!(" --locks {}", names_of(locks).replace(", ", ",")));
+        cmd.push_str(&format!(" --locks {}", lock_list(locks).replace(", ", ",")));
     }
     cmd
 }
@@ -468,7 +469,7 @@ pub fn lock_refusal(pipe: &Pipe, locks: &Locks, op: impl Into<LockOp>) -> Option
     Some(format!(
         "Cannot {} {pipe}: {LOCK_REFUSAL_MARKER}{}). Unlock it with `{}` or in the web console (Manage > Locks).",
         op.verb(),
-        names_of(&held),
+        lock_list(&held),
         unlock_command(pipe, &to_unlock)
     ))
 }

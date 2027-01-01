@@ -78,12 +78,8 @@ fn canonical(path: &Path) -> Result<(), String> {
 impl Launch {
     /// Digest the complete fixed descriptor transferred to the SDK before site hooks.
     pub fn digest(&self) -> Result<String, String> {
-        use sha2::{Digest, Sha256};
         let bytes = serde_json::to_vec(self).map_err(|_| unavailable())?;
-        Ok(Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect())
+        Ok(crate::sha256::digest(&bytes))
     }
 
     /// Read a bounded private regular descriptor and validate its canonical fixed layout.
@@ -174,12 +170,10 @@ impl Launch {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             })
-            || selected.catalog_sha256.as_ref().is_some_and(|digest| {
-                digest.len() != 64
-                    || !digest
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
+            || selected
+                .catalog_sha256
+                .as_ref()
+                .is_some_and(|digest| !crate::sha256::valid_digest(digest))
             || selected.catalog_sha256.is_none() && !selected.names.is_empty()
             || self.sandbox.mode != super::sandbox::Mode::RequireSockets
             || self.sandbox.runtime.as_ref() != Some(&self.runtime)

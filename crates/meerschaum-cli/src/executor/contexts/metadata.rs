@@ -79,7 +79,7 @@ pub(super) fn attest(
                 return Err(refused());
             }
             let binding = entry.compiler.as_ref().ok_or_else(refused)?;
-            if meerschaum_server::executor::plugins::sha256(&bytes) != binding.prepared_sha256 {
+            if meerschaum_core::sha256::digest(&bytes) != binding.prepared_sha256 {
                 return Err(refused());
             }
             crate::executor::profiles::validate_compiler_material(
@@ -214,7 +214,7 @@ pub(super) fn quote(
                 .directory
                 .join(crate::executor::profiles::COMPILER_FILE),
         )?;
-        if meerschaum_server::executor::plugins::sha256(&bytes) != binding.prepared_sha256 {
+        if meerschaum_core::sha256::digest(&bytes) != binding.prepared_sha256 {
             return Err(refused());
         }
         let prepared: crate::executor::compiler::Prepared =

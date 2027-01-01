@@ -29,6 +29,7 @@
 //! `sql`, `--shell`, ...), which only an administrator runs (5.1: a nonadministrator's web
 //! terminal asks [`crate::execute_policy::authorize_command`] before every command).
 
+use crate::execute_policy::normalize;
 use meerschaum_connector::PipesKeysQuery;
 
 use crate::access::Access;
@@ -68,20 +69,6 @@ enum Step {
     PipelineOp(&'static str, Use, Vec<String>),
     /// `show tokens [LABEL | ID ...]` (5.1): the caller's own tokens only, as `GET /tokens`.
     Tokens(Vec<String>),
-}
-
-/// `show` / `edit` / ... as words compare (see [`crate::execute_policy`]): lower case, without
-/// `-` and `_`, singular.
-fn normalize(word: &str) -> String {
-    let mut s: String = word
-        .chars()
-        .filter(|c| !matches!(c, '-' | '_'))
-        .flat_map(char::to_lowercase)
-        .collect();
-    if s.len() > 1 && s.ends_with('s') {
-        s.pop();
-    }
-    s
 }
 
 /// The values of a flag in a step's words (`-c a b`, `-ca`, `--connector-keys=a`).

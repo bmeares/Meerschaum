@@ -189,16 +189,6 @@ pub fn role_names(slug: &str) -> (String, String) {
     (format!("mrsm_{slug}"), format!("mrsm_{slug}_ro"))
 }
 
-/// A generated password: 64 hexadecimal characters (two random UUIDs), safe inside a SQL
-/// literal, a URI and YAML.
-pub fn generate_password() -> String {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
-}
-
 fn quoted(identifier: &str) -> String {
     // Identifiers are validated ([`valid_identifier`]) or come from the server; doubling the
     // quotes keeps a database name with one intact.
@@ -333,9 +323,9 @@ pub async fn create(
         },
         schema: (kind == TeamDatabaseKind::Schema).then(|| name.clone()),
         role: role.clone(),
-        password: generate_password(),
+        password: meerschaum_core::users::random_hex_token(),
         readonly_role: readonly_role.clone(),
-        readonly_password: generate_password(),
+        readonly_password: meerschaum_core::users::random_hex_token(),
         host: spec.host.clone(),
         port: spec.port,
         flavor,
@@ -790,15 +780,6 @@ mod tests {
         ] {
             assert!(valid_identifier(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn passwords_are_long_and_plain() {
-        let a = generate_password();
-        let b = generate_password();
-        assert_eq!(a.len(), 64);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, b);
     }
 
     #[test]

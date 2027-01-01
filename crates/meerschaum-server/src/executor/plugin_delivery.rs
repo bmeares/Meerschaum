@@ -198,7 +198,7 @@ pub async fn issue(
         || team_id.is_nil()
         || generation.is_nil()
         || !plugins::valid_name(plugin)
-        || !plugins::valid_digest(archive_sha256)
+        || !meerschaum_core::sha256::valid_digest(archive_sha256)
     {
         return Err(refused());
     }
@@ -276,7 +276,7 @@ fn decode(state: &AppState, authorization: &str) -> Result<Claims, ApiError> {
         || claims.team_id.is_nil()
         || claims.generation.is_nil()
         || !plugins::valid_name(&claims.plugin)
-        || !plugins::valid_digest(&claims.archive_sha256)
+        || !meerschaum_core::sha256::valid_digest(&claims.archive_sha256)
     {
         return Err(refused());
     }
@@ -367,7 +367,7 @@ pub async fn archive(state: &AppState, headers: &HeaderMap, name: &str) -> ApiRe
         if bytes.len() > MAX_ARCHIVE_BYTES {
             return Err(());
         }
-        let digest = plugins::sha256(&bytes);
+        let digest = meerschaum_core::sha256::digest(&bytes);
         Ok::<_, ()>((bytes, digest))
     })
     .await

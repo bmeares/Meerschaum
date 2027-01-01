@@ -436,7 +436,7 @@ impl NativeSqlSources {
                 && request.limit.is_none()
                 && plan.enforce_dtypes()
             {
-                Some(meerschaum_server::executor::plugins::sha256(
+                Some(meerschaum_core::sha256::digest(
                     format!("{}:{}", snapshot.id(), plan.request_identity()).as_bytes(),
                 ))
             } else {

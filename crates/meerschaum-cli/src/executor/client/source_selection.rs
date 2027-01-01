@@ -6,7 +6,7 @@ use meerschaum_core::access::can_use_plugin;
 use meerschaum_server::access::Access;
 use meerschaum_server::executor::registration::Sources;
 use meerschaum_server::executor::source_ceiling::{self, Ceiling};
-use meerschaum_server::executor::{callbacks, environment, plugin_delivery, plugins};
+use meerschaum_server::executor::{callbacks, environment, plugin_delivery};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use uuid::Uuid;
@@ -226,8 +226,9 @@ impl Controller {
         agrees(selection, identity)?;
         self.confirm_sources(team_id, JobPlacement::Remote, selection, &identity.caller())
             .await?;
-        let digest =
-            plugins::sha256(&serde_json::to_vec(catalog).map_err(|_| "Invalid source catalog.")?);
+        let digest = meerschaum_core::sha256::digest(
+            &serde_json::to_vec(catalog).map_err(|_| "Invalid source catalog.")?,
+        );
         let mut credentials = BTreeMap::new();
         for (name, source) in &catalog.plugins {
             credentials.insert(

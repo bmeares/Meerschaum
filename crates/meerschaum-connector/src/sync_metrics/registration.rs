@@ -4,22 +4,19 @@
 use std::collections::HashMap;
 
 use meerschaum_core::{Map, Pipe, Value};
-use sha2::{Digest, Sha256};
 
 use crate::{ConnectorResult, InstanceConnector};
 
 /// Stable identity within an instance; aliases of the instance share the same key.
 pub fn pipe_key(connector: &str, metric: &str, location: Option<&str>) -> String {
     let identity = serde_json::to_vec(&(connector, metric, location)).unwrap_or_default();
-    hex::encode(Sha256::digest(identity))
+    meerschaum_core::sha256::digest(&identity)
 }
 
 /// Persisted ID plus normalized ACL. Access changes start a new visible metrics segment.
 pub fn registration_stamp(identity: &str, parameters: &Map) -> String {
     let access = meerschaum_core::access::PipeAccess::from_parameters(parameters).to_value();
-    hex::encode(Sha256::digest(
-        format!("{identity}|{}", access.json_dumps()).as_bytes(),
-    ))
+    meerschaum_core::sha256::digest(format!("{identity}|{}", access.json_dumps()).as_bytes())
 }
 
 /// Registration segment observed during an existing metadata read, without another query.

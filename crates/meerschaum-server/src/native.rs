@@ -18,6 +18,7 @@
 //!   is read, so a handler that bounds its concurrency also bounds the bodies buffered for it.
 //! - The handler receives the full request ([`NativeRouteRequest`]) and returns a full response.
 
+use crate::identifier::is_identifier;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -185,12 +186,6 @@ async fn with_user_type(state: &AppState, principal: Option<Principal>) -> Optio
         }
         other => other,
     }
-}
-
-fn is_identifier(n: &str) -> bool {
-    let mut chars = n.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The type a path parameter must match: Starlette's converters (`{id:int}`, ...).

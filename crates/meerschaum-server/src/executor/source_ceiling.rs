@@ -59,7 +59,7 @@ impl Ceiling {
                 || path.contains('\\')
                 || path.chars().any(char::is_control)
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-                || !plugins::valid_digest(digest)
+                || !meerschaum_core::sha256::valid_digest(digest)
             {
                 return Err("Invalid captured source file snapshot.".into());
             }
@@ -89,7 +89,7 @@ impl Ceiling {
                 Ok((
                     name,
                     Fingerprint::Files {
-                        tree_sha256: plugins::sha256(&bytes),
+                        tree_sha256: meerschaum_core::sha256::digest(&bytes),
                     },
                 ))
             })
@@ -102,7 +102,7 @@ impl Ceiling {
         if self.sources.len() > plugins::MAX_PLUGINS
             || self.sources.iter().any(|(name, source)| {
                 !plugins::valid_name(name)
-                    || !plugins::valid_digest(match source {
+                    || !meerschaum_core::sha256::valid_digest(match source {
                         Fingerprint::Archive { archive_sha256, .. } => archive_sha256,
                         Fingerprint::Files { tree_sha256 } => tree_sha256,
                     })

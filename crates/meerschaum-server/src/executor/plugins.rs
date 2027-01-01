@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 pub const SCHEMA: u16 = 1;
@@ -193,20 +192,6 @@ pub fn valid_name(name: &str) -> bool {
         && !name.starts_with(['_', '-'])
 }
 
-pub fn valid_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 fn scopes(values: &[String]) -> Result<(), Error> {
     if values.len() > 64
         || values
@@ -317,7 +302,10 @@ impl Validated {
             .map_err(|_| Error::Invalid)?
             .sources;
         for (name, plugin) in &catalog.plugins {
-            if !valid_name(name) || (host.is_none() && !valid_digest(&plugin.archive_sha256)) {
+            if !valid_name(name)
+                || (host.is_none()
+                    && !meerschaum_core::sha256::valid_digest(&plugin.archive_sha256))
+            {
                 return Err(Error::Invalid);
             }
             let Some(metadata) = &plugin.metadata else {
@@ -517,7 +505,7 @@ impl Validated {
     }
 
     pub fn digest(&self) -> Result<String, Error> {
-        Ok(sha256(&self.encode()?))
+        Ok(meerschaum_core::sha256::digest(&self.encode()?))
     }
 
     /// Stable whole-source identity. Discovered data never participates in handler IDs.
@@ -530,7 +518,7 @@ impl Validated {
         if bytes.len() > MAX_CATALOG_BYTES {
             return Err(Error::TooLarge);
         }
-        Ok(sha256(&bytes))
+        Ok(meerschaum_core::sha256::digest(&bytes))
     }
 
     pub fn complete(&self) -> bool {
@@ -611,8 +599,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(validated.encode().unwrap(), legacy_bytes);
-        assert_eq!(validated.digest().unwrap(), sha256(&legacy_bytes));
-        assert_eq!(validated.source_digest().unwrap(), sha256(&legacy_bytes));
+        assert_eq!(
+            validated.digest().unwrap(),
+            meerschaum_core::sha256::digest(&legacy_bytes)
+        );
+        assert_eq!(
+            validated.source_digest().unwrap(),
+            meerschaum_core::sha256::digest(&legacy_bytes)
+        );
         assert_eq!(validated.plugin_digest("probe").unwrap(), "0".repeat(64));
         let mut no_archive = value;
         no_archive["plugins"]["probe"]
@@ -671,7 +665,9 @@ mod tests {
                 .title,
             "Probe"
         );
-        assert!(valid_digest(&catalog.digest().unwrap()));
+        assert!(meerschaum_core::sha256::valid_digest(
+            &catalog.digest().unwrap()
+        ));
         let mut source_only = fixture(team, generation);
         source_only["plugins"]["probe"]["metadata"] = serde_json::Value::Null;
         let source_only =

@@ -183,7 +183,7 @@ pub(super) async fn lease(
     let holder = format!(
         "mrsm-graph-{}-{}",
         runtime.consumer.launch,
-        crate::executor::plugins::sha256(request.holder.as_bytes())
+        meerschaum_core::sha256::digest(request.holder.as_bytes())
     );
     Ok((target.physical_reference().into(), holder))
 }

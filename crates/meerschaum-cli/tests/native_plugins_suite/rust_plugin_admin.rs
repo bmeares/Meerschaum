@@ -432,7 +432,7 @@ async fn plugin_artifact_installs_from_a_real_repository_without_cargo() {
         before.text()
     );
     publish(
-        json!({"archive":artifact,"version":"1.0.0","target":HOST_TARGET,"source_sha256":meerschaum_server::executor::plugins::sha256(&canonical)}),
+        json!({"archive":artifact,"version":"1.0.0","target":HOST_TARGET,"source_sha256":meerschaum_core::sha256::digest(&canonical)}),
     );
     let installed = install();
     assert!(installed.success, "{}", installed.text());

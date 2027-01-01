@@ -12,8 +12,8 @@
 
 use meerschaum_core::SuccessTuple;
 use meerschaum_core::access::{
-    EVERYONE, EditMode, Lock, Locks, PipeAccess, Visibility, normalize_team,
-    parameters_with_access, parameters_with_locks,
+    EVERYONE, EditMode, Locks, PipeAccess, Visibility, normalize_team, parameters_with_access,
+    parameters_with_locks,
 };
 use meerschaum_core::users::User;
 use meerschaum_core::value::Map;
@@ -34,15 +34,6 @@ pub fn copy_parameters(source: &Map) -> (Map, Locks) {
     let locks = Locks::from_parameters(source);
     let params = parameters_with_locks(&parameters_with_access(source, None), &Locks::new());
     (params, locks)
-}
-
-/// The lock names, comma-separated (`drop, sync`; `all` stays `all`).
-fn lock_list(locks: &[Lock]) -> String {
-    locks
-        .iter()
-        .map(|l| l.name())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// One line for an access: `owner alice, team analytics, private, edited by the owner`.
@@ -447,7 +438,7 @@ fn change_locks(args: &ArgsMap, rt: &mut Runtime<'_>, lock: bool) -> ActionResul
                 format!(
                     "Unlocked {} ({}); still locked ({after}).",
                     sp.pipe,
-                    lock_list(
+                    meerschaum_core::access::lock_list(
                         &before
                             .kinds()
                             .into_iter()
@@ -488,7 +479,7 @@ mod tests {
         assert!(params.contains_key("columns"));
         assert!(!params.contains_key("access"));
         assert!(!params.contains_key("locks"));
-        assert_eq!(locks.kinds(), vec![Lock::Drop]);
+        assert_eq!(locks.kinds(), vec![meerschaum_core::access::Lock::Drop]);
     }
 
     #[test]

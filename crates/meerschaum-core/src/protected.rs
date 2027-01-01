@@ -65,6 +65,17 @@ pub fn uri_marks_protected(uri: &str) -> bool {
     })
 }
 
+/// Check a connector's live attributes, including the URI query even when
+/// the separate protected attribute is false.
+pub fn attributes_mark_protected(attributes: &crate::Map) -> bool {
+    attributes
+        .get(PROTECTED_ATTRIBUTE)
+        .is_some_and(is_protected_attribute)
+        || attributes
+            .get("uri")
+            .is_some_and(|uri| uri_marks_protected(&crate::pyfmt::py_str(uri)))
+}
+
 /// Whether `MRSM_ALLOW_PROTECTED` is set to a truthy value in this process's environment.
 pub fn allowed_by_env() -> bool {
     std::env::var(ALLOW_PROTECTED_ENV).is_ok_and(|v| truthy_text(&v))

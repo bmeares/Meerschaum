@@ -341,7 +341,7 @@ async fn the_main_read_only_role_reads_public_data_only() {
     let other = format!("rs_other_{tag}");
     let other_owner = format!("rs_owner_{tag}");
     let main = team_database::MAIN_READONLY_ROLE;
-    let password = team_database::generate_password();
+    let password = meerschaum_core::users::random_hex_token();
     let timescale = int(
         &admin,
         "SELECT COUNT(*) FROM pg_extension WHERE extname = 'timescaledb'",

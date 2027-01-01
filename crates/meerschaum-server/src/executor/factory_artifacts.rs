@@ -5,7 +5,6 @@
 //! protected installation. Neither health JSON nor a worker can establish these pins.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const MANIFEST_PATH: &str = "/usr/local/share/meerschaum/native-factory.json";
@@ -110,35 +109,21 @@ impl Identity {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.release != env!("CARGO_PKG_VERSION")
             || !matches!(self.architecture.as_str(), "x86_64" | "aarch64")
-            || !valid_digest(&self.manifest_sha256)
-            || !valid_digest(&self.cli_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.manifest_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.cli_sha256)
             || self
                 .sdk_sha256
                 .as_deref()
-                .is_some_and(|value| !valid_digest(value))
+                .is_some_and(|value| !meerschaum_core::sha256::valid_digest(value))
             || self
                 .compiler_sha256
                 .as_deref()
-                .is_some_and(|value| !valid_digest(value))
+                .is_some_and(|value| !meerschaum_core::sha256::valid_digest(value))
         {
             return Err(refused());
         }
         Ok(())
     }
-}
-
-pub fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-pub fn valid_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub fn canonical_path(value: &str, absolute: bool) -> bool {
@@ -211,7 +196,7 @@ impl Manifest {
         let files = self.files()?;
         let mut total = 0u64;
         for file in files.values() {
-            if !valid_digest(&file.sha256) || file.bytes > MAX_FILE_BYTES {
+            if !meerschaum_core::sha256::valid_digest(&file.sha256) || file.bytes > MAX_FILE_BYTES {
                 return Err(refused());
             }
             total = total.checked_add(file.bytes).ok_or_else(refused)?;
@@ -258,7 +243,7 @@ impl Manifest {
             if compiler.policy.path != COMPILER_POLICY_PATH
                 || compiler.policy.file.bytes == 0
                 || compiler.policy.file.bytes > 16 * 1024
-                || !valid_digest(&compiler.manifest_sha256)
+                || !meerschaum_core::sha256::valid_digest(&compiler.manifest_sha256)
                 || compiler.snapshot != format!("{COMPILER_PREFIX}{}", compiler.manifest_sha256)
                 || compiler.files.get("compiler.json").map(|file| &file.sha256)
                     != Some(&compiler.manifest_sha256)
@@ -292,14 +277,14 @@ impl Manifest {
         Ok(Identity {
             release: self.release.clone(),
             architecture: self.architecture.clone(),
-            manifest_sha256: digest(original),
+            manifest_sha256: meerschaum_core::sha256::digest(original),
             cli_sha256: self.cli.file.sha256.clone(),
             sdk_sha256: self.sdk.as_ref().map(|sdk| {
                 let mut bytes = b"mrsm-factory-sdk-v1\0".to_vec();
                 bytes.extend(sdk.root.as_bytes());
                 bytes.push(0);
                 bytes.extend(serde_json::to_vec(&sdk.files).expect("JSON file map"));
-                digest(&bytes)
+                meerschaum_core::sha256::digest(&bytes)
             }),
             compiler_sha256: self
                 .compiler
@@ -326,7 +311,10 @@ mod tests {
         let manifest = Manifest::decode(&raw).unwrap();
         let identity = manifest.identity(&raw).unwrap();
         identity.validate().unwrap();
-        assert_eq!(identity.manifest_sha256, digest(&raw));
+        assert_eq!(
+            identity.manifest_sha256,
+            meerschaum_core::sha256::digest(&raw)
+        );
         assert_eq!(manifest.files().unwrap().len(), 1);
         assert!(identity.sdk_sha256.is_none() && identity.compiler_sha256.is_none());
         let changed = [raw.as_slice(), b" "].concat();

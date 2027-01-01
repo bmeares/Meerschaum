@@ -20,11 +20,3 @@ pub fn valid_target(target: &str) -> bool {
                 && !part.contains("..")
         })
 }
-
-/// A target archive belongs to the exact bytes of an already registered source release.
-pub fn valid_source_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}

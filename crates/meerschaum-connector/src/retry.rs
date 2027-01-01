@@ -228,15 +228,6 @@ impl RetryWaiter for SleepWaiter {
     }
 }
 
-fn describe_secs(limit: Duration) -> String {
-    let secs = limit.as_secs_f64();
-    if (secs - secs.round()).abs() < 0.05 {
-        format!("{} s", secs.round() as u64)
-    } else {
-        format!("{secs:.1} s")
-    }
-}
-
 /// Run the loop. See the module documentation for the counting and the messages.
 pub async fn retry_connect<P, W>(
     probe: &mut P,
@@ -265,7 +256,7 @@ where
                     Err(_) => {
                         cx.detail(&format!(
                             "The connection attempt to '{keys}' did not finish within {}.",
-                            describe_secs(limit)
+                            meerschaum_core::connect::describe_seconds(limit)
                         ));
                         Attempt::Failed
                     }

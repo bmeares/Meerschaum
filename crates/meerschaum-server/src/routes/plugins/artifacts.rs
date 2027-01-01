@@ -11,7 +11,7 @@ use meerschaum_core::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
-use meerschaum_connector_api::plugin_artifacts::{MAX_ARCHIVE_BYTES, valid_source_digest};
+use meerschaum_connector_api::plugin_artifacts::MAX_ARCHIVE_BYTES;
 
 const MAX_TARGETS: usize = 64;
 const MAX_EXPANDED: u64 = 256 * 1024 * 1024;
@@ -379,12 +379,14 @@ pub(super) async fn register(
         .as_deref()
         .filter(|v| !v.is_empty() && v.len() <= 128)
         .ok_or_else(|| ApiError::new(422, "A target archive needs its registered version."))?;
-    let digest = digest.filter(|v| valid_source_digest(v)).ok_or_else(|| {
-        ApiError::new(
-            422,
-            "Supply the lowercase SHA-256 of the registered source archive.",
-        )
-    })?;
+    let digest = digest
+        .filter(|v| meerschaum_core::sha256::valid_digest(v))
+        .ok_or_else(|| {
+            ApiError::new(
+                422,
+                "Supply the lowercase SHA-256 of the registered source archive.",
+            )
+        })?;
     let registered = state
         .instance()
         .get_plugin_version(plugin)
@@ -400,7 +402,7 @@ pub(super) async fn register(
     let source = tokio::fs::read(&path)
         .await
         .map_err(|_| ApiError::new(409, "The registered source archive is unavailable."))?;
-    if crate::executor::plugins::sha256(&source) != digest {
+    if meerschaum_core::sha256::digest(&source) != digest {
         return Err(ApiError::new(
             409,
             "The source archive SHA-256 does not match the registered release.",
@@ -443,7 +445,7 @@ pub(super) async fn select(
         .await
         .map_err(|e| ApiError::exception("get_plugin_version", e))?;
     if let (Some(owner), Some(version)) = (owner, version) {
-        let key = release_key(&owner, &version, &crate::executor::plugins::sha256(&source));
+        let key = release_key(&owner, &version, &meerschaum_core::sha256::digest(&source));
         if let Some(binary) = read(path, key).await? {
             return Ok(binary);
         }

@@ -3,7 +3,6 @@
 
 use super::{Authority, Pin};
 use crate::executor::control::Actor;
-use crate::executor::factory_artifacts::{digest, valid_digest};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -34,7 +33,7 @@ impl Request {
         if self.challenge.is_nil()
             || self.context.is_nil()
             || self.revision == 0
-            || !valid_digest(&self.catalog_sha256)
+            || !meerschaum_core::sha256::valid_digest(&self.catalog_sha256)
             || self.deadline <= 0
         {
             return Err(refused());
@@ -73,10 +72,14 @@ fn refused() -> &'static str {
 }
 pub fn pin_digest(pin: &Pin) -> Result<String, &'static str> {
     pin.validate()?;
-    Ok(digest(&serde_json::to_vec(pin).map_err(|_| refused())?))
+    Ok(meerschaum_core::sha256::digest(
+        &serde_json::to_vec(pin).map_err(|_| refused())?,
+    ))
 }
 fn actor_digest(actor: &Actor) -> Result<String, &'static str> {
-    Ok(digest(&serde_json::to_vec(actor).map_err(|_| refused())?))
+    Ok(meerschaum_core::sha256::digest(
+        &serde_json::to_vec(actor).map_err(|_| refused())?,
+    ))
 }
 
 impl Authority {
@@ -93,7 +96,7 @@ impl Authority {
     ) -> Result<Response, &'static str> {
         request.validate()?;
         let generation = completed.generation();
-        if !valid_digest(configuration)
+        if !meerschaum_core::sha256::valid_digest(configuration)
             || request
                 .deadline
                 .checked_sub(now)
@@ -103,14 +106,16 @@ impl Authority {
             || generation.owner != actor.owner
             || completed.deadline() != request.deadline
             || completed.completed_at() > now
-            || !valid_digest(&generation.identity)
+            || !meerschaum_core::sha256::valid_digest(&generation.identity)
         {
             return Err(refused());
         }
         let payload = Payload {
             schema: 1,
             pin_sha256: pin_digest(&self.pin)?,
-            request_sha256: digest(&serde_json::to_vec(request).map_err(|_| refused())?),
+            request_sha256: meerschaum_core::sha256::digest(
+                &serde_json::to_vec(request).map_err(|_| refused())?,
+            ),
             configuration_sha256: configuration.into(),
             actor_sha256: actor_digest(actor)?,
             context_identity_sha256: generation.identity.clone(),
@@ -180,7 +185,7 @@ impl Pending {
             deadline,
         };
         request.validate()?;
-        if !valid_digest(&configuration)
+        if !meerschaum_core::sha256::valid_digest(&configuration)
             || now <= 0
             || deadline
                 .checked_sub(now)
@@ -241,13 +246,15 @@ impl Pending {
         if payload.schema != 1
             || payload.pin_sha256 != pin_digest(&self.pin)?
             || payload.request_sha256
-                != digest(&serde_json::to_vec(&self.request).map_err(|_| refused())?)
+                != meerschaum_core::sha256::digest(
+                    &serde_json::to_vec(&self.request).map_err(|_| refused())?,
+                )
             || payload.configuration_sha256 != self.configuration
             || payload.actor_sha256 != self.actor_sha256
-            || payload.message_sha256 != digest(native_message)
+            || payload.message_sha256 != meerschaum_core::sha256::digest(native_message)
             || payload.message_bytes != native_message.len()
-            || !valid_digest(&payload.context_identity_sha256)
-            || !valid_digest(&payload.native_receipt_sha256)
+            || !meerschaum_core::sha256::valid_digest(&payload.context_identity_sha256)
+            || !meerschaum_core::sha256::valid_digest(&payload.native_receipt_sha256)
             || payload.native_launch_id.is_empty()
             || payload.native_launch_id.len() > 128
             || payload.native_launch_id.chars().any(char::is_control)

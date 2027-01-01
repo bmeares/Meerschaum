@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::access::Team;
 
@@ -149,7 +148,7 @@ impl Relay {
 
     /// A stable suffix for a generated relay, independent of its position in the list.
     pub fn key(&self) -> String {
-        digest(format!("{}\0{}", self.host, self.port).as_bytes())[..16].to_string()
+        crate::sha256::digest(format!("{}\0{}", self.host, self.port).as_bytes())[..16].to_string()
     }
 }
 
@@ -180,13 +179,6 @@ pub struct SettingsError(String);
 
 fn invalid(message: impl Into<String>) -> SettingsError {
     SettingsError(message.into())
-}
-
-fn digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 impl Settings {
@@ -274,7 +266,7 @@ impl Settings {
         canonical.normalize()?;
         let bytes = serde_json::to_vec(&canonical)
             .map_err(|_| invalid("settings cannot be represented as JSON"))?;
-        Ok(digest(&bytes))
+        Ok(crate::sha256::digest(&bytes))
     }
 
     /// The connector the host uses to reach the executor. Generated connector keys never
