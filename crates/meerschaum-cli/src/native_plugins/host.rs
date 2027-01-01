@@ -35,13 +35,6 @@ impl LeasedPipeKeys {
             instance_keys: pipe.instance_keys().to_owned(),
         }
     }
-
-    fn matches(&self, pipe: &Pipe) -> bool {
-        self.connector_keys == pipe.connector_keys()
-            && self.metric_key == pipe.metric_key()
-            && self.location_key.as_deref() == pipe.location_key()
-            && self.instance_keys == pipe.instance_keys()
-    }
 }
 
 /// Serves a native plugin's host calls (`meerschaum_plugin::HostServices`) in one context: an
@@ -152,9 +145,15 @@ impl PluginHost {
     }
 
     fn holds_lease_for(&self, pipe: &Pipe) -> bool {
-        self.leased_pipe
-            .as_ref()
-            .is_some_and(|keys| keys.matches(pipe))
+        self.leased_pipe.as_ref().is_some_and(|keys| {
+            meerschaum_core::pipe::matches_keys(
+                pipe,
+                &keys.connector_keys,
+                &keys.metric_key,
+                keys.location_key.as_deref(),
+                &keys.instance_keys,
+            )
+        })
     }
 
     /// Host calls with the full trust of a local process (an action, MCP over stdio).

@@ -7,6 +7,7 @@
 //! (where an operation runs and which sources it may read); `extensions`, `plugins`,
 //! `host_plugins` and `factory_metadata` (plugin discovery and metadata); `host_terminals`
 //! (source-bound API terminals on the main host); `metadata_plan` (read-only pipeline planning);
+//! `scoped_state` (bounded state reads for both planners);
 //! `team_pipe_job` (a Team job's credentials); and `configuration_diagnostics` (bounded refusals).
 
 use std::path::PathBuf;
@@ -46,6 +47,7 @@ mod placement;
 mod plugins;
 mod reader_capabilities;
 mod registration;
+mod scoped_state;
 mod source_selection;
 mod team_pipe_job;
 mod terminals;

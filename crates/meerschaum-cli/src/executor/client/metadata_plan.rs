@@ -4,20 +4,18 @@
 //! state or issues a callback bearer. A short-lived Main-only proof revalidates the original
 //! registered identity and exact object snapshot before every state read.
 
+use super::scoped_state::{MAX_METADATA_BYTES, MAX_RECORDS, ReadScope, ScopedState};
 use super::*;
 use meerschaum_core::Pipe;
 use meerschaum_engine::{
-    Bound, Depth, EdgeCursor, Graph, GraphOptions, InstanceState, LedgerEntry, PipeRef, Pipeline,
-    Selection, StateError, StateSource, StaticRegistry,
+    Bound, Depth, Graph, GraphOptions, InstanceState, PipeRef, Pipeline, Selection, StateError,
+    StateSource, StaticRegistry,
 };
 use meerschaum_server::access::{Access, guard};
 use meerschaum_server::backends::{PlanError, PlanOptions};
 use meerschaum_server::executor::{callbacks, context};
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_RECORDS: usize = 100_000;
-const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 const CLASSIFICATION_UNAVAILABLE: &str = super::reader_capabilities::UNAVAILABLE;
 
 fn unavailable() -> String {
@@ -105,96 +103,35 @@ impl Snapshot {
     }
 }
 
-struct ScopedState<'a> {
+struct MetadataScope<'a> {
     proof: &'a Proof,
-    inner: InstanceState,
     snapshots: HashMap<PipeRef, Snapshot>,
-    failed: AtomicBool,
 }
 
-impl ScopedState<'_> {
-    async fn check(&self, nodes: &[&PipeRef], instance: Option<&str>) -> Result<(), StateError> {
-        let result = async {
-            if let Some(instance) = instance {
-                let _ = self.proof.instance(instance).await?;
-            }
-            for node in nodes {
-                self.snapshots
-                    .get(*node)
-                    .ok_or_else(unavailable)?
-                    .check(self.proof, false)
-                    .await?;
-            }
-            Ok::<_, String>(())
-        }
-        .await;
-        result.map_err(|_| {
-            self.failed.store(true, Ordering::Release);
-            StateError::Other(unavailable())
-        })
+impl ReadScope for MetadataScope<'_> {
+    fn unavailable() -> String {
+        unavailable()
     }
 
-    fn bounded<T>(&self, result: Result<T, StateError>) -> Result<T, StateError> {
-        result.map_err(|_| {
-            self.failed.store(true, Ordering::Release);
-            StateError::Other(unavailable())
-        })
-    }
-}
-
-impl StateSource for ScopedState<'_> {
-    async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, StateError> {
-        self.check(&[node], None).await?;
-        let result = self.bounded(self.inner.watermark(node).await);
-        self.check(&[node], None).await?;
-        result
-    }
-    async fn oldest_watermark(&self, node: &PipeRef) -> Result<Option<Bound>, StateError> {
-        self.check(&[node], None).await?;
-        let result = self.bounded(self.inner.oldest_watermark(node).await);
-        self.check(&[node], None).await?;
-        result
-    }
-    async fn definition_hash(&self, node: &PipeRef) -> Result<Option<String>, StateError> {
-        self.check(&[node], None).await?;
-        let result = self.bounded(self.inner.definition_hash(node).await);
-        self.check(&[node], None).await?;
-        result
-    }
-    async fn cursor(
-        &self,
-        instance: &str,
-        parent: &PipeRef,
-        child: &PipeRef,
-    ) -> Result<Option<EdgeCursor>, StateError> {
-        if instance != child.instance_keys() {
-            return Err(StateError::Other(unavailable()));
+    async fn check(&self, nodes: &[&PipeRef], instance: Option<&str>) -> Result<(), String> {
+        if let Some(instance) = instance {
+            let _ = self.proof.instance(instance).await?;
         }
-        self.check(&[parent, child], Some(instance)).await?;
-        let result = self.bounded(self.inner.cursor(instance, parent, child).await);
-        self.check(&[parent, child], Some(instance)).await?;
-        result
+        for node in nodes {
+            self.snapshots
+                .get(*node)
+                .ok_or_else(unavailable)?
+                .check(self.proof, false)
+                .await?;
+        }
+        Ok(())
     }
-    async fn ledger_after(
-        &self,
-        instance: &str,
-        parent: &PipeRef,
-        after: i64,
-    ) -> Result<Vec<LedgerEntry>, StateError> {
-        self.check(&[parent], Some(instance)).await?;
-        let result = self.bounded(self.inner.ledger_after(instance, parent, after).await);
-        self.check(&[parent], Some(instance)).await?;
-        result
-    }
-    async fn latest_seq(
-        &self,
-        instance: &str,
-        parent: &PipeRef,
-    ) -> Result<Option<i64>, StateError> {
-        self.check(&[parent], Some(instance)).await?;
-        let result = self.bounded(self.inner.latest_seq(instance, parent).await);
-        self.check(&[parent], Some(instance)).await?;
-        result
+
+    async fn watermark(
+        state: &ScopedState<Self>,
+        node: &PipeRef,
+    ) -> Result<Option<Bound>, StateError> {
+        state.read(&[node], None, state.inner.watermark(node)).await
     }
 }
 
@@ -523,26 +460,19 @@ impl Controller {
             subgraph = classified_subgraph;
             Some(observed)
         };
-        let inner = InstanceState::new(Arc::new(native), registry)
-            .with_read_limit(MAX_RECORDS)
-            .with_read_byte_limit(MAX_METADATA_BYTES);
+        let inner = InstanceState::new(Arc::new(native), registry);
         inner.register_pipes(
             snapshots
                 .iter()
                 .map(|(reference, snapshot)| (reference.clone(), snapshot.pipe.clone())),
         );
-        let scoped = ScopedState {
-            proof,
-            inner,
-            snapshots,
-            failed: AtomicBool::new(false),
-        };
+        let scoped = ScopedState::new(MetadataScope { proof, snapshots }, inner);
         let mut plan = meerschaum_engine::plan(&graph, &subgraph, &scoped, &plan_options).await;
-        if scoped.failed.load(Ordering::Acquire) {
+        if scoped.failed() {
             return Err(unavailable());
         }
         metadata.check(proof, true).await?;
-        for snapshot in scoped.snapshots.values() {
+        for snapshot in scoped.scope.snapshots.values() {
             snapshot.check(proof, false).await?;
         }
         if let Some(classified) = classified {

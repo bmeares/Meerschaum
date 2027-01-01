@@ -180,10 +180,13 @@ pub struct RegisteredPipe {
 
 impl RegisteredPipe {
     fn matches(&self, pipe: &Pipe) -> bool {
-        self.connector_keys == pipe.connector_keys()
-            && self.metric_key == pipe.metric_key()
-            && self.location_key.as_deref() == pipe.location_key()
-            && self.instance_keys == pipe.instance_keys()
+        meerschaum_core::pipe::matches_keys(
+            pipe,
+            &self.connector_keys,
+            &self.metric_key,
+            self.location_key.as_deref(),
+            &self.instance_keys,
+        )
     }
 }
 

@@ -5,13 +5,14 @@
 //! implicit rebuild/clear and verification's separate effective-bound path remain
 //! explicit NotIssued until their own Main-controlled issuer is implemented.
 
+use super::super::scoped_state::{ReadScope, ScopedState};
 use super::{Controller, JobPlacement, Record};
 use meerschaum_connector::DateBound;
 use meerschaum_connector_api::graph_plan::WINDOW_PLANNING_TIMEOUT;
 use meerschaum_engine::{
-    Action, AxisKind, Begin, Bound, ConnectorRegistry, Depth, EdgeCursor, Graph, GraphOptions,
-    GraphWarning, InstanceState, LedgerEntry, PipeRecord, PipeRef, Pipeline, PlannedNode,
-    Selection, StateError, StateSource, StaticRegistry, SyncBegin,
+    Action, AxisKind, Begin, Bound, ConnectorRegistry, Depth, Graph, GraphOptions, GraphWarning,
+    InstanceState, PipeRecord, PipeRef, Pipeline, PlannedNode, Selection, StateError, StateSource,
+    StaticRegistry, SyncBegin,
 };
 use meerschaum_server::executor::callbacks;
 use meerschaum_server::executor::pipe_operation::{
@@ -22,11 +23,9 @@ use meerschaum_server::executor::plugin_capabilities::Capabilities;
 use meerschaum_server::executor::source_ceiling::Ceiling;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use uuid::Uuid;
 
-const MAX_STATE_ROWS: usize = 100_000;
-const MAX_STATE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RANGES: usize = 1024;
 
 fn unavailable() -> String {
@@ -137,104 +136,52 @@ impl Proof<'_> {
 
 /// Same read-only state adapter used by the native metadata planner, but authorized
 /// by the accepted endpoint's actual scopes. No synthetic pipes:read/jobs permission.
-struct ScopedState<'a> {
+struct JobScope<'a> {
     completed_parents: Option<BTreeMap<PipeRef, Option<i64>>>,
     proof: Proof<'a>,
-    inner: InstanceState,
     members: BTreeSet<PipeRef>,
-    failed: AtomicBool,
 }
-impl ScopedState<'_> {
-    async fn check(&self, nodes: &[&PipeRef], instance: Option<&str>) -> Result<(), StateError> {
-        let result = async {
-            if nodes.iter().any(|node| !self.members.contains(*node))
-                || instance.is_some_and(|instance| {
-                    !self
-                        .members
-                        .iter()
-                        .any(|node| node.instance_keys() == instance)
-                })
-            {
-                return Err(unavailable());
-            }
-            self.proof.check().await
+
+impl ReadScope for JobScope<'_> {
+    fn unavailable() -> String {
+        unavailable()
+    }
+
+    async fn check(&self, nodes: &[&PipeRef], instance: Option<&str>) -> Result<(), String> {
+        if nodes.iter().any(|node| !self.members.contains(*node))
+            || instance.is_some_and(|instance| {
+                !self
+                    .members
+                    .iter()
+                    .any(|node| node.instance_keys() == instance)
+            })
+        {
+            return Err(unavailable());
         }
-        .await;
-        result.map_err(|_| {
-            self.failed.store(true, Ordering::Release);
-            StateError::Other(unavailable())
-        })
+        self.proof.check().await
     }
-    fn bounded<T>(&self, result: Result<T, StateError>) -> Result<T, StateError> {
-        result.map_err(|_| {
-            self.failed.store(true, Ordering::Release);
-            StateError::Other(unavailable())
-        })
-    }
-}
-impl StateSource for ScopedState<'_> {
-    async fn watermark(&self, node: &PipeRef) -> Result<Option<Bound>, StateError> {
-        self.check(&[node], None).await?;
-        let value = self.bounded(self.inner.watermark(node).await)?;
-        self.check(&[node], None).await?;
-        if let Some(completed) = self
+
+    async fn watermark(
+        state: &ScopedState<Self>,
+        node: &PipeRef,
+    ) -> Result<Option<Bound>, StateError> {
+        // A failed job read returns immediately. Successful reads must also agree
+        // with any completed parent's receipt.
+        state.check(&[node], None).await?;
+        let value = state.bounded(state.inner.watermark(node).await)?;
+        state.check(&[node], None).await?;
+        if let Some(completed) = state
+            .scope
             .completed_parents
             .as_ref()
             .and_then(|parents| parents.get(node))
             && value != completed.map(Bound::Int)
         {
-            return self.bounded(Err(StateError::Other(
+            return state.bounded(Err(StateError::Other(
                 "The parent watermark changed after its native completion receipt.".into(),
             )));
         }
         Ok(value)
-    }
-    async fn oldest_watermark(&self, node: &PipeRef) -> Result<Option<Bound>, StateError> {
-        self.check(&[node], None).await?;
-        let result = self.bounded(self.inner.oldest_watermark(node).await);
-        self.check(&[node], None).await?;
-        result
-    }
-    async fn definition_hash(&self, node: &PipeRef) -> Result<Option<String>, StateError> {
-        self.check(&[node], None).await?;
-        let result = self.bounded(self.inner.definition_hash(node).await);
-        self.check(&[node], None).await?;
-        result
-    }
-    async fn cursor(
-        &self,
-        instance: &str,
-        parent: &PipeRef,
-        child: &PipeRef,
-    ) -> Result<Option<EdgeCursor>, StateError> {
-        if child.instance_keys() != instance {
-            return Err(StateError::Other(unavailable()));
-        }
-        self.check(&[parent, child], Some(instance)).await?;
-        let result = self.bounded(self.inner.cursor(instance, parent, child).await);
-        self.check(&[parent, child], Some(instance)).await?;
-        result
-    }
-    async fn ledger_after(
-        &self,
-        instance: &str,
-        parent: &PipeRef,
-        after: i64,
-    ) -> Result<Vec<LedgerEntry>, StateError> {
-        self.check(&[parent], Some(instance)).await?;
-        let result = self.bounded(self.inner.ledger_after(instance, parent, after).await);
-        self.check(&[parent], Some(instance)).await?;
-        result
-    }
-    async fn latest_seq(
-        &self,
-        instance: &str,
-        parent: &PipeRef,
-    ) -> Result<Option<i64>, StateError> {
-        self.check(&[parent], Some(instance)).await?;
-        let result = self.bounded(self.inner.latest_seq(instance, parent).await);
-        self.check(&[parent], Some(instance)).await?;
-        result
     }
 }
 
@@ -258,7 +205,7 @@ async fn prepare_pipeline_children(
     subgraph: &meerschaum_engine::Subgraph,
     plan: &mut meerschaum_engine::Plan,
     registry: &StaticRegistry,
-    scoped: &ScopedState<'_>,
+    scoped: &ScopedState<JobScope<'_>>,
     options: &meerschaum_engine::PlanOptions,
 ) -> Result<(), String> {
     let unsupported = || {
@@ -333,8 +280,8 @@ async fn prepare_pipeline_children(
             return Err(unsupported());
         }
     }
-    scoped.proof.check().await?;
-    let Some(completed) = &scoped.completed_parents else {
+    scoped.scope.proof.check().await?;
+    let Some(completed) = &scoped.scope.completed_parents else {
         return Ok(());
     };
     if completed
@@ -367,7 +314,7 @@ async fn prepare_pipeline_children(
             graph, subgraph, &child_ref, &states, scoped, options,
         )
         .await;
-        if scoped.failed.load(Ordering::Acquire)
+        if scoped.failed()
             || ready.clear
             || ready.requires_confirmation
             || ready.provisional
@@ -1014,31 +961,30 @@ impl Controller {
                 proof.check().await?;
             }
         }
-        let inner = InstanceState::new(Arc::new(registry.clone()), root.instance_keys())
-            .with_read_limit(MAX_STATE_ROWS)
-            .with_read_byte_limit(MAX_STATE_BYTES);
+        let inner = InstanceState::new(Arc::new(registry.clone()), root.instance_keys());
         inner.register_pipes(
             graph
                 .nodes()
                 .map(|node| (PipeRef::from_pipe(&node.pipe), node.pipe.clone())),
         );
-        let scoped = ScopedState {
-            completed_parents: completed,
-            proof,
+        let scoped = ScopedState::new(
+            JobScope {
+                completed_parents: completed,
+                proof,
+                members: snapshot
+                    .members()
+                    .keys()
+                    .cloned()
+                    .map(PipeRef::from_string)
+                    .collect(),
+            },
             inner,
-            members: snapshot
-                .members()
-                .keys()
-                .cloned()
-                .map(PipeRef::from_string)
-                .collect(),
-            failed: AtomicBool::new(false),
-        };
+        );
         let mut plan = meerschaum_engine::plan(&graph, &subgraph, &scoped, &options).await;
-        if scoped.failed.load(Ordering::Acquire) {
+        if scoped.failed() {
             return Err(unavailable());
         }
-        scoped.proof.check().await?;
+        scoped.scope.proof.check().await?;
         if graph_operation.pipeline_selection().is_some()
             && plan.nodes.iter().any(|node| node.provisional)
         {
@@ -1046,7 +992,7 @@ impl Controller {
                 &graph, &subgraph, &mut plan, &registry, &scoped, &options,
             ))
             .await?;
-        } else if scoped.completed_parents.is_some() {
+        } else if scoped.scope.completed_parents.is_some() {
             return Err(unavailable());
         }
 
@@ -1069,7 +1015,7 @@ impl Controller {
                 continue;
             }
             let node = graph.node(&planned.pipe_ref).ok_or_else(unavailable)?;
-            scoped.proof.check().await?;
+            scoped.scope.proof.check().await?;
             let conn = registry.instance(node.pipe.instance_keys())?;
             let dtypes = meerschaum_connector::pipe_ops::get_dtypes(
                 conn.as_ref(),
@@ -1079,7 +1025,7 @@ impl Controller {
             )
             .await
             .map_err(|_| unavailable())?;
-            scoped.proof.check().await?;
+            scoped.scope.proof.check().await?;
             let end = bounds.end.map(DateBound::from);
             let begin = meerschaum_engine::sync::determine_begin(
                 &env,
@@ -1092,7 +1038,7 @@ impl Controller {
             )
             .await
             .map_err(|_| unavailable())?;
-            scoped.proof.check().await?;
+            scoped.scope.proof.check().await?;
             bounds.begin = match begin {
                 None => Begin::Unbounded,
                 Some(begin) => Begin::At(
@@ -1168,7 +1114,7 @@ impl Controller {
             };
             windows.insert(reference.clone(), window);
         }
-        scoped.proof.check().await?;
+        scoped.scope.proof.check().await?;
         let instructions = NativeInstructions::from_main(
             serde_json::to_value(&plan).map_err(|_| unavailable())?,
             snapshot.members(),

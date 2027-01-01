@@ -3,11 +3,12 @@
 
 use std::time::Instant;
 
+use super::Runtime;
 use super::chain::{chain_params, run_pipeline};
-use super::{Runtime, action_words};
 use crate::actions::Resolved;
 use crate::builtin::{self, ActionError, ActionResult};
 use crate::native;
+use crate::native::action_words;
 use crate::value::{ArgsMap, PyValue};
 
 use meerschaum_core::SuccessTuple;

@@ -7,7 +7,7 @@
 //! caller, which writes the whole config instead; the caller also checks that the edited text
 //! means exactly the original with the switch applied.
 
-use super::stackcfg::Switch;
+use super::stackcfg::{Switch, split_short};
 
 /// One line of the file.
 #[derive(Debug, Clone)]
@@ -372,14 +372,6 @@ impl Doc {
             .map(|l| format!("{}{}", l.text, l.ending))
             .collect()
     }
-}
-
-/// `source:target[:options]` of a short volume entry.
-fn split_short(entry: &str) -> Option<(&str, &str, Option<&str>)> {
-    let mut parts = entry.splitn(3, ':');
-    let source = parts.next()?;
-    let target = parts.next()?;
-    Some((source, target, parts.next()))
 }
 
 fn same_target(a: &str, b: &str) -> bool {

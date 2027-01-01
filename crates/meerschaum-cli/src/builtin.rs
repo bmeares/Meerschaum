@@ -5,6 +5,7 @@
 //! Each action returns `Ok(SuccessTuple)` or an [`ActionError`] for what v4 raises; the
 //! dispatcher turns an error into v4's `Failed to execute ...` tuple (`_do_action_wrapper`).
 
+use crate::native::{flag, string, words};
 use std::path::PathBuf;
 
 use meerschaum_core::config::GetOptions;
@@ -52,24 +53,6 @@ pub const HIDDEN_COMMANDS: &[&str] = &[
     "_relative_run_script",
     "ipy",
 ];
-
-fn flag(args: &ArgsMap, key: &str) -> bool {
-    args.get(key).is_some_and(PyValue::is_truthy)
-}
-
-fn string(args: &ArgsMap, key: &str) -> Option<String> {
-    match args.get(key) {
-        None | Some(PyValue::None) => None,
-        Some(v) => Some(v.py_str()),
-    }
-}
-
-fn words(args: &ArgsMap, key: &str) -> Vec<String> {
-    args.get(key)
-        .and_then(PyValue::as_list)
-        .map(|l| l.iter().map(PyValue::py_str).collect())
-        .unwrap_or_default()
-}
 
 /// A parsed argument value as a Python object.
 pub fn pyobj(v: &PyValue) -> PyObj {

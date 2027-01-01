@@ -24,12 +24,6 @@ fn refused() -> String {
     "The native node has an unfinished or changed commit. Inspect its original canonical operation; do not automatically replay or issue dependent work.".into()
 }
 
-fn binding_matches(record: &Record, binding: &CallbackBinding) -> bool {
-    record.callback == Some(binding.grant)
-        && record.remote_name == format!("mrsm-{}", binding.launch.simple())
-        && record.context_revision == binding.context_revision
-}
-
 impl Controller {
     /// Native-only path called by DataAdmission after its captured target proof. A
     /// future route adapter cannot decode this effect or its returned owned Ticket.
@@ -126,7 +120,7 @@ impl Controller {
             let find = |binding: &CallbackBinding| {
                 records
                     .values()
-                    .find(|record| !record.callback_suspended && binding_matches(record, binding))
+                    .find(|record| !record.callback_suspended && record.matches_binding(binding))
                     .cloned()
                     .ok_or_else(refused)
             };

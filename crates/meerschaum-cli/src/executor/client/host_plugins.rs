@@ -3,6 +3,7 @@
 //! The private catalog and the local sealed launch proof, rather than worker environment or
 //! catalog-shaped output, establish whether a completed result is eligible for shared cache.
 
+use crate::actions::reserved_actions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{
@@ -601,12 +602,6 @@ fn canonical_id(record: &Record) -> Result<Uuid, String> {
         .and_then(|id| Uuid::parse_str(id).ok())
         .filter(|id| !id.is_nil() && record.remote_name == format!("mrsm-{}", id.simple()))
         .ok_or_else(|| "The Host metadata job has no canonical private identity.".into())
-}
-fn reserved_actions() -> BTreeSet<String> {
-    crate::actions::CORE_ACTIONS
-        .iter()
-        .map(|action| action.name.to_string())
-        .collect()
 }
 fn read_cached(path: &Path) -> Result<Option<Cached>, String> {
     let bytes = match read_regular(path, plugins::MAX_CATALOG_BYTES + 4096) {

@@ -11,7 +11,6 @@ use meerschaum_connector_sql::instance::data::{ChunkBounds, get_chunk_bounds, su
 use meerschaum_core::pipe::{ChunkInterval, ChunkIntervalArg};
 use meerschaum_core::value::Map;
 use meerschaum_core::{SuccessTuple, pyfmt, static_config};
-use meerschaum_kernel::value::DateTimeValue;
 
 use crate::dispatch::Runtime;
 use crate::format::TupleArgs;
@@ -106,17 +105,6 @@ fn rowcount(
     match session.block_on(inst.conn().get_pipe_rowcount(&sp.pipe, &q)) {
         Ok(rc) => Some(rc.unwrap_or(0)),
         Err(_) => None,
-    }
-}
-
-/// `end += timedelta(minutes=1) if hasattr(end, 'tzinfo') else 1`.
-fn bump(b: DateBound) -> DateBound {
-    match b {
-        DateBound::Int(i) => DateBound::Int(i + 1),
-        DateBound::Datetime(dt) => DateBound::Datetime(DateTimeValue {
-            utc: dt.utc + Duration::minutes(1),
-            tz: dt.tz,
-        }),
     }
 }
 
@@ -463,7 +451,7 @@ fn verify_pipe_inner(
     if bounded && end.is_none() {
         end = sync_time(session, inst, source, sp, None, true, false)
             .or_else(|| sync_time(session, inst, source, sp, None, true, true))
-            .map(bump);
+            .map(meerschaum_connector::windows::verification_end);
     }
     let cannot_determine_bounds = bounded && begin.is_none() && end.is_none();
 

@@ -289,7 +289,7 @@ fn compose_map(stack: &ConfigValue) -> Option<&ConfigMap> {
 }
 
 /// A short-syntax volume entry: `(source, target, options)`.
-fn split_short(entry: &str) -> Option<(&str, &str, Option<&str>)> {
+pub(super) fn split_short(entry: &str) -> Option<(&str, &str, Option<&str>)> {
     let mut parts = entry.splitn(3, ':');
     let source = parts.next()?;
     let target = parts.next()?;

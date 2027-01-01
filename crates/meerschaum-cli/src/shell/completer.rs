@@ -9,6 +9,7 @@
 //!
 //! Plugin actions, flags and completers come from the cached worker manifest.
 
+use crate::native::action_words;
 use std::sync::{Arc, LazyLock};
 
 use indexmap::IndexMap;
@@ -478,11 +479,7 @@ impl CompletionData {
 
         let current_action_line = lstrip(text.rsplit('+').next().unwrap_or(""));
         let args = parse_line(current_action_line, dates);
-        let action: Vec<String> = args
-            .get("action")
-            .and_then(PyValue::as_list)
-            .map(|l| l.iter().map(PyValue::py_str).collect())
-            .unwrap_or_default();
+        let action: Vec<String> = action_words(&args);
         if let Some(plugin) = self
             .plugin_actions
             .iter()
@@ -1185,13 +1182,6 @@ const CUSTOM_COMPLETERS: &[&str] = &[
 struct Kw<'a> {
     line: &'a str,
     executor_keys: Option<&'a str>,
-}
-
-fn action_words(args: &crate::value::ArgsMap) -> Vec<String> {
-    args.get("action")
-        .and_then(PyValue::as_list)
-        .map(|l| l.iter().map(PyValue::py_str).collect())
-        .unwrap_or_default()
 }
 
 /// The valid first words for `ValidAutoSuggest` (`'do_' + word in dir(shell)`).

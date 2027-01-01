@@ -9,20 +9,11 @@ mod batch_journal;
 
 use super::{Catalog, Record};
 use meerschaum_connector::mutation::NativeDataEffect;
-use meerschaum_server::executor::pipe_operation::{
-    CallbackBinding,
-    commits::{Binding, Ticket},
-};
+use meerschaum_server::executor::pipe_operation::commits::{Binding, Ticket};
 use std::collections::BTreeMap;
 
 fn unavailable() -> String {
     "The canonical native commit identity changed or its catalog is busy. No commit intent was adopted; inspect the original operation before retrying uncertain work.".into()
-}
-
-fn matches_binding(record: &Record, binding: &CallbackBinding) -> bool {
-    record.callback == Some(binding.grant)
-        && record.remote_name == format!("mrsm-{}", binding.launch.simple())
-        && record.context_revision == binding.context_revision
 }
 
 fn same_operation(current: &Record, expected: &Record) -> bool {
@@ -173,8 +164,8 @@ impl Catalog {
             || current_consumer.callback_suspended
             || !same_operation(current_issuer, issuer)
             || current_issuer.callback_suspended
-            || !matches_binding(current_consumer, binding.consumer())
-            || !matches_binding(current_issuer, binding.issuer())
+            || !current_consumer.matches_binding(binding.consumer())
+            || !current_issuer.matches_binding(binding.issuer())
         {
             return Err(unavailable());
         }
@@ -200,8 +191,8 @@ impl Catalog {
             || current_consumer.callback_suspended
             || !same_operation(current_issuer, issuer)
             || current_issuer.callback_suspended
-            || !matches_binding(current_consumer, fresh.consumer())
-            || !matches_binding(current_issuer, fresh.issuer())
+            || !current_consumer.matches_binding(fresh.consumer())
+            || !current_issuer.matches_binding(fresh.issuer())
         {
             return Err(unavailable());
         }
@@ -242,8 +233,8 @@ impl Catalog {
             || current_consumer.callback_suspended
             || !same_operation(current_issuer, issuer)
             || current_issuer.callback_suspended
-            || !matches_binding(current_consumer, fresh.consumer())
-            || !matches_binding(current_issuer, fresh.issuer())
+            || !current_consumer.matches_binding(fresh.consumer())
+            || !current_issuer.matches_binding(fresh.issuer())
         {
             return Err(unavailable());
         }
@@ -277,6 +268,7 @@ mod tests {
     use super::*;
     use meerschaum_connector::SyncOptions;
     use meerschaum_core::{Map, Pipe, Value};
+    use meerschaum_server::executor::pipe_operation::CallbackBinding;
     use meerschaum_server::{
         access::Access,
         executor::{

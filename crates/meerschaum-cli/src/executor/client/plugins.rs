@@ -1,5 +1,6 @@
 //! Main-created metadata jobs. Source proofs and archive capabilities never enter discovery.
 
+use crate::actions::reserved_actions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
@@ -456,12 +457,6 @@ fn canonical_id(record: &Record) -> Result<Uuid, String> {
         .and_then(|name| Uuid::parse_str(name).ok())
         .filter(|id| !id.is_nil())
         .ok_or_else(|| "The metadata operation has no canonical identity.".into())
-}
-fn reserved_actions() -> BTreeSet<String> {
-    crate::actions::CORE_ACTIONS
-        .iter()
-        .map(|action| action.name.to_string())
-        .collect()
 }
 fn read_regular(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     #[cfg(unix)]

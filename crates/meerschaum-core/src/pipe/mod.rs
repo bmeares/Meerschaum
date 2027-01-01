@@ -203,12 +203,29 @@ pub struct Pipe {
     registration_id: std::sync::Arc<std::sync::RwLock<Option<String>>>,
 }
 
+/// Compare the complete identity, including the instance and nullable location.
+pub fn matches_keys(
+    pipe: &Pipe,
+    connector_keys: &str,
+    metric_key: &str,
+    location_key: Option<&str>,
+    instance_keys: &str,
+) -> bool {
+    pipe.connector_keys == connector_keys
+        && pipe.metric_key == metric_key
+        && pipe.location_key.as_deref() == location_key
+        && pipe.instance_keys == instance_keys
+}
+
 impl PartialEq for Pipe {
     fn eq(&self, other: &Self) -> bool {
-        self.connector_keys == other.connector_keys
-            && self.metric_key == other.metric_key
-            && self.location_key == other.location_key
-            && self.instance_keys == other.instance_keys
+        matches_keys(
+            self,
+            other.connector_keys(),
+            other.metric_key(),
+            other.location_key(),
+            other.instance_keys(),
+        )
     }
 }
 

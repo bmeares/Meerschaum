@@ -8,6 +8,17 @@ use meerschaum_core::pipe::ChunkInterval;
 
 use crate::traits::{ConnectorError, DateBound};
 
+/// `bound + 1` past the maximum: an integer plus one, a datetime plus a minute.
+pub fn verification_end(b: DateBound) -> DateBound {
+    match b {
+        DateBound::Int(i) => DateBound::Int(i + 1),
+        DateBound::Datetime(dt) => DateBound::Datetime(DateTimeValue {
+            utc: dt.utc + chrono::Duration::minutes(1),
+            tz: dt.tz,
+        }),
+    }
+}
+
 /// Just past `newest` (v4's `_get_data_as_iterator`: an integer plus one; a timestamp plus a
 /// minute, rounded down to the minute), or `None` when that is past the axis's range (the
 /// window then stays open at its end, so the newest row is never cut off).

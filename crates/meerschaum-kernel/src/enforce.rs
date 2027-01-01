@@ -1287,7 +1287,7 @@ pub fn pandas_astype(name: &str, data: &ColumnData, target: &str) -> Result<Colu
 /// aliases, default the datetime axis to `datetime` and an autoincrement primary key to `int`.
 ///
 /// PARITY: the datetime axis is forced to `datetime` unless it is explicitly configured, even
-/// when the table reports another type (meerschaum/core/Pipe/_attributes.py, `get_dtypes`).
+/// when the table reports another type (meerschaum/core/Pipe/_columns.py, `get_dtypes`).
 pub fn pipe_get_dtypes(
     configured: &IndexMap<String, String>,
     remote: &IndexMap<String, String>,

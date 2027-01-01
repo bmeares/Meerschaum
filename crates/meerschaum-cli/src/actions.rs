@@ -8,6 +8,14 @@
 
 use crate::spec::keys;
 
+/// Action names reserved by the CLI when accepting plugin catalogs.
+pub(crate) fn reserved_actions() -> std::collections::BTreeSet<String> {
+    CORE_ACTIONS
+        .iter()
+        .map(|action| action.name.to_string())
+        .collect()
+}
+
 /// A subaction (`_<action>_<sub>` function in v4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubactionDef {

@@ -278,7 +278,7 @@ pub struct NativeRegistry {
     pub(super) hook_reporter: HookReporterSlot,
     hook_slots: Arc<tokio::sync::Semaphore>,
     /// The sync's keyword arguments for streaming connectors' `subscribe` (`--listen`).
-    pub(super) stream_kwargs: Arc<std::sync::RwLock<Map>>,
+    stream_kwargs: Arc<meerschaum_engine::stream::StreamKwargs>,
     /// The session whose connectors host calls use beyond the run's (`set_session`).
     pub(super) session: Arc<std::sync::RwLock<Option<crate::native::Session>>>,
     /// What host calls reach, built on first use.
@@ -388,10 +388,7 @@ impl NativeRegistry {
     /// The keyword arguments streaming native connectors' `subscribe` receives (the same map
     /// `PythonRegistry::set_stream_kwargs` gives Python `subscribe` sources).
     pub fn set_stream_kwargs(&self, kwargs: Map) {
-        *self
-            .stream_kwargs
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = kwargs;
+        self.stream_kwargs.set(kwargs);
     }
 
     /// Print native sync hook results the way the Python hooks' results are printed
@@ -525,10 +522,7 @@ impl ConnectorRegistry for NativeRegistry {
                 self.source_connector(keys).and_then(Result::ok)
             };
             if let Some(connector) = connector.filter(|c| c.is_streaming()) {
-                let kwargs = serde_json::to_value(
-                    &*self.stream_kwargs.read().unwrap_or_else(|e| e.into_inner()),
-                )
-                .unwrap_or_default();
+                let kwargs = serde_json::to_value(&*self.stream_kwargs.read()).unwrap_or_default();
                 return Some(Arc::new(crate::native_streams::NativeStreamSource::new(
                     connector, kwargs,
                 )));

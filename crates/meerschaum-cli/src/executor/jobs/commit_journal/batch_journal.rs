@@ -18,8 +18,8 @@ fn batch_records(
         || live_consumer.callback_suspended
         || !same_operation(live_issuer, issuer)
         || live_issuer.callback_suspended
-        || !matches_binding(live_consumer, context.consumer())
-        || !matches_binding(live_issuer, context.issuer())
+        || !live_consumer.matches_binding(context.consumer())
+        || !live_issuer.matches_binding(context.issuer())
     {
         return Err(unavailable());
     }

@@ -5,6 +5,7 @@
 //! Core actions resolve by the v4 naming convention and use native implementations or the
 //! shared Python worker for compatibility operations.
 
+use crate::native::action_words;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -766,13 +767,6 @@ pub fn resolve_sysargs(sysargs: &[String], rt: &mut Runtime<'_>) -> ActionTarget
         .as_ref()
         .and_then(|_| native::session(rt).native_plugins(rt.config()).ok());
     resolve_target(&action, manifest.as_deref(), natives.as_deref())
-}
-
-fn action_words(args: &ArgsMap) -> Vec<String> {
-    args.get("action")
-        .and_then(PyValue::as_list)
-        .map(|l| l.iter().map(PyValue::py_str).collect())
-        .unwrap_or_default()
 }
 
 /// The actions that promise to write nothing on a fresh root: `doctor`, and `compose explain`

@@ -4,6 +4,8 @@
 //! environment. Pipe registrations are read from the project's real instance connectors
 //! ([`ComposeInstance`]); job discovery uses the native supervisor under the project config.
 
+use crate::native::action_words;
+use crate::native::flag;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -704,10 +706,6 @@ fn compose_words(sysargs: &[String]) -> ComposeWords {
     words
 }
 
-fn flag(args: &ArgsMap, key: &str) -> bool {
-    args.get(key).is_some_and(PyValue::is_truthy)
-}
-
 fn str_list(args: &ArgsMap, key: &str) -> Vec<String> {
     match args.get(key) {
         Some(PyValue::List(items)) => items.iter().map(PyValue::py_str).collect(),
@@ -777,11 +775,7 @@ pub fn compose_native_with_jobs(
 
 /// `compose(action, file, env_file, ...)`.
 pub fn compose_action(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
-    let parsed_action: Vec<String> = args
-        .get("action")
-        .and_then(PyValue::as_list)
-        .map(|l| l.iter().map(PyValue::py_str).collect())
-        .unwrap_or_default();
+    let parsed_action: Vec<String> = action_words(args);
     let sysargs: Vec<String> = args
         .get("sysargs")
         .and_then(PyValue::as_list)
