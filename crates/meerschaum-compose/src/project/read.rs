@@ -2,9 +2,9 @@
 
 use super::overlays::resolve_overlays;
 use super::{
-    ComposeError, ErrorKind, Host, Map, Messages, Path, PathBuf, ProcessEnv, UnresolvedRef, Value,
-    ensure_dir_keys_in, ensure_project_name, items_str, posix, py_str, replace_config_paths,
-    resolve_path,
+    ComposeError, DEFAULT_COMPOSE_FILE_CANDIDATES, ErrorKind, Host, Map, Messages, Path, PathBuf,
+    ProcessEnv, UnresolvedRef, Value, ensure_dir_keys_in, ensure_project_name, items_str, posix,
+    py_str, replace_config_paths, resolve_path,
 };
 use crate::dotenv;
 use crate::envyaml::{EnvYaml, EnvYamlError, EnvYamlOptions};
@@ -26,9 +26,6 @@ pub const COMPOSE_KEYS: &[&str] = &[
     "isolation",
     "daemon",
 ];
-
-/// The default compose file names (`DEFAULT_COMPOSE_FILE_CANDIDATES`).
-pub const DEFAULT_COMPOSE_FILE_CANDIDATES: &[&str] = &["mrsm-compose.yaml", "mrsm-compose.yml"];
 
 /// `infer_compose_file_path(file)`.
 pub fn infer_compose_file_path(

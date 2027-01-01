@@ -1,5 +1,5 @@
 //! Connector attributes with every secret masked, by the rules of the web console's Connectors
-//! page (`meerschaum/api/dash/connector_listing.py`, ported here function by function):
+//! page (`meerschaum/api/dash/_connector_masking.py`, ported here function by function):
 //! `show connectors` prints what the console shows, so the CLI and `POST /execute` (which runs
 //! actions for remote users) never print a password, token, key or other secret.
 //!

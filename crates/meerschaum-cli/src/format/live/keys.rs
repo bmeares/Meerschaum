@@ -1,11 +1,19 @@
 //! Read live monitor keys and restore the saved terminal mode.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 static SAVED: Mutex<Option<rustix::termios::Termios>> = Mutex::new(None);
 #[cfg(not(unix))]
 static SAVED: Mutex<Option<()>> = Mutex::new(None);
+
+pub(super) static PROMPT: AtomicBool = AtomicBool::new(false);
+
+/// Whether a Python worker is waiting for input (its last output ended without a newline).
+pub fn worker_prompting() -> bool {
+    PROMPT.load(Ordering::SeqCst)
+}
 
 /// Single key presses from the terminal while a run is shown inline: canonical input and
 /// echo are off (not raw mode: Ctrl-C still raises SIGINT), so typing never writes over the
@@ -58,7 +66,7 @@ impl Keys {
     /// something gave them back meanwhile (a worker's prompt was answered, or the process
     /// continued after Ctrl-Z); nothing is read while a worker waits for input.
     pub fn pressed(&mut self) -> Vec<char> {
-        if !self.want || super::worker_prompting() {
+        if !self.want || worker_prompting() {
             return Vec::new();
         }
         if !is_saved() && !enable() {
@@ -87,7 +95,7 @@ fn enable() -> bool {
     // Under the lock: a worker's prompt (which sets the flag, then restores under the lock)
     // either sees these modes and restores them, or is seen here.
     let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
-    if super::worker_prompting() {
+    if worker_prompting() {
         return false;
     }
     let Ok(original) = tcgetattr(&stdin) else {
@@ -148,7 +156,7 @@ fn read_pending() -> Vec<char> {
 
 #[cfg(not(unix))]
 fn enable() -> bool {
-    let on = std::io::IsTerminal::is_terminal(&std::io::stdin()) && !super::worker_prompting();
+    let on = std::io::IsTerminal::is_terminal(&std::io::stdin()) && !worker_prompting();
     if on {
         *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(());
     }

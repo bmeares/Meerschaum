@@ -31,8 +31,8 @@ pub use directories::{
 };
 pub use environment::{env_dict_as_process_env, get_env_dict, get_env_dict_in, json_compact};
 pub use read::{
-    COMPOSE_KEYS, DEFAULT_COMPOSE_FILE_CANDIDATES, ReadOptions, ReadResult,
-    infer_compose_file_path, init_env, read_compose_config, read_compose_config_in,
+    COMPOSE_KEYS, ReadOptions, ReadResult, infer_compose_file_path, init_env, read_compose_config,
+    read_compose_config_in,
 };
 
 /// `Path.as_posix()`.
@@ -187,6 +187,9 @@ pub struct UnresolvedRef {
 
 /// The label compose stamps on the jobs it starts from a root compose file.
 pub const COMPOSE_ROOT_VAR: &str = "MRSM__COMPOSE_ROOT";
+
+/// The default compose file names (`DEFAULT_COMPOSE_FILE_CANDIDATES`).
+pub const DEFAULT_COMPOSE_FILE_CANDIDATES: &[&str] = &["mrsm-compose.yaml", "mrsm-compose.yml"];
 
 impl Project {
     /// The project root directory (`compose_config['root_dir']`).

@@ -1,6 +1,7 @@
 //! Coordinate the process-wide terminal region, worker output and redraws around prompts and signals.
 
-use super::{LiveStyle, keys, strip_sgr, truncate, visible_width};
+use super::keys::{self, PROMPT};
+use super::{LiveStyle, strip_sgr, truncate, visible_width};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use unicode_width::UnicodeWidthStr;
@@ -277,13 +278,6 @@ pub(crate) fn worker_prompt(waiting: bool) {
     }
 }
 
-/// Whether a Python worker is waiting for input (its last output ended without a newline).
-pub fn worker_prompting() -> bool {
-    PROMPT.load(Ordering::SeqCst)
-}
-
-static PROMPT: AtomicBool = AtomicBool::new(false);
-
 // Worker output held while a full-screen view owns the terminal.
 
 /// How much worker output is held while the run monitor is open (the oldest is dropped beyond).
@@ -421,7 +415,7 @@ mod stop_signal {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Keys;
+    use super::super::{Keys, worker_prompting};
     use super::*;
     use std::sync::Mutex as StdMutex;
 

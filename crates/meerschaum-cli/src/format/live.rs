@@ -39,10 +39,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod keys;
 mod region;
-pub use keys::Keys;
+pub use keys::{Keys, worker_prompting};
 pub use region::{
     Region, RegionSink, erase_sequence, hold_worker_output, is_active, release_worker_output,
-    resume, stdout_size, suspend, worker_prompting,
+    resume, stdout_size, suspend,
 };
 pub(crate) use region::{clear_for_signal, hold_or_pass, worker_prompt};
 
