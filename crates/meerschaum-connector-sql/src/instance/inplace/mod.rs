@@ -3,42 +3,42 @@
 //! and update sets in temporary tables within one transaction (SQLAlchemy `Session`).
 
 use indexmap::IndexMap;
-use meerschaum_core::dtypes::{are_dtypes_equal, get_pd_type_from_db_type, is_dtype_numeric};
+use meerschaum_connector::DataQuery;
+use meerschaum_core::dtypes::{are_dtypes_equal, get_pd_type_from_db_type};
+use meerschaum_core::pyfmt::thousands;
 use meerschaum_core::{Map, Pipe, SuccessTuple, Value};
 
-use crate::dateadd::{DateArg, Number, dateadd_for_execution as dateadd_str};
-use crate::driver::{SqlTransaction, SqlValue};
-use crate::dtypes::{cast_dtype, get_db_type_from_pd_type};
+use crate::driver::SqlTransaction;
+use crate::dtypes::get_db_type_from_pd_type;
 use crate::flavor::{DriverFamily, Flavor};
 use crate::ident::sql_item_name;
 use crate::pipe::SqlPipe;
 use crate::queries::metadef::Bound;
-use crate::queries::table::{
-    CreateTableOptions, QueryOrDtypes, get_create_schema_if_not_exists_queries,
-    get_create_table_queries,
-};
+use crate::queries::table::{CreateTableOptions, QueryOrDtypes, get_create_table_queries};
 use crate::queries::templates::has_update_query;
-use crate::queries::update::{
-    UpdateQueriesArgs, changed_only_comparable, changed_only_new_value, get_null_replacement,
-    get_update_queries, null_replacement_applies, null_safe_equals,
-};
-use meerschaum_connector::DataQuery;
+use crate::queries::update::{UpdateQueriesArgs, get_update_queries};
 
-use super::data::DataQueryOptions;
 use super::fetch::FetchArgs;
-use super::values::sync_time_from_sql;
 use super::{SqlConnector, frame_docs, kv_int, kv_str};
-use meerschaum_core::pyfmt::thousands;
 
 const TEMP_TABLE_ROOTS: [&str; 6] = ["backtrack", "new", "delta", "joined", "unseen", "update"];
 
 pub use meerschaum_connector::InplaceObserver;
 
+mod comparison;
+mod first_sync;
+mod matching;
+mod migration;
 mod sqlite_storage;
 mod staged;
+mod window;
 
+use comparison::Comparison;
+use first_sync::{FirstFailure, FirstTable, FirstWrite};
+use matching::{RowMatch, StagedColumns};
 use sqlite_storage::{sqlite_canonical_updates, sqlite_repair_window_query, untyped};
 use staged::{RecordedTables, session_execute};
+use window::{Backtrack, SyncWindow};
 
 impl SqlConnector {
     /// Create the native range partitions (PostgreSQL, PostGIS) that the rows of `staged` (a
@@ -368,403 +368,93 @@ impl SqlConnector {
             Box::pin(self.clean_up_staged(tables, ready_to_drop, !pipe.temporary, recorded))
         };
 
-        if !state.exists && sqlite_family {
-            // Stage the definition's rows, type every column (the pipe's dtypes, the staged
-            // declared types, else the values' storage classes), then create the table typed
-            // and copy the rows: `CREATE TABLE ... AS SELECT` leaves computed columns untyped.
-            let schema = self.get_pipe_schema(&sp);
-            let staged = &temp_tables["new"];
-            let staged_list = || vec![staged.clone()];
-            let staged_name = &names["new"];
-            let stage = match get_create_table_queries(
-                &QueryOrDtypes::Query(metadef.clone()),
-                staged,
-                flavor,
-                &stage_options,
-            ) {
-                Ok(q) => q,
-                Err(e) => return SuccessTuple::fail(e.to_string()),
-            };
-            self.record_apart(staged, recorded).await;
-            if !self.exec_queries_all(&stage, false, true).await {
-                clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(format!(
-                    "Could not stage new data for {pipe} from its SQL query definition."
-                ));
-            }
-            let staged_types = self.get_table_cols_types(staged, isch).await;
-            let canonical: Vec<String> =
-                sqlite_canonical_updates(staged_name, staged_types.keys(), &sqlite_dt_cols, flavor);
-            if !canonical.is_empty() && !self.exec_queries_all(&canonical, true, true).await {
-                clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(format!(
-                    "Could not normalize the datetimes of new data for {pipe}."
-                ));
-            }
-            if let Some(o) = observer {
-                let query = format!("SELECT {observed_col} FROM {staged_name}");
-                let observed = match self.driver().read_frame(&query).await {
-                    Ok(delta) => o.before_merge(&delta).await,
-                    Err(e) => Err(e.to_string()),
-                };
-                if let Err(e) = observed {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e);
-                }
-            }
-            if !staged_types.values().any(|t| untyped(t)) {
-                // Every column is typed (plain column references): `CREATE TABLE ... AS` from
-                // the staged rows keeps those types, as v4 does.
-                let opts = CreateTableOptions {
-                    schema: schema.clone(),
-                    primary_key: primary_key.clone(),
-                    primary_key_db_type: primary_key_db_type.clone(),
-                    autoincrement,
-                    datetime_column: dt_col.clone(),
-                    ..Default::default()
-                };
-                let queries = match get_create_table_queries(
-                    &QueryOrDtypes::Query(format!("SELECT * FROM {staged_name}")),
-                    &target,
-                    flavor,
-                    &opts,
-                ) {
-                    Ok(q) => q,
-                    Err(e) => {
-                        clean_up(staged_list(), true).await;
-                        return SuccessTuple::fail(e.to_string());
-                    }
-                };
-                if !self.exec_queries_all(&queries, false, true).await {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(format!(
-                        "Could not insert new data into {pipe} from its SQL query definition."
-                    ));
-                }
-                clean_up(staged_list(), true).await;
-                if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
-                    tracing::warn!("Failed to create indices for {pipe}. Continuing...");
-                }
-                let rowcount = self
-                    .get_pipe_rowcount(pipe, &DataQuery::default())
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or(0);
-                return SuccessTuple::ok(format!(
-                    "Inserted {}, updated 0 rows.",
-                    thousands(rowcount)
-                ));
-            }
-            let db_types = self
-                .sqlite_typed_columns(staged_name, &staged_types, &state.explicit_dtypes)
-                .await;
-            let create = match get_create_table_queries(
-                &QueryOrDtypes::Dtypes(db_types.clone()),
-                &target,
-                flavor,
-                &CreateTableOptions {
-                    schema: schema.clone(),
-                    primary_key: primary_key.clone(),
-                    primary_key_db_type: primary_key
-                        .as_ref()
-                        .and_then(|pk| db_types.get(pk))
-                        .filter(|t| !t.is_empty())
-                        .cloned()
-                        .or(primary_key_db_type.clone()),
-                    autoincrement,
-                    datetime_column: dt_col.clone(),
-                    parse_dtypes: false,
-                    ..Default::default()
-                },
-            ) {
-                Ok(q) => q,
-                Err(e) => {
-                    clean_up(staged_list(), true).await;
-                    return SuccessTuple::fail(e.to_string());
-                }
-            };
-            let cols = db_types
-                .keys()
-                .map(|c| sql_item_name(c, flavor, None))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert =
-                format!("INSERT INTO {pipe_name} ({cols})\nSELECT {cols}\nFROM {staged_name}");
-            let mut tx = match self.driver().begin_write().await {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e.to_string());
-                }
-            };
-            for query in &create {
-                self.log(query);
-                if let Err(e) = session_execute(self, &mut tx, query, flavor).await {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e);
-                }
-            }
-            self.log(&insert);
-            let inserted = match session_execute(self, &mut tx, &insert, flavor).await {
-                Ok(n) => n,
-                Err(e) => {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e);
-                }
-            };
-            let settled = self.settle_staged(&mut tx, &staged_list(), recorded).await;
-            let committed = match (settled, tx.take()) {
-                (Ok(_), Some(t)) => t.commit().await.map_err(|e| e.to_string()),
-                (settled, _) => settled.map(|_| ()),
-            };
-            if let Err(e) = committed {
-                clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(e);
-            }
-            clean_up(Vec::new(), true).await;
-            if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
-                tracing::warn!("Failed to create indices for {pipe}. Continuing...");
-            }
-            return SuccessTuple::ok(format!("Inserted {}, updated 0 rows.", thousands(inserted)));
-        }
-
-        if !state.exists
-            && flavor.pg_partition()
-            && self.should_partition(&sp)
-            && let Some(dt) = dt_col.as_deref()
-        {
-            // Boxed: the in-place sync's future stays small (a debug build's 2 MiB worker
-            // stack, see `sync_pipe_inplace_forgetting`).
-            return Box::pin(async {
-            // The frame path partitions this pipe's table by its datetime column (`CREATE
-            // TABLE ... PARTITION BY RANGE`, the datetime column folded into the primary key):
-            // `CREATE TABLE ... AS` cannot. Stage the definition's rows, create the table
-            // with the staged columns' own types, its partitions, then copy the rows.
-            let schema = self.get_pipe_schema(&sp);
-            let staged = &temp_tables["new"];
-            let staged_list = || vec![staged.clone()];
-            let staged_name = &names["new"];
-            let mut stage =
-                get_create_schema_if_not_exists_queries(isch, flavor).unwrap_or_default();
-            match get_create_table_queries(
-                &QueryOrDtypes::Query(metadef.clone()),
-                staged,
-                flavor,
-                &stage_options,
-            ) {
-                Ok(q) => stage.extend(q),
-                Err(e) => return SuccessTuple::fail(e.to_string()),
-            }
-            self.record_apart(staged, recorded).await;
-            if !self.exec_queries_all(&stage, false, true).await {
-                clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(format!(
-                    "Could not stage new data for {pipe} from its SQL query definition."
-                ));
-            }
-            if let Some(o) = observer {
-                let query = format!("SELECT {observed_col} FROM {staged_name}");
-                let observed = match self.driver().read_frame(&query).await {
-                    Ok(delta) => o.before_merge(&delta).await,
-                    Err(e) => Err(e.to_string()),
-                };
-                if let Err(e) = observed {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e);
-                }
-            }
-            // The staged columns' types as the catalog formats them for DDL (`integer[]`, an
-            // enum's name, `numeric(10,2)`), not `information_schema`'s placeholders.
-            let types_query = format!(
-                "SELECT a.attname AS \"column\", pg_catalog.format_type(a.atttypid, a.atttypmod) AS \"type\" \
-                 FROM pg_catalog.pg_attribute a WHERE a.attrelid = '{}'::regclass \
-                 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
-                staged_name.replace('\'', "''")
-            );
-            let db_types: IndexMap<String, String> = match self.read_catalog(&types_query).await {
-                Ok(df) => frame_docs(&df)
-                    .iter()
-                    .filter_map(|d| Some((kv_str(d.get("column"))?, kv_str(d.get("type"))?)))
-                    .collect(),
-                Err(e) => {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e.to_string());
-                }
-            };
-            let mut queries = match get_create_table_queries(
-                &QueryOrDtypes::Dtypes(db_types.clone()),
-                &target,
-                flavor,
-                &CreateTableOptions {
-                    schema: schema.clone(),
-                    primary_key: primary_key.clone(),
-                    primary_key_db_type: primary_key
-                        .as_ref()
-                        .and_then(|pk| db_types.get(pk))
-                        .cloned()
-                        .or(primary_key_db_type.clone()),
-                    autoincrement,
-                    datetime_column: dt_col.clone(),
-                    partition_by_column: Some(dt.to_string()),
-                    parse_dtypes: false,
-                    ..Default::default()
-                },
-            ) {
-                Ok(q) => q,
-                Err(e) => {
-                    clean_up(staged_list(), true).await;
-                    return SuccessTuple::fail(e.to_string());
-                }
-            };
-            if let Some(s) = schema.as_deref().filter(|s| !s.is_empty())
-                && let Ok(mut q) = get_create_schema_if_not_exists_queries(Some(s), flavor)
-            {
-                q.extend(queries);
-                queries = q;
-            }
-            if !self.exec_queries_all(&queries, false, true).await {
-                clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(format!(
-                    "Could not insert new data into {pipe} from its SQL query definition."
-                ));
-            }
-            let dt_name = sql_item_name(dt, flavor, None);
-            let bounds = match self
-                .driver()
-                .read_frame(&format!(
-                    "SELECT {dt_name} FROM (SELECT MIN({dt_name}) AS {dt_name} FROM {staged_name} \
-                     UNION ALL SELECT MAX({dt_name}) FROM {staged_name}) AS {} WHERE {dt_name} IS NOT NULL",
-                    sql_item_name("bounds", flavor, None)
-                ))
-                .await
-            {
-                Ok(df) => df,
-                Err(e) => {
-                    clean_up(staged_list(), false).await;
-                    return SuccessTuple::fail(e.to_string());
-                }
-            };
-            let partitions = self.create_missing_partitions(&sp, &bounds).await;
-            if !partitions.success {
-                clean_up(staged_list(), false).await;
-                return partitions;
-            }
-            let cols = db_types
-                .keys()
-                .map(|c| sql_item_name(c, flavor, None))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert =
-                format!("INSERT INTO {pipe_name} ({cols})\nSELECT {cols}\nFROM {staged_name}");
-            if !self.exec_queries_all(&[insert], false, true).await {
-                clean_up(staged_list(), false).await;
-                return SuccessTuple::fail(format!(
-                    "Could not insert new data into {pipe} from its SQL query definition."
-                ));
-            }
-            clean_up(staged_list(), true).await;
-            if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
-                tracing::warn!("Failed to create indices for {pipe}. Continuing...");
-            }
-            let rowcount = self
-                .get_pipe_rowcount(pipe, &DataQuery::default())
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0);
-            SuccessTuple::ok(format!(
-                "Inserted {}, updated 0 rows.",
-                thousands(rowcount)
-            ))
-            })
-            .await;
-        }
-
         if !state.exists {
-            let schema = self.get_pipe_schema(&sp);
-            let opts = CreateTableOptions {
-                schema: schema.clone(),
-                primary_key: primary_key.clone(),
-                primary_key_db_type: primary_key_db_type.clone(),
-                autoincrement,
-                datetime_column: dt_col.clone(),
-                ..Default::default()
+            let partition_by =
+                if !sqlite_family && flavor.pg_partition() && self.should_partition(&sp) {
+                    dt_col.as_deref()
+                } else {
+                    None
+                };
+            let table = FirstTable {
+                sp: &sp,
+                pipe_name: &pipe_name,
+                metadef,
+                opts: CreateTableOptions {
+                    schema: self.get_pipe_schema(&sp),
+                    primary_key,
+                    primary_key_db_type,
+                    autoincrement,
+                    datetime_column: dt_col.clone(),
+                    ..Default::default()
+                },
+                stage_options: &stage_options,
+                staged: &temp_tables["new"],
+                staged_name: &names["new"],
+                observed_col: &observed_col,
+                observer,
+                recorded,
             };
-            let mut queries = match get_create_table_queries(
-                &QueryOrDtypes::Query(metadef.clone()),
-                &target,
-                flavor,
-                &opts,
-            ) {
-                Ok(q) => q,
-                Err(e) => return SuccessTuple::fail(e.to_string()),
-            };
-            if let Some(s) = schema.as_deref().filter(|s| !s.is_empty())
-                && let Ok(mut q) = get_create_schema_if_not_exists_queries(Some(s), flavor)
-            {
-                q.extend(queries);
-                queries = q;
-            }
-            let mut first_sync_staged = Vec::new();
-            if let Some(o) = observer {
-                // Stage the definition's rows once, so the table is created from exactly the
-                // rows the observer saw (CREATE TABLE ... AS keeps the definition's types).
-                let staged = &temp_tables["new"];
-                let mut stage =
-                    get_create_schema_if_not_exists_queries(isch, flavor).unwrap_or_default();
-                match get_create_table_queries(
-                    &QueryOrDtypes::Query(metadef.clone()),
-                    staged,
-                    flavor,
-                    &stage_options,
-                ) {
-                    Ok(q) => stage.extend(q),
-                    Err(e) => return SuccessTuple::fail(e.to_string()),
+            let mut staged_tables = Vec::new();
+            let first = Box::pin(self.create_first_table(
+                table,
+                &mut staged_tables,
+                &sqlite_dt_cols,
+                &state.explicit_dtypes,
+                partition_by,
+            ))
+            .await;
+            match first {
+                Err(FirstFailure::BeforeStaging(result)) => return result,
+                Err(FirstFailure::Cleanup {
+                    result,
+                    ready_to_drop,
+                }) => {
+                    clean_up(staged_tables, ready_to_drop).await;
+                    return result;
                 }
-                first_sync_staged.push(staged.clone());
-                self.record_apart(staged, recorded).await;
-                if !self.exec_queries_all(&stage, false, true).await {
-                    clean_up(first_sync_staged, false).await;
-                    return SuccessTuple::fail(format!(
-                        "Could not stage new data for {pipe} from its SQL query definition."
+                Ok(FirstWrite::InsertTyped { create, insert }) => {
+                    let mut tx = match self.driver().begin_write().await {
+                        Ok(t) => Some(t),
+                        Err(e) => {
+                            clean_up(staged_tables, false).await;
+                            return SuccessTuple::fail(e.to_string());
+                        }
+                    };
+                    for query in &create {
+                        self.log(query);
+                        if let Err(e) = session_execute(self, &mut tx, query, flavor).await {
+                            clean_up(staged_tables, false).await;
+                            return SuccessTuple::fail(e);
+                        }
+                    }
+                    self.log(&insert);
+                    let inserted = match session_execute(self, &mut tx, &insert, flavor).await {
+                        Ok(n) => n,
+                        Err(e) => {
+                            clean_up(staged_tables, false).await;
+                            return SuccessTuple::fail(e);
+                        }
+                    };
+                    let settled = self.settle_staged(&mut tx, &staged_tables, recorded).await;
+                    let committed = match (settled, tx.take()) {
+                        (Ok(_), Some(t)) => t.commit().await.map_err(|e| e.to_string()),
+                        (settled, _) => settled.map(|_| ()),
+                    };
+                    if let Err(e) = committed {
+                        clean_up(staged_tables, false).await;
+                        return SuccessTuple::fail(e);
+                    }
+                    clean_up(Vec::new(), true).await;
+                    if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
+                        tracing::warn!("Failed to create indices for {pipe}. Continuing...");
+                    }
+                    return SuccessTuple::ok(format!(
+                        "Inserted {}, updated 0 rows.",
+                        thousands(inserted)
                     ));
                 }
-                let query = format!("SELECT {observed_col} FROM {}", names["new"]);
-                let observed = match self.driver().read_frame(&query).await {
-                    Ok(delta) => o.before_merge(&delta).await,
-                    Err(e) => Err(e.to_string()),
-                };
-                if let Err(e) = observed {
-                    clean_up(first_sync_staged, false).await;
-                    return SuccessTuple::fail(e);
-                }
-                queries = match get_create_table_queries(
-                    &QueryOrDtypes::Query(format!("SELECT * FROM {}", names["new"])),
-                    &target,
-                    flavor,
-                    &opts,
-                ) {
-                    Ok(q) => q,
-                    Err(e) => {
-                        clean_up(first_sync_staged, true).await;
-                        return SuccessTuple::fail(e.to_string());
-                    }
-                };
-                if let Some(s) = schema.as_deref().filter(|s| !s.is_empty())
-                    && let Ok(mut q) = get_create_schema_if_not_exists_queries(Some(s), flavor)
-                {
-                    q.extend(queries);
-                    queries = q;
-                }
+                Ok(FirstWrite::Created) => clean_up(staged_tables, true).await,
             }
-            if !self.exec_queries_all(&queries, false, true).await {
-                clean_up(first_sync_staged, false).await;
-                return SuccessTuple::fail(format!(
-                    "Could not insert new data into {pipe} from its SQL query definition."
-                ));
-            }
-            clean_up(first_sync_staged, true).await;
             if !Box::pin(self.create_indices_sp(&sp, None, None, None)).await {
                 tracing::warn!("Failed to create indices for {pipe}. Continuing...");
             }
@@ -786,15 +476,24 @@ impl SqlConnector {
         };
         // This stage is consumed on the same transaction. First-sync stages that span commits stay durable.
         stage_options.unlogged_staging = true;
-        let ctas = |query: &str, table: &str| -> Result<String, String> {
-            get_create_table_queries(
+        // Construct the SQL before recording a table, then execute it on the caller's session.
+        let stage = async |tx: &mut Option<SqlTransaction>,
+                           tables: &mut Vec<String>,
+                           root: &str,
+                           query: &str|
+               -> Result<i64, String> {
+            let table = &temp_tables[root];
+            let create = get_create_table_queries(
                 &QueryOrDtypes::Query(query.to_string()),
                 table,
                 flavor,
                 &stage_options,
             )
             .map(|mut q| q.remove(0))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+            self.stage(tx, tables, table, recorded).await;
+            self.log(&create);
+            session_execute(self, tx, &create, flavor).await
         };
         macro_rules! fail {
             ($msg:expr) => {{
@@ -886,19 +585,7 @@ impl SqlConnector {
             }};
         }
 
-        let create_new_query = match ctas(&metadef, &temp_tables[new_root]) {
-            Ok(q) => q,
-            Err(e) => fail!(e),
-        };
-        self.stage(
-            &mut tx,
-            &mut staged_tables,
-            &temp_tables[new_root],
-            recorded,
-        )
-        .await;
-        self.log(&create_new_query);
-        let new_count = match session_execute(self, &mut tx, &create_new_query, flavor).await {
+        let new_count = match stage(&mut tx, &mut staged_tables, new_root, &metadef).await {
             Ok(n) => n,
             Err(e) => fail!(e),
         };
@@ -988,16 +675,7 @@ impl SqlConnector {
                 .collect::<Vec<_>>()
                 .join(",\n    ")
         );
-        let get_col_typ = |col: &str, cols_types: &IndexMap<String, String>| -> String {
-            if flavor == Flavor::Oracle
-                && new_cols_types
-                    .get(col)
-                    .is_some_and(|t| t.eq_ignore_ascii_case("char"))
-            {
-                return new_cols_types[col].clone();
-            }
-            cols_types.get(col).cloned().unwrap_or_default()
-        };
+        let original_types = &new_cols_types;
 
         // Add new columns and retype altered ones on their own connection, like v4. On SQLite,
         // v4's `sqlite3` driver autocommits DDL (`CREATE TABLE ... AS` included), so the staged
@@ -1018,98 +696,11 @@ impl SqlConnector {
                 fail!(e.to_string());
             }
         }
-        let pipe_schema = self.get_pipe_schema(&sp);
-        // PARITY: a static pipe's table is never changed by a sync (v4's
-        // `get_add_columns_queries` / `get_alter_columns_queries` return `[]` for it,
-        // `_pipes.py:3509` / `3626`), so its columns are not read again. Otherwise the table is
-        // read once, and again only after a column was added.
-        let mut table_cols_types = if is_static {
-            state.cols_types.clone()
-        } else {
-            self.get_table_cols_types(&target, pipe_schema.as_deref())
-                .await
-        };
-        let add_cols_queries = self.add_columns_queries_for(&sp, &new_cols, &table_cols_types);
-        let mut state = state;
-        if !add_cols_queries.is_empty() {
-            let _ = self.exec_queries(&add_cols_queries, false, true).await;
-            table_cols_types = self
-                .get_table_cols_types(&target, pipe_schema.as_deref())
-                .await;
-            state = Box::pin(self.pipe_state(&sp)).await;
-        }
-        // PostgreSQL can store integer, floating and decimal SQL expressions in an existing
-        // unbounded NUMERIC column. A CASE expression may promote NUMERIC to DOUBLE PRECISION;
-        // that does not require rewriting the destination as TEXT (and Timescale cannot do
-        // that while chunks are compressed). Keep the actual staged types for comparisons.
-        let migration_cols = new_cols
-            .iter()
-            .map(|(col, dtype)| {
-                let compatible = table_cols_types.get(col).filter(|stored| {
-                    flavor.driver_family() == DriverFamily::Postgres
-                        && matches!(
-                            stored.trim().to_ascii_uppercase().as_str(),
-                            "NUMERIC" | "DECIMAL"
-                        )
-                        && is_dtype_numeric(dtype)
-                });
-                let dtype = compatible
-                    .map(|stored| get_pd_type_from_db_type(stored, true))
-                    .unwrap_or_else(|| dtype.clone());
-                (col.clone(), dtype)
-            })
-            .collect();
-        let input = super::sync::AlterColumnsInput {
-            numeric_cols: new_cols
-                .iter()
-                .filter(|(_, t)| t.starts_with("numeric"))
-                .map(|(c, _)| c.clone())
-                .collect(),
-            df_cols_types: migration_cols,
-            pipe_dtypes: state.dtypes.clone(),
-            explicit_dtypes: state.explicit_dtypes.clone(),
-            new_special_cols: IndexMap::new(),
-            keep_stored: self.numeric_floats(&sp, &table_cols_types),
-            db_cols_types: table_cols_types,
-            session_id: meerschaum_core::users::generate_password(3)
-                .unwrap_or_else(|_| "000".into()),
-        };
-        let (altered, new_dtypes) = match Box::pin(self.execute_alter_columns(&sp, &input)).await {
-            Ok(outcome) => outcome,
-            Err(e) => fail!(e),
-        };
-        let mut updated = pipe.clone();
-        let new_dtypes_set = new_dtypes.is_some() || !add_cols_queries.is_empty();
-        if let Some(explicit) = new_dtypes {
-            updated.set_dtypes(
-                explicit
-                    .into_iter()
-                    .map(|(k, v)| (k, Value::Str(v)))
-                    .collect(),
-            );
-            if !updated.temporary {
-                let _ = self.edit_pipe(&updated, false).await;
-            }
-        }
-        let sp = match self.sql_pipe(&updated) {
-            Ok(sp) => sp,
-            Err(e) => fail!(e.to_string()),
-        };
-        // The table is read again only after it was altered; new explicit dtypes only change
-        // how its columns are typed.
-        let state = if altered {
-            Box::pin(self.pipe_state(&sp)).await
-        } else {
-            super::data::PipeState {
-                exists: state.exists,
-                dtypes: super::data::pipe_dtypes(&sp, &state.cols_types, true),
-                explicit_dtypes: super::data::pipe_dtypes(&sp, &state.cols_types, false),
-                cols_types: state.cols_types,
-            }
-        };
-        if let Some(o) = observer.filter(|_| altered || new_dtypes_set) {
-            o.pipe_dtypes(&self.dtypes_ctx(&sp, &state));
-        }
+        let (sp, state) =
+            match Box::pin(self.migrate_staged_columns(&sp, state, &new_cols, observer)).await {
+                Ok(migrated) => migrated,
+                Err(e) => fail!(e),
+            };
         if sqlite {
             tx = match self.driver().begin_write().await {
                 Ok(t) => Some(t),
@@ -1157,37 +748,17 @@ impl SqlConnector {
 
         // The window a replacing sync deletes (`[begin, end)`, the sync time minus the backtrack
         // for the default `begin`).
+        let window = SyncWindow {
+            begin: &begin,
+            end: &end,
+            check_existing,
+            params,
+        };
         let replace_window = if replace {
-            let window_begin = match &begin {
-                // As `build_data_query` resolves the default `begin`.
-                Bound::Default => match self.sync_time(&sp, &state, None, true).await {
-                    Some(b) => match sp.backtrack_interval(check_existing) {
-                        Ok(bt) => self
-                            .parse_date_bound(
-                                &sp,
-                                &state.dtypes,
-                                Some(super::data::subtract_interval(b, bt)),
-                            )
-                            .ok()
-                            .flatten(),
-                        Err(e) => fail!(e.to_string()),
-                    },
-                    None => None,
-                },
-                Bound::DateTime(d) => Some(meerschaum_connector::DateBound::Datetime(
-                    super::values::kernel_datetime(d),
-                )),
-                Bound::Int(i) => Some(meerschaum_connector::DateBound::Int(*i)),
-                Bound::None | Bound::Str(_) => None,
-            };
-            let window_end = match &end {
-                Bound::DateTime(d) => Some(meerschaum_connector::DateBound::Datetime(
-                    super::values::kernel_datetime(d),
-                )),
-                Bound::Int(i) => Some(meerschaum_connector::DateBound::Int(*i)),
-                _ => None,
-            };
-            Some((window_begin, window_end))
+            match window.replacement(self, &sp, &state).await {
+                Ok(bounds) => Some(bounds),
+                Err(e) => fail!(e),
+            }
         } else {
             None
         };
@@ -1307,155 +878,32 @@ impl SqlConnector {
 
         // The table's columns as `state` read them (after any DDL above).
         let target_cols_types = state.cols_types.clone();
-        let prune_upsert_history = check_existing
-            && upsert
-            && observer.is_some()
-            && !sp.null_indices()
-            && flavor.driver_family() == DriverFamily::Postgres
-            && dt_col.as_ref().is_some_and(|column| {
-                new_cols_types.contains_key(column)
-                    && target_cols_types.get(column).is_some_and(|typ| {
-                        let typ = typ.to_ascii_uppercase();
-                        typ.starts_with("TIMESTAMP")
-                            || matches!(typ.as_str(), "DATE" | "SMALLINT" | "INTEGER" | "BIGINT")
-                    })
-            });
-        let mut begin_bound = match &begin {
-            Bound::DateTime(d) => Some(meerschaum_connector::DateBound::Datetime(
-                super::values::kernel_datetime(d),
-            )),
-            Bound::Int(i) => Some(meerschaum_connector::DateBound::Int(*i)),
-            _ => None,
+        let staged = StagedColumns {
+            flavor,
+            original: original_types,
+            converted: &new_cols_types,
         };
-        let mut end_bound = match &end {
-            Bound::DateTime(d) => Some(meerschaum_connector::DateBound::Datetime(
-                super::values::kernel_datetime(d),
-            )),
-            Bound::Int(i) => Some(meerschaum_connector::DateBound::Int(*i)),
-            _ => None,
+        let source = Backtrack {
+            staged,
+            staged_name: &names[new_root],
+            dt_col: dt_col.as_deref(),
+            dt_col_name: dt_col_name.as_deref(),
+            dt_db_type: dt_db_type.as_deref(),
+            upsert,
+            observed: observer.is_some(),
         };
-        if let (Some(dt_name), true) = (&dt_col_name, !upsert || prune_upsert_history) {
-            let da = |agg: &str| {
-                if prune_upsert_history {
-                    let column = dt_col.as_deref().expect("a bounded datetime column");
-                    let value = upsert_comparable_value(
-                        dt_name,
-                        &get_col_typ(column, &new_cols_types),
-                        &get_col_typ(column, &target_cols_types),
-                        flavor,
-                    );
-                    return Ok(format!("{agg}({value})"));
-                }
-                dateadd_str(
-                    Some(flavor),
-                    Some("day"),
-                    Number::Int(0),
-                    &DateArg::Str(format!("{agg}({dt_name})")),
-                    dt_db_type.as_deref(),
-                )
-            };
-            let (min_da, max_da) = match (da("MIN"), da("MAX")) {
-                (Ok(a), Ok(b)) => (a, b),
-                (Err(e), _) | (_, Err(e)) => fail!(format!(
-                    "Could not determine in-place datetime bounds:\n{e}"
-                )),
-            };
-            let bounds_query = format!(
-                "SELECT\n    {min_da} AS {},\n    {max_da} AS {}\nFROM {}\nWHERE {dt_name} IS NOT NULL",
-                q("min_dt"),
-                q("max_dt"),
-                names[new_root]
-            );
-            self.log(&bounds_query);
-            let df = match tx.as_mut() {
-                Some(t) => t.read_frame(&bounds_query).await,
-                None => fail!("Could not determine in-place datetime bounds.".to_string()),
-            };
-            let df = match df {
-                Ok(df) => df,
-                Err(e) => fail!(format!(
-                    "Could not determine in-place datetime bounds:\nFailed to execute queries.\n{e}"
-                )),
-            };
-            let doc = frame_docs(&df).into_iter().next().unwrap_or_default();
-            let to_bound = |k: &str| {
-                doc.get(k).and_then(|v| {
-                    let sv = match v {
-                        meerschaum_kernel::Value::Datetime(dt) => {
-                            return Some(meerschaum_connector::DateBound::Datetime(dt.clone()));
-                        }
-                        meerschaum_kernel::Value::Int(i) => SqlValue::Int(*i),
-                        meerschaum_kernel::Value::Str(s) => SqlValue::Text(s.clone()),
-                        meerschaum_kernel::Value::Date(d) => SqlValue::Date(*d),
-                        meerschaum_kernel::Value::Float(f) => SqlValue::Float(*f),
-                        _ => return None,
-                    };
-                    sync_time_from_sql(&sv)
-                })
-            };
-            begin_bound = to_bound("min_dt");
-            end_bound = to_bound("max_dt");
-        }
-
-        // MSSQL cannot add minutes to a `DATE` (`DATEADD(minute, 1, CAST(... AS DATE))` fails):
-        // a date-only datetime column takes the next day as its exclusive end instead.
-        let date_only_dt = flavor == Flavor::Mssql
-            && dt_col
-                .as_ref()
-                .and_then(|c| state.cols_types.get(c))
-                .is_some_and(|t| t.eq_ignore_ascii_case("date"));
-        if date_only_dt
-            && let Some(meerschaum_connector::DateBound::Datetime(d)) = end_bound.as_mut()
-        {
-            d.utc += chrono::TimeDelta::days(1);
-        }
-        let backtrack_def = if !upsert || prune_upsert_history {
-            let backtrack_query = DataQuery {
-                begin: begin_bound,
-                end: end_bound,
-                params: if prune_upsert_history {
-                    None
-                } else {
-                    params.cloned()
-                },
-                ..Default::default()
-            };
-            match self
-                .build_data_query(
-                    &sp,
-                    &state,
-                    &backtrack_query,
-                    &DataQueryOptions {
-                        end_add_minutes: if date_only_dt { 0 } else { 1 },
-                        no_order: true,
-                        ..Default::default()
-                    },
-                )
+        let backtrack_def =
+            match Box::pin(self.backtrack_definition(tx.as_mut(), &sp, &state, window, source))
                 .await
             {
-                Ok(q) => Some(q),
-                Err(e) => fail!(e.to_string()),
-            }
-        } else {
-            None
-        };
+                Ok(definition) => definition,
+                Err(e) => fail!(e),
+            };
         if !upsert {
             let backtrack_sql = backtrack_def
                 .as_deref()
                 .expect("backtrack_def for non-upsert");
-            let create_backtrack_query = match ctas(backtrack_sql, &temp_tables["backtrack"]) {
-                Ok(q) => q,
-                Err(e) => fail!(e),
-            };
-            self.stage(
-                &mut tx,
-                &mut staged_tables,
-                &temp_tables["backtrack"],
-                recorded,
-            )
-            .await;
-            self.log(&create_backtrack_query);
-            if let Err(e) = session_execute(self, &mut tx, &create_backtrack_query, flavor).await {
+            if let Err(e) = stage(&mut tx, &mut staged_tables, "backtrack", backtrack_sql).await {
                 fail!(e);
             }
         }
@@ -1467,210 +915,40 @@ impl SqlConnector {
         } else {
             new_cols_types.clone()
         };
-        let common_cols: Vec<String> = new_cols
-            .keys()
-            .filter(|c| backtrack_cols_types.contains_key(*c))
-            .cloned()
-            .collect();
-        let on_cols: IndexMap<String, String> = match &primary_key {
-            None => super::data::columns_map(&sp)
-                .into_iter()
-                .filter(|(k, c)| {
-                    k != "value" && backtrack_cols_types.contains_key(c) && new_cols.contains_key(c)
-                })
-                .map(|(_, c)| {
-                    let t = new_cols.get(&c).cloned().unwrap_or_default();
-                    (c, t)
-                })
-                .collect(),
-            Some(pk) => {
-                let mut m = IndexMap::new();
-                // An upsert conflicts on the table's own unique key. A partitioned table (a
-                // hypertable, native partitions) folds the datetime column into its primary
-                // key, so `(pk)` alone matches no unique index there: use `(dt, pk)` when that
-                // is the key, as the frame path does (`sync.rs`, `partition_upsert`).
-                if upsert
-                    && flavor.driver_family() == DriverFamily::Postgres
-                    && let Some(dt) = dt_col.as_ref().filter(|dt| {
-                        *dt != pk
-                            && backtrack_cols_types.contains_key(*dt)
-                            && new_cols.contains_key(*dt)
-                    })
-                    && Box::pin(self.upsert_conflict_target(&sp, std::slice::from_ref(pk)))
-                        .await
-                        .is_none()
-                    && Box::pin(self.upsert_conflict_target(&sp, &[dt.clone(), pk.clone()]))
-                        .await
-                        .is_some()
-                {
-                    m.insert(dt.clone(), new_cols.get(dt).cloned().unwrap_or_default());
-                }
-                m.insert(pk.clone(), new_cols.get(pk).cloned().unwrap_or_default());
-                m
-            }
-        };
+        let on_cols = Box::pin(self.inplace_match_keys(
+            &sp,
+            primary_key,
+            dt_col.as_ref(),
+            upsert,
+            &new_cols,
+            &backtrack_cols_types,
+        ))
+        .await;
         if on_cols.is_empty() {
             fail!("Cannot sync without common index columns.".to_string());
         }
 
-        let (a_new, a_bt, a_delta, a_joined) = (
-            &aliases["new"],
-            &aliases["backtrack"],
-            &aliases["delta"],
-            &aliases["joined"],
-        );
-        let null_replace_new_cols_str = format!(
-            "\n    {}",
-            new_cols
-                .keys()
-                .map(|col| {
-                    let typ = get_col_typ(col, &new_cols_types);
-                    if (upsert && sp.upsert_changed_only() && flavor.supports_upsert_changed_only())
-                        || !null_replacement_applies(&typ, Some(flavor))
-                    {
-                        // A type the stand-in is not a value of keeps its NULLs (the
-                        // comparisons below are NULL-safe for it).
-                        format!("{a_new}.{} AS {}", q(col), q(col))
-                    } else {
-                        format!(
-                            "COALESCE({a_new}.{}, {}) AS {}",
-                            q(col),
-                            get_null_replacement(&get_col_typ(col, &new_cols_types), Some(flavor)),
-                            q(col)
-                        )
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(",\n    ")
-        );
-        let indexed_match = if upsert && !sp.null_indices() {
-            // Ordinary conflict keys keep the no-op check eligible for an index lookup.
-            format!(
-                "{}\n    AND\n    ",
-                on_cols
-                    .keys()
-                    .map(|column| {
-                        let value = upsert_comparable_value(
-                            &format!("{a_new}.{}", q(column)),
-                            &get_col_typ(column, &new_cols_types),
-                            &get_col_typ(column, &backtrack_cols_types),
-                            flavor,
-                        );
-                        format!("{value} = {a_bt}.{}", q(column))
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" AND ")
-            )
-        } else {
-            String::new()
+        let comparison = Comparison {
+            rows: RowMatch {
+                sp: &sp,
+                upsert,
+                staged,
+                backtrack: &backtrack_cols_types,
+                on_cols: &on_cols,
+            },
+            names: &names,
+            aliases: &aliases,
+            alias_as,
         };
-        let matching_columns = common_cols
-            .iter()
-            .map(|c| {
-                if upsert {
-                    let new = format!("{a_new}.{}", q(c));
-                    let old = format!("{a_bt}.{}", q(c));
-                    let target_type = get_col_typ(c, &backtrack_cols_types);
-                    let mut new_value = upsert_comparable_value(
-                        &new,
-                        &get_col_typ(c, &new_cols_types),
-                        &target_type,
-                        flavor,
-                    );
-                    let mut old_value =
-                        upsert_comparable_value(&old, &target_type, &target_type, flavor);
-                    // Value columns compare as the guard does (key columns match as above);
-                    // the new value is converted to the stored type as its assignment does.
-                    let source_type = get_col_typ(c, &new_cols_types);
-                    if !null_replacement_applies(&target_type, Some(flavor))
-                        || !null_replacement_applies(&source_type, Some(flavor))
-                    {
-                        // A type without an exact `=` (`point`, `xml`) or compared exactly by
-                        // its text (an enum, `interval`).
-                        return format!(
-                            "({})",
-                            null_safe_equals(&new, &old, &source_type, &target_type, Some(flavor))
-                        );
-                    }
-                    if sp.upsert_changed_only()
-                        && flavor.supports_upsert_changed_only()
-                        && !on_cols.contains_key(c)
-                    {
-                        let assigned = changed_only_new_value(
-                            &new,
-                            &get_col_typ(c, &new_cols_types),
-                            &target_type,
-                        );
-                        new_value = changed_only_comparable(&assigned, &target_type);
-                        old_value = changed_only_comparable(&old, &target_type);
-                    }
-                    return format!(
-                        "({new_value} = {old_value} OR ({new} IS NULL AND {old} IS NULL))"
-                    );
-                }
-                let (new_type, old_type) = (
-                    get_col_typ(c, &new_cols_types),
-                    get_col_typ(c, &backtrack_cols_types),
-                );
-                if !null_replacement_applies(&new_type, Some(flavor))
-                    || !null_replacement_applies(&old_type, Some(flavor))
-                {
-                    return format!(
-                        "    {} ",
-                        null_safe_equals(
-                            &format!("{a_new}.{}", q(c)),
-                            &format!("{a_bt}.{}", q(c)),
-                            &new_type,
-                            &old_type,
-                            Some(flavor),
-                        )
-                    );
-                }
-                format!(
-                    "    COALESCE({a_new}.{}, {})\n        =\n        COALESCE({a_bt}.{}, {}) ",
-                    q(c),
-                    get_null_replacement(&new_type, Some(flavor)),
-                    q(c),
-                    get_null_replacement(&old_type, Some(flavor)),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n    AND\n    ");
-        let select_delta_query = if !upsert {
-            let unmatched = common_cols
-                .iter()
-                .map(|c| format!("{a_bt}.{} IS NULL", q(c)))
-                .collect::<Vec<_>>()
-                .join("\n    AND\n    ");
-            Some(format!(
-                "SELECT{null_replace_new_cols_str}\nFROM {}{alias_as} {a_new}\nLEFT OUTER JOIN {}{alias_as} {a_bt}\n    ON\n    {matching_columns}\nWHERE\n    {unmatched}",
-                names["new"], names["backtrack"],
-            ))
-        } else if check_existing && observer.is_some() {
-            // Constant time bounds exclude compressed history before the anti-join.
-            // Nullable conflict keys retain the unrestricted comparison.
-            let comparison_target = if let Some(bt) = &backtrack_def {
-                format!("({bt})")
-            } else {
-                pipe_name.clone()
-            };
-            Some(format!(
-                "SELECT{null_replace_new_cols_str}\nFROM {}{alias_as} {a_new}\nWHERE NOT EXISTS (\n    SELECT 1 FROM {comparison_target}{alias_as} {a_bt}\n    WHERE {indexed_match}{matching_columns}\n)",
-                names["update"],
-            ))
-        } else {
-            None
-        };
+        let select_delta_query = comparison.delta(
+            &new_cols,
+            backtrack_def.as_deref(),
+            &pipe_name,
+            check_existing && observer.is_some(),
+        );
         if !upsert {
             let delta_sql = select_delta_query.as_deref().expect("delta query");
-            let create_delta_query = match ctas(delta_sql, &temp_tables["delta"]) {
-                Ok(q) => q,
-                Err(e) => fail!(e),
-            };
-            self.stage(&mut tx, &mut staged_tables, &temp_tables["delta"], recorded)
-                .await;
-            self.log(&create_delta_query);
-            if let Err(e) = session_execute(self, &mut tx, &create_delta_query, flavor).await {
+            if let Err(e) = stage(&mut tx, &mut staged_tables, "delta", delta_sql).await {
                 fail!(e);
             }
         }
@@ -1694,132 +972,22 @@ impl SqlConnector {
             .collect::<Vec<_>>()
             .join(", ");
 
-        let select_joined_query = format!(
-            "SELECT\n    {},\n    {}\nFROM {}{alias_as} {a_delta}\nLEFT OUTER JOIN {}{alias_as} {a_bt}\n    ON\n    {}",
-            delta_cols
-                .keys()
-                .map(|c| format!("{a_delta}.{} AS {}", q(c), q(&format!("{c}_delta"))))
-                .collect::<Vec<_>>()
-                .join(",\n    "),
-            backtrack_cols_types
-                .keys()
-                .map(|c| format!("{a_bt}.{} AS {}", q(c), q(&format!("{c}_backtrack"))))
-                .collect::<Vec<_>>()
-                .join(",\n    "),
-            names["delta"],
-            names["backtrack"],
-            on_cols
-                .keys()
-                .map(|c| {
-                    let typ = get_col_typ(c, &new_cols_types);
-                    if !null_replacement_applies(&typ, Some(flavor)) {
-                        return format!(
-                            "    {}",
-                            null_safe_equals(
-                                &format!("{a_delta}.{}", q(c)),
-                                &format!("{a_bt}.{}", q(c)),
-                                &typ,
-                                &get_col_typ(c, &backtrack_cols_types),
-                                Some(flavor),
-                            )
-                        );
-                    }
-                    format!(
-                        "    COALESCE({a_delta}.{}, {})\n        =\n        COALESCE({a_bt}.{}, {})",
-                        q(c),
-                        get_null_replacement(&typ, Some(flavor)),
-                        q(c),
-                        get_null_replacement(&typ, Some(flavor)),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n    AND\n    "),
-        );
-        if !upsert {
-            let create_joined_query = match ctas(&select_joined_query, &temp_tables["joined"]) {
-                Ok(q) => q,
-                Err(e) => fail!(e),
-            };
-            self.stage(
-                &mut tx,
-                &mut staged_tables,
-                &temp_tables["joined"],
-                recorded,
-            )
-            .await;
-            self.log(&create_joined_query);
-            if let Err(e) = session_execute(self, &mut tx, &create_joined_query, flavor).await {
-                fail!(e);
-            }
+        let select_joined_query = comparison.joined(&delta_cols);
+        if !upsert
+            && let Err(e) = stage(&mut tx, &mut staged_tables, "joined", &select_joined_query).await
+        {
+            fail!(e);
         }
 
-        let case_cols = delta_cols
-            .keys()
-            .map(|c| {
-                let typ = get_col_typ(c, &delta_cols_types);
-                if !null_replacement_applies(&typ, Some(flavor)) {
-                    // Its NULLs were kept (no stand-in to turn back into NULL).
-                    return format!("{} AS {}", q(&format!("{c}_delta")), q(c));
-                }
-                format!(
-                    "CASE\n        WHEN {} != {} THEN {}\n        ELSE NULL\n    END AS {}",
-                    q(&format!("{c}_delta")),
-                    get_null_replacement(&typ, Some(flavor)),
-                    q(&format!("{c}_delta")),
-                    q(c)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",\n    ");
-        let select_unseen_query = format!(
-            "SELECT\n    {case_cols}\nFROM {}{alias_as} {a_joined}\nWHERE\n    {}",
-            names["joined"],
-            delta_cols
-                .keys()
-                .map(|c| format!("{} IS NULL", q(&format!("{c}_backtrack"))))
-                .collect::<Vec<_>>()
-                .join("\n    AND\n    "),
-        );
+        let (select_unseen_query, select_update_query) =
+            comparison.unseen_and_update(&delta_cols, &delta_cols_types);
         if !upsert {
-            let create_unseen_query = match ctas(&select_unseen_query, &temp_tables["unseen"]) {
-                Ok(q) => q,
-                Err(e) => fail!(e),
-            };
-            self.stage(
-                &mut tx,
-                &mut staged_tables,
-                &temp_tables["unseen"],
-                recorded,
-            )
-            .await;
-            self.log(&create_unseen_query);
-            if let Err(e) = session_execute(self, &mut tx, &create_unseen_query, flavor).await {
+            if let Err(e) = stage(&mut tx, &mut staged_tables, "unseen", &select_unseen_query).await
+            {
                 fail!(e);
             }
-        }
-        let select_update_query = format!(
-            "SELECT\n    {case_cols}\nFROM {}{alias_as} {a_joined}\nWHERE\n    {}",
-            names["joined"],
-            delta_cols
-                .keys()
-                .map(|c| format!("{} IS NOT NULL", q(&format!("{c}_backtrack"))))
-                .collect::<Vec<_>>()
-                .join("\n    OR\n    "),
-        );
-        if !upsert {
-            let create_update_query = match ctas(&select_update_query, &temp_tables["update"]) {
-                Ok(q) => q,
-                Err(e) => fail!(e),
-            };
-            self.stage(
-                &mut tx,
-                &mut staged_tables,
-                &temp_tables["update"],
-                recorded,
-            )
-            .await;
-            self.log(&create_update_query);
-            if let Err(e) = session_execute(self, &mut tx, &create_update_query, flavor).await {
+            if let Err(e) = stage(&mut tx, &mut staged_tables, "update", &select_update_query).await
+            {
                 fail!(e);
             }
         }
@@ -1919,50 +1087,6 @@ impl SqlConnector {
             )
         };
         SuccessTuple::ok(msg)
-    }
-}
-
-/// Compare the value after its destination assignment cast; PostgreSQL JSON needs JSONB equality.
-fn upsert_comparable_value(
-    expression: &str,
-    source_type: &str,
-    target_type: &str,
-    flavor: Flavor,
-) -> String {
-    let json_equality = flavor.driver_family() == DriverFamily::Postgres
-        && target_type.eq_ignore_ascii_case("json");
-    if source_type.eq_ignore_ascii_case(target_type) && !json_equality {
-        return expression.to_string();
-    }
-    let text_affinity = ["CHAR", "CLOB", "TEXT"]
-        .iter()
-        .any(|name| target_type.to_uppercase().contains(name));
-    if matches!(flavor, Flavor::Sqlite | Flavor::Geopackage) {
-        return if text_affinity {
-            format!(
-                "CASE WHEN typeof({expression}) IN ('integer', 'real') THEN CAST({expression} AS TEXT) ELSE {expression} END"
-            )
-        } else {
-            expression.to_string()
-        };
-    }
-    if matches!(flavor, Flavor::Mysql | Flavor::Mariadb) {
-        // MySQL's legacy CAST mappings can round floats or truncate long text.
-        return if text_affinity {
-            format!("CAST({expression} AS CHAR)")
-        } else {
-            expression.to_string()
-        };
-    }
-    let target = if json_equality {
-        "JSONB"
-    } else {
-        cast_dtype(Some(flavor), &target_type.to_uppercase()).unwrap_or(target_type)
-    };
-    if source_type.eq_ignore_ascii_case(target) {
-        expression.to_string()
-    } else {
-        format!("CAST({expression} AS {})", target.replace('_', " "))
     }
 }
 
