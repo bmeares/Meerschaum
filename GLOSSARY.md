@@ -106,7 +106,7 @@ Owner: `crates/meerschaum-jobs/src/job.rs`.
 
 **Daemon**:
 A job's on-disk state and its detached supervisor process.
-Owner: `crates/meerschaum-jobs/src/daemon/mod.rs`, `supervisor.rs`.
+Owner: `crates/meerschaum-jobs/src/daemon/mod.rs`, `supervisor/unix.rs`.
 
 **Admission gate**:
 The per-root startup gate every job passes before its worker starts: file-lock slots, jitter and

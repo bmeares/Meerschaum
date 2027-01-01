@@ -738,8 +738,8 @@ def test_the_ci_test_cli_counts_as_a_development_build():
     script = (REPO / 'scripts' / 'ci' / 'prepare_pytest.sh').read_text()
     tag = script[script.index('Signature: 8a477f597d28d172789f06886806bc55'):]
     tag = tag[:tag.index('\n  > ')]
-    assert 'created by cargo' in tag, 'meerschaum_jobs::job::in_cargo_target looks for this text'
-    rust = (REPO / 'crates' / 'meerschaum-jobs' / 'src' / 'job.rs').read_text()
+    assert 'created by cargo' in tag, 'meerschaum_jobs::job::selection::in_cargo_target looks for this text'
+    rust = (REPO / 'crates' / 'meerschaum-jobs' / 'src' / 'job' / 'selection.rs').read_text()
     assert 'tag.contains("created by cargo")' in rust
 
 

@@ -47,7 +47,7 @@ Python package (D21).
 | `meerschaum-worker` | 4 | connector, core, kernel | dev: connector-sql |
 | `meerschaum-connector` | 3 | core, kernel | |
 | `meerschaum-kernel` | 2 | core | |
-| `meerschaum-jobs` | 2 | core | |
+| `meerschaum-jobs` | 2 | core | `daemon/launch.rs` starts the supervisor, `supervisor/unix.rs` runs it |
 | `meerschaum-compose` | 2 | core | |
 | `meerschaum-core` | 1 | none | |
 
