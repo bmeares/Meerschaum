@@ -1,4 +1,7 @@
-"""Read installed versions and check package requirements and available updates."""
+"""
+Check whether installed packages meet their requirements and whether updates are available.
+`determine_version()`, which reads an installed package's version, is in the package's `__init__`.
+"""
 
 from __future__ import annotations
 

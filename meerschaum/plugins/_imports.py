@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import pathlib
+import sys
 
 from meerschaum.utils.typing import Any, List, Tuple, Union
 from ._discovery import shadowed_plugins
 from ._registry import _locks, _plugins_import_errors
+
+# The package that imported this module. After `reload_package()`, functions kept from before the
+# reload still use their own guard.
+plugins_module = sys.modules[__package__]
 
 _FIRST_PARTY_PLUGIN_MODULES = {
     'compose': 'meerschaum.compose',
@@ -22,7 +27,6 @@ def plugin_import_guard():
     calls `mrsm.entry()` would otherwise start workers without end, each importing it again.
     Anywhere else this does nothing.
     """
-    from meerschaum import plugins as plugins_module
     if not plugins_module._IN_WORKER:
         yield
         return
@@ -61,7 +65,6 @@ def _get_loaded_module(module_name: str) -> Union['ModuleType', None]:
     Return a fully-initialized module from `sys.modules`, else `None`.
     A module still being imported (e.g. by another thread) is not returned.
     """
-    import sys
     module = sys.modules.get(module_name, None)
     if module is None:
         return None
@@ -94,8 +97,6 @@ def import_plugins(
     A module of list of modules, depening on the number of plugins provided.
 
     """
-    from meerschaum import plugins as plugins_module
-    import sys
     import importlib
     from meerschaum.core.Plugin import Plugin
     import meerschaum.config._paths as native_paths

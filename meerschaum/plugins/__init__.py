@@ -64,7 +64,8 @@ __pdoc__ = {
 
 _data_plugins_cache: Dict[Tuple[str, ...], List[Plugin]] = {}
 
-# The worker sets _IN_WORKER here. The registry tests replace get_plugins_names here.
+# The worker program (`crates/meerschaum-worker/python/host.py`) sets _IN_WORKER here. The registry
+# tests replace get_plugins_names here.
 # _imports reads both at call time so it sees the worker flag and the installed names.
 _IN_WORKER: bool = False
 

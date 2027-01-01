@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import pathlib
+import sys
 
 from meerschaum.utils.typing import List, Optional, Union
 from meerschaum.utils.threading import RLock, get_ident
 from meerschaum._internal.team_scope import in_prepared_team_scope
 from . import _upgrade
+
+# The package that imported this module. After `reload_package()`, functions kept from before the
+# reload still read the activation state they wrote.
+envs = sys.modules[__package__]
 
 LOCKS = {
     'sys.path': RLock(),
@@ -49,9 +54,7 @@ def activate_venv(
     A bool indicating whether the virtual environment was successfully activated.
 
     """
-    from meerschaum.utils import venv as envs
     thread_id = get_ident()
-    import sys
     import os
     # API-only execution uses host-prepared private sites. Import activation must never
     # verify/recreate interpreters or implicitly launch an installer. Explicit installation
@@ -173,8 +176,6 @@ def ensure_default_venvs(debug: bool = False) -> bool:
     -------
     A bool indicating whether the `mrsm` venv is on `sys.path` afterwards.
     """
-    from meerschaum.utils import venv as envs
-    import sys
     try:
         target_path = envs.venv_target_path('mrsm', allow_nonexistent=True, debug=debug)
         target = target_path.as_posix()
@@ -234,8 +235,6 @@ def deactivate_venv(
     Return a bool indicating whether the virtual environment was successfully deactivated.
 
     """
-    from meerschaum.utils import venv as envs
-    import sys
     thread_id = get_ident()
     if venv is None:
         if venv in envs.active_venvs:
@@ -310,5 +309,4 @@ def is_venv_active(
     A bool indicating whether the virtual environment `venv` is active.
 
     """
-    from meerschaum.utils import venv as envs
     return venv in envs.active_venvs

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import pathlib
 from datetime import datetime
 
@@ -653,7 +652,6 @@ def flatten_pipes_dict(*args, **kwargs):
     return flatten_pipes_dict(*args, **kwargs)
 
 
-_current_module = sys.modules[__name__]
 __all__ = (
     'add_method_to_class', 'generate_password', 'is_int', 'is_uuid', 'string_to_dict',
     'to_simple_dict', 'parse_config_substitution', 'edit_file', 'get_cols_lines',
