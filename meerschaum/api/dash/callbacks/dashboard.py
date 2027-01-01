@@ -1281,10 +1281,10 @@ def calculate_rowcount_button_click(n_clicks: int, session_store_data):
 def expand_pipeline_card(active, session):
     if not active or not is_state_authenticated(session):
         raise PreventUpdate
-    from meerschaum.api.dash import engine
+    from meerschaum.api.dash import engine, instances
     from meerschaum.api.dash.callbacks.pipelines import build_runs_table
     meta = json.loads(dash.ctx.triggered_id['index'])
-    return build_runs_table(engine.get_runs(engine.get_instance(meta['instance'], strict=True),
+    return build_runs_table(engine.get_runs(instances.get_instance(meta['instance'], strict=True),
         limit=20, run_name=meta['name']), table_id='pipeline-card-history-' + meta['name'],
         registry=meta['instance'], pipeline=meta['name'])
 

@@ -232,7 +232,7 @@ def build_pipe_card(
 
     ]
 
-    from meerschaum.api.dash.engine import pipe_href
+    from meerschaum.api.dash.pipe_refs import pipe_href
     pipe_url = pipe_href('|'.join(map(str, (
         pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key,
     ))))
@@ -1025,7 +1025,7 @@ def _relation_rows(pipe: mrsm.Pipe, viewer: Any = None) -> Dict[str, List[Dict[s
     and children. Each row is `{pipe, label, href, action, reason, removable}`. A registered
     neighbour `viewer` may not see is left out; `hidden_<relation>` counts them.
     """
-    from meerschaum.api.dash import engine as _engine
+    from meerschaum.api.dash import engine as _engine, pipe_refs
     from meerschaum.api.dash import access
     viewer = viewer if viewer is not None else access.current_viewer()
     relations = _engine.relations_of(pipe)
@@ -1039,7 +1039,7 @@ def _relation_rows(pipe: mrsm.Pipe, viewer: Any = None) -> Dict[str, List[Dict[s
         }
         rows, seen, hidden = [], set(), 0
         for row in relations[relation]:
-            instance_keys, connector_keys, metric_key, location_key = _engine.split_ref(row['pipe_ref'])
+            instance_keys, connector_keys, metric_key, location_key = pipe_refs.split_ref(row['pipe_ref'])
             other = mrsm.Pipe(connector_keys, metric_key, location_key, instance=instance_keys)
             identity = _pipe_identity(other)
             if identity in seen:
@@ -1071,7 +1071,7 @@ def _relation_rows(pipe: mrsm.Pipe, viewer: Any = None) -> Dict[str, List[Dict[s
             rows.append({
                 'pipe': other,
                 'label': str(other),
-                'href': _engine.pipe_href('|'.join(str(part) for part in identity)),
+                'href': pipe_refs.pipe_href('|'.join(str(part) for part in identity)),
                 'action': '',
                 'reason': (
                     f"{other} is not registered."
@@ -1099,7 +1099,7 @@ def build_relations_body(
     Authenticated sessions may add and remove parents and children. Without an `active_tab` it
     opens on the parents, or on the children of a pipe that has only those.
     """
-    from meerschaum.api.dash import access
+    from meerschaum.api.dash import access, pipe_refs
     viewer = access.current_viewer()
     pipe_meta_str = json.dumps(pipe.meta, sort_keys=True)
     try:
@@ -1129,7 +1129,7 @@ def build_relations_body(
         details = any(row.get('reason') for row in rows)
         hidden = int(rows_by_relation.get('hidden_' + relation, 0) or 0)
         hidden_note = (
-            html.P(access.hidden_label(hidden), className='text-muted pipe-relations-hidden',
+            html.P(pipe_refs.hidden_label(hidden), className='text-muted pipe-relations-hidden',
                    id={'type': 'pipe-relations-hidden', 'index': pipe_meta_str, 'relation': relation})
             if hidden else None
         )

@@ -14,6 +14,7 @@ the server side of the callback (`meerschaum.api.dash.access`, `meerschaum.api.d
 - `register_pipe`: a new pipe (New pipe, Copy): `pipes:register`, the connector's `teams`, the
   same SQL checks, and its `access` (the viewer owns it, in their primary team by default);
 - `set_access` / `set_locks`: Manage > Access… and Locks…;
+- `check_parameters` / `check_query`: the SQL guard for what a viewer saves or previews;
 - `connector_allows`: a connector's `teams` attribute (which teams may use it for pipes).
 
 Locks are enforced again by the core on every write, whoever writes.
@@ -27,8 +28,8 @@ from copy import deepcopy
 
 import meerschaum as mrsm
 from meerschaum.utils.typing import Any, Callable, Dict, List, Optional, SuccessTuple, Tuple
-from meerschaum.api.dash import access
-from meerschaum.api.dash import sql_guard
+from meerschaum.api.dash import access, connector_listing, instances, sql_guard, team_setup
+from meerschaum.api.dash.pipe_refs import pipe_ref, split_ref
 
 
 def _viewer(viewer: Any = None) -> Any:
@@ -47,13 +48,12 @@ def connector_allows(viewer: Any, connector_keys: str, team: Optional[str]) -> S
     ### A walled-off viewer may use only what their teams hold or were granted.
     ### (A plugin needs a grant; a label that names no connector of the server's is anyone's.)
     if viewer.is_isolated:
-        from meerschaum.api.dash.connector_listing import connector_team_allows
-        from meerschaum.api.dash.team_setup import connector_attributes
         if connector_keys.startswith('plugin:'):
             plugin = connector_keys.split(':', 1)[1]
             if not viewer.can_use_plugin(plugin):
                 return False, f"The plugin '{plugin}' is not available to your teams."
-        elif connector_attributes(connector_keys) and not connector_team_allows(connector_keys, viewer):
+        elif (team_setup.connector_attributes(connector_keys)
+              and not connector_listing.connector_team_allows(connector_keys, viewer)):
             return False, f"The connector '{connector_keys}' is not available to your teams."
     if connector_keys in set((viewer.grants or {}).get('connectors', None) or []):
         return True, ''
@@ -75,12 +75,52 @@ def connector_allows(viewer: Any, connector_keys: str, team: Optional[str]) -> S
     return False, f"The connector '{connector_keys}' is not available to the team '{name}'."
 
 
+def check_parameters(
+    viewer: Any, pipe: Any, parameters: Dict[str, Any], *, check_definitions: bool = True,
+    old: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """
+    Check the target plus raw and resolved definitions with the shared Rust guard. `old` is what
+    an edit replaces: an unchanged target keeps its name.
+    """
+    texts = sql_guard.definitions(parameters) if check_definitions else []
+    if texts and not viewer.can('pipes:define_sql'):
+        return 'Your account may not set SQL definitions.'
+    admin = viewer.no_auth or viewer.is_admin
+    candidate = mrsm.Pipe(
+        pipe.connector_keys, pipe.metric_key, pipe.location_key,
+        instance=pipe.instance_connector, parameters=(parameters or {}), temporary=True,
+    )
+    hidden = access.hidden_tables(viewer, pipe.instance_connector)
+    source_hidden = hidden if check_definitions else None
+    if texts:
+        source_keys = sql_guard.pipe_metadata(candidate)['definition_instance_keys']
+        try:
+            source = instances.get_instance(source_keys, strict=True, viewer=viewer)
+            if not admin and not any(
+                connector_allows(viewer, str(source), team)[0]
+                for team in access.assignable_teams(viewer)
+            ):
+                return f"The connector '{source_keys}' is not available to your teams."
+            source_hidden = access.hidden_tables(viewer, source)
+        except Exception as e:
+            return str(e)
+    if admin:
+        return None
+    return sql_guard.check_saved(candidate, hidden, source_hidden, old)
+
+
+def check_query(viewer: Any, query: str, pipe: Any) -> Optional[str]:
+    """New pipe Preview uses the same checks as saving a definition."""
+    return check_parameters(viewer, pipe, {'fetch': {'definition': str(query or '')}})
+
+
 def _check_sql(viewer: Any, pipe: mrsm.Pipe, old: Dict[str, Any], new: Dict[str, Any]) -> SuccessTuple:
     """`pipes:define_sql` and the SQL guard for a changed definition or target (non-admins)."""
     changed = access.sql_definition_changed(str(pipe.connector_keys), old or {}, new or {})
     if changed and not viewer.can('pipes:define_sql'):
         return False, "Your account may not set SQL definitions."
-    refusal = sql_guard.check_parameters(
+    refusal = check_parameters(
         viewer, pipe, new or {}, check_definitions=changed, old=old,
     )
     return not refusal, refusal or ''
@@ -129,7 +169,7 @@ def referenced_refs(pipe: mrsm.Pipe, parameters: Dict[str, Any]) -> List[str]:
         except Exception:
             continue
         if other is not None:
-            refs.append(access.pipe_ref(other.instance_keys, other.connector_keys, other.metric_key, other.location_key))
+            refs.append(pipe_ref(other.instance_keys, other.connector_keys, other.metric_key, other.location_key))
     return list(dict.fromkeys(refs))
 
 
@@ -141,7 +181,6 @@ def _check_references(viewer: Any, pipe: mrsm.Pipe, old: Dict[str, Any], new: Di
     """
     if viewer.no_auth or viewer.is_admin:
         return True, ''
-    from meerschaum.api.dash.engine import split_ref
     before = set(referenced_refs(pipe, old or {}))
     for ref in referenced_refs(pipe, new or {}):
         if ref in before:

@@ -91,7 +91,7 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
     (the Overview) only the totals and `buckets` of them are read.
     """
     import meerschaum as mrsm
-    from meerschaum.api.dash import access, engine
+    from meerschaum.api.dash import access, instances, pipe_refs
     from meerschaum.api.dash.connector_listing import (
         connector_source_allows,
         connector_team_allows,
@@ -99,7 +99,7 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
     who = access.resolve_viewer(session, fresh=True)
     if not who.can_read_pipes:
         raise PermissionError('Performance is not available to your account.')
-    instance = engine.get_instance(instance_keys, strict=True)
+    instance = instances.get_instance(instance_keys, strict=True)
     if not connector_team_allows(str(instance), who):
         raise PermissionError('This instance is not available to your account.')
     if window not in WINDOW_HOURS:
@@ -142,7 +142,7 @@ def metrics(instance_keys: Optional[str], session: Any, window='24h', pipe=None,
             # Host-only: the same fresh ceiling for the Engine section (`engine_health()`).
             '_visible_refs': (sorted(refs) if refs is not None else None), '_viewer': who,
             '_pipeline_names': sorted(available_names),
-            '_pipe_options': ([{'label': engine.ref_label(ref), 'value': ref}
+            '_pipe_options': ([{'label': pipe_refs.ref_label(ref), 'value': ref}
                                for ref in sorted(available_refs)] if with_options else []),
             '_pipeline_options': ([{'label': name, 'value': name}
                                    for name in sorted(available_names)] if with_options else [])}
@@ -186,7 +186,7 @@ def timestamp(value: Any) -> str:
 
 def pipe_keys(reference) -> Optional[tuple]:
     """`(connector_keys, metric_key, location_key)` of a `pipe_ref`, or `None` (hidden or no Pipe)."""
-    from meerschaum.api.dash.engine import is_hidden_ref, split_ref
+    from meerschaum.api.dash.pipe_refs import is_hidden_ref, split_ref
     reference = str(reference or '')
     if is_hidden_ref(reference) or reference.count('|') < 3:
         return None
@@ -200,7 +200,7 @@ def pipe_label(reference) -> str:
     """
     keys = pipe_keys(reference)
     if keys is None:
-        from meerschaum.api.dash.engine import ref_label
+        from meerschaum.api.dash.pipe_refs import ref_label
         return ref_label(str(reference)) if reference else 'Unknown Pipe'
     return 'Pipe(' + ', '.join(repr(str(key)) for key in keys if key is not None) + ')'
 
@@ -565,8 +565,8 @@ def engine_health(data: Dict[str, Any], window='24h') -> Dict[str, Any]:
     (`EngineReader::health`). Planner reasons naming a Pipe the viewer may not see are
     anonymized here.
     """
-    from meerschaum.api.dash import engine
-    instance = engine.get_instance(data.get('_instance'), strict=True)
+    from meerschaum.api.dash import engine, instances
+    instance = instances.get_instance(data.get('_instance'), strict=True)
     end = datetime.now(timezone.utc)
     health = engine.get_engine_health(
         instance, since=end - timedelta(hours=WINDOW_HOURS[window]), until=end,
@@ -629,7 +629,7 @@ def _pipe_cell(reference: Any, label='Pipe') -> Any:
     from dash import dcc
     title = pipe_title(reference)
     if pipe_keys(reference) is not None:
-        from meerschaum.api.dash.engine import pipe_href
+        from meerschaum.api.dash.pipe_refs import pipe_href
         title = dcc.Link(title, href=pipe_href(str(reference)), className='console-name-link')
     return _cell(label, title, className='performance-row-name')
 

@@ -480,7 +480,7 @@ def test_isolated_team_instance_policy_refusal_never_falls_back_to_api_default(s
 import flask
 import meerschaum.api as api
 from meerschaum.connectors import get_connector
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import instances
 from meerschaum.api.dash.pages import pipes as pipes_page
 from meerschaum.api.dash.callbacks import pipes as pipes_cb
 
@@ -503,22 +503,22 @@ try:
     api.permissions_config['instances']['allowed_instance_keys'] = [default, 'sql:sra']
 
     with app.test_request_context('/dash/pipes'):
-        out['fresh_problem'] = engine.instance_problem()
-        out['fresh_display'] = engine.display_instance_keys()
-        out['fresh_page'] = list(engine.page_instance())
-        out['req_problem'] = engine.instance_problem('sql:whitedl')
-        out['req_page'] = list(engine.page_instance('sql:whitedl'))
+        out['fresh_problem'] = instances.instance_problem()
+        out['fresh_display'] = instances.display_instance_keys()
+        out['fresh_page'] = list(instances.page_instance())
+        out['req_problem'] = instances.instance_problem('sql:whitedl')
+        out['req_page'] = list(instances.page_instance('sql:whitedl'))
         try:
-            engine.get_instance('sql:whitedl', strict=True)
+            instances.get_instance('sql:whitedl', strict=True)
             out['strict_whitedl'] = None
         except PermissionError as e:
             out['strict_whitedl'] = str(e)
         try:
-            engine.get_instance(default, strict=True)
+            instances.get_instance(default, strict=True)
             out['strict_default'] = None
         except PermissionError as e:
             out['strict_default'] = str(e)
-        out['default_problem'] = engine.instance_problem(default)
+        out['default_problem'] = instances.instance_problem(default)
 
         layout = pipes_page.layout('/dash/pipes', 'http://localhost/dash/pipes')
         meta = next(
@@ -548,9 +548,9 @@ try:
     with app.test_request_context(
         '/dash/pipes', headers={'Cookie': f'mrsm-instance={default.replace(":", "%3A")}'}
     ):
-        out['stale_cookie_page'] = list(engine.page_instance())
+        out['stale_cookie_page'] = list(instances.page_instance())
     with app.test_request_context('/dash/pipes'):
-        out['allowed_page'] = list(engine.page_instance())
+        out['allowed_page'] = list(instances.page_instance())
 finally:
     viewer_model.in_request = orig_in_request
     viewer_model.current_viewer = access.current_viewer = orig_current_viewer
@@ -767,7 +767,7 @@ import flask
 import plotly.utils
 from meerschaum.connectors import get_connector
 from meerschaum.jobs import filter_visible_jobs
-from meerschaum.api.dash import components, connector_listing, engine
+from meerschaum.api.dash import components, connector_listing, instances
 
 team('sw-alpha', isolated=True, instance='sql:swalpha', connectors=['sql:swalpha'], plugins=['noaa'])
 team('sw-beta', isolated=True, instance='sql:swbeta', connectors=['sql:swbeta'], plugins=['usgs'])
@@ -838,7 +838,7 @@ def snapshot(session, team_cookie=None):
             'acting_team': viewer.acting_team,
             'isolated': viewer.is_isolated,
             'default_instance': viewer.default_instance,
-            'display_instance': engine.display_instance_keys(),
+            'display_instance': instances.display_instance_keys(),
             'manages_beta': viewer.manages('sw-beta'),
             'webterm': viewer.can('webterm:use'),
             'actions': viewer.can('actions:execute'),

@@ -46,7 +46,8 @@ job = jobs.JobSnapshot({'name': 'qs-nightly', 'sysargs': ['show', 'version'],
 worker = jobs.JobSnapshot({'name': 'execute-qs', 'properties': {'mrsm_execution': {'kind': 'temporary_execution'}}})
 snapshots = {'qs-nightly': job, 'execute-qs': worker}
 from meerschaum.core.Pipeline._saved import save_pipeline, registration
-save_pipeline('qs-ops', [access.pipe_ref(INSTANCE, 'ac:src', 'ac_every', None)], INSTANCE)
+from meerschaum.api.dash.pipe_refs import pipe_ref
+save_pipeline('qs-ops', [pipe_ref(INSTANCE, 'ac:src', 'ac_every', None)], INSTANCE)
 assert registration('qs-ops', INSTANCE).set_access(team='ops')[0]
 access.forget()
 
@@ -118,9 +119,9 @@ with mock.patch.object(quick_search, 'MAX_LOCAL_PIPES', 1):
         out['recent_' + who] = [answer['complete'], pipes(answer)]
 
 ### An instance the viewer may not use is not read.
-from meerschaum.api.dash import engine
-real = engine._viewer_may_use
-with mock.patch.object(engine, '_viewer_may_use', lambda viewer, keys: False):
+from meerschaum.api.dash import instances
+real = instances._viewer_may_use
+with mock.patch.object(instances, '_viewer_may_use', lambda viewer, keys: False):
     answer = ask('member').get_json()
     out['blocked'] = [pipes(answer), labels(answer, 'Pipelines'), found('member', 'ac')[1]]
 ### One group that cannot be read never hides the others.

@@ -515,8 +515,8 @@ def test_pipelines_and_runs_show_hidden_members_as_a_count(sandbox):
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
 from meerschaum.core.Pipeline._saved import save_pipeline, registration as registry_pipe
-from meerschaum.api.dash import engine
-refs = [access.pipe_ref(INSTANCE, 'ac:src', 'ac_every', None), access.pipe_ref(INSTANCE, 'ac:src', 'ac_ops', None)]
+from meerschaum.api.dash import engine, pipe_refs
+refs = [pipe_refs.pipe_ref(INSTANCE, 'ac:src', 'ac_every', None), pipe_refs.pipe_ref(INSTANCE, 'ac:src', 'ac_ops', None)]
 if 'ac-mixed' not in access.visible_pipelines(conn, viewer=access.SYSTEM):
     save_pipeline('ac-mixed', refs, INSTANCE)
 if 'ac-ops-only' not in access.visible_pipelines(conn, viewer=access.SYSTEM):
@@ -566,7 +566,7 @@ def test_the_console_sql_guard_refuses_what_the_server_refuses(sandbox):
     """
     root, plugins = sandbox
     out = extract_json(run_python(root, plugins, SEED + '''
-from meerschaum.api.dash import sql_guard
+from meerschaum.api.dash import pipe_writes
 member = access.resolve_viewer(SESSIONS['member'])
 other_target = str(PIPES['ops'].target)
 cases = {
@@ -583,7 +583,7 @@ cases = {
 }
 pipe = mrsm.Pipe(str(conn), 'ac_guarded', instance=conn)
 print('JSON:' + json.dumps({
-    name: sql_guard.check_query(member, sql, pipe) for name, sql in cases.items()
+    name: pipe_writes.check_query(member, sql, pipe) for name, sql in cases.items()
 }, default=str))
 '''))
     assert out['plain'] is None and out['query_column'] is None

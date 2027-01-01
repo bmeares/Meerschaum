@@ -553,7 +553,7 @@ def exact_time(value: Any) -> Optional[str]:
 
 def pipe_link(ref: str) -> Any:
     """`Pipe('ck', 'mk', 'lk')`, colored, linked to the pipe's page (a hidden pipe: no link)."""
-    from meerschaum.api.dash.engine import pipe_href, is_hidden_ref
+    from meerschaum.api.dash.pipe_refs import pipe_href, is_hidden_ref
     from meerschaum.api.dash.performance import pipe_title
     if is_hidden_ref(ref) or str(ref).count('|') < 3:
         return pipe_title(ref)

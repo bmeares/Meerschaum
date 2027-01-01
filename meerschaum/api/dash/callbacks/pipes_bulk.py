@@ -16,7 +16,7 @@ from dash.exceptions import PreventUpdate
 import dash_bootstrap_components as dbc
 
 from meerschaum.api.dash.callback_group import CallbackGroup
-from meerschaum.api.dash import access, engine, pipes_bulk, pipes_table, ui
+from meerschaum.api.dash import access, pipes_bulk, pipes_table, ui, instances
 from meerschaum.api import CHECK_UPDATE
 from meerschaum.utils.packages import import_html, import_dcc
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
@@ -30,7 +30,7 @@ def _selection(rows_store: Any, selection: Any, session_data: Any):
     if not rows_store or not viewer.can_read_pipes or not viewer.can('pipes:write'):
         raise PreventUpdate
     try:
-        instance = engine.get_instance(rows_store.get('instance'), strict=True)
+        instance = instances.get_instance(rows_store.get('instance'), strict=True)
     except Exception:
         raise PreventUpdate
     return viewer, instance, pipes_bulk.selected_refs(selection, str(instance))

@@ -43,7 +43,7 @@ def _viewer(session_data: Optional[Dict[str, Any]]):
 
 
 def _instance(store: Optional[Dict[str, Any]], strict: bool = False):
-    from meerschaum.api.dash.engine import get_instance
+    from meerschaum.api.dash.instances import get_instance
     return get_instance((store or {}).get('instance', None), strict=strict)
 
 

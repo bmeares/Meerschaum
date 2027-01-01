@@ -20,7 +20,7 @@ import dash_bootstrap_components as dbc
 from meerschaum.utils.typing import Any, Dict, List, Optional
 from meerschaum.api.dash.callback_group import CallbackGroup
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import engine as _engine
+from meerschaum.api.dash import engine as _engine, pipe_refs
 from meerschaum.api.dash.components import alert_from_success_tuple
 from meerschaum.utils.packages import import_html
 html = import_html(check_update=CHECK_UPDATE)
@@ -55,19 +55,19 @@ def build_flush_pending_controls(
     if planned.get('action') not in FLUSH_PENDING_ACTIONS:
         return None
 
-    from meerschaum.api.dash import access
+    from meerschaum.api.dash import access, pipe_refs
 
     resolved_viewer = viewer if viewer is not None else access.current_viewer()
     ref = str(
         planned.get('pipe_ref')
-        or access.pipe_ref(
+        or pipe_refs.pipe_ref(
             pipe.instance_keys,
             pipe.connector_keys,
             pipe.metric_key,
             pipe.location_key,
         )
     )
-    if not ref or _engine.is_hidden_ref(ref) or ref.count('|') < 3:
+    if not ref or pipe_refs.is_hidden_ref(ref) or ref.count('|') < 3:
         return None
 
     flush_allowed, flush_reason = access.may_run_pipe_action(resolved_viewer, pipe, 'flush')
@@ -122,12 +122,12 @@ def plan_action_cell(node: Dict[str, Any], viewer: Any = None) -> Any:
     if not isinstance(node, dict) or node.get('action') not in FLUSH_PENDING_ACTIONS:
         return label
     ref = str(node.get('pipe_ref') or '')
-    if not ref or _engine.is_hidden_ref(ref) or ref.count('|') < 3:
+    if not ref or pipe_refs.is_hidden_ref(ref) or ref.count('|') < 3:
         return label
     from meerschaum.api.dash import access
 
     resolved_viewer = viewer if viewer is not None else access.current_viewer()
-    instance, connector, metric, location = _engine.split_ref(ref)
+    instance, connector, metric, location = pipe_refs.split_ref(ref)
     pipe = access.visible_pipe(connector, metric, location, instance, viewer=resolved_viewer)
     if pipe is None:
         return label
@@ -171,7 +171,7 @@ def _decode_flush_index(index: Any) -> Optional[str]:
         ref = decoded[1]
     else:
         ref = index
-    if not ref or _engine.is_hidden_ref(ref) or ref.count('|') < 3:
+    if not ref or pipe_refs.is_hidden_ref(ref) or ref.count('|') < 3:
         return None
     return ref
 
@@ -217,7 +217,7 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
         return alert_from_success_tuple((False, 'This Pipe is not available.'))
 
     try:
-        instance, connector, metric, location = _engine.split_ref(ref)
+        instance, connector, metric, location = pipe_refs.split_ref(ref)
         pipe = access.visible_pipe(connector, metric, location, instance, viewer=viewer)
         if pipe is None:
             raise PermissionError('This Pipe is not available.')
@@ -242,7 +242,7 @@ def handle_flush_pending_action(flush_clicks, accept_clicks, pipeline, definitio
         }
         result = run_action(args, viewer.username, metadata=metadata)
         if result['success']:
-            label = _engine.ref_label(ref)
+            label = pipe_refs.ref_label(ref)
             dash.set_props('pipeline-node-run', {'data': {
                 'ref': ref,
                 'label': label,

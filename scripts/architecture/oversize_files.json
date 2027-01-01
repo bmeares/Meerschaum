@@ -9,7 +9,7 @@
  "meerschaum/api/dash/callbacks/pipeline_management.py": 1065,
  "meerschaum/api/dash/callbacks/pipes.py": 1188,
  "meerschaum/api/dash/callbacks/users.py": 1164,
- "meerschaum/api/dash/engine.py": 1450,
+ "meerschaum/api/dash/engine.py": 1085,
  "meerschaum/api/dash/jobs.py": 1116,
  "meerschaum/api/dash/pipes.py": 1472,
  "meerschaum/api/dash/pipes_table.py": 1348,

@@ -46,16 +46,16 @@ def test_the_global_instance_is_shared_through_a_cookie(sandbox):
     root, plugins = sandbox
     check(run_python(root, plugins, '''
 import flask
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import instances
 app = flask.Flask('t')
-assert engine.global_instance_keys() is None
+assert instances.global_instance_keys() is None
 with app.test_request_context('/', headers={'Cookie': 'mrsm-instance=sql%3Aapihosttest'}):
-    assert engine.global_instance_keys() == 'sql:apihosttest'
-    assert str(engine.get_instance()) == 'sql:apihosttest'
+    assert instances.global_instance_keys() == 'sql:apihosttest'
+    assert str(instances.get_instance()) == 'sql:apihosttest'
     ### A deep link overrides it.
-    assert str(engine.get_instance('sql:local')) == 'sql:local'
+    assert str(instances.get_instance('sql:local')) == 'sql:local'
 with app.test_request_context('/', headers={'Cookie': 'mrsm-instance=not%20keys'}):
-    assert engine.global_instance_keys() is None
+    assert instances.global_instance_keys() is None
 '''))
 
 
@@ -293,25 +293,25 @@ import flask
 import meerschaum.api as api
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import instances
 from meerschaum.api.dash.pages import pipelines as pages
 default = str(api.get_api_connector())
 api.permissions_config.setdefault('instances', {})['allowed_instance_keys'] = [default]
 ### A refused `?instance=` is never used: the API's instance is, and the refusal is returned.
-assert engine.resolve_instance('sql:local') == (api.get_api_connector(), 'sql:local')
-assert str(engine.get_instance('sql:local')) == default
+assert instances.resolve_instance('sql:local') == (api.get_api_connector(), 'sql:local')
+assert str(instances.get_instance('sql:local')) == default
 try:
-    engine.get_instance('sql:local', strict=True)
+    instances.get_instance('sql:local', strict=True)
     raise AssertionError('a refused member instance was used')
 except PermissionError:
     pass
-assert engine.instance_problem(default) is None
-assert "'sql:local'" in engine.instance_problem('sql:local') and default in engine.instance_problem('sql:local')
+assert instances.instance_problem(default) is None
+assert "'sql:local'" in instances.instance_problem('sql:local') and default in instances.instance_problem('sql:local')
 ### The same for the console's global instance (the cookie).
 app = flask.Flask('t')
 with app.test_request_context('/', headers={'Cookie': 'mrsm-instance=sql%3Alocal'}):
-    assert str(engine.get_instance()) == default
-    assert "'sql:local'" in engine.instance_problem()
+    assert str(instances.get_instance()) == default
+    assert "'sql:local'" in instances.instance_problem()
     ### The page names it in an error alert above its content (not a subtitle).
     page = pages.route('/dash/pipelines', 'http://localhost/dash/pipelines')
     alert = next(node for node in page[-1].children if getattr(node, 'id', None) == 'pipelines-instance-alert')
@@ -320,8 +320,8 @@ with app.test_request_context('/', headers={'Cookie': 'mrsm-instance=sql%3Alocal
     assert navbar_select.value == default
 ### Allowed instances are used as asked, without an alert.
 api.permissions_config['instances']['allowed_instance_keys'] = ['*']
-assert str(engine.get_instance('sql:local')) == 'sql:local'
-assert engine.instance_problem('sql:local') is None
+assert str(instances.get_instance('sql:local')) == 'sql:local'
+assert instances.instance_problem('sql:local') is None
 detail = pages.route('/dash/pipelines/daily', 'http://localhost/dash/pipelines/daily?instance=sql:local')
 assert 'pipelines-instance-alert' not in str(detail)
 '''))
@@ -333,11 +333,11 @@ def test_an_invalid_requested_instance_falls_back_with_an_alert(sandbox):
 import meerschaum.api as api
 from meerschaum.api.dash import build_dash_app
 build_dash_app()
-from meerschaum.api.dash import engine
+from meerschaum.api.dash import instances
 from meerschaum.api.dash.pages import pipelines as pages
 default = str(api.get_api_connector())
 ### `api:nowhere` has no host: invalid, so it is refused like a forbidden one.
-problem = engine.instance_problem('api:nowhere')
+problem = instances.instance_problem('api:nowhere')
 assert problem and "'api:nowhere'" in problem and default in problem
 page = pages.route('/dash/pipelines/new', 'http://localhost/dash/pipelines/new?instance=api:nowhere')
 assert "'api:nowhere'" in str(page) and 'pipelines-instance-alert' in str(page)

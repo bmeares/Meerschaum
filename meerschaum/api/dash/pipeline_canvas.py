@@ -11,7 +11,7 @@ import dash_bootstrap_components as dbc
 from meerschaum.utils.typing import Any, Dict, List, Optional
 from meerschaum.utils.packages import import_html
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import engine as _engine, ui
+from meerschaum.api.dash import engine as _engine, ui, pipe_refs
 from meerschaum.api.dash.components import build_icon
 html = import_html(check_update=CHECK_UPDATE)
 
@@ -84,14 +84,14 @@ def build_pipeline_canvas(
     ### The members the viewer may not see: one card with their count (`engine.plan_graph`).
     hidden_count = int(graph.get('hidden', 0) or 0)
     if hidden_count:
-        from meerschaum.api.dash.access import hidden_label
+        from meerschaum.api.dash.pipe_refs import hidden_label
         placeholders['__hidden__'] = 'hidden'
         nodes.append({'pipe_ref': '__hidden__', 'label': hidden_label(hidden_count)})
     real = [node for node in nodes if node['pipe_ref'] not in placeholders]
     if len(real) > GROUP_THRESHOLD:
         by_connector = {}
         for node in real:
-            by_connector.setdefault(_engine.split_ref(node['pipe_ref'])[1], set()).add(node['pipe_ref'])
+            by_connector.setdefault(pipe_refs.split_ref(node['pipe_ref'])[1], set()).add(node['pipe_ref'])
         groups = [(connector, refs) for connector, refs in sorted(by_connector.items())]
         groups[0] = (groups[0][0], groups[0][1] | set(placeholders))
     else:
@@ -130,7 +130,7 @@ def build_pipeline_canvas(
                     className='pipeline-stage pipeline-placeholder', title=f'Show {role} Pipes', style=style,
                     **{'data-ref': ref, 'data-node': key, 'aria-label': f"Show {node['label']} Pipes"}))
                 continue
-            instance = _engine.split_ref(ref)[0]
+            instance = pipe_refs.split_ref(ref)[0]
             role = roles.get(ref, 'explicit')
             related = bool(node.get('context'))
             shared = node.get('shared_with') or []
@@ -156,7 +156,7 @@ def build_pipeline_canvas(
                 html.Code(node['label']),
                 *([] if read_only else [html.Small(className='pipeline-stage-reason')]),
                 *([html.Span(badges, className='pipeline-stage-badges')] if badges else []),
-                *([html.A('Open Pipe', href=_engine.pipe_href(ref), className='pipe-link pipeline-stage-open')] if read_only else
+                *([html.A('Open Pipe', href=pipe_refs.pipe_href(ref), className='pipe-link pipeline-stage-open')] if read_only else
                   [html.Span('', className='pipeline-edge-handle pipeline-edit-only',
                              title='Drag to a Pipe to make it a child', **{'aria-hidden': 'true'})]),
             ], id={'type': 'pipeline-explore-stage' if read_only else 'pipeline-stage', 'index': key}, n_clicks=0,
@@ -259,7 +259,7 @@ def build_stage_list(nodes, edges, placeholders, read_only: bool = False) -> Any
             rows.append(html.Li(node['label']) if placeholders[ref] == 'hidden' else html.Li(
                 html.Button(node['label'], className='pipeline-stage-row', **{'data-stage': ref})))
         elif read_only:
-            rows.append(html.Li(html.A(html.Code(node['label']), href=_engine.pipe_href(ref),
+            rows.append(html.Li(html.A(html.Code(node['label']), href=pipe_refs.pipe_href(ref),
                                        className='pipe-link pipeline-stage-row')))
         else:
             rows.append(html.Li(html.Button([

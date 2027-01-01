@@ -12,7 +12,7 @@ from urllib.parse import quote, urlencode
 from meerschaum.utils.typing import Any, Dict, Iterable, List, Optional
 from meerschaum.utils.packages import import_html, import_dcc
 from meerschaum.api import CHECK_UPDATE
-from meerschaum.api.dash import engine as _engine, ui
+from meerschaum.api.dash import engine as _engine, ui, instances, pipe_refs
 html, dcc = import_html(check_update=CHECK_UPDATE), import_dcc(check_update=CHECK_UPDATE)
 
 #: The changes of a pipe's sync, in the order they read.
@@ -122,10 +122,10 @@ def node_reasons(detail: Optional[Dict[str, Any]]) -> Dict[str, str]:
 
 def pipe_link(ref: str, **kwargs: Any) -> Any:
     """A pipe as shown on these pages, linked to its page unless the viewer may not see it."""
-    label = html.Code(_engine.ref_label(ref))
-    if _engine.is_hidden_ref(ref):
+    label = html.Code(pipe_refs.ref_label(ref))
+    if pipe_refs.is_hidden_ref(ref):
         return label
-    return html.A(label, href=_engine.pipe_href(ref), className='pipe-link', **kwargs)
+    return html.A(label, href=pipe_refs.pipe_href(ref), className='pipe-link', **kwargs)
 
 
 def failure_notice(detail: Optional[Dict[str, Any]], registry: Optional[str] = None) -> List[Any]:
@@ -170,7 +170,7 @@ def run_props(
         if status == 'pending' and bar.get('actual_start'):
             status = 'running'
         states[bar['pipe_ref']] = 'stopped' if stopped and status in ('pending', 'running') else status
-    labels = {ref: _engine.ref_label(ref) for ref in sorted({*states, *(targets or [])})}
+    labels = {ref: pipe_refs.ref_label(ref) for ref in sorted({*states, *(targets or [])})}
     return {
         'pipeline-current-run': {'data': {
             'run_id': run_id, 'instance': str(instance), 'pipeline': name, 'job': job, 'labels': labels,
@@ -193,7 +193,7 @@ def opening_state(name: str, registry: str, view: str = 'workspace') -> Dict[str
         viewer = access.current_viewer()
         if not viewer.can_read_pipes:
             return state
-        instance = _engine.get_instance(registry, strict=True)
+        instance = instances.get_instance(registry, strict=True)
         state['definition'] = access.visible_pipelines(instance, viewer=viewer).get(name)
         if not state['definition'] or view == 'runs':
             return state

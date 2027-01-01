@@ -15,7 +15,7 @@ def follow_performance_location(search, path):
     """A group link may change only the query string, leaving the page's path unchanged."""
     if str(path).rstrip('/') != '/dash/performance':
         raise PreventUpdate
-    from meerschaum.api.dash.engine import get_instance
+    from meerschaum.api.dash.instances import get_instance
     selected = performance.selection(search)
     try:
         instance = str(get_instance(selected['instance'], strict=True))

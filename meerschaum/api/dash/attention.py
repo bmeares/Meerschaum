@@ -111,7 +111,7 @@ def held_back(
     failed, with the failing pipe at the root of it. A pipe that synced since, or whose root
     recovered, is not held back any more.
     """
-    from meerschaum.api.dash.engine import ref_label
+    from meerschaum.api.dash.pipe_refs import ref_label
     waiting: Dict[str, Dict[str, Any]] = {}
     seen = set()
     for node in nodes or []:  # Newest run first.
@@ -229,7 +229,7 @@ def collect(
     (`overview.pipelines_summary()['latest']`), the viewer's `jobs` and the engine's failed
     `nodes`. A pipe the viewer may not see is never named: what it held back is a row of its own.
     """
-    from meerschaum.api.dash.engine import ref_label
+    from meerschaum.api.dash.pipe_refs import ref_label
     from meerschaum.api.dash.jobs import job_rights
     visible = {
         overview.pipe_ref(str(instance), ck, mk, lk)

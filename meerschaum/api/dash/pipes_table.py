@@ -506,7 +506,7 @@ def store_rows(rows_store: Any, viewer: Any = None) -> Tuple[Any, List[Dict[str,
     `(instance, rows)` of the table a page shows: `pipes-rows-store` names the instance and the
     key filters, and the rows are the ones `viewer` may see (never the browser's word).
     """
-    from meerschaum.api.dash.engine import get_instance
+    from meerschaum.api.dash.instances import get_instance
     if not isinstance(rows_store, dict) or not rows_store.get('rows_key'):
         return None, []
     instance = get_instance(rows_store.get('instance'), strict=True)
@@ -989,7 +989,7 @@ def compute_stats(
     `viewer` may see on that instance are computed (`allowed_rows`), and only those started
     within `budget` seconds.
     """
-    from meerschaum.api.dash.engine import get_instance
+    from meerschaum.api.dash.instances import get_instance
     try:
         instance = get_instance(instance_keys, strict=True)
     except Exception:

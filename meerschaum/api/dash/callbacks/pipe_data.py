@@ -17,7 +17,7 @@ import dash_bootstrap_components as dbc
 
 import meerschaum as mrsm
 from meerschaum.api.dash.callback_group import CallbackGroup
-from meerschaum.api.dash import access, pipe_data, pipe_facts, pipe_rows, ui
+from meerschaum.api.dash import access, pipe_data, pipe_facts, pipe_rows, ui, pipe_refs
 
 group = CallbackGroup()
 
@@ -211,7 +211,7 @@ def load_pipe_run(run_id, meta, session_data):
         )
     except Exception as e:
         return _problem(pipe, e)
-    ref = access.pipe_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
+    ref = pipe_refs.pipe_ref(pipe.instance_keys, pipe.connector_keys, pipe.metric_key, pipe.location_key)
     ### The address names the run: one without this pipe is not among its runs.
     if not detail or all(node.get('pipe_ref') != ref for node in detail.get('nodes') or []):
         return ui.empty_state('This run is not available')

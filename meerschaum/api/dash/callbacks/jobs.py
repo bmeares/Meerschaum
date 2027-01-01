@@ -933,7 +933,7 @@ def enable_jobs_delete_confirm(typed_name: Optional[str], target: Optional[str])
 
 def _new_job_instance():
     """The instance the New job form selects pipes on (the console's global instance)."""
-    from meerschaum.api.dash.engine import get_instance
+    from meerschaum.api.dash.instances import get_instance
     return get_instance()
 
 

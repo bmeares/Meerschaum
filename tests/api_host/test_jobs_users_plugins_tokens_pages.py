@@ -413,7 +413,7 @@ jobs.Job.start = local_start
 jobs.get_jobs = lambda *args, **kwargs: {}
 page._require_session = lambda _: None
 page._require_members_rights = lambda *args: None
-page.engine.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
+page.instances.get_instance = lambda *args, **kwargs: 'sql:apihosttest'
 page.access.visible_pipeline = lambda *args, **kwargs: True
 page.list_pipelines = lambda *args: {'daily': {'name': 'daily', 'revision': 1}}
 from meerschaum.api import get_api_connector
