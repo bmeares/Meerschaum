@@ -12,7 +12,7 @@
 //! those pipes only; writing engine state (ledger entries, cursors, states, runs, events,
 //! leases, raw rows) for a pipe needs edit rights on it.
 //!
-//! `/engine/pipes/{metric}/{read,write,clear,exists}` expose the engine's six state pipes
+//! `/engine/pipes/{metric}/{read,write,clear,exists}` expose the engine's state pipes
 //! (`mrsm:engine_*`) to an `APIConnector`, whose engine keeps its state through them; any other
 //! metric is a `404` (no generic access to `mrsm` keys). Rows travel as `orient='records'` JSON
 //! under `rows`.
@@ -21,8 +21,10 @@
 //! `run_id`, `instance_keys`), `GET /engine/runs/{run_id}` returns one run and its nodes, and
 //! `GET /engine/runs/{run_id}/events/stream` follows a run's events as Server-Sent Events
 //! ([`crate::engine_stream`]).
+//! The `leases` routes manage pipe leases. `finalize` checks for detached runs.
 
-use std::time::Duration;
+use finalize::finalize_run;
+use leases::{acquire_lease, check_lease, release_lease};
 
 use axum::Router;
 use axum::body::Body;
@@ -30,7 +32,7 @@ use axum::extract::Path;
 use axum::routing::{get, post};
 use meerschaum_connector_api::engine_pipes::{self, EnginePipeQuery};
 use meerschaum_connector_api::models::{
-    EdgeCursor, EngineEvent, EngineState, LeaseRequest, LedgerEntry, RunRecord,
+    EdgeCursor, EngineEvent, EngineState, LedgerEntry, RunRecord,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map as JsonMap, Value as Json, json};
@@ -45,7 +47,9 @@ use crate::routes::pipes::parse_json_body;
 use crate::state::AppState;
 
 mod authority;
+mod finalize;
 pub(crate) mod graph_registry;
+mod leases;
 pub(crate) mod registry;
 mod runtime;
 pub mod selection;
@@ -1354,299 +1358,4 @@ async fn post_events(ctx: Ctx, body: Body) -> ApiResult {
         .await?,
         500,
     )
-}
-
-/// A lease the store could not acquire or release: an error (`500`, logged), never the `409` of
-/// another holder, which a client waits out as contention.
-fn lease_error(action: &str, pipe_ref: &str, e: EngineStoreError) -> ApiError {
-    match e {
-        EngineStoreError::Unavailable => ApiError::new(501, e.to_string()),
-        EngineStoreError::Failed(m) => {
-            ApiError::exception(&format!("Failed to {action} the lease on '{pipe_ref}'"), m)
-        }
-    }
-}
-
-/// A lease answer: `200` when done, `409` when the holder does not (or may not) hold it.
-fn lease_response(ok: bool, done: String, refused: String) -> ApiResult {
-    if ok {
-        Ok(envelope::ok(done, JsonMap::new()))
-    } else {
-        Err(ApiError::new(409, refused))
-    }
-}
-
-async fn acquire_lease(ctx: Ctx, body: Body) -> ApiResult {
-    let runtime = runtime::capture(&ctx).await?;
-    let (caller, req): (Access, LeaseRequest) = body_as(&ctx, body).await?;
-    check_editable(&ctx, &caller, vec![req.pipe_ref.clone()]).await?;
-    let proof = authority::Proof::refs([req.pipe_ref.clone()]);
-    let (reference, holder) = runtime::lease(&ctx, &caller, runtime.as_ref(), &req).await?;
-    let ok = authority::run(
-        &ctx,
-        &caller,
-        proof,
-        backend(&ctx, &caller)?.acquire_lease(
-            &reference,
-            &holder,
-            Duration::from_millis(req.ttl_ms),
-        ),
-    )
-    .await?
-    .map_err(|e| lease_error("acquire", &req.pipe_ref, e))?;
-    if runtime.is_some() {
-        tracing::debug!(target: "meerschaum_server::engine_runtime", ok, "Completed native lease acquisition");
-    }
-    lease_response(
-        ok,
-        format!("Acquired the lease on '{}'.", req.pipe_ref),
-        format!(
-            "Could not acquire the lease on '{}': another process holds it.",
-            req.pipe_ref
-        ),
-    )
-}
-
-async fn release_lease(ctx: Ctx, body: Body) -> ApiResult {
-    let runtime = runtime::capture(&ctx).await?;
-    let (caller, req): (Access, LeaseRequest) = body_as(&ctx, body).await?;
-    check_editable(&ctx, &caller, vec![req.pipe_ref.clone()]).await?;
-    let (reference, holder) = runtime::lease(&ctx, &caller, runtime.as_ref(), &req).await?;
-    let ok = authority::run(
-        &ctx,
-        &caller,
-        authority::Proof::refs([req.pipe_ref.clone()]),
-        backend(&ctx, &caller)?.release_lease(&reference, &holder),
-    )
-    .await?
-    .map_err(|e| lease_error("release", &req.pipe_ref, e))?;
-    lease_response(
-        ok,
-        format!("Released the lease on '{}'.", req.pipe_ref),
-        format!(
-            "Could not release the lease on '{}': '{}' does not hold it.",
-            req.pipe_ref, req.holder
-        ),
-    )
-}
-
-/// Maximum byte length accepted for a caller-supplied detached-run finalization message.
-const MAX_FINALIZE_MESSAGE_BYTES: usize = 4096;
-/// Minimum idle window (seconds) before a non-local run with no live leases may be finalized
-/// directly via `POST /engine/runs/{run_id}/finalize`.
-const FINALIZE_STALE_AFTER_SECS: i64 = 600;
-
-async fn check_lease(ctx: Ctx) -> ApiResult {
-    let caller = engine_access(&ctx, READ_SCOPES).await?;
-    let selected = ctx.selected_engine(&caller)?;
-    if !selected.unrestricted(&caller) {
-        return Err(ApiError::new(
-            403,
-            "Inspecting pipe leases requires unrestricted instance access.",
-        ));
-    }
-    let Some(pipe_ref) = ctx.query.get("pipe_ref").filter(|s| !s.is_empty()) else {
-        return Err(ApiError::new(
-            400,
-            "Missing required query parameter 'pipe_ref'.",
-        ));
-    };
-    let holder = ctx.query.get("holder").filter(|s| !s.is_empty());
-    let live = selected
-        .backend()
-        .has_live_lease(pipe_ref, holder)
-        .await
-        .map_err(|e| match e {
-            crate::backends::EngineStoreError::Unavailable => {
-                ApiError::new(501, "Lease inspection is unavailable on this instance.")
-            }
-            crate::backends::EngineStoreError::Failed(msg)
-                if msg.starts_with("Invalid pipe_ref") =>
-            {
-                ApiError::new(400, msg)
-            }
-            other => store_error(other),
-        })?;
-    selected
-        .finish_read_headers(&ctx.state, &ctx.headers, &caller, READ_SCOPES)
-        .await?;
-    let mut fields = JsonMap::new();
-    fields.insert("live".into(), Json::Bool(live));
-    Ok(envelope::ok(
-        if live {
-            "Lease is active."
-        } else {
-            "No active lease."
-        },
-        fields,
-    ))
-}
-
-#[derive(serde::Deserialize)]
-struct FinalizeRunRequest {
-    finished: chrono::DateTime<chrono::Utc>,
-    message: String,
-}
-
-async fn verify_run_detached_on_server(
-    store: &dyn crate::backends::EngineBackend,
-    logical_instance: &str,
-    run_id: &str,
-) -> Result<(), ApiError> {
-    use meerschaum_core::holder::{HolderProcess, PidStatus, holder_process, local_pid_status};
-
-    let rows = store
-        .get_runs(&crate::backends::RunsFilter {
-            run_id: Some(run_id.to_string()),
-            limit: Some(1),
-            ..Default::default()
-        })
-        .await
-        .map_err(store_error)?;
-    let Some(header) = rows.iter().find(|r| r.pipe_ref.is_none()) else {
-        return Ok(());
-    };
-    if header.finished.is_some() {
-        return Ok(());
-    }
-    let holder = header
-        .extra
-        .get("holder")
-        .and_then(meerschaum_core::Value::as_str)
-        .unwrap_or("");
-    if let HolderProcess::Local(pid) = holder_process(holder) {
-        match local_pid_status(pid) {
-            PidStatus::Alive => {
-                return Err(ApiError::new(
-                    409,
-                    format!(
-                        "Refused to finalize live run '{run_id}': owner process {pid} is still running."
-                    ),
-                ));
-            }
-            PidStatus::Dead => return Ok(()),
-            PidStatus::Unknown => {}
-        }
-    }
-    let admit_ref = format!("{logical_instance}|mrsm|engine_run_admission|{run_id}");
-    match store.has_live_lease(&admit_ref, None).await {
-        Ok(true) => {
-            return Err(ApiError::new(
-                409,
-                format!(
-                    "Refused to finalize live run '{run_id}': run admission lease is still active."
-                ),
-            ));
-        }
-        Ok(false) => {}
-        Err(crate::backends::EngineStoreError::Unavailable) => {
-            return Err(ApiError::new(
-                409,
-                format!(
-                    "Refused to finalize run '{run_id}': lease inspection is unavailable for non-local holder '{holder}'."
-                ),
-            ));
-        }
-        Err(other) => return Err(store_error(other)),
-    }
-    let lease_holder = (!holder.is_empty()).then_some(holder);
-    for node in rows.iter().filter(|r| r.pipe_ref.is_some()) {
-        if let Some(pref) = node.pipe_ref.as_deref()
-            && store
-                .has_live_lease(pref, lease_holder)
-                .await
-                .map_err(store_error)?
-        {
-            return Err(ApiError::new(
-                409,
-                format!(
-                    "Refused to finalize live run '{run_id}': pipe lease on '{pref}' is still active."
-                ),
-            ));
-        }
-    }
-    let mut latest = header.started;
-    for node in rows.iter().filter(|r| r.pipe_ref.is_some()) {
-        if node.started > latest {
-            latest = node.started;
-        }
-        if let Some(f) = node.finished
-            && f > latest
-        {
-            latest = f;
-        }
-    }
-    if let Ok(events) = store.run_events(run_id, None, None).await
-        && let Some(ts) = events.into_iter().map(|e| e.ts).max()
-        && ts > latest
-    {
-        latest = ts;
-    }
-    let idle = (chrono::Utc::now() - latest).num_seconds().max(0);
-    if idle < FINALIZE_STALE_AFTER_SECS {
-        return Err(ApiError::new(
-            409,
-            format!(
-                "Refused to finalize run '{run_id}': holder '{holder}' had activity {idle}s ago (below stale threshold {FINALIZE_STALE_AFTER_SECS}s)."
-            ),
-        ));
-    }
-    Ok(())
-}
-
-async fn finalize_run(ctx: Ctx, Path(run_id): Path<String>, body: Body) -> ApiResult {
-    let (caller, req): (Access, FinalizeRunRequest) = body_as(&ctx, body).await?;
-    let selected = ctx.selected_engine(&caller)?;
-    if !selected.unrestricted(&caller) {
-        return Err(ApiError::new(
-            403,
-            "Finalizing detached engine runs requires unrestricted instance access.",
-        ));
-    }
-    if !crate::engine_stream::valid_run_id(&run_id) {
-        return Err(ApiError::new(400, format!("Invalid run_id '{run_id}'.")));
-    }
-    let message = req.message.trim();
-    if message.is_empty() || message.len() > MAX_FINALIZE_MESSAGE_BYTES {
-        return Err(ApiError::new(
-            400,
-            format!("`message` must be non-empty and at most {MAX_FINALIZE_MESSAGE_BYTES} bytes."),
-        ));
-    }
-    let store = selected.backend();
-    verify_run_detached_on_server(store.as_ref(), selected.logical(), &run_id).await?;
-    let conn = selected.connector();
-    let handled = authority::run(
-        &ctx,
-        &caller,
-        authority::Proof::refs(std::iter::empty::<String>()).runs([run_id.clone()]),
-        conn.finalize_detached_engine_run(&conn.connector_keys(), &run_id, req.finished, message),
-    )
-    .await?
-    .map_err(|e| ApiError::new(500, e.to_string()))?;
-    let mut fields = JsonMap::new();
-    match handled {
-        Some((updated, nodes_updated)) => {
-            fields.insert("handled".into(), Json::Bool(true));
-            fields.insert("updated".into(), Json::Bool(updated));
-            fields.insert("nodes_updated".into(), Json::from(nodes_updated as u64));
-            Ok(envelope::ok(
-                if updated {
-                    format!("Finalized detached run '{run_id}'.")
-                } else {
-                    format!("Run '{run_id}' was already finished or not found.")
-                },
-                fields,
-            ))
-        }
-        None => {
-            fields.insert("handled".into(), Json::Bool(false));
-            fields.insert("updated".into(), Json::Bool(false));
-            fields.insert("nodes_updated".into(), Json::from(0u64));
-            Ok(envelope::ok(
-                "Instance does not support direct detached-run finalization.",
-                fields,
-            ))
-        }
-    }
 }

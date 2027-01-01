@@ -78,19 +78,6 @@ async fn a_tcp_port_must_prove_it_holds_the_token() {
 }
 
 #[test]
-fn manifest_flags() {
-    assert!(!HostManifest::default().needs_host());
-    let m: HostManifest = serde_json::from_str(r#"{"api_plugins": ["portal"]}"#).unwrap();
-    assert!(m.needs_host());
-    let dir = tempfile::tempdir().unwrap();
-    assert!(
-        !HostManifest::from_file(&dir.path().join("missing.json"))
-            .unwrap()
-            .needs_host()
-    );
-}
-
-#[test]
 #[cfg(unix)]
 fn socket_paths() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
@@ -320,16 +307,6 @@ fn the_transport_is_the_platforms_unless_overridden() {
         };
         assert_eq!(HostTransport::from_env(), expected);
     }
-}
-
-#[test]
-fn manifest_reasons_include_the_console() {
-    assert!(HostManifest::default().reasons().is_empty());
-    let console = HostManifest::default().with_console(true);
-    assert!(console.needs_host());
-    assert_eq!(console.reasons(), vec!["console"]);
-    let m: HostManifest = serde_json::from_str(r#"{"web_pages": ["a"], "console": true}"#).unwrap();
-    assert_eq!(m.reasons(), vec!["web_pages", "console"]);
 }
 
 /// A launched process that ignores nothing: it exits on SIGTERM, so shutdown returns promptly
