@@ -46,7 +46,8 @@ def cli(
     from meerschaum import _core
     from meerschaum._internal._connector_attributes import portable_attributes
 
-    context = {'attributes': {str(self): portable_attributes(self.meta)}}
+    attributes = portable_attributes(dict(self.meta))
+    context = {'attributes': {str(self): attributes}}
     arguments = ['sql', self.label]
     if debug:
         arguments.append('--debug')
