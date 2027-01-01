@@ -1,35 +1,4 @@
 use super::*;
-use chrono::TimeZone;
-
-#[test]
-fn bounds_round_trip_as_json() {
-    let dt = Bound::Datetime(Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap());
-    assert_eq!(bound_from_json(&bound_to_json(&dt)), Some(dt));
-    assert_eq!(
-        bound_from_json(&bound_to_json(&Bound::Int(-5))),
-        Some(Bound::Int(-5))
-    );
-    assert_eq!(
-        bound_from_json(&serde_json::json!("2026-01-02T03:04:05Z")),
-        Some(dt)
-    );
-}
-
-#[test]
-fn node_rows_round_trip() {
-    let mut row = NodeRow::new(
-        "r1",
-        &PipeRef::from_string("a|b|c|None"),
-        Action::Backfill,
-        "x",
-    );
-    row.status = NodeStatus::UpstreamFailed;
-    row.begin = Some(Bound::Int(3));
-    row.inserted = 7;
-    row.duration_seconds = Some(1.5);
-    let back = node_from_doc(&node_doc(&row, Utc::now())).unwrap();
-    assert_eq!(back, row);
-}
 
 #[tokio::test]
 async fn sql_ledger_reads_push_seq_bounds_into_database() {

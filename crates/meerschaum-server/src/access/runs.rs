@@ -10,7 +10,7 @@ use meerschaum_connector_api::models::{EngineRunEvent, RunRecord};
 use meerschaum_core::Value;
 use serde_json::Value as Json;
 
-use super::RefFilter;
+use super::references::RefFilter;
 
 /// The `pipe_ref` a hidden node or event is reported with.
 pub const HIDDEN_REF: &str = "hidden";

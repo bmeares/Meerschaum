@@ -6,8 +6,8 @@
 //! Launching is behind [`HostLauncher`] so tests (and embedders) can substitute a fake host.
 //!
 //! **The manifest seam.** Whether the host is needed comes from the plugin manifest (§4.3),
-//! which the CLI writes when plugins are installed or set up. Its real producer is being built
-//! elsewhere; this module reads it through [`ManifestSource`] and only needs the
+//! which the CLI writes when plugins are installed or set up. The server reads it
+//! through [`ManifestSource`] and only needs the
 //! [`HostManifest`] subset. [`spawn_manifest_watcher`] polls the source: when the manifest
 //! changes, the host is restarted (so newly installed plugins load), started on demand if a
 //! plugin now needs it, or stopped if none does, and the MCP federation's registry is
@@ -31,289 +31,21 @@
 //! connecting to pathname Unix sockets) that connects to the socket gets `403`, so it cannot
 //! skip the server's route allowlist, rate limits and checks.
 
-use std::collections::BTreeSet;
+mod console;
+mod manifest;
+
+pub use console::{
+    CONSOLE_MODULES, ConsoleProbe, PROBE_TIMEOUT, probe_console, probe_console_within,
+};
+pub use manifest::{FileManifest, HostManifest, ManifestSource, StaticManifest, WithConsole};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::Deserialize;
 use tokio::sync::{Mutex, Notify};
-
-/// The parts of the plugin manifest (§4.3) that decide whether the API host is needed: the
-/// plugins registering `@api_plugin`, `@dash_plugin`, a Python `@web_page` or an MCP tool.
-///
-/// The manifest is produced by the CLI when plugins are installed or set up; this is the
-/// subset the server reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct HostManifest {
-    /// Plugins with `@api_plugin` functions.
-    #[serde(default)]
-    pub api_plugins: Vec<String>,
-    /// Plugins with `@dash_plugin` functions.
-    #[serde(default)]
-    pub dash_plugins: Vec<String>,
-    /// Plugins with Python `@web_page` layouts.
-    #[serde(default)]
-    pub web_pages: Vec<String>,
-    /// Plugins registering MCP tools or resources.
-    #[serde(default)]
-    pub mcp_tools: Vec<String>,
-    /// The Dash web console is available (the `dash` extra imports, [`probe_console`]): the
-    /// host runs for it even when no plugin needs it (D21).
-    #[serde(default)]
-    pub console: bool,
-}
-
-impl HostManifest {
-    /// Whether the API host is needed: by an installed plugin or by the Dash console.
-    pub fn needs_host(&self) -> bool {
-        !self.reasons().is_empty()
-    }
-
-    /// Whether the API host must start eagerly at server startup (plugins providing custom HTTP
-    /// routes or MCP tools). Console-only deployments (`console`, `dash_plugins`, `web_pages`)
-    /// start lazily on the first console/page request and stop when idle.
-    pub fn needs_eager_host(&self) -> bool {
-        !self.api_plugins.is_empty() || !self.mcp_tools.is_empty()
-    }
-
-    /// Whether any plugin registers Python MCP tools or resources.
-    pub fn has_mcp_tools(&self) -> bool {
-        !self.mcp_tools.is_empty()
-    }
-
-    /// Sorted, deduplicated plugin names that contribute to the API host (`api_plugins`,
-    /// `dash_plugins`, `web_pages`, `mcp_tools`). Passed to `meerschaum.api.host` via
-    /// [`HOST_PLUGINS_ENV`] so non-web ETL plugins are not imported by the web host.
-    pub fn web_plugin_names(&self) -> Vec<String> {
-        self.api_plugins
-            .iter()
-            .chain(&self.dash_plugins)
-            .chain(&self.web_pages)
-            .chain(&self.mcp_tools)
-            .filter(|name| !name.is_empty())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
-    /// Why the host is needed (`api_plugins`, `dash_plugins`, `web_pages`, `mcp_tools`,
-    /// `console`); empty when it never starts.
-    pub fn reasons(&self) -> Vec<&'static str> {
-        [
-            ("api_plugins", !self.api_plugins.is_empty()),
-            ("dash_plugins", !self.dash_plugins.is_empty()),
-            ("web_pages", !self.web_pages.is_empty()),
-            ("mcp_tools", !self.mcp_tools.is_empty()),
-            ("console", self.console),
-        ]
-        .into_iter()
-        .filter_map(|(name, present)| present.then_some(name))
-        .collect()
-    }
-
-    /// The same manifest with the console reason set (the start-up probe's answer).
-    pub fn with_console(mut self, console: bool) -> HostManifest {
-        self.console = console;
-        self
-    }
-
-    /// Read a manifest JSON file (a missing file means no plugin needs the host).
-    pub fn from_file(path: &Path) -> std::io::Result<HostManifest> {
-        match std::fs::read_to_string(path) {
-            Ok(s) => serde_json::from_str(&s).map_err(std::io::Error::other),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HostManifest::default()),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-/// Where the plugin manifest comes from (the seam with the manifest's producer).
-#[async_trait]
-pub trait ManifestSource: Send + Sync {
-    /// Read the current manifest (a missing manifest means no plugin needs the host).
-    async fn load(&self) -> std::io::Result<HostManifest>;
-}
-
-/// A manifest JSON file.
-#[derive(Debug, Clone)]
-pub struct FileManifest(pub PathBuf);
-
-#[async_trait]
-impl ManifestSource for FileManifest {
-    async fn load(&self) -> std::io::Result<HostManifest> {
-        HostManifest::from_file(&self.0)
-    }
-}
-
-/// A fixed manifest (tests, embedders).
-#[derive(Debug, Clone, Default)]
-pub struct StaticManifest(pub HostManifest);
-
-#[async_trait]
-impl ManifestSource for StaticManifest {
-    async fn load(&self) -> std::io::Result<HostManifest> {
-        Ok(self.0.clone())
-    }
-}
-
-/// A manifest source with the console reason forced on or off: `console` is a property of the
-/// interpreter and flags of this process ([`probe_console`]), not of the plugin tree, so it is
-/// applied on top of whatever the manifest file says.
-#[derive(Debug, Clone)]
-pub struct WithConsole<S>(pub S, pub bool);
-
-#[async_trait]
-impl<S: ManifestSource> ManifestSource for WithConsole<S> {
-    async fn load(&self) -> std::io::Result<HostManifest> {
-        Ok(self.0.load().await?.with_console(self.1))
-    }
-}
-
-/// The Python modules the Dash console needs (the `dash` extra): [`probe_console`] looks for
-/// each of them in the interpreter's `sys.path` and in the `mrsm` virtual environment.
-pub const CONSOLE_MODULES: &[&str] = &[
-    "meerschaum",
-    "dash",
-    "dash_bootstrap_components",
-    "dash_ace",
-    "dash_extensions",
-    "a2wsgi",
-    "fastapi",
-    "uvicorn",
-    "multipart",
-    "jwt",
-    "websockets",
-    "pandas",
-    "pyarrow",
-];
-
-/// What [`probe_console`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConsoleProbe {
-    /// Whether every module of [`CONSOLE_MODULES`] is importable.
-    pub available: bool,
-    /// The modules that are not (or the reason the probe could not run, as one entry).
-    pub missing: Vec<String>,
-}
-
-impl ConsoleProbe {
-    /// The one-sentence warning for an unavailable console.
-    pub fn warning(&self) -> String {
-        format!(
-            "The web console is not available ({}): it comes with the Python package; install it with `pip install \"meerschaum[dash]\"`. `/dash` shows a pointer page.",
-            self.missing.join(", ")
-        )
-    }
-}
-
-const PROBE_SCRIPT: &str = r#"
-import importlib.util, json, os, sys
-root, mods = sys.argv[1], sys.argv[2].split(',')
-venvs = os.environ.get('MRSM_VENVS_DIR') or os.path.join(root, 'venvs')
-base = os.path.join(venvs, 'mrsm')
-if os.name == 'nt':
-    packages = os.path.join(base, 'Lib', 'site-packages')
-else:
-    packages = os.path.join(base, 'lib', 'python%d.%d' % sys.version_info[:2], 'site-packages')
-if os.path.isdir(packages):
-    sys.path.append(packages)
-missing = []
-for module in mods:
-    try:
-        found = importlib.util.find_spec(module) is not None
-    except Exception:
-        found = False
-    if not found:
-        missing.append(module)
-print(json.dumps(missing))
-"#;
-
-/// How long [`probe_console`] waits for the interpreter before it gives up on the console.
-pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Ask `python` whether the Dash console's modules ([`CONSOLE_MODULES`]) are importable, without
-/// importing them (about 30 ms): they may be in the interpreter's site-packages or in
-/// `<root>/venvs/mrsm`. A probe that cannot run (no interpreter) or does not answer within
-/// [`PROBE_TIMEOUT`] (a `sitecustomize` that blocks, a stalled network home) answers "not
-/// available": the server binds anyway and `/dash` is the pointer page.
-pub fn probe_console(python: &Path, root: &Path, env: &[(String, String)]) -> ConsoleProbe {
-    probe_console_within(python, root, env, PROBE_TIMEOUT)
-}
-
-/// [`probe_console`] with an explicit deadline.
-pub fn probe_console_within(
-    python: &Path,
-    root: &Path,
-    env: &[(String, String)],
-    timeout: std::time::Duration,
-) -> ConsoleProbe {
-    use std::io::Read;
-    let unavailable = |why: String| ConsoleProbe {
-        available: false,
-        missing: vec![why],
-    };
-    let spawned = meerschaum_core::child_env::scrubbed(std::process::Command::new(python))
-        .args([
-            meerschaum_core::self_exe::PYTHON_SAFE_PATH_FLAG,
-            "-c",
-            PROBE_SCRIPT,
-        ])
-        .arg(root)
-        .arg(CONSOLE_MODULES.join(","))
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(e) => {
-            return unavailable(format!("no Python interpreter ({}: {e})", python.display()));
-        }
-    };
-    let mut stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(out) = stdout.as_mut() {
-            let _ = out.read_to_string(&mut text);
-        }
-        text
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                // The reader ends with the pipe; a grandchild holding it open must not hold us.
-                drop(reader);
-                return unavailable(format!(
-                    "the interpreter did not answer within {} seconds ({})",
-                    timeout.as_secs_f64().max(0.001),
-                    python.display()
-                ));
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            Err(e) => return unavailable(format!("the interpreter could not be waited for: {e}")),
-        }
-    };
-    let text = reader.join().unwrap_or_default();
-    if !status.success() {
-        return unavailable(format!("the interpreter exited with {status}"));
-    }
-    match serde_json::from_slice::<Vec<String>>(text.trim().as_bytes()) {
-        Ok(missing) => ConsoleProbe {
-            available: missing.is_empty(),
-            missing,
-        },
-        Err(e) => unavailable(format!("the interpreter's answer was unreadable: {e}")),
-    }
-}
 
 /// How the host is reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
