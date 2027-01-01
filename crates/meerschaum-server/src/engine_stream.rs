@@ -49,6 +49,7 @@ use std::time::Duration;
 use axum::response::sse::{Event as SseEvent, KeepAlive};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
+use meerschaum_connector::engine_state::doc_str;
 use meerschaum_connector::pipe_ops::Doc;
 use meerschaum_connector_api::models::{EngineRunEvent, RunRecord};
 use meerschaum_kernel::value::Value as KValue;
@@ -209,14 +210,6 @@ fn doc_json(v: &KValue) -> Json {
     }
 }
 
-fn doc_string(doc: &Doc, key: &str) -> Option<String> {
-    match doc.get(key)? {
-        v if v.is_na() => None,
-        KValue::Str(s) => Some(s.clone()),
-        other => Some(other.py_str()),
-    }
-}
-
 /// A `mrsm_engine_events` row as an event (`None` if it lacks a run, `seq` or event name).
 pub fn event_from_doc(doc: &Doc) -> Option<EngineRunEvent> {
     let seq = match doc.get("seq")? {
@@ -232,11 +225,11 @@ pub fn event_from_doc(doc: &Doc) -> Option<EngineRunEvent> {
         _ => return None,
     };
     Some(EngineRunEvent::from_row(
-        &doc_string(doc, "run_id")?,
+        &doc_str(doc, "run_id")?,
         seq,
         ts,
-        doc_string(doc, "pipe_ref").filter(|r| !r.is_empty() && r != "None"),
-        &doc_string(doc, "event")?,
+        doc_str(doc, "pipe_ref").filter(|r| !r.is_empty() && r != "None"),
+        &doc_str(doc, "event")?,
         doc.get("payload").map(doc_json).unwrap_or(Json::Null),
     ))
 }

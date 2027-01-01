@@ -22,21 +22,8 @@ use crate::convert::{PyCtx, py_to_cell};
 use crate::pandas_bridge::{
     ColumnMode, FrameKind, IndexSpec, OutSpec, PyFrame, frame_from_py, frame_from_py_with,
     frame_to_py, object_json_nulls, object_special_nulls, object_string_inference,
-    object_string_nulls, string_merge_hint, unchanged_columns,
+    object_string_nulls, str_map, string_merge_hint, unchanged_columns,
 };
-
-/// A `{col: dtype}` mapping with `str()` of each key and value.
-fn str_map(obj: Option<&Bound<'_, PyAny>>) -> PyResult<IndexMap<String, String>> {
-    let mut out = IndexMap::new();
-    let Some(obj) = obj.filter(|o| !o.is_none()) else {
-        return Ok(out);
-    };
-    let dict = obj.cast::<PyDict>()?;
-    for (k, v) in dict.iter() {
-        out.insert(k.str()?.extract()?, v.str()?.extract()?);
-    }
-    Ok(out)
-}
 
 fn geometry_from_kind(kind: &FrameKind) -> Option<String> {
     match kind {

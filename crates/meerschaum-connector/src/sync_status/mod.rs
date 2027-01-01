@@ -69,7 +69,7 @@ pub use recorder::{
     flush, forget, forget_on, has_unwritten, record, record_now, reset_debounce, settle_instance,
     settle_pipe, wait_written,
 };
-pub(crate) use storage::{doc_bool, doc_dt, doc_f64, doc_str, doc_u64, static_context};
+pub(crate) use storage::{doc_bool, doc_dt, doc_u64, static_context};
 pub use storage::{
     merge_and_store, read_status, read_statuses, status_doc, status_from_doc, status_pipe,
     stored_status, write_status,

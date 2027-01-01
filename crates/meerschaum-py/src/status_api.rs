@@ -23,16 +23,9 @@ use pyo3::types::{PyDict, PyList};
 
 use crate::convert::json_to_py;
 use crate::facade::{self, RegistryInput};
-use crate::pipe_bridge::{ParamsView, core_pipe};
+use crate::pipe_bridge::{ParamsView, context_item, core_pipe};
 use crate::sql_api::PySqlConnector;
 use crate::sync_api::{DebugGuard, attribute_maps};
-
-fn context_item<'py>(
-    context: &Bound<'py, PyDict>,
-    key: &str,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    Ok(context.get_item(key)?.filter(|v| !v.is_none()))
-}
 
 /// The instance connector of `pipe` for this call.
 pub(crate) fn instance_of(

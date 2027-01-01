@@ -9,6 +9,7 @@ use meerschaum_core::{Map, Pipe, Value};
 use meerschaum_kernel::enforce::{PipeDtypesContext, PipeInput, pipe_enforce_dtypes};
 use meerschaum_kernel::value::{DateTimeValue, Value as KValue};
 
+use crate::engine_state::{doc_f64, doc_str};
 use crate::pipe_ops::{Doc, frame_to_docs};
 use crate::traits::{ConnectorError, ConnectorResult, DataQuery, InstanceConnector, SyncOptions};
 
@@ -78,14 +79,6 @@ pub fn status_doc(s: &SyncStatus) -> Doc {
     .collect()
 }
 
-pub(crate) fn doc_str(doc: &Doc, key: &str) -> Option<String> {
-    match doc.get(key)? {
-        v if v.is_na() => None,
-        KValue::Str(s) => Some(s.clone()),
-        other => Some(other.py_str()),
-    }
-}
-
 pub(crate) fn doc_u64(doc: &Doc, key: &str) -> u64 {
     let n = match doc.get(key) {
         Some(KValue::Int(i)) => *i,
@@ -96,16 +89,6 @@ pub(crate) fn doc_u64(doc: &Doc, key: &str) -> u64 {
         _ => 0,
     };
     n.max(0) as u64
-}
-
-pub(crate) fn doc_f64(doc: &Doc, key: &str) -> Option<f64> {
-    match doc.get(key)? {
-        KValue::Float(f) if f.is_finite() => Some(*f),
-        KValue::Int(i) => Some(*i as f64),
-        KValue::Str(s) => s.trim().parse().ok(),
-        KValue::Decimal(d) => Some(d.to_f64()),
-        _ => None,
-    }
 }
 
 pub(crate) fn doc_dt(doc: &Doc, key: &str) -> Option<DateTime<Utc>> {

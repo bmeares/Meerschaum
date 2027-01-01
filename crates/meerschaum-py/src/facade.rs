@@ -58,14 +58,10 @@ pub fn merged_config(py: Python<'_>) -> PyResult<Config> {
     crate::config_api::live_config(py)
 }
 
-/// The façade's worker session: one per process (v4 job daemons fork; a child builds its own) on
-/// the extension's Tokio runtime, which the `_core.SqlConnector` pools were created on. It may
-/// read the config registry and start the Python worker, unlike the registered-only session of
-/// [`crate::verify_api::facade_session`].
-pub fn worker_session() -> Session {
-    static SESSION: Mutex<Option<(u32, Session)>> = Mutex::new(None);
+/// Rebuild a session on first use after a fork. The engine and façade cache separate sessions.
+pub(crate) fn process_session(cache: &Mutex<Option<(u32, Session)>>) -> Session {
     let pid = std::process::id();
-    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((owner, session)) = slot.as_ref()
         && *owner == pid
     {
@@ -74,6 +70,13 @@ pub fn worker_session() -> Session {
     let session = Session::with_runtime(crate::runtime::runtime().handle().clone());
     *slot = Some((pid, session.clone()));
     session
+}
+
+/// The façade's worker session shares the extension's Tokio runtime with the SQL pools.
+/// It may read the config registry and start the Python worker.
+pub fn worker_session() -> Session {
+    static SESSION: Mutex<Option<(u32, Session)>> = Mutex::new(None);
+    process_session(&SESSION)
 }
 
 /// Run a future on the extension's runtime with the GIL released, on a worker thread of the

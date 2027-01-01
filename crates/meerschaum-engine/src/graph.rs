@@ -431,6 +431,19 @@ fn format_path(path: &[PipeRef]) -> String {
         .join(" → ")
 }
 
+/// Resolve one node's incoming or outgoing edge positions in insertion order.
+pub(crate) fn indexed_edges<'a>(
+    edges: &'a [Edge],
+    index: &'a HashMap<PipeRef, Vec<usize>>,
+    pipe_ref: &PipeRef,
+) -> impl Iterator<Item = &'a Edge> + 'a {
+    index
+        .get(pipe_ref)
+        .into_iter()
+        .flatten()
+        .map(|&i| &edges[i])
+}
+
 /// The pipe graph: nodes in record order and deduplicated edges.
 #[derive(Debug, Clone, Default)]
 pub struct Graph {
@@ -736,20 +749,12 @@ impl Graph {
 
     /// The edges into a node.
     pub fn parent_edges<'a>(&'a self, pipe_ref: &PipeRef) -> impl Iterator<Item = &'a Edge> + 'a {
-        self.parents
-            .get(pipe_ref)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.edges[i])
+        indexed_edges(&self.edges, &self.parents, pipe_ref)
     }
 
     /// The edges out of a node.
     pub fn child_edges<'a>(&'a self, pipe_ref: &PipeRef) -> impl Iterator<Item = &'a Edge> + 'a {
-        self.children
-            .get(pipe_ref)
-            .into_iter()
-            .flatten()
-            .map(|&i| &self.edges[i])
+        indexed_edges(&self.edges, &self.children, pipe_ref)
     }
 
     /// The nodes reachable from `targets` by walking up to `parents` generations of parent

@@ -16,7 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
-use meerschaum_connector::pipe_ops::{Doc, frame_to_docs};
+use meerschaum_connector::pipe_ops::{Doc, frame_to_docs, map_of};
 use meerschaum_connector::{ConnectorError, DataQuery, DateBound, InstanceConnector, SyncOptions};
 use meerschaum_connector_api::engine_pipes::{self, EnginePipeQuery};
 use meerschaum_connector_api::models::{
@@ -210,7 +210,7 @@ fn kv_json(v: &KValue) -> Json {
     }
 }
 
-fn doc_str(doc: &Doc, key: &str) -> Option<String> {
+fn doc_json_str(doc: &Doc, key: &str) -> Option<String> {
     match kv_json(doc.get(key)?) {
         Json::Null => None,
         Json::String(s) => Some(s),
@@ -276,13 +276,6 @@ fn columns_of(metric: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn str_params(pairs: &[(&str, Value)]) -> Map {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.clone()))
-        .collect()
-}
-
 /// `status` of a run record from the stored `success`.
 fn run_status(success: Option<&KValue>) -> &'static str {
     match success {
@@ -340,13 +333,13 @@ impl EngineBackend for InstanceEngine {
         let cursors = self
             .read_docs(
                 "engine_cursors",
-                str_params(&[("child_ref", Value::Str(child_ref.into()))]),
+                map_of(&[("child_ref", Value::Str(child_ref.into()))]),
             )
             .await
             .unwrap_or_default();
         let parents: Vec<Value> = cursors
             .iter()
-            .filter_map(|d| doc_str(d, "parent_ref"))
+            .filter_map(|d| doc_json_str(d, "parent_ref"))
             .map(Value::Str)
             .collect();
         if parents.is_empty() {
@@ -355,14 +348,14 @@ impl EngineBackend for InstanceEngine {
         let mut entries: Vec<LedgerEntry> = self
             .read_docs(
                 "engine_ledger",
-                str_params(&[("pipe_ref", Value::List(parents))]),
+                map_of(&[("pipe_ref", Value::List(parents))]),
             )
             .await
             .unwrap_or_default()
             .iter()
             .filter_map(|d| {
                 Some(LedgerEntry {
-                    pipe_ref: doc_str(d, "pipe_ref")?,
+                    pipe_ref: doc_json_str(d, "pipe_ref")?,
                     seq: doc_int(d, "seq")?,
                     created: doc_dt(d, "created")?,
                     begin: bound_from_store(d.get("begin")),
@@ -412,14 +405,14 @@ impl EngineBackend for InstanceEngine {
         let docs = self
             .read_docs(
                 "engine_state",
-                str_params(&[("pipe_ref", Value::Str(pipe_ref.into()))]),
+                map_of(&[("pipe_ref", Value::Str(pipe_ref.into()))]),
             )
             .await
             .ok()?;
         let doc = docs.first()?;
         Some(EngineState {
             pipe_ref: pipe_ref.to_string(),
-            definition_hash: doc_str(doc, "definition_hash"),
+            definition_hash: doc_json_str(doc, "definition_hash"),
             extra: record_extra(doc, &["pipe_ref", "definition_hash"]),
         })
     }
@@ -547,11 +540,11 @@ impl EngineBackend for InstanceEngine {
             let mut ids: Vec<String> = self
                 .read_docs(
                     "engine_nodes",
-                    str_params(&[("pipe_ref", Value::Str(pipe_ref.clone()))]),
+                    map_of(&[("pipe_ref", Value::Str(pipe_ref.clone()))]),
                 )
                 .await?
                 .iter()
-                .filter_map(|d| doc_str(d, "run_id"))
+                .filter_map(|d| doc_json_str(d, "run_id"))
                 .filter(|id| filter.run_id.as_ref().is_none_or(|wanted| wanted == id))
                 .collect();
             ids.sort();
@@ -610,7 +603,7 @@ impl EngineBackend for InstanceEngine {
             for d in &docs {
                 let Some(run) = (|| {
                     Some(RunRecord {
-                        run_id: doc_str(d, "run_id")?,
+                        run_id: doc_json_str(d, "run_id")?,
                         pipe_ref: None,
                         started: doc_dt(d, "started")?,
                         finished: doc_dt(d, "finished"),
@@ -664,16 +657,16 @@ impl EngineBackend for InstanceEngine {
             let nodes = self
                 .read_docs(
                     "engine_nodes",
-                    str_params(&[("run_id", Value::Str(run_id.clone()))]),
+                    map_of(&[("run_id", Value::Str(run_id.clone()))]),
                 )
                 .await?;
             runs.extend(nodes.iter().filter_map(|d| {
                 Some(RunRecord {
-                    run_id: doc_str(d, "run_id")?,
-                    pipe_ref: doc_str(d, "pipe_ref"),
+                    run_id: doc_json_str(d, "run_id")?,
+                    pipe_ref: doc_json_str(d, "pipe_ref"),
                     started: doc_dt(d, "started")?,
                     finished: doc_dt(d, "finished"),
-                    status: doc_str(d, "status").unwrap_or_default(),
+                    status: doc_json_str(d, "status").unwrap_or_default(),
                     extra: record_extra(
                         d,
                         &["run_id", "pipe_ref", "started", "finished", "status"],
@@ -694,7 +687,7 @@ impl EngineBackend for InstanceEngine {
                 let last = self
                     .read_docs(
                         "engine_events",
-                        str_params(&[("run_id", Value::Str(e.run_id.clone()))]),
+                        map_of(&[("run_id", Value::Str(e.run_id.clone()))]),
                     )
                     .await
                     .unwrap_or_default()
@@ -740,7 +733,7 @@ impl EngineBackend for InstanceEngine {
             .read(
                 "engine_events",
                 DataQuery {
-                    params: Some(str_params(&[("run_id", Value::Str(run_id.to_string()))])),
+                    params: Some(map_of(&[("run_id", Value::Str(run_id.to_string()))])),
                     begin: since.map(DateBound::utc),
                     ..Default::default()
                 },

@@ -139,10 +139,7 @@ fn prepare_generation(
             .transpose()
             .map_err(|_| "Invalid host-selected plugin grants.")?
             .unwrap_or_default();
-        let reserved = crate::actions::CORE_ACTIONS
-            .iter()
-            .map(|action| action.name.to_string())
-            .collect();
+        let reserved = crate::actions::reserved_actions();
         let catalog = match &catalog.placement {
             meerschaum_server::executor::plugin_host::Placement::Remote => {
                 meerschaum_server::executor::plugins::Validated::decode(

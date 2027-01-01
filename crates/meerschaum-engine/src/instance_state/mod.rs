@@ -26,8 +26,9 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use chrono::{DateTime, Timelike, Utc};
 use indexmap::IndexMap;
+use meerschaum_connector::engine_state::{doc_f64, doc_str};
 use meerschaum_connector::pipe_ops::{
-    Doc, REMOTE_STATE_HASH_PREFIX, frame_to_docs, remote_state_key,
+    Doc, REMOTE_STATE_HASH_PREFIX, frame_to_docs, map_of, remote_state_key,
 };
 use meerschaum_connector::{ConnectorError, DataQuery, DateBound, InstanceConnector, SyncOptions};
 use meerschaum_core::success::Bound;
@@ -147,13 +148,6 @@ fn doc_bound(doc: &Doc, key: &str) -> Option<Bound> {
     }
 }
 
-fn doc_str(doc: &Doc, key: &str) -> Option<String> {
-    doc.get(key).filter(|v| !v.is_na()).map(|v| match v {
-        KValue::Str(s) => s.clone(),
-        other => other.py_str(),
-    })
-}
-
 fn doc_int(doc: &Doc, key: &str) -> Option<i64> {
     match doc.get(key)? {
         KValue::Int(i) => Some(*i),
@@ -161,16 +155,6 @@ fn doc_int(doc: &Doc, key: &str) -> Option<i64> {
         KValue::Bool(b) => Some(*b as i64),
         KValue::Str(s) => s.trim().parse().ok(),
         KValue::Decimal(d) => Some(d.to_f64() as i64),
-        _ => None,
-    }
-}
-
-fn doc_float(doc: &Doc, key: &str) -> Option<f64> {
-    match doc.get(key)? {
-        KValue::Float(f) if f.is_finite() => Some(*f),
-        KValue::Int(i) => Some(*i as f64),
-        KValue::Str(s) => s.trim().parse().ok(),
-        KValue::Decimal(d) => Some(d.to_f64()),
         _ => None,
     }
 }
@@ -194,13 +178,6 @@ fn doc_bool(doc: &Doc, key: &str) -> Option<bool> {
 
 fn parse_enum<T: serde::de::DeserializeOwned>(s: Option<String>) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s?)).ok()
-}
-
-fn str_map(pairs: &[(&str, Value)]) -> Map {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.clone()))
-        .collect()
 }
 
 /// The configured dtypes of an engine pipe, as an enforcement context (no instance query).
@@ -316,14 +293,14 @@ pub fn node_from_doc(doc: &Doc) -> Option<NodeRow> {
         // Legacy rows without an actual start use the run’s partition timestamp.
         row.started = None;
     }
-    row.duration_seconds = doc_float(doc, "duration_seconds");
+    row.duration_seconds = doc_f64(doc, "duration_seconds");
     row.inserted = doc_int(doc, "inserted").unwrap_or(0).max(0) as u64;
     row.updated = doc_int(doc, "updated").unwrap_or(0).max(0) as u64;
     row.upserted = doc_int(doc, "upserted").unwrap_or(0).max(0) as u64;
     row.deleted = doc_int(doc, "deleted").unwrap_or(0).max(0) as u64;
     row.message = doc_str(doc, "message");
-    row.planned_start_seconds = doc_float(doc, "planned_start_seconds");
-    row.slack_seconds = doc_float(doc, "slack_seconds");
+    row.planned_start_seconds = doc_f64(doc, "planned_start_seconds");
+    row.slack_seconds = doc_f64(doc, "slack_seconds");
     Some(row)
 }
 
@@ -705,7 +682,7 @@ impl InstanceState {
             .read_rows(
                 instance,
                 EnginePipe::Ledger,
-                str_map(&[("pipe_ref", Value::Str(parent.to_string()))]),
+                map_of(&[("pipe_ref", Value::Str(parent.to_string()))]),
                 Some(&["seq"]),
             )
             .await?;
@@ -714,7 +691,7 @@ impl InstanceState {
 
     /// Load a run and its nodes from the home instance.
     pub async fn load_run(&self, run_id: &str) -> Result<Option<RunRecord>, StateError> {
-        let params = str_map(&[("run_id", Value::Str(run_id.to_string()))]);
+        let params = map_of(&[("run_id", Value::Str(run_id.to_string()))]);
         let runs = self
             .read_rows(&self.home, EnginePipe::Runs, params.clone(), None)
             .await?;
@@ -960,7 +937,7 @@ impl InstanceState {
                     attempts: doc_int(doc, "attempts").unwrap_or(0).max(0) as u32,
                     num_chunks: doc_int(doc, "num_chunks").unwrap_or(0).max(0) as usize,
                     finished: doc_dt(doc, "finished"),
-                    duration_seconds: doc_float(doc, "duration_seconds"),
+                    duration_seconds: doc_f64(doc, "duration_seconds"),
                 })
             })
             .filter(|row| row.run_started >= since)
@@ -1039,7 +1016,7 @@ impl InstanceState {
             "status",
         ];
         for ids in run_ids.chunks(128) {
-            let params = str_map(&[(
+            let params = map_of(&[(
                 "run_id",
                 Value::List(ids.iter().cloned().map(Value::Str).collect()),
             )]);
@@ -1078,7 +1055,7 @@ impl InstanceState {
             .map_err(|error| unreachable(&self.home, error))?;
         let mut rows = Vec::new();
         for (pipe_ref, action) in selection {
-            let mut params = str_map(&[
+            let mut params = map_of(&[
                 ("pipe_ref", Value::Str(pipe_ref.as_str().into())),
                 ("status", Value::Str("succeeded".into())),
                 ("action", Value::Str(action.name().into())),
@@ -1154,7 +1131,7 @@ impl InstanceState {
             .await
             .map_err(|e| unreachable(&self.home, e))?;
         let q = DataQuery {
-            params: Some(str_map(&[("status", Value::Str("succeeded".into()))])),
+            params: Some(map_of(&[("status", Value::Str("succeeded".into()))])),
             begin: since.map(DateBound::utc),
             ..Default::default()
         };
@@ -1205,7 +1182,7 @@ impl InstanceState {
             .read_rows(
                 &self.home,
                 EnginePipe::Events,
-                str_map(&[("run_id", Value::Str(run_id.to_string()))]),
+                map_of(&[("run_id", Value::Str(run_id.to_string()))]),
                 None,
             )
             .await?;
@@ -1291,7 +1268,7 @@ impl StateSource for InstanceState {
             .read_rows(
                 node.instance_keys(),
                 EnginePipe::State,
-                str_map(&[("pipe_ref", Value::Str(node.to_string()))]),
+                map_of(&[("pipe_ref", Value::Str(node.to_string()))]),
                 Some(&["pipe_ref", "definition_hash"]),
             )
             .await?;
@@ -1308,7 +1285,7 @@ impl StateSource for InstanceState {
             .read_rows(
                 state_instance,
                 EnginePipe::Cursors,
-                str_map(&[
+                map_of(&[
                     ("parent_ref", Value::Str(parent.to_string())),
                     ("child_ref", Value::Str(child.to_string())),
                 ]),
@@ -1342,7 +1319,7 @@ impl StateSource for InstanceState {
             return Ok(Vec::new());
         }
         let conn = self.conn(state_instance)?;
-        let params = str_map(&[("pipe_ref", Value::Str(parent.to_string()))]);
+        let params = map_of(&[("pipe_ref", Value::Str(parent.to_string()))]);
         let docs = if conn.connector_type() == "sql" {
             let pipe = ledger_seq_pipe(
                 engine_pipe_on(conn.as_ref(), state_instance, EnginePipe::Ledger)
@@ -1392,7 +1369,7 @@ impl StateSource for InstanceState {
                     .await
                     .map_err(|e| unreachable(state_instance, e))?,
             );
-            let params = str_map(&[("pipe_ref", Value::Str(parent.to_string()))]);
+            let params = map_of(&[("pipe_ref", Value::Str(parent.to_string()))]);
             return match conn.get_sync_time(&pipe, Some(&params), true).await {
                 Ok(Some(DateBound::Int(seq))) => Ok(Some(seq)),
                 Ok(_) => Ok(None),
@@ -1591,7 +1568,7 @@ impl StateWriter for InstanceState {
             .read_rows(
                 state_instance,
                 EnginePipe::Ledger,
-                str_map(&[("pipe_ref", Value::Str(parent.to_string()))]),
+                map_of(&[("pipe_ref", Value::Str(parent.to_string()))]),
                 Some(&["seq", "created"]),
             )
             .await?;
@@ -1621,7 +1598,7 @@ impl StateWriter for InstanceState {
             self.clear_rows(
                 state_instance,
                 EnginePipe::Ledger,
-                str_map(&[
+                map_of(&[
                     ("pipe_ref", Value::Str(parent.to_string())),
                     (
                         "seq",

@@ -15,6 +15,7 @@
 //! - [`retry`]: the loop of `retry_connect()` (attempts, waits and messages), over probes the
 //!   instance crates implement.
 //! - [`schema`]: the schema plans of `verify schema`.
+//! - [`engine_state`]: run ID matching and field readers for internal engine pipes.
 //! - [`sync_status`]: the per-pipe sync status every sync path records (`mrsm:engine_sync_status`).
 //! - [`locks`]: pipe locks (`parameters['locks']`) in every instance connector's write paths, and
 //!   the defaults of `lock_pipe`, `unlock_pipe` and `set_pipe_access`.
@@ -31,6 +32,7 @@ pub mod acting_team;
 pub mod api_target;
 pub mod batch_delivery;
 pub mod date_bound;
+pub mod engine_state;
 pub mod inplace;
 pub mod locks;
 pub mod models;

@@ -29,6 +29,28 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use crate::arrow_bridge::{ArrowStream, import_from_python};
 use crate::convert::{PyCtx, cells_to_pylist, import_optional, pylist_to_cells, qualname};
 
+/// A `{col: dtype}` mapping with `str()` of each key and value.
+pub(crate) fn str_map(obj: Option<&Bound<'_, PyAny>>) -> PyResult<IndexMap<String, String>> {
+    let mut out = IndexMap::new();
+    let Some(obj) = obj.filter(|o| !o.is_none()) else {
+        return Ok(out);
+    };
+    let dict = obj.cast::<PyDict>()?;
+    for (k, v) in dict.iter() {
+        out.insert(k.str()?.extract()?, v.str()?.extract()?);
+    }
+    Ok(out)
+}
+
+/// The pandas dtype hints of a read (`read(dtype=...)` in v4: `to_pandas_dtype()` of the pipe's
+/// dtypes).
+pub(crate) fn read_hints(dtypes: &IndexMap<String, String>) -> IndexMap<String, String> {
+    dtypes
+        .iter()
+        .map(|(c, t)| (c.clone(), meerschaum_kernel::dtypes::to_pandas_dtype(t)))
+        .collect()
+}
+
 /// What kind of frame came in (and should go back out).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FrameKind {
