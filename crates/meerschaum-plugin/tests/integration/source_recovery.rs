@@ -1,12 +1,9 @@
 //! Recovery, pointer, legacy adoption, Cargo.lock race, and v5.3.2 compatibility tests.
 
 use super::source::Fixture;
-use crate::examples::library;
+use crate::examples::{self, library};
 use meerschaum_plugin::discovery;
-use std::{
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 fn write_tagged_cargo(script: &Path, log: &Path, hook: &str) {
     let text = format!(
@@ -30,8 +27,7 @@ fn write_tagged_cargo(script: &Path, log: &Path, hook: &str) {
         log = log.display(),
         lib = library("native_demo").display(),
     );
-    std::fs::write(script, text).unwrap();
-    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    examples::write_script(script, &text);
 }
 
 fn library_tag(path: &Path) -> String {
@@ -411,7 +407,7 @@ fn verify_repairs_damaged_good_copy_single_file_ignores_stray_tmp_and_legacy_sca
     let snap = meerschaum_plugin::source::snapshot_last_good(
         &fx_sf.build_dir(),
         "native_demo",
-        &fx_sf.plugins(),
+        &fx_sf.plugins().join("native_demo"),
     );
     assert!(
         sf_ptr.is_file(),
@@ -632,7 +628,7 @@ fn r4_long_compiler_output_starts_at_first_error_and_reports_omitted_lines() {
     let fx = Fixture::new();
     fx.crate_dir("native_demo", "native_demo", true);
     let loud = fx.root.path().join("cargo-loud-err");
-    std::fs::write(
+    examples::write_script(
         &loud,
         "#!/bin/sh\n\
          echo '   Compiling dep_a v0.1.0' >&2\n\
@@ -644,13 +640,7 @@ fn r4_long_compiler_output_starts_at_first_error_and_reports_omitted_lines() {
            i=$((i+1))\n\
          done\n\
          exit 101\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&loud, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let mut failed = fx.scan(Some(&loud));
     failed.build_pending();
     let msg = failed.skipped[0].message();
@@ -977,11 +967,8 @@ fn r5_shipped_library_clears_stale_pointer_across_all_transitions() {
         std::fs::write(dir.join("src/lib.rs"), "// TAG:OLD\n").unwrap();
         let mut old = fx.scan(Some(&tagged));
         old.build_pending();
-        let snap = meerschaum_plugin::source::snapshot_last_good(
-            &fx.build_dir(),
-            "native_demo",
-            &fx.plugins(),
-        );
+        let snap =
+            meerschaum_plugin::source::snapshot_last_good(&fx.build_dir(), "native_demo", &dir);
         // Simulate prebuilt verify clearing pointer, then install failing and rolling back.
         write_tagged_lib(&dir.join("libnative_demo.so"), "NEW");
         meerschaum_plugin::source::record_shipped_source(&dir).unwrap();
@@ -1027,5 +1014,204 @@ fn r5_shipped_library_clears_stale_pointer_across_all_transitions() {
         let mut failed = fx.scan(Some(&fx.fake_cargo(true)));
         failed.build_pending();
         assert_eq!(library_tag(&failed.candidates[0].library), "OLD:none");
+    }
+}
+
+#[test]
+fn r6_installation_folder_ownership_and_lockless_pointer_clearing() {
+    use meerschaum_plugin::source::compiler::CompilerPolicy;
+
+    let write_tagged_lib = |dst: &Path, tag: &str| {
+        let mut bytes = std::fs::read(library("native_demo")).unwrap();
+        bytes.extend_from_slice(format!("\nMRSM_TAG:{tag}:none\n").as_bytes());
+        std::fs::write(dst, bytes).unwrap();
+    };
+
+    // T1: x.rs built OLD; prebuilt package x/ NEW installed and run; broken x.rs uploaded -> not OLD.
+    {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.plugins()).unwrap();
+        let sf = fx.plugins().join("native_demo.rs");
+        std::fs::write(
+            &sf,
+            "// TAG:OLD\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![] }\n",
+        )
+        .unwrap();
+        let tagged = fx.root.path().join("cargo-tagged");
+        write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+        let mut old = fx.scan(Some(&tagged));
+        old.build_pending();
+        assert_eq!(library_tag(&old.candidates[0].library), "OLD:none");
+
+        // Replace native_demo.rs with prebuilt package native_demo/ NEW and run it.
+        std::fs::remove_file(&sf).unwrap();
+        let pkg = fx.plugins().join("native_demo");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            "name = \"native_demo\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        write_tagged_lib(&pkg.join("libnative_demo.so"), "NEW");
+        let mut run_new = fx.scan(Some(&tagged));
+        run_new.build_pending();
+        assert_eq!(library_tag(&run_new.candidates[0].library), "NEW:none");
+
+        // Broken native_demo.rs replaces native_demo/ (console upload): must NOT run OLD.
+        std::fs::remove_dir_all(&pkg).unwrap();
+        std::fs::write(&sf, "fn broken(").unwrap();
+        let mut failed = fx.scan(Some(&fx.fake_cargo(true)));
+        failed.build_pending();
+        assert!(
+            failed.candidates.is_empty(),
+            "T1: broken x.rs after prebuilt x/ must not run OLD: {:?}",
+            failed.candidates
+        );
+        assert_eq!(failed.skipped.len(), 1);
+    }
+
+    // T2: crate x/ built OLD; prebuilt x/ NEW; then broken x.rs -> not OLD.
+    {
+        let fx = Fixture::new();
+        let dir = fx.crate_dir("native_demo", "native_demo", true);
+        let tagged = fx.root.path().join("cargo-tagged");
+        write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+        std::fs::write(dir.join("src/lib.rs"), "// TAG:OLD\n").unwrap();
+        let mut old = fx.scan(Some(&tagged));
+        old.build_pending();
+        assert_eq!(library_tag(&old.candidates[0].library), "OLD:none");
+
+        write_tagged_lib(&dir.join("libnative_demo.so"), "NEW");
+        meerschaum_plugin::source::record_shipped_source(&dir).unwrap();
+        discovery::verify_source(
+            &dir,
+            "native_demo",
+            &fx.build_dir(),
+            &CompilerPolicy::Ambient,
+        )
+        .unwrap();
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(fx.plugins().join("native_demo.rs"), "fn broken(").unwrap();
+        let mut failed = fx.scan(Some(&fx.fake_cargo(true)));
+        failed.build_pending();
+        assert!(
+            failed.candidates.is_empty(),
+            "T2: broken x.rs after prebuilt x/ must not run OLD: {:?}",
+            failed.candidates
+        );
+        assert_eq!(failed.skipped.len(), 1);
+    }
+
+    // T3: x.rs built OLD; replaced by a broken crate x/ (edit, no prebuilt) -> OLD with warning.
+    {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.plugins()).unwrap();
+        let sf = fx.plugins().join("native_demo.rs");
+        std::fs::write(
+            &sf,
+            "// TAG:OLD\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![] }\n",
+        )
+        .unwrap();
+        let tagged = fx.root.path().join("cargo-tagged");
+        write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+        let mut old = fx.scan(Some(&tagged));
+        old.build_pending();
+        assert_eq!(library_tag(&old.candidates[0].library), "OLD:none");
+
+        std::fs::remove_file(&sf).unwrap();
+        let dir = fx.crate_dir("native_demo", "native_demo", true);
+        std::fs::write(dir.join("src/lib.rs"), "// TAG:BROKEN\n").unwrap();
+        let mut failed = fx.scan(Some(&fx.fake_cargo(true)));
+        failed.build_pending();
+        assert_eq!(failed.candidates.len(), 1, "{:?}", failed.skipped);
+        assert_eq!(library_tag(&failed.candidates[0].library), "OLD:none");
+        assert!(
+            failed.candidates[0]
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("Using the previous version of 'native_demo'")),
+            "{:?}",
+            failed.candidates[0].warning
+        );
+    }
+
+    // T4: build lock held by another process; prebuilt NEW installed and run; broken edit; lock released -> NEW.
+    {
+        let fx = Fixture::new();
+        let dir = fx.crate_dir("native_demo", "native_demo", true);
+        let tagged = fx.root.path().join("cargo-tagged");
+        write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+        std::fs::write(dir.join("src/lib.rs"), "// TAG:OLD\n").unwrap();
+        let mut old = fx.scan(Some(&tagged));
+        old.build_pending();
+        assert_eq!(library_tag(&old.candidates[0].library), "OLD:none");
+
+        // Hold mrsm-build.lock while prebuilt NEW is installed and runs.
+        let lock_file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(fx.build_dir().join("native_demo/mrsm-build.lock"))
+            .unwrap();
+        lock_file.lock().unwrap();
+
+        std::fs::write(dir.join("src/lib.rs"), "// TAG:NEW\n").unwrap();
+        write_tagged_lib(&dir.join("libnative_demo.so"), "NEW");
+        meerschaum_plugin::source::record_shipped_source(&dir).unwrap();
+        let mut run_new = fx.scan(Some(&tagged));
+        run_new.build_pending();
+        assert_eq!(library_tag(&run_new.candidates[0].library), "NEW:none");
+
+        // Source is broken before lock is released, then lock is released and build fails -> must run NEW.
+        std::fs::write(dir.join("src/lib.rs"), "// TAG:BROKEN\n").unwrap();
+        drop(lock_file);
+        let mut failed = fx.scan(Some(&fx.fake_cargo(true)));
+        failed.build_pending();
+        assert_eq!(
+            library_tag(&failed.candidates[0].library),
+            "NEW:none",
+            "T4: prebuilt NEW run while lock was held must have cleared OLD pointer"
+        );
+    }
+
+    // T5: same name in two plugins folders; a prebuilt in folder B leaves folder A's pointer untouched.
+    {
+        let fx = Fixture::new();
+        let dir_a = fx.root.path().join("plugins_a");
+        let dir_b = fx.root.path().join("plugins_b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        let pkg_b = dir_b.join("native_demo");
+        std::fs::create_dir_all(&pkg_b).unwrap();
+        std::fs::write(
+            dir_a.join("native_demo.rs"),
+            "// TAG:OLD_A\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![] }\n",
+        )
+        .unwrap();
+        let tagged = fx.root.path().join("cargo-tagged");
+        write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+        let mut built_a =
+            discovery::discover_report_in(std::slice::from_ref(&dir_a), &fx.build_dir());
+        built_a.candidates[0].build.as_mut().unwrap().cargo = tagged;
+        built_a.build_pending();
+        let ptr = fx.build_dir().join("native_demo/last-good.json");
+        let ptr_a = std::fs::read_to_string(&ptr).unwrap();
+
+        std::fs::write(
+            pkg_b.join("plugin.toml"),
+            "name = \"native_demo\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        write_tagged_lib(&pkg_b.join("libnative_demo.so"), "PREBUILT_B");
+        let mut run_b =
+            discovery::discover_report_in(std::slice::from_ref(&dir_b), &fx.build_dir());
+        run_b.build_pending();
+        assert_eq!(library_tag(&run_b.candidates[0].library), "PREBUILT_B:none");
+        assert_eq!(
+            std::fs::read_to_string(&ptr).unwrap(),
+            ptr_a,
+            "T5: prebuilt in folder B must not touch folder A's pointer"
+        );
     }
 }

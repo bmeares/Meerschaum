@@ -102,7 +102,7 @@ triggers one more build against the settled lock). `cargo` is `$CARGO` or the fi
 the `plugin.toml` name and `[lib] crate-type` must contain `cdylib`; otherwise the plugin is
 skipped as invalid. Without `cargo` or after a failed build, the last working version or shipped
 library runs when available; without one, missing `cargo` skips the plugin with
-`Warning: Skipping native plugin at '<dir>': it is a source crate and no \`cargo\` was found on PATH (install a Rust toolchain or ship lib<name>.<ext>)`
+``Warning: Skipping native plugin at '<dir>': it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or ship lib<name>.<ext>)``
 and a failed build reports Cargo’s stderr starting at the first `error` line (or the tail if none). The
 other plugins still load.
 
@@ -117,10 +117,11 @@ other plugins still load.
   written, keeping Cargo's output free to rebuild on Windows and keeping the last few copies for
   lazy loads); `Candidate::source_crate` is true and the manifest entry gets a `library` field with
   the path. Ambient builds and verified `good/` hits also update `<build>/<name>/last-good.json`
-  scoped to the installation directory for fallback. When a shipped (prebuilt) library is selected
-  to run (including on install/upgrade verification), `last-good.json` for that directory is
-  cleared so an older source build does not come back later; a failed install or upgrade restores
-  its remembered pointer, and console uploads behave like edits and keep it.
+  scoped to the plugins folder (regardless of single-file or package layout) for fallback. When a
+  shipped (prebuilt) library is selected to run (including on install/upgrade verification),
+  `last-good.json` for that plugins folder is removed directly without taking the build lock so an
+  older source build does not come back later; a failed install or upgrade restores its remembered
+  pointer, and console uploads behave like edits and keep it.
 * **Failed builds are remembered.** A failed build writes `<build>/<name>/failed/<fingerprint>.txt`
   with the compiler or loader output. Until the sources change, `mrsm verify plugins <name>` is run
   (which ignores remembered failures and rebuilds), or the build directory is deleted, ordinary
@@ -128,7 +129,7 @@ other plugins still load.
 * **A shipped library.** A repository install records the source fingerprint beside
   `lib<name>.<ext>`. Without a record, the library is used unless a build input is newer than it;
   when it is stale and there is no `cargo`, it is still used, with a warning
-  (`Using native plugin at '<dir>': no \`cargo\` was found on PATH. Using the previous version of '<name>'.`).
+  (``Using native plugin at '<dir>': no `cargo` was found on PATH. Using the previous version of '<name>'.``).
 * **API.** `discover_report` / `discover_report_in(dirs, build_dir)` only scan: a source plugin that
   needs building comes back with `Candidate::build` set and no library yet.
   `Discovery::build_pending` runs the builds (a failed build moves to `skipped` with

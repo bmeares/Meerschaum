@@ -757,7 +757,7 @@ fn build_locked(
         .to_path_buf();
     for _ in 0..3 {
         if ambient && let Some(shipped) = current_prebuilt(&candidate.directory, &candidate.name) {
-            build_dir.clear_last_good_if_owned_locked(&candidate.directory);
+            build_dir.clear_last_good_if_owned(&candidate.directory);
             *candidate = shipped;
             return Ok(());
         }
@@ -821,7 +821,7 @@ fn build_locked(
             continue;
         }
         if ambient && let Some(shipped) = current_prebuilt(&candidate.directory, &candidate.name) {
-            build_dir.clear_last_good_if_owned_locked(&candidate.directory);
+            build_dir.clear_last_good_if_owned(&candidate.directory);
             *candidate = shipped;
             return Ok(());
         }

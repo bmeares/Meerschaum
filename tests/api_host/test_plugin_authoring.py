@@ -605,5 +605,12 @@ broken_encoded = 'data:application/gzip;base64,' + base64.b64encode(broken_buf.g
 ok_rep, msg_rep, _ = _lifecycle.upload_plugin(broken_encoded, 'forged.tar.gz', 'forged', None, True, rights_for_session(admin))
 assert ok_rep, msg_rep
 assert pointer.is_file() and pointer.read_text(encoding='utf-8') == pointer_body
+
+# Replacing an installed package forged/ with a broken single file forged.rs through upload_plugin
+# keeps the plugin in the same plugins folder and removes the old package directory.
+sf_encoded = 'data:text/plain;base64,' + base64.b64encode(b'fn broken(').decode()
+ok_sf, msg_sf, _ = _lifecycle.upload_plugin(sf_encoded, 'forged.rs', 'forged', None, True, rights_for_session(admin))
+assert ok_sf, msg_sf
+assert (plugins_dir / 'forged.rs').is_file() and not (plugins_dir / 'forged').exists()
 ''')
     assert result.returncode == 0, result.stdout + result.stderr

@@ -21,6 +21,16 @@ struct LastGood {
     fingerprint: String,
 }
 
+/// Holds `mrsm-build.lock`. It unlocks explicitly: closing the file is not enough while a process
+/// that another thread is starting still has a copy of it.
+pub(crate) struct BuildLock(File);
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(crate) struct BuildDir {
     pub(crate) root: PathBuf,
 }
@@ -65,7 +75,7 @@ impl BuildDir {
         Some((path.clone(), fs::read_to_string(&path).ok()?))
     }
 
-    pub(crate) fn lock(&self, wait: bool) -> io::Result<Option<File>> {
+    pub(crate) fn lock(&self, wait: bool) -> io::Result<Option<BuildLock>> {
         fs::create_dir_all(&self.root)?;
         let file = File::options()
             .create(true)
@@ -83,9 +93,9 @@ impl BuildDir {
             }
         };
         match locked {
-            Ok(true) => Ok(Some(file)),
+            Ok(true) => Ok(Some(BuildLock(file))),
             Ok(false) => Ok(None),
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(Some(file)),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(Some(BuildLock(file))),
             Err(e) => Err(e),
         }
     }
@@ -147,7 +157,7 @@ impl BuildDir {
 
     fn write_last_good(&self, dir: &Path, version: &str, fp: &str) -> io::Result<()> {
         let good = LastGood {
-            directory: real_path(dir),
+            directory: installation_path(dir),
             version: version.to_owned(),
             fingerprint: fp.to_owned(),
         };
@@ -160,9 +170,8 @@ impl BuildDir {
         if !sha256::valid_digest(fp) || !self.good_path(fp).is_file() {
             return;
         }
-        let wanted = real_path(dir);
         if let Some(g) = self.read_last_good()
-            && real_path(&g.directory) == wanted
+            && same_installation(&g.directory, dir)
             && g.version == version
             && g.fingerprint == fp
         {
@@ -171,28 +180,13 @@ impl BuildDir {
         let _ = self.write_last_good(dir, version, fp);
     }
 
-    /// Clear `last-good.json` when this directory's shipped (prebuilt) library is selected to run.
-    /// Does nothing when no pointer exists or another directory owns it; tries the build lock
-    /// without waiting and ignores errors on read-only caches.
+    /// Clear `last-good.json` when this installation's shipped (prebuilt) library is selected to
+    /// run. Does nothing when no pointer exists or another plugins folder owns it; ignores errors
+    /// on read-only caches without taking the build lock.
     pub(crate) fn clear_last_good_if_owned(&self, dir: &Path) {
-        let wanted = real_path(dir);
-        if !self
-            .read_last_good()
-            .is_some_and(|g| real_path(&g.directory) == wanted)
-        {
-            return;
-        }
-        if let Ok(Some(_lock)) = self.lock(false) {
-            self.clear_last_good_if_owned_locked(dir);
-        }
-    }
-
-    /// Like [`Self::clear_last_good_if_owned`], when the caller already holds `mrsm-build.lock`.
-    pub(crate) fn clear_last_good_if_owned_locked(&self, dir: &Path) {
-        let wanted = real_path(dir);
         if self
             .read_last_good()
-            .is_some_and(|g| real_path(&g.directory) == wanted)
+            .is_some_and(|g| same_installation(&g.directory, dir))
         {
             let _ = fs::remove_file(self.root.join(LAST_GOOD));
         }
@@ -274,9 +268,8 @@ impl BuildDir {
         reason: &str,
         log: Option<&Path>,
     ) -> Option<Candidate> {
-        let wanted = real_path(dir);
         let (library, version, id, built) = if let Some(g) = self.read_last_good()
-            && real_path(&g.directory) == wanted
+            && same_installation(&g.directory, dir)
             && self.good_path(&g.fingerprint).is_file()
         {
             (
@@ -339,13 +332,23 @@ fn shipped_fallback(dir: &Path, name: &str) -> Option<(PathBuf, String, String, 
     })?
 }
 
-fn real_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| {
-        path.parent()
-            .and_then(|p| fs::canonicalize(p).ok())
-            .zip(path.file_name())
-            .map_or_else(|| path.to_path_buf(), |(p, n)| p.join(n))
-    })
+/// Resolve only the parent plugins folder of an installation path, leaving the plugin's own
+/// entry untouched so a symlinked plugin keeps its place and `.rs` vs folder layouts agree.
+fn plugins_folder(path: &Path) -> PathBuf {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(path);
+    fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
+}
+
+fn installation_path(path: &Path) -> PathBuf {
+    let parent = plugins_folder(path);
+    path.file_name().map_or(parent.clone(), |n| parent.join(n))
+}
+
+fn same_installation(a: &Path, b: &Path) -> bool {
+    plugins_folder(a) == plugins_folder(b)
 }
 
 fn prune_dir(dir: &Path, ext: &str, current: &str, other: Option<&str>, limit: usize) {
@@ -382,13 +385,8 @@ fn prune_dir(dir: &Path, ext: &str, current: &str, other: Option<&str>, limit: u
 /// Snapshot of an installation's `last-good.json` pointer so a failed install can restore it.
 pub struct LastGoodSnapshot {
     target: Option<PathBuf>,
-    owner: PathBuf,
+    installation: PathBuf,
     saved: Option<String>,
-}
-
-fn owned_by(rec: &Path, owner: &Path) -> bool {
-    let r = real_path(rec);
-    r == owner || r.parent().is_some_and(|p| p == owner)
 }
 
 impl LastGoodSnapshot {
@@ -401,7 +399,7 @@ impl LastGoodSnapshot {
             let _ = write_stamp(&dir.root, LAST_GOOD, text);
         } else if dir
             .read_last_good()
-            .is_some_and(|g| owned_by(&g.directory, &self.owner))
+            .is_some_and(|g| same_installation(&g.directory, &self.installation))
         {
             let _ = fs::remove_file(dir.root.join(LAST_GOOD));
         }
@@ -409,11 +407,12 @@ impl LastGoodSnapshot {
 }
 
 /// Remember this installation's `last-good.json` pointer without modifying or removing anything.
-pub fn snapshot_last_good(build_dir: &Path, name: &str, directory: &Path) -> LastGoodSnapshot {
-    let (owner, target) = (real_path(directory), build_dir.join(name));
+/// `installation` is the plugin's path inside its plugins folder (`<plugins>/<name>` or `<plugins>/<name>.rs`).
+pub fn snapshot_last_good(build_dir: &Path, name: &str, installation: &Path) -> LastGoodSnapshot {
+    let target = build_dir.join(name);
     let mut snap = LastGoodSnapshot {
         target: None,
-        owner,
+        installation: installation_path(installation),
         saved: None,
     };
     if !is_plugin_name(name) {
@@ -423,7 +422,7 @@ pub fn snapshot_last_good(build_dir: &Path, name: &str, directory: &Path) -> Las
     let dir = BuildDir::new(target);
     if dir
         .read_last_good()
-        .is_some_and(|g| owned_by(&g.directory, &snap.owner))
+        .is_some_and(|g| same_installation(&g.directory, &snap.installation))
     {
         snap.saved = fs::read_to_string(dir.root.join(LAST_GOOD)).ok();
     }

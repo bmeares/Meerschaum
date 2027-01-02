@@ -1277,7 +1277,7 @@ fn place_archive(
             *last_good = Some(meerschaum_plugin::source::snapshot_last_good(
                 &builds,
                 name,
-                &install_dir,
+                &install_dir.join(name),
             ));
         }
         let source = temp_dir.join(&first);

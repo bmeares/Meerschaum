@@ -75,8 +75,7 @@ impl Fixture {
             "#!/bin/sh\necho \"$CARGO_INCREMENTAL $@\" >> '{}'\n{body}\n",
             log.display()
         );
-        std::fs::write(&script, text).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        examples::write_script(&script, &text);
         script
     }
 
@@ -779,9 +778,9 @@ fn edits_during_a_slow_build_do_not_mark_valid_final_source_failed() {
     let started = fx.root.path().join("started");
     let release = fx.root.path().join("release");
     let slow_cargo = fx.root.path().join("cargo-slow");
-    std::fs::write(
+    examples::write_script(
         &slow_cargo,
-        format!(
+        &format!(
             "#!/bin/sh\n\
              td=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --target-dir ]; then td=\"$2\"; fi; shift; done\n\
              if [ ! -f '{started}' ]; then\n\
@@ -794,9 +793,7 @@ fn edits_during_a_slow_build_do_not_mark_valid_final_source_failed() {
             release = release.display(),
             lib = library("native_demo").display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&slow_cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     // Start on a broken descriptor version (2.0.0) so an un-refreshed candidate would fail verify.
     std::fs::write(

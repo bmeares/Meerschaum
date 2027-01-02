@@ -1344,6 +1344,101 @@ fn r5_verify_plugins_without_names_includes_broken_python_entry_point() {
     );
 }
 
+#[test]
+fn r6_source_overlay_collision_falls_back_without_source_and_keeps_other_root_libraries() {
+    let publisher = Home::new();
+    install_native_demo(&publisher.plugins);
+    let lib_name = meerschaum_plugin::discovery::library_name("native_demo");
+    let lib_rel = format!("native_demo/{lib_name}");
+    let upper_lib_rel = format!("native_demo/{}", lib_name.to_ascii_uppercase());
+    let base = std::fs::read(publisher.plugins.join(&lib_rel)).unwrap();
+    let (mut target_lib, mut source_lib) = (base.clone(), base);
+    target_lib.extend_from_slice(b"\nMRSM_TAG:TARGET_NEW\n");
+    source_lib.extend_from_slice(b"\nMRSM_TAG:SOURCE_UPPER\n");
+    let toml = b"name = \"native_demo\"\nversion = \"1.0.0\"\n";
+    let cargo = b"[package]\nname = \"native_demo\"\nversion = \"1.0.0\"\n[lib]\ncrate-type = [\"cdylib\"]\n";
+
+    let repo = Repo::start();
+    let (key, value) = repo.connector("loop");
+    let env = [
+        (key.as_str(), value.as_str()),
+        NO_PYTHON,
+        ("CARGO", "/nonexistent/cargo"),
+    ];
+
+    // T6: target archive has regular file `src`, source archive has folder `src/` ->
+    // installed without source, with warning and no `.mrsm-shipped-source`.
+    let src_dir = tar_gz(&[
+        ("native_demo/plugin.toml", toml),
+        ("native_demo/Cargo.toml", cargo),
+        ("native_demo/src/lib.rs", b"// crate source\n"),
+    ]);
+    let tgt_file = tar_gz(&[
+        ("native_demo/plugin.toml", toml),
+        (&lib_rel, &target_lib),
+        ("native_demo/src", b"asset file"),
+    ]);
+    repo.publish("native_demo", src_dir.clone());
+    repo.target(
+        "native_demo",
+        tgt_file,
+        meerschaum_core::sha256::digest(&src_dir),
+    );
+    let home = Home::new();
+    let run = home.run_with(
+        &["install", "plugins", "native_demo", "-r", "api:loop"],
+        &env,
+    );
+    assert!(run.success, "{}", run.text());
+    assert!(
+        run.text()
+            .contains("Installing prebuilt plugin 'native_demo' without source"),
+        "{}",
+        run.text()
+    );
+    assert!(
+        !home
+            .plugins
+            .join("native_demo")
+            .join(meerschaum_plugin::source::SHIPPED)
+            .exists()
+    );
+    assert!(home.plugins.join("native_demo/src").is_file());
+
+    // T7: source archive's other root library (`libvendor.so`) is installed; case-colliding loader library is ignored.
+    let src_vendor = tar_gz(&[
+        ("native_demo/plugin.toml", toml),
+        ("native_demo/Cargo.toml", cargo),
+        ("native_demo/src/lib.rs", b"// crate source\n"),
+        ("native_demo/libvendor.so", b"VENDOR_HELPER"),
+        (&upper_lib_rel, &source_lib),
+    ]);
+    let tgt_plain = tar_gz(&[("native_demo/plugin.toml", toml), (&lib_rel, &target_lib)]);
+    repo.publish("native_demo", src_vendor.clone());
+    repo.target(
+        "native_demo",
+        tgt_plain,
+        meerschaum_core::sha256::digest(&src_vendor),
+    );
+    let home2 = Home::new();
+    let run2 = home2.run_with(
+        &["install", "plugins", "native_demo", "-r", "api:loop"],
+        &env,
+    );
+    assert!(run2.success, "{}", run2.text());
+    assert_eq!(
+        std::fs::read(home2.plugins.join("native_demo/libvendor.so")).unwrap(),
+        b"VENDOR_HELPER"
+    );
+    assert!(!home2.plugins.join(&upper_lib_rel).exists() || upper_lib_rel == lib_rel);
+    let installed = std::fs::read(home2.plugins.join(&lib_rel)).unwrap();
+    assert!(
+        installed
+            .windows(b"TARGET_NEW".len())
+            .any(|w| w == b"TARGET_NEW")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn console_build_route_with_delegating_jobs_admits_only_host_admins() {
     use meerschaum_connector::InstanceConnector;

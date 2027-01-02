@@ -532,13 +532,15 @@ fn copy_target_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
 
 /// Overlay files from the verified source archive onto the staged target package:
 /// - Files covered by the verified source digest win over the target archive.
-/// - Native shared libraries at the plugin root are never taken from the source archive.
+/// - The loader's native library (`library_name(name)`, case-insensitive) at the root is never
+///   taken from the source archive.
 /// - Other files are copied only when the target archive does not ship them.
 fn overlay_source_tree(
     root: &Path,
     source: &Path,
     destination: &Path,
     verified: &std::collections::HashSet<PathBuf>,
+    library: &str,
 ) -> std::io::Result<()> {
     if source
         .file_name()
@@ -546,9 +548,19 @@ fn overlay_source_tree(
     {
         return Ok(());
     }
+    let rel = source.strip_prefix(root).unwrap_or(source);
     let meta = std::fs::symlink_metadata(source)?;
     if meta.is_dir() {
         if std::fs::symlink_metadata(destination).is_ok_and(|d| !d.is_dir()) {
+            if rel.as_os_str().is_empty() || verified.iter().any(|v| v.starts_with(rel)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "target archive has a non-directory at verified source path '{}'",
+                        rel.display()
+                    ),
+                ));
+            }
             return Ok(());
         }
         std::fs::create_dir_all(destination)?;
@@ -559,12 +571,17 @@ fn overlay_source_tree(
                 &entry.path(),
                 &destination.join(entry.file_name()),
                 verified,
+                library,
             )?;
         }
         return Ok(());
     }
-    let rel = source.strip_prefix(root).unwrap_or(source);
-    if meerschaum_plugin::source::is_root_native_library(rel) {
+    if rel.parent().is_none_or(|p| p.as_os_str().is_empty())
+        && rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(library))
+    {
         return Ok(());
     }
     if verified.contains(rel) {
@@ -581,16 +598,14 @@ fn overlay_source_tree(
 
 /// Combine the target archive's binary package with the verified source archive.
 /// Only files covered by the verified source digest override the target archive;
-/// root native libraries are never taken from the source archive.
+/// the loader's root native library is never taken from the source archive.
 pub(super) fn stage_native_source(
     binary: &Path,
     name: &str,
     bytes: &[u8],
 ) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
-    if !binary
-        .join(meerschaum_plugin::discovery::library_name(name))
-        .is_file()
-    {
+    let library = meerschaum_plugin::discovery::library_name(name);
+    if !binary.join(&library).is_file() {
         return Err("missing native library in target archive".into());
     }
     let stage = tempfile::tempdir_in(binary.parent().ok_or("missing package parent")?)?;
@@ -614,7 +629,7 @@ pub(super) fn stage_native_source(
             .collect();
     let package = stage.path().join(name);
     copy_target_tree(binary, &package)?;
-    overlay_source_tree(&src_pkg, &src_pkg, &package, &verified)?;
+    overlay_source_tree(&src_pkg, &src_pkg, &package, &verified, &library)?;
     std::fs::remove_dir_all(&src_stage)?;
     meerschaum_plugin::source::record_shipped_source(&package)?;
     Ok(stage)

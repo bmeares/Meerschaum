@@ -217,16 +217,6 @@ pub fn source_file_paths(directory: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// Whether `rel` sits at the plugin root with a native shared-library extension
-/// (`.so`, `.dylib`, `.dll`), where the loader looks for a prebuilt library.
-pub fn is_root_native_library(rel: &Path) -> bool {
-    rel.parent().is_none_or(|p| p.as_os_str().is_empty())
-        && rel
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| matches!(e, "so" | "dylib" | "dll"))
-}
-
 /// Hash `(relative_path, bytes)` pairs in component-wise path order (matching v5.3.1/v5.3.2
 /// `walk` + `entries.sort_by_key(|e| e.path())`) so in-memory single-file generation and on-disk
 /// directory hashing agree byte for byte.
