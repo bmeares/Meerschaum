@@ -6,8 +6,6 @@
 
 ### 5.3.2
 
-Not released yet.
-
 Sends much less data when syncing to a remote API.
 
 #### Syncing to an API
