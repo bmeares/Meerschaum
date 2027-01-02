@@ -24,7 +24,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use crate::daemon::JobsContext;
-use crate::schedule::{Fire, JitterSpec, ScheduleError, isoformat, parse_schedule_jittered};
+use crate::schedule::{
+    Fire, JitterSpec, ScheduleAnchor, ScheduleError, isoformat, parse_schedule_jittered,
+};
 
 /// Maximum size of a persisted schedule state file read through [`crate::untrusted_file::read_regular`].
 const MAX_SCHEDULE_BYTES: usize = 64 * 1024;
@@ -48,8 +50,8 @@ pub struct ScheduleState {
     pub last_fire: Option<Fire>,
     /// The next fire time recorded after it.
     pub next_fire: Option<Fire>,
-    /// The moment the schedule was first parsed (`None` in records written before 5.3.3).
-    pub anchor: Option<Fire>,
+    /// What the schedule was first read with (`None` in records written before 5.3.3).
+    pub anchor: Option<ScheduleAnchor>,
 }
 
 fn encode_key(key: &str) -> String {
@@ -149,10 +151,7 @@ impl RootScheduler {
                 .get("next_fire")
                 .and_then(|v| v.as_str())
                 .and_then(parse_fire),
-            anchor: value
-                .get("anchor")
-                .and_then(|v| v.as_str())
-                .and_then(parse_fire),
+            anchor: value.get("anchor").and_then(parse_anchor),
         })
     }
 
@@ -162,7 +161,7 @@ impl RootScheduler {
         schedule: &str,
         last: Option<Fire>,
         next: Option<Fire>,
-        anchor: Fire,
+        anchor: ScheduleAnchor,
     ) -> std::io::Result<()> {
         let path = self.schedule_path(name);
         if let Some(parent) = path.parent() {
@@ -181,20 +180,24 @@ impl RootScheduler {
             "schedule": schedule,
             "last_fire": last.map(|f| isoformat(&f)),
             "next_fire": next.map(|n| isoformat(&n)),
-            "anchor": isoformat(&anchor),
+            "anchor": {
+                "now": isoformat(&anchor.now),
+                "today": anchor.today.to_string(),
+                "jitter_us": anchor.jitter_us,
+            },
         });
         write_atomic(&path, value.to_string().as_bytes())
     }
 
-    /// Persist a fire of `name`'s `schedule`, the next fire time after it, and the `anchor`
-    /// moment from which the schedule was originally parsed.
+    /// Persist a fire of `name`'s `schedule`, the next fire time after it, and the `anchor` the
+    /// schedule was first read with.
     pub fn record_fire(
         &self,
         name: &str,
         schedule: &str,
         fired: Fire,
         next: Option<Fire>,
-        anchor: Fire,
+        anchor: ScheduleAnchor,
     ) -> std::io::Result<()> {
         self.write_state(name, schedule, Some(fired), next, anchor)
     }
@@ -206,7 +209,7 @@ impl RootScheduler {
         name: &str,
         schedule: &str,
         next: Fire,
-        anchor: Fire,
+        anchor: ScheduleAnchor,
     ) -> std::io::Result<()> {
         let last = self
             .state(name)
@@ -304,6 +307,14 @@ impl RootScheduler {
     }
 }
 
+fn parse_anchor(value: &serde_json::Value) -> Option<ScheduleAnchor> {
+    Some(ScheduleAnchor {
+        now: parse_fire(value.get("now")?.as_str()?)?,
+        today: value.get("today")?.as_str()?.parse().ok()?,
+        jitter_us: value.get("jitter_us")?.as_i64().filter(|us| *us >= 0)?,
+    })
+}
+
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -354,7 +365,12 @@ mod tests {
         let s = RootScheduler::for_root(dir.path());
         let now = fire("2026-01-01T00:00:00+00:00");
         let first = s.next_fire("job", "every 1 hour", now).unwrap().unwrap();
-        s.record_fire("job", "every 1 hour", now, Some(first), now)
+        let anchor = ScheduleAnchor {
+            now,
+            today: now.date_naive(),
+            jitter_us: 0,
+        };
+        s.record_fire("job", "every 1 hour", now, Some(first), anchor)
             .unwrap();
         // A restart half an hour later resumes the recorded time.
         let later = fire("2026-01-01T00:30:00+00:00");

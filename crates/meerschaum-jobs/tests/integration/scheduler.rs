@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use meerschaum_jobs::scheduler::RootScheduler;
-use meerschaum_jobs::{JobsContext, schedule::Fire};
+use meerschaum_jobs::{JobsContext, ScheduleAnchor, schedule::Fire};
 
 fn fire(s: &str) -> Fire {
     DateTime::parse_from_rfc3339(s).unwrap()
@@ -25,7 +25,7 @@ fn two_roots_do_not_share_schedule_state() {
         .next_fire("nightly", "every 6 hours", now)
         .unwrap()
         .unwrap();
-    sa.record_fire("nightly", "every 6 hours", now, Some(next), now)
+    sa.record_fire("nightly", "every 6 hours", now, Some(next), anchor_at(now))
         .unwrap();
     assert_eq!(sa.state("nightly").unwrap().next_fire, Some(next));
     assert!(sb.state("nightly").is_none(), "root b saw root a's state");
@@ -43,8 +43,14 @@ fn two_roots_do_not_share_schedule_state() {
     assert_ne!(own, next, "root b was anchored to root a's cadence");
 
     // Clearing one root leaves the other alone.
-    sb.record_fire("nightly", "every 6 hours", later, Some(own), later)
-        .unwrap();
+    sb.record_fire(
+        "nightly",
+        "every 6 hours",
+        later,
+        Some(own),
+        anchor_at(later),
+    )
+    .unwrap();
     sa.clear("nightly");
     assert!(sa.state("nightly").is_none());
     assert!(sb.state("nightly").is_some());
@@ -127,6 +133,40 @@ fn two_roots_list_their_own_jobs() {
     );
 }
 
+/// The anchor of a job that first read its schedule at `now`, in UTC and without jitter.
+pub(crate) fn anchor_at(now: Fire) -> ScheduleAnchor {
+    ScheduleAnchor {
+        now,
+        today: now.date_naive(),
+        jitter_us: 0,
+    }
+}
+
+#[test]
+fn an_unreadable_anchor_is_read_as_a_record_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let schedules = dir.path().join(".internal/schedules");
+    std::fs::create_dir_all(&schedules).unwrap();
+    let hex: String = "job".bytes().map(|b| format!("{b:02x}")).collect();
+    let scheduler = RootScheduler::for_root(dir.path());
+    for anchor in [
+        r#""2026-01-15T10:00:00+00:00""#,
+        "5",
+        "{}",
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"garbage","jitter_us":0}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15","jitter_us":-1}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15"}"#,
+    ] {
+        let record = format!(
+            r#"{{"schedule":"every 1 hour","last_fire":null,"next_fire":"2026-01-15T11:00:00+00:00","anchor":{anchor}}}"#
+        );
+        std::fs::write(schedules.join(format!("{hex}.json")), record).unwrap();
+        let state = scheduler.state("job").expect(anchor);
+        assert_eq!(state.anchor, None, "{anchor}");
+        assert!(state.next_fire.is_some(), "{anchor}");
+    }
+}
+
 #[test]
 fn planned_first_run_survives_restart_before_first_fire_for_root_and_work_dir() {
     let dir = tempfile::tempdir().unwrap();
@@ -147,12 +187,12 @@ fn planned_first_run_survives_restart_before_first_fire_for_root_and_work_dir() 
             .unwrap();
         assert_eq!(planned, day2_run, "{label}");
         scheduler
-            .record_planned("daily-job", schedule, planned, day1)
+            .record_planned("daily-job", schedule, planned, anchor_at(day1))
             .unwrap();
         let state = scheduler.state("daily-job").expect(label);
         assert_eq!(state.last_fire, None, "{label}");
         assert_eq!(state.next_fire, Some(day2_run), "{label}");
-        assert_eq!(state.anchor, Some(day1), "{label}");
+        assert_eq!(state.anchor, Some(anchor_at(day1)), "{label}");
         // Restarting on day 2 before 11:00 must keep day 2 11:00 instead of pushing to day 3.
         assert_eq!(
             scheduler
@@ -184,7 +224,7 @@ fn deleted_and_recreated_unchanged_job_resumes_its_schedule() {
     assert!(job.daemon().write_properties().success);
     let day1 = fire("2027-01-01T20:00:00+00:00");
     scheduler
-        .record_planned("compose-job", schedule, day2_run, day1)
+        .record_planned("compose-job", schedule, day2_run, anchor_at(day1))
         .unwrap();
     assert!(job.delete().success);
 
@@ -218,7 +258,7 @@ fn longest_fitting_job_name_saves_and_reads_its_schedule() {
     let now = fire("2027-01-01T10:00:00+00:00");
     let next = fire("2027-01-01T11:00:00+00:00");
     scheduler
-        .record_fire(&long_name, "every 1 hour", now, Some(next), now)
+        .record_fire(&long_name, "every 1 hour", now, Some(next), anchor_at(now))
         .unwrap();
     let state = scheduler
         .state(&long_name)
@@ -248,7 +288,7 @@ fn default_root_behind_a_symlink_resumes_ordinary_and_team_schedules() {
     let root_dir = config.paths().root_dir;
     assert_eq!(root_dir, linked_default_root);
 
-    let anchor = fire("2027-01-01T20:00:00+00:00");
+    let anchor = anchor_at(fire("2027-01-01T20:00:00+00:00"));
     let next = fire("2027-01-02T11:00:00+00:00");
     let ordinary = RootScheduler::for_root(&root_dir);
     ordinary
@@ -291,7 +331,7 @@ fn hostile_schedule_files_are_refused_without_following_or_blocking() {
     std::fs::write(&record_path, vec![b' '; 128 * 1024]).unwrap();
     assert!(scheduler.state("hostile").is_none());
     scheduler
-        .record_planned("hostile", "every 1 hour", next, now)
+        .record_planned("hostile", "every 1 hour", next, anchor_at(now))
         .unwrap();
     assert_eq!(
         scheduler.state("hostile").and_then(|s| s.next_fire),
@@ -317,7 +357,7 @@ fn hostile_schedule_files_are_refused_without_following_or_blocking() {
             "symlinked schedule record must not be followed"
         );
         scheduler
-            .record_fire("hostile", "every 1 hour", now, Some(next), now)
+            .record_fire("hostile", "every 1 hour", now, Some(next), anchor_at(now))
             .unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), outside_body);
         assert!(
@@ -346,7 +386,7 @@ fn hostile_schedule_files_are_refused_without_following_or_blocking() {
         let sched_bg = scheduler.clone();
         std::thread::spawn(move || {
             let read = sched_bg.state("hostile");
-            let write = sched_bg.record_planned("hostile", "every 1 hour", next, now);
+            let write = sched_bg.record_planned("hostile", "every 1 hour", next, anchor_at(now));
             let _ = tx.send((read, write));
         });
         let (read, write) = rx
@@ -395,8 +435,9 @@ fn v532_constant_record_resumes_and_upgrades_to_exact_anchored_restarts() {
 
     // First restart resumes as in 5.3.2 (`parse_schedule_resumed`) and returns the unjittered
     // anchor so later restarts are exact.
-    let (mut first_trigger, anchor) =
+    let first =
         meerschaum_jobs::resume_schedule(&state.schedule, saved, state.anchor, Some(spec)).unwrap();
+    let (mut first_trigger, anchor) = (first.trigger, first.anchor);
     let mut legacy_trigger =
         meerschaum_jobs::parse_schedule_resumed(&state.schedule, saved, Some(spec)).unwrap();
     let next1 = first_trigger.next_after(saved).unwrap();
@@ -415,15 +456,23 @@ fn v532_constant_record_resumes_and_upgrades_to_exact_anchored_restarts() {
     );
     assert!(raw.get("last_fire").and_then(|v| v.as_str()).is_some());
     assert!(raw.get("next_fire").and_then(|v| v.as_str()).is_some());
-    assert!(raw.get("anchor").and_then(|v| v.as_str()).is_some());
+    assert_eq!(
+        raw["anchor"],
+        serde_json::json!({
+            "now": meerschaum_jobs::schedule::isoformat(&anchor.now),
+            "today": anchor.today.to_string(),
+            "jitter_us": anchor.jitter_us,
+        })
+    );
 
     // Second restart uses the persisted `anchor` and matches the uninterrupted trigger for 25 runs.
     let upgraded = scheduler.state("legacy").unwrap();
     assert_eq!(upgraded.anchor, Some(anchor));
-    let (mut second_trigger, anchor2) =
+    let second =
         meerschaum_jobs::resume_schedule(&upgraded.schedule, next1, upgraded.anchor, Some(spec))
             .unwrap();
-    assert_eq!(anchor2, anchor);
+    assert_eq!((second.anchor, second.after), (anchor, next1));
+    let mut second_trigger = second.trigger;
     let mut expected_cur = next1;
     let mut actual_cur = next1;
     for _ in 0..25 {

@@ -152,7 +152,7 @@ fn a_resumed_fire_runs_once_and_the_next_one_follows_it() {
             schedule,
             now - TimeDelta::hours(1),
             Some(resumed),
-            resumed - TimeDelta::hours(1),
+            anchor_at(resumed - TimeDelta::hours(1)),
         )
         .unwrap();
 
@@ -381,7 +381,7 @@ fn a_sandboxed_team_job_keeps_its_schedule_across_restarts() {
     );
     assert!(planned.next_fire.is_some());
     fx.cli(&["stop", "jobs", fx.name, "-y"], true);
-    let anchor = Utc::now().fixed_offset().trunc_subsecs(6) - TimeDelta::days(1);
+    let anchor = anchor_at(Utc::now().fixed_offset().trunc_subsecs(6) - TimeDelta::days(1));
     let imminent = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::seconds(2);
     sched
         .record_planned(fx.name, schedule, imminent, anchor)
@@ -501,7 +501,7 @@ fn ordinary_job_records_and_resumes_planned_first_run() {
     assert!(state.anchor.is_some() && state.next_fire.is_some());
 
     // Simulate restarting on day 2 just before the planned first run.
-    let anchor = Utc::now().fixed_offset().trunc_subsecs(6) - TimeDelta::hours(12);
+    let anchor = anchor_at(Utc::now().fixed_offset().trunc_subsecs(6) - TimeDelta::hours(12));
     let imminent = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::seconds(2);
     sched
         .record_planned("resumable", schedule, imminent, anchor)
@@ -542,12 +542,13 @@ fn legacy_v532_record_resumes_and_writes_anchor_for_later_restarts() {
     let sched = RootScheduler::for_root(root.path());
     assert_eq!(sched.state("resumable").unwrap().anchor, None);
 
-    // First restart resumes as in 5.3.2, fires at `imminent`, and saves `anchor = imminent`.
+    // First restart resumes as in 5.3.2, fires at `imminent`, and saves it as the anchor.
     let h = stop_in(5000);
     assert_eq!(run_once(root.path(), job_env, schedule), 1);
     h.join().unwrap();
     let upgraded = sched.state("resumable").unwrap();
-    assert_eq!(upgraded.anchor, Some(imminent));
+    let anchor = upgraded.anchor.unwrap();
+    assert_eq!((anchor.now, anchor.jitter_us), (imminent, 0));
     assert_eq!(upgraded.next_fire, Some(imminent + TimeDelta::hours(1)));
 
     // Second restart reads `anchor` and waits without firing early.
@@ -557,37 +558,59 @@ fn legacy_v532_record_resumes_and_writes_anchor_for_later_restarts() {
     assert_eq!(sched.state("resumable").unwrap(), upgraded);
 }
 
+/// The anchor of a job that first read its schedule at `now`, without jitter.
+fn anchor_at(now: meerschaum_jobs::schedule::Fire) -> meerschaum_jobs::ScheduleAnchor {
+    meerschaum_jobs::ScheduleAnchor {
+        now,
+        today: now.date_naive(),
+        jitter_us: 0,
+    }
+}
+
 #[test]
-fn changed_default_jitter_applies_to_the_following_run() {
+fn a_changed_default_jitter_applies_to_the_following_run() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     use chrono::{SubsecRound, TimeDelta, Utc};
 
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(root.path().join("plugins")).unwrap();
     let schedule = "every 1 hour";
-    let now = Utc::now().fixed_offset().trunc_subsecs(6);
     let offset = meerschaum_jobs::startup::fixed_offset("resumable", 600.0);
-    let offset_td = TimeDelta::microseconds(offset.as_micros() as i64);
-    assert!(offset_td > TimeDelta::zero());
-    // Saved run was `anchor + offset` (in 2 seconds); restart with default jitter = 0.
-    let saved_fire = now + TimeDelta::seconds(2);
-    let anchor = saved_fire - offset_td;
-    let sched = RootScheduler::for_root(root.path());
-    sched
-        .record_planned("resumable", schedule, saved_fire, anchor)
-        .unwrap();
+    let offset = TimeDelta::microseconds(offset.as_micros() as i64);
+    assert!(offset > TimeDelta::zero());
+    for (recorded, now_default, now_offset) in [
+        (offset, 0.0, TimeDelta::zero()),
+        (TimeDelta::zero(), 600.0, offset),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("plugins")).unwrap();
+        // The recorded run is in 2 seconds, with the recorded jitter.
+        let saved_fire = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::seconds(2);
+        let start = saved_fire - recorded;
+        let sched = RootScheduler::for_root(root.path());
+        let anchor = meerschaum_jobs::ScheduleAnchor {
+            jitter_us: recorded.num_microseconds().unwrap(),
+            ..anchor_at(start)
+        };
+        sched
+            .record_planned("resumable", schedule, saved_fire, anchor)
+            .unwrap();
 
-    let h = stop_in(5000);
-    assert_eq!(
-        run_with_opts(root.path(), job_env, schedule, Some(0.0), 1, None),
-        1
-    );
-    h.join().unwrap();
-    assert_eq!(
-        sched.state("resumable").and_then(|s| s.next_fire),
-        Some(anchor + TimeDelta::hours(1)),
-        "next fire must snap back to the unjittered anchor cadence"
-    );
+        let h = stop_in(5000);
+        assert_eq!(
+            run_with_opts(root.path(), job_env, schedule, Some(now_default), 1, None),
+            1
+        );
+        h.join().unwrap();
+        let state = sched.state("resumable").unwrap();
+        assert_eq!(
+            state.next_fire,
+            Some(start + TimeDelta::hours(1) + now_offset),
+            "default jitter {now_default}"
+        );
+        assert_eq!(
+            state.anchor.map(|a| a.jitter_us),
+            now_offset.num_microseconds()
+        );
+    }
 }
 
 #[test]

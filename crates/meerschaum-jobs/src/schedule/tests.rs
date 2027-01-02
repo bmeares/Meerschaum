@@ -276,22 +276,16 @@ fn anchored_rebuild_matches_uninterrupted_sequence_across_all_schedules() {
         }
         for &idx in resume_indices {
             let saved = seq[idx];
-            // Give the restarted process a deliberately different `today` (30 days later) to prove
-            // `parse_schedule_anchored_in` derives `today` from `origin` in the local zone.
+            // The restarted process has another `today`: the anchor's date must be used.
             let later_env = ParseEnv {
                 today: env.today + Duration::days(30),
                 ..env.clone()
             };
-            let mut rebuilt =
-                parse_schedule_anchored_in(schedule, origin, Some(spec), &later_env).unwrap();
-            let mut got = Vec::with_capacity(25);
-            let mut prev = saved;
-            for _ in 0..25 {
-                prev = rebuilt.next_after(prev).unwrap();
-                got.push(prev);
-            }
+            let anchor = first_read(schedule, origin, env, spec);
+            let mut resumed =
+                resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &later_env).unwrap();
             assert_eq!(
-                got,
+                runs_after(&mut resumed.trigger, resumed.after, 25),
                 &seq[idx + 1..idx + 26],
                 "schedule={schedule:?} origin={origin} resumed at seq[{idx}]={saved}"
             );
@@ -409,32 +403,124 @@ fn anchored_rebuild_matches_uninterrupted_sequence_across_all_schedules() {
     }
 }
 
+/// The anchor of a job that first read its schedule at `now` in `env`.
+fn first_read(schedule: &str, now: Fire, env: &ParseEnv, spec: JitterSpec<'_>) -> ScheduleAnchor {
+    let (base, suffix, _) = split_clauses(schedule).unwrap();
+    ScheduleAnchor {
+        now,
+        today: env.today,
+        jitter_us: jitter_us(&base, suffix, Some(spec)),
+    }
+}
+
+/// The `count` runs after `after`, as a running job computes them.
+fn runs_after(trigger: &mut Trigger, mut after: Fire, count: usize) -> Vec<Fire> {
+    (0..count)
+        .map(|_| {
+            after = trigger.next_after(after).unwrap();
+            after
+        })
+        .collect()
+}
+
 #[test]
-fn anchored_rebuild_reflects_changed_default_jitter() {
+fn a_changed_default_jitter_neither_repeats_nor_skips_a_run() {
     let origin = chrono::DateTime::parse_from_rfc3339("2026-01-15T08:00:00+00:00").unwrap();
     let env = ParseEnv {
         local: None,
         today: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
         host: None,
     };
-    let schedule = "daily starting 11:00";
-    let with_jitter = JitterSpec {
-        default_seconds: 600.0,
+    let spec = |default_seconds| JitterSpec {
+        default_seconds,
         seed: "jitter-job",
     };
-    let (mut first_run, _) = parse_schedule_in(schedule, origin, Some(with_jitter), &env).unwrap();
-    let saved = first_run.next().unwrap();
-    let base = chrono::DateTime::parse_from_rfc3339("2026-01-15T11:00:00+00:00").unwrap();
-    assert!(saved > base, "expected non-zero jitter offset: {saved}");
+    for schedule in [
+        "every 1 hour",
+        "every 1 hour starting 11:00",
+        "daily",
+        "daily starting 11:00",
+        "0 11 * * *",
+        "every 4 hours or every 6 hours starting 11:00",
+    ] {
+        for (before, now) in [(0.0, 600.0), (600.0, 0.0), (30.0, 600.0), (600.0, 30.0)] {
+            let anchor = first_read(schedule, origin, &env, spec(before));
+            let (mut old, _) =
+                parse_schedule_in(schedule, origin, Some(spec(before)), &env).unwrap();
+            let (mut new, _) = parse_schedule_in(schedule, origin, Some(spec(now)), &env).unwrap();
+            let (old_first, new_first) = (old.next().unwrap(), new.next().unwrap());
+            // The third run is recorded with the old jitter. The runs after it have the new one.
+            let saved = runs_after(&mut old, old_first, 2)[1];
+            let expected = runs_after(&mut new, new_first, 12).split_off(2);
+            let mut resumed =
+                resume_schedule_in(schedule, saved, Some(anchor), Some(spec(now)), &env).unwrap();
+            assert_eq!(
+                runs_after(&mut resumed.trigger, resumed.after, 10),
+                expected,
+                "{schedule:?} from jitter {before} to {now}"
+            );
+            assert_eq!(
+                resumed.anchor,
+                first_read(schedule, origin, &env, spec(now))
+            );
+        }
+    }
+}
 
-    // Restart with default jitter changed to 0: the next run snaps back to 11:00:00.
-    let no_jitter = JitterSpec {
+#[test]
+fn a_5_3_2_record_keeps_one_cadence_when_its_jitter_crosses_midnight() {
+    let schedule = "every 5 hours starting 03:59 jitter 5 minutes";
+    let spec = JitterSpec {
         default_seconds: 0.0,
-        seed: "jitter-job",
+        seed: "midnight-job",
     };
-    let mut rebuilt = parse_schedule_anchored_in(schedule, origin, Some(no_jitter), &env).unwrap();
+    let on = |day| ParseEnv {
+        local: None,
+        today: NaiveDate::from_ymd_opt(2026, 1, day).unwrap(),
+        host: None,
+    };
+    let base = chrono::DateTime::parse_from_rfc3339("2026-01-15T23:59:00+00:00").unwrap();
+    let saved = add_us(base, jitter_us("", Some(300.0), Some(spec)));
+    assert_eq!(saved.date_naive(), on(16).today);
+
+    // The first restart is before midnight, the second one after it.
+    let mut first = resume_schedule_in(schedule, saved, None, Some(spec), &on(15)).unwrap();
+    assert_eq!(first.after, saved);
+    let runs = runs_after(&mut first.trigger, first.after, 10);
+    let mut second =
+        resume_schedule_in(schedule, runs[0], Some(first.anchor), Some(spec), &on(16)).unwrap();
+    assert_eq!(second.anchor, first.anchor);
     assert_eq!(
-        rebuilt.next_after(saved),
-        Some(chrono::DateTime::parse_from_rfc3339("2026-01-16T11:00:00+00:00").unwrap())
+        runs_after(&mut second.trigger, second.after, 9),
+        runs[1..].to_vec()
+    );
+}
+
+#[test]
+fn a_changed_host_zone_does_not_move_a_schedule_with_its_own_zone() {
+    let utc = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).unwrap();
+    let spec = JitterSpec {
+        default_seconds: 0.0,
+        seed: "zone-job",
+    };
+    let schedule = "weekly starting 11:00 tz utc";
+    let origin = utc("2026-01-02T01:00:00+00:00");
+    let before = ParseEnv::in_zone("UTC", origin.to_utc(), origin.date_naive());
+    // The same moment is still 1 January in New York.
+    let after = ParseEnv::in_zone(
+        "America/New_York",
+        origin.to_utc(),
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+    );
+    let anchor = first_read(schedule, origin, &before, spec);
+    let saved = utc("2026-01-02T11:00:00+00:00");
+    let mut resumed =
+        resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &after).unwrap();
+    assert_eq!(
+        runs_after(&mut resumed.trigger, resumed.after, 2),
+        [
+            utc("2026-01-09T11:00:00+00:00"),
+            utc("2026-01-16T11:00:00+00:00")
+        ]
     );
 }

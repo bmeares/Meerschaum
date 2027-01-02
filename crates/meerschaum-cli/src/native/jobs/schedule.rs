@@ -49,15 +49,16 @@ pub fn run_schedule_jittered(
     };
     // The one parse of this run that warns (an unknown zone abbreviation after `starting`): the
     // warning reaches the job's log once, not once per helper that re-parses the schedule.
-    let mut trigger = match meerschaum_jobs::parse_schedule_warned(schedule, now, Some(spec)) {
-        Ok((t, warnings)) => {
-            for message in warnings {
-                super::warn(rt, &message);
+    let (mut trigger, mut anchor) =
+        match meerschaum_jobs::anchor_schedule(schedule, now, Some(spec)) {
+            Ok((trigger, anchor, warnings)) => {
+                for message in warnings {
+                    super::warn(rt, &message);
+                }
+                (trigger, anchor)
             }
-            t
-        }
-        Err(e) => return SuccessTuple::fail(e.py_message()),
-    };
+            Err(e) => return SuccessTuple::fail(e.py_message()),
+        };
     install_stop_handler(&super::session(rt));
     let stop = stop_requested_flag();
     let start = Instant::now();
@@ -73,24 +74,23 @@ pub fn run_schedule_jittered(
             }),
         _ => None,
     };
-    let mut pending = saved.map(|(next, _)| next);
-    let resumed = pending.is_some();
-    let anchor = match saved {
-        Some((resumed_fire, saved_anchor)) => {
-            match meerschaum_jobs::resume_schedule(schedule, resumed_fire, saved_anchor, Some(spec))
-            {
-                Ok((t, anchor)) => {
-                    trigger = t;
-                    anchor
-                }
-                Err(e) => return SuccessTuple::fail(e.py_message()),
+    let mut pending = None;
+    // Where the runs after a resumed one are counted from (see `ResumedSchedule::after`).
+    let mut resumed_after = None;
+    if let Some((next, saved_anchor)) = saved {
+        match meerschaum_jobs::resume_schedule(schedule, next, saved_anchor, Some(spec)) {
+            Ok(resumed) => {
+                trigger = resumed.trigger;
+                anchor = resumed.anchor;
+                pending = Some(next);
+                resumed_after = Some(resumed.after);
             }
+            Err(e) => return SuccessTuple::fail(e.py_message()),
         }
-        None => now,
-    };
+    }
     let mut finished = false;
     let mut warned_write_error = false;
-    if !resumed && !stop.load(Ordering::SeqCst) {
+    if pending.is_none() && !stop.load(Ordering::SeqCst) {
         pending = trigger.next();
         if let Some(first) = pending {
             if first > now
@@ -112,8 +112,9 @@ pub fn run_schedule_jittered(
             break;
         };
         let now = chrono::Utc::now().with_timezone(next.offset());
+        let after = resumed_after.take().unwrap_or(next);
         if next <= now {
-            pending = trigger.next_after(now);
+            pending = trigger.next_after(after.max(now));
             finished = pending.is_none();
         }
         let wait = (next - now).num_microseconds().unwrap_or(0).max(0) as f64 / 1e6;
@@ -137,7 +138,7 @@ pub fn run_schedule_jittered(
             // The fire after the one just served. A resumed fire (a restart between two fires) is
             // `trigger`'s first occurrence: its `next()` would return it again, already due, and
             // run the job twice.
-            pending = trigger.next_after(next);
+            pending = trigger.next_after(after);
             finished = pending.is_none();
         }
         if let (Some(scheduler), Some(job)) = (&scheduler, &job) {

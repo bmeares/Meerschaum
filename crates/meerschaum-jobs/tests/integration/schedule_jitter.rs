@@ -199,8 +199,14 @@ fn the_scheduler_resumes_a_jittered_time_and_seeds_fresh_ones_by_name() {
     assert_ne!(a, b);
     // A restart resumes the recorded time, offset included.
     assert!(a > later_bound(t0));
-    s.record_fire("job-a", "every 6 hours", t0, Some(a), t0)
-        .unwrap();
+    s.record_fire(
+        "job-a",
+        "every 6 hours",
+        t0,
+        Some(a),
+        crate::scheduler::anchor_at(t0),
+    )
+    .unwrap();
     // (The recorded fire is a few seconds away: still ahead 5 s later.)
     let later = t0 + Duration::seconds(5);
     assert_eq!(

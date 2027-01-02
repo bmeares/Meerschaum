@@ -12,7 +12,7 @@ Not released yet.
 
 - **A team's scheduled jobs keep their next run time when the server restarts.**  
   Before, a job such as `daily starting 11:00 tomorrow` skipped a day after each restart. The first restart into 5.3.3 can still skip one.
-- **A restart no longer changes the run times of a schedule with a relative start.**  
+- **A restart no longer changes the run times of a local job whose schedule has a relative start.**  
   `every 6 hours starting in 10 minutes` now waits the 10 minutes once, not after each restart.
 
 ### 5.3.2
