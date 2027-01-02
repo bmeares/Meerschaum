@@ -437,6 +437,8 @@ pub struct ScheduleAnchor {
     pub now: Fire,
     /// The date that a bare time (`starting 11:00`) took.
     pub today: NaiveDate,
+    /// The zone that `tz local` meant.
+    pub host: Option<Tz>,
     /// The jitter in the recorded run times, in microseconds.
     pub jitter_us: i64,
 }
@@ -464,6 +466,7 @@ pub fn anchor_schedule(
     let anchor = ScheduleAnchor {
         now,
         today: env.today,
+        host: env.host,
         jitter_us: jitter_us(&base, suffix, spec),
     };
     Ok((trigger, anchor, warnings))
@@ -471,6 +474,8 @@ pub fn anchor_schedule(
 
 /// Continue a schedule whose recorded next run is `fire`. A record of 5.3.2 has no anchor: it
 /// resumes like [`parse_schedule_resumed`], and the returned anchor makes later restarts exact.
+/// So does a `tz local` schedule after the host's zone changed: its old run times are in the
+/// other zone.
 pub fn resume_schedule(
     schedule: &str,
     fire: Fire,
@@ -487,13 +492,17 @@ fn resume_schedule_in(
     spec: Option<JitterSpec<'_>>,
     env: &ParseEnv,
 ) -> Result<ResumedSchedule, ScheduleError> {
-    let (base, suffix, _) = split_clauses(schedule)?;
+    let (base, suffix, zone) = split_clauses(schedule)?;
     let jitter_us = jitter_us(&base, suffix, spec);
-    let recorded = anchor.unwrap_or(ScheduleAnchor {
-        now: add_us(fire, -jitter_us),
-        today: env.today,
-        jitter_us,
-    });
+    let is_local = zone.is_some_and(|z| z.eq_ignore_ascii_case("local"));
+    let recorded = anchor
+        .filter(|a| !is_local || a.host == env.host)
+        .unwrap_or(ScheduleAnchor {
+            now: add_us(fire, -jitter_us),
+            today: env.today,
+            host: env.host,
+            jitter_us,
+        });
     let env = ParseEnv {
         today: recorded.today,
         ..env.clone()

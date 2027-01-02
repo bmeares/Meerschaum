@@ -138,6 +138,7 @@ pub(crate) fn anchor_at(now: Fire) -> ScheduleAnchor {
     ScheduleAnchor {
         now,
         today: now.date_naive(),
+        host: None,
         jitter_us: 0,
     }
 }
@@ -461,6 +462,7 @@ fn v532_constant_record_resumes_and_upgrades_to_exact_anchored_restarts() {
         serde_json::json!({
             "now": meerschaum_jobs::schedule::isoformat(&anchor.now),
             "today": anchor.today.to_string(),
+            "host_zone": anchor.host.map(|tz| tz.name()),
             "jitter_us": anchor.jitter_us,
         })
     );

@@ -183,6 +183,7 @@ impl RootScheduler {
             "anchor": {
                 "now": isoformat(&anchor.now),
                 "today": anchor.today.to_string(),
+                "host_zone": anchor.host.map(|tz| tz.name()),
                 "jitter_us": anchor.jitter_us,
             },
         });
@@ -311,6 +312,10 @@ fn parse_anchor(value: &serde_json::Value) -> Option<ScheduleAnchor> {
     Some(ScheduleAnchor {
         now: parse_fire(value.get("now")?.as_str()?)?,
         today: value.get("today")?.as_str()?.parse().ok()?,
+        host: value
+            .get("host_zone")
+            .and_then(|v| v.as_str())
+            .and_then(|name| name.parse().ok()),
         jitter_us: value.get("jitter_us")?.as_i64().filter(|us| *us >= 0)?,
     })
 }
@@ -368,6 +373,7 @@ mod tests {
         let anchor = ScheduleAnchor {
             now,
             today: now.date_naive(),
+            host: None,
             jitter_us: 0,
         };
         s.record_fire("job", "every 1 hour", now, Some(first), anchor)

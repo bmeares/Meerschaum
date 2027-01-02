@@ -563,6 +563,7 @@ fn anchor_at(now: meerschaum_jobs::schedule::Fire) -> meerschaum_jobs::ScheduleA
     meerschaum_jobs::ScheduleAnchor {
         now,
         today: now.date_naive(),
+        host: None,
         jitter_us: 0,
     }
 }
