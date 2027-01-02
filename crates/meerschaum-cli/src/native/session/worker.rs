@@ -154,6 +154,18 @@ impl Session {
         Ok(())
     }
 
+    /// Installed Python entry-point plugin names (`meerschaum.plugins`), without building or
+    /// loading native plugins.
+    pub fn entry_point_plugin_names(&self, config: &Config) -> Result<Vec<String>, ActionError> {
+        if !self.worker_enabled() {
+            return Ok(Vec::new());
+        }
+        let paths = config.paths();
+        let pool = self.pool(config);
+        let manifest_file = self.manifest_file(&paths.root_dir);
+        Self::resolve_entry_points(&pool, &manifest_file, &paths.root_dir, true)
+    }
+
     fn resolve_entry_points(
         pool: &WorkerPool,
         manifest_file: &std::path::Path,

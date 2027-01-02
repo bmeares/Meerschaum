@@ -423,7 +423,15 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let dirs = plugins_dirs(rt);
     let session = session(rt);
     let names = if action.is_empty() {
-        super::plugin_files::installed_plugin_names(&dirs)
+        let mut names = super::plugin_files::installed_plugin_names(&dirs);
+        if let Ok(entry_points) = session.entry_point_plugin_names(rt.config()) {
+            for name in entry_points {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     } else {
         action.clone()
     };

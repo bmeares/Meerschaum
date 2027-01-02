@@ -510,9 +510,36 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Copy runtime files from the target package without overwriting verified source files
-/// or adopting a shipped-source record from the archive.
-fn copy_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
+/// Copy files from the target archive into `destination`, skipping any forged shipped record.
+fn copy_target_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if source
+        .file_name()
+        .is_some_and(|n| n == meerschaum_plugin::source::SHIPPED)
+    {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_target_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    copy_path(source, destination)
+}
+
+/// Overlay files from the verified source archive onto the staged target package:
+/// - Files covered by the verified source digest win over the target archive.
+/// - Native shared libraries at the plugin root are never taken from the source archive.
+/// - Other files are copied only when the target archive does not ship them.
+fn overlay_source_tree(
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+    verified: &std::collections::HashSet<PathBuf>,
+) -> std::io::Result<()> {
     if source
         .file_name()
         .is_some_and(|n| n == meerschaum_plugin::source::SHIPPED)
@@ -527,9 +554,24 @@ fn copy_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(destination)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
-            copy_missing(&entry.path(), &destination.join(entry.file_name()))?;
+            overlay_source_tree(
+                root,
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                verified,
+            )?;
         }
         return Ok(());
+    }
+    let rel = source.strip_prefix(root).unwrap_or(source);
+    if meerschaum_plugin::source::is_root_native_library(rel) {
+        return Ok(());
+    }
+    if verified.contains(rel) {
+        if std::fs::symlink_metadata(destination).is_ok() {
+            remove_path(destination)?;
+        }
+        return copy_path(source, destination);
     }
     if std::fs::symlink_metadata(destination).is_ok() {
         return Ok(());
@@ -537,27 +579,43 @@ fn copy_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
     copy_path(source, destination)
 }
 
-/// Extract into a second tree. Verified source files always win over the target package,
-/// which supplies the library and missing runtime assets; the record is written here only.
+/// Combine the target archive's binary package with the verified source archive.
+/// Only files covered by the verified source digest override the target archive;
+/// root native libraries are never taken from the source archive.
 pub(super) fn stage_native_source(
     binary: &Path,
     name: &str,
     bytes: &[u8],
 ) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    if !binary
+        .join(meerschaum_plugin::discovery::library_name(name))
+        .is_file()
+    {
+        return Err("missing native library in target archive".into());
+    }
     let stage = tempfile::tempdir_in(binary.parent().ok_or("missing package parent")?)?;
-    extract_archive(bytes, stage.path())?;
-    let package = stage.path().join(name);
-    let single = stage.path().join(format!("{name}.rs"));
-    if std::fs::read_dir(stage.path())?.count() != 1 {
+    let src_stage = stage.path().join(".src");
+    std::fs::create_dir(&src_stage)?;
+    extract_archive(bytes, &src_stage)?;
+    let src_pkg = src_stage.join(name);
+    let single = src_stage.join(format!("{name}.rs"));
+    if std::fs::read_dir(&src_stage)?.count() != 1 {
         return Err("unexpected archive members".into());
     }
     if single.is_file() {
-        std::fs::create_dir(&package)?;
-        std::fs::rename(&single, package.join(format!("{name}.rs")))?;
-    } else if !package.join("Cargo.toml").is_file() || native_source(&package).is_none() {
+        std::fs::create_dir(&src_pkg)?;
+        std::fs::rename(&single, src_pkg.join(format!("{name}.rs")))?;
+    } else if !src_pkg.join("Cargo.toml").is_file() || native_source(&src_pkg).is_none() {
         return Err("missing crate sources".into());
     }
-    copy_missing(binary, &package)?;
+    let verified: std::collections::HashSet<PathBuf> =
+        meerschaum_plugin::source::source_file_paths(&src_pkg)?
+            .into_iter()
+            .collect();
+    let package = stage.path().join(name);
+    copy_target_tree(binary, &package)?;
+    overlay_source_tree(&src_pkg, &src_pkg, &package, &verified)?;
+    std::fs::remove_dir_all(&src_stage)?;
     meerschaum_plugin::source::record_shipped_source(&package)?;
     Ok(stage)
 }

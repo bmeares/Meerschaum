@@ -205,11 +205,34 @@ fn source_files(directory: &Path, include_lock: bool) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Hash `(relative_path, bytes)` pairs in relative-path order so in-memory single-file
-/// generation and on-disk directory hashing agree byte for byte.
+/// Relative paths covered by [`source_fingerprint`] for `directory`.
+pub fn source_file_paths(directory: &Path) -> Result<Vec<PathBuf>> {
+    source_files(directory, true)?
+        .into_iter()
+        .map(|p| {
+            p.strip_prefix(directory)
+                .map(Path::to_path_buf)
+                .map_err(error)
+        })
+        .collect()
+}
+
+/// Whether `rel` sits at the plugin root with a native shared-library extension
+/// (`.so`, `.dylib`, `.dll`), where the loader looks for a prebuilt library.
+pub fn is_root_native_library(rel: &Path) -> bool {
+    rel.parent().is_none_or(|p| p.as_os_str().is_empty())
+        && rel
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e, "so" | "dylib" | "dll"))
+}
+
+/// Hash `(relative_path, bytes)` pairs in component-wise path order (matching v5.3.1/v5.3.2
+/// `walk` + `entries.sort_by_key(|e| e.path())`) so in-memory single-file generation and on-disk
+/// directory hashing agree byte for byte.
 pub(crate) fn hash_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     let mut items: Vec<_> = entries.into_iter().collect();
-    items.sort_unstable_by_key(|(rel, _)| *rel);
+    items.sort_unstable_by(|(a, _), (b, _)| a.split('/').cmp(b.split('/')));
     let mut hash = Sha256::new();
     hash.update(b"mrsm-source-plugin-v1\0");
     for (rel, bytes) in items {

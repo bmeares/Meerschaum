@@ -95,6 +95,7 @@ pub struct Discovery {
     pub candidates: Vec<Candidate>,
     pub skipped: Vec<Skipped>,
     ambient: bool,
+    build_dir: Option<PathBuf>,
 }
 
 impl Default for Discovery {
@@ -103,6 +104,7 @@ impl Default for Discovery {
             candidates: Vec::new(),
             skipped: Vec::new(),
             ambient: true,
+            build_dir: None,
         }
     }
 }
@@ -265,6 +267,16 @@ fn read_candidate(
             first.display()
         )));
     }
+    if let Some(prebuilt) = prebuilt_for_descriptor(directory, &desc)? {
+        return Ok(Some(prebuilt));
+    }
+    source_or_single_candidate(directory, &desc.name, build_root)
+}
+
+fn prebuilt_for_descriptor(
+    directory: &Path,
+    desc: &Descriptor,
+) -> std::result::Result<Option<Candidate>, Skip> {
     let library = directory.join(library_name(&desc.name));
     let single = source::packaged_single_file(directory);
     let is_source = source::is_source_crate(directory) || single.is_some();
@@ -290,8 +302,8 @@ fn read_candidate(
         }
         return Ok(Some(Candidate {
             fingerprint: fingerprint(directory).map_err(Skip::invalid)?,
-            name: desc.name,
-            version: desc.version,
+            name: desc.name.clone(),
+            version: desc.version.clone(),
             directory: directory.to_path_buf(),
             library,
             source_crate: false,
@@ -299,7 +311,17 @@ fn read_candidate(
             warning: None,
         }));
     }
-    source_or_single_candidate(directory, &desc.name, build_root)
+    Ok(None)
+}
+
+fn current_prebuilt(directory: &Path, name: &str) -> Option<Candidate> {
+    if !directory.is_dir() {
+        return None;
+    }
+    let desc = read_descriptor(directory).ok()?;
+    (desc.name == name)
+        .then(|| prebuilt_for_descriptor(directory, &desc).ok().flatten())
+        .flatten()
 }
 
 fn recover(
@@ -516,8 +538,10 @@ pub fn discover_report_in_with_policy(
 
 fn scan(directories: &[PathBuf], build_root: &BuildRoot<'_>) -> Discovery {
     let mut seen = HashMap::new();
+    let ambient = !build_root.policy.is_confined();
     let mut found = Discovery {
-        ambient: !build_root.policy.is_confined(),
+        ambient,
+        build_dir: ambient.then(|| build_root.resolve().ok()).flatten(),
         ..Discovery::default()
     };
     for root in directories {
@@ -622,16 +646,20 @@ pub fn verify_source(
         }
     }
     verify_library(&candidate.library, &candidate.name, &candidate.version)?;
-    if !policy.is_confined() && candidate.source_crate {
+    if !policy.is_confined() {
         let bd = BuildDir::new(build_dir.join(&candidate.name));
-        if is_good_copy(&candidate.library) {
-            bd.ensure_last_good(
-                &candidate.directory,
-                &candidate.version,
-                &candidate.fingerprint,
-            );
+        if candidate.source_crate {
+            if is_good_copy(&candidate.library) {
+                bd.ensure_last_good(
+                    &candidate.directory,
+                    &candidate.version,
+                    &candidate.fingerprint,
+                );
+            } else {
+                bd.adopt_legacy(&mut candidate);
+            }
         } else {
-            bd.adopt_legacy(&mut candidate);
+            bd.clear_last_good_if_owned(&candidate.directory);
         }
     }
     Ok(())
@@ -728,6 +756,11 @@ fn build_locked(
         .unwrap_or(&spec.target_dir)
         .to_path_buf();
     for _ in 0..3 {
+        if ambient && let Some(shipped) = current_prebuilt(&candidate.directory, &candidate.name) {
+            build_dir.clear_last_good_if_owned_locked(&candidate.directory);
+            *candidate = shipped;
+            return Ok(());
+        }
         let source_file = candidate
             .directory
             .is_file()
@@ -786,6 +819,11 @@ fn build_locked(
         let after_lock = std::fs::read(manifest_dir.join("Cargo.lock")).ok();
         if before_lock.is_some() && after_lock != before_lock {
             continue;
+        }
+        if ambient && let Some(shipped) = current_prebuilt(&candidate.directory, &candidate.name) {
+            build_dir.clear_last_good_if_owned_locked(&candidate.directory);
+            *candidate = shipped;
+            return Ok(());
         }
         let final_fp = match &fresh.generated {
             Some(generated) => generated.fingerprint(manifest_dir, spec.compiler.as_deref()),
@@ -851,20 +889,23 @@ impl Discovery {
                         continue;
                     }
                 }
-            } else if self.ambient
-                && candidate.source_crate
-                && candidate.warning.is_none()
-                && let Some(root) = candidate.library.parent().and_then(|p| p.parent())
-            {
-                let bd = BuildDir::new(root.to_path_buf());
-                if is_good_copy(&candidate.library) {
-                    bd.ensure_last_good(
-                        &candidate.directory,
-                        &candidate.version,
-                        &candidate.fingerprint,
-                    );
-                } else {
-                    bd.adopt_legacy(&mut candidate);
+            } else if self.ambient && candidate.warning.is_none() {
+                if candidate.source_crate {
+                    if let Some(root) = candidate.library.parent().and_then(|p| p.parent()) {
+                        let bd = BuildDir::new(root.to_path_buf());
+                        if is_good_copy(&candidate.library) {
+                            bd.ensure_last_good(
+                                &candidate.directory,
+                                &candidate.version,
+                                &candidate.fingerprint,
+                            );
+                        } else {
+                            bd.adopt_legacy(&mut candidate);
+                        }
+                    }
+                } else if let Some(builds) = &self.build_dir {
+                    BuildDir::new(builds.join(&candidate.name))
+                        .clear_last_good_if_owned(&candidate.directory);
                 }
             }
             ready.push(candidate);

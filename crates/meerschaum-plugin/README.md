@@ -100,9 +100,10 @@ written only by Cargo itself, and only `Cargo.lock` when it is missing or stale 
 lock is included in the fingerprint; an existing `Cargo.lock` whose bytes change during a build
 triggers one more build against the settled lock). `cargo` is `$CARGO` or the first one on `PATH`. The crate's package name must equal
 the `plugin.toml` name and `[lib] crate-type` must contain `cdylib`; otherwise the plugin is
-skipped as invalid. Without `cargo` the plugin is skipped with `Warning: Skipping native plugin
-at '<dir>': it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or
-ship lib<name>.<ext>)`; a failed build without an earlier library reports the tail of Cargo’s stderr. The
+skipped as invalid. Without `cargo` or after a failed build, the last working version or shipped
+library runs when available; without one, missing `cargo` skips the plugin with
+`Warning: Skipping native plugin at '<dir>': it is a source crate and no \`cargo\` was found on PATH (install a Rust toolchain or ship lib<name>.<ext>)`
+and a failed build reports Cargo’s stderr starting at the first `error` line (or the tail if none). The
 other plugins still load.
 
 * **Fingerprint.** For a source plugin `Candidate::fingerprint` is the content hash of
@@ -116,7 +117,10 @@ other plugins still load.
   written, keeping Cargo's output free to rebuild on Windows and keeping the last few copies for
   lazy loads); `Candidate::source_crate` is true and the manifest entry gets a `library` field with
   the path. Ambient builds and verified `good/` hits also update `<build>/<name>/last-good.json`
-  scoped to the installation directory for fallback.
+  scoped to the installation directory for fallback. When a shipped (prebuilt) library is selected
+  to run (including on install/upgrade verification), `last-good.json` for that directory is
+  cleared so an older source build does not come back later; a failed install or upgrade restores
+  its remembered pointer, and console uploads behave like edits and keep it.
 * **Failed builds are remembered.** A failed build writes `<build>/<name>/failed/<fingerprint>.txt`
   with the compiler or loader output. Until the sources change, `mrsm verify plugins <name>` is run
   (which ignores remembered failures and rebuilds), or the build directory is deleted, ordinary

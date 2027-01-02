@@ -24,3 +24,5 @@ mod single_file_parity;
 mod single_file_server;
 #[cfg(unix)]
 mod source;
+#[cfg(unix)]
+mod source_recovery;

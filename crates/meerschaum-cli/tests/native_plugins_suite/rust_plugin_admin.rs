@@ -921,7 +921,7 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
     );
     assert_eq!(std::fs::read_to_string(&good_json).unwrap(), v1_good);
 
-    // Replace with a prebuilt v1.0.0 (`--force`): old source last-good is forgotten.
+    // Replace with a prebuilt v1.0.0 (`--force`): verifying the shipped library clears the old source pointer.
     let mut prebuilt_bytes = Vec::new();
     {
         let enc =
@@ -1145,6 +1145,202 @@ fn r4_verify_plugins_without_names_matches_named_order_and_hides_shadowed_open_e
         out.matches("shadow_dup_token").count(),
         1,
         "compiler error must print once:\n{out}"
+    );
+}
+
+fn tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let enc = flate2::write::GzEncoder::new(&mut out, flate2::Compression::default());
+        let mut tar = tar::Builder::new(enc);
+        for (rel, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            tar.append_data(&mut h, rel, *data).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+    }
+    out
+}
+
+#[test]
+fn r5_source_archive_never_replaces_target_library_or_supplies_missing_library() {
+    let publisher = Home::new();
+    install_native_demo(&publisher.plugins);
+    let lib_name = meerschaum_plugin::discovery::library_name("native_demo");
+    let lib_rel = format!("native_demo/{lib_name}");
+    let base_lib = std::fs::read(publisher.plugins.join(&lib_rel)).unwrap();
+    let mut target_lib = base_lib.clone();
+    target_lib.extend_from_slice(b"\nMRSM_TAG:TARGET_NEW\n");
+    let mut source_lib = base_lib;
+    source_lib.extend_from_slice(b"\nMRSM_TAG:SOURCE_OLD\n");
+
+    let target_archive = tar_gz(&[
+        (
+            "native_demo/plugin.toml",
+            b"name = \"native_demo\"\nversion = \"1.0.0\"\n",
+        ),
+        (&lib_rel, &target_lib),
+        ("native_demo/.extra", b"from-target"),
+        ("native_demo/src/lib.rs", b"// from-target\n"),
+    ]);
+    let source_archive = tar_gz(&[
+        (
+            "native_demo/plugin.toml",
+            b"name = \"native_demo\"\nversion = \"1.0.0\"\n",
+        ),
+        (
+            "native_demo/Cargo.toml",
+            b"[package]\nname = \"native_demo\"\nversion = \"1.0.0\"\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        ),
+        ("native_demo/src/lib.rs", b"// from-source\n"),
+        (&lib_rel, &source_lib),
+        ("native_demo/.extra", b"from-source"),
+        ("native_demo/.only-source", b"keep-me"),
+    ]);
+
+    let repo = Repo::start();
+    repo.publish("native_demo", source_archive.clone());
+    repo.target(
+        "native_demo",
+        target_archive,
+        meerschaum_core::sha256::digest(&source_archive),
+    );
+    let (key, value) = repo.connector("loop");
+    let home = Home::new();
+    let env = [
+        (key.as_str(), value.as_str()),
+        NO_PYTHON,
+        ("CARGO", "/nonexistent/cargo"),
+    ];
+    let run = home.run_with(
+        &["install", "plugins", "native_demo", "-r", "api:loop"],
+        &env,
+    );
+    assert!(run.success, "{}", run.text());
+    let installed_lib = std::fs::read(home.plugins.join(&lib_rel)).unwrap();
+    assert!(
+        installed_lib
+            .windows(b"TARGET_NEW".len())
+            .any(|w| w == b"TARGET_NEW"),
+        "target archive's library must win over source archive's library"
+    );
+    assert!(
+        !installed_lib
+            .windows(b"SOURCE_OLD".len())
+            .any(|w| w == b"SOURCE_OLD"),
+        "source archive's library must never be installed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.plugins.join("native_demo/src/lib.rs")).unwrap(),
+        "// from-source\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.plugins.join("native_demo/.extra")).unwrap(),
+        "from-target"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.plugins.join("native_demo/.only-source")).unwrap(),
+        "keep-me"
+    );
+
+    // If the target archive has NO library and the source archive carries one, never adopt it.
+    let target_no_lib = tar_gz(&[(
+        "native_demo/plugin.toml",
+        b"name = \"native_demo\"\nversion = \"1.0.0\"\n",
+    )]);
+    repo.target(
+        "native_demo",
+        target_no_lib,
+        meerschaum_core::sha256::digest(&source_archive),
+    );
+    let home2 = Home::new();
+    let run2 = home2.run_with(
+        &["install", "plugins", "native_demo", "-r", "api:loop"],
+        &env,
+    );
+    assert!(
+        run2.text()
+            .contains("missing native library for native_demo"),
+        "install must report missing native library when target archive lacks it: {}",
+        run2.text()
+    );
+    assert!(
+        !home2.plugins.join("native_demo").exists(),
+        "failed install must not leave source archive's library behind"
+    );
+}
+
+#[test]
+fn r5_verify_plugins_without_names_includes_broken_python_entry_point() {
+    let Some(python) = std::env::var_os("MRSM_PYTHON").filter(|p| {
+        std::process::Command::new(p)
+            .args(["-c", "import meerschaum"])
+            .status()
+            .is_ok_and(|s| s.success())
+    }) else {
+        return;
+    };
+    let site = tempfile::tempdir().unwrap();
+    std::fs::write(
+        site.path().join("broken_ep.py"),
+        "raise RuntimeError('broken_ep_boom')\n",
+    )
+    .unwrap();
+    let dist = site.path().join("broken_ep-0.1.0.dist-info");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(
+        dist.join("METADATA"),
+        "Metadata-Version: 2.1\nName: broken-ep\nVersion: 0.1.0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dist.join("entry_points.txt"),
+        "[meerschaum.plugins]\nbroken_ep = broken_ep\n",
+    )
+    .unwrap();
+    std::fs::write(dist.join("RECORD"), "broken_ep.py,,\n").unwrap();
+
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let existing = std::env::var("PYTHONPATH").unwrap_or_default();
+    let py_path = if existing.is_empty() {
+        site.path().display().to_string()
+    } else {
+        format!("{}{sep}{existing}", site.path().display())
+    };
+    let py_str = python.to_string_lossy().into_owned();
+    let env = [
+        ("MRSM_PYTHON", py_str.as_str()),
+        ("PYTHONPATH", py_path.as_str()),
+    ];
+
+    // 1. Empty plugins folder + broken entry point -> fails and names broken_ep.
+    let home = Home::new();
+    let run = home.run_with(&["verify", "plugins"], &env);
+    assert!(
+        !run.success,
+        "expected failure on broken entry point:\n{}",
+        run.text()
+    );
+    assert!(
+        run.text().contains("Verifying 1 plugins")
+            && run.text().contains("Failed to import plugin 'broken_ep'."),
+        "{}",
+        run.text()
+    );
+
+    // 2. Good local plugin + broken entry point -> counts both, imports good, fails broken_ep.
+    home.write_plugin("good_local.py", "X = 1\n");
+    let run2 = home.run_with(&["verify", "plugins"], &env);
+    assert!(!run2.success, "expected failure:\n{}", run2.text());
+    let out2 = run2.text();
+    assert!(out2.contains("Verifying 2 plugins"), "{out2}");
+    assert!(out2.contains("Imported plugin 'good_local'."), "{out2}");
+    assert!(
+        out2.contains("Failed to import plugin 'broken_ep'."),
+        "{out2}"
     );
 }
 

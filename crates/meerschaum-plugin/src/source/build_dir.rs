@@ -1,6 +1,6 @@
 //! Content-addressed build cache for one native source plugin (`<build_root>/<name>/`):
 //! `good/<fp>.<ext>`, `failed/<fp>.txt`, `last-good.json`, and `mrsm-build.lock`.
-use super::{SHIPPED, next_temp_id, shipped_source, source_fingerprint, write_stamp};
+use super::{next_temp_id, shipped_source, source_fingerprint, write_stamp};
 use crate::discovery::{Candidate, fingerprint, library_name};
 use meerschaum_core::{sha256, terminal_request::is_plugin_name};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,6 @@ struct LastGood {
     directory: PathBuf,
     version: String,
     fingerprint: String,
-    shipped: Option<String>,
 }
 
 pub(crate) struct BuildDir {
@@ -151,7 +150,6 @@ impl BuildDir {
             directory: real_path(dir),
             version: version.to_owned(),
             fingerprint: fp.to_owned(),
-            shipped: fs::read_to_string(dir.join(SHIPPED)).ok(),
         };
         write_stamp(&self.root, LAST_GOOD, &serde_json::to_string(&good)?)
     }
@@ -163,16 +161,41 @@ impl BuildDir {
             return;
         }
         let wanted = real_path(dir);
-        let shipped_now = fs::read_to_string(dir.join(SHIPPED)).ok();
         if let Some(g) = self.read_last_good()
             && real_path(&g.directory) == wanted
             && g.version == version
             && g.fingerprint == fp
-            && g.shipped == shipped_now
         {
             return;
         }
         let _ = self.write_last_good(dir, version, fp);
+    }
+
+    /// Clear `last-good.json` when this directory's shipped (prebuilt) library is selected to run.
+    /// Does nothing when no pointer exists or another directory owns it; tries the build lock
+    /// without waiting and ignores errors on read-only caches.
+    pub(crate) fn clear_last_good_if_owned(&self, dir: &Path) {
+        let wanted = real_path(dir);
+        if !self
+            .read_last_good()
+            .is_some_and(|g| real_path(&g.directory) == wanted)
+        {
+            return;
+        }
+        if let Ok(Some(_lock)) = self.lock(false) {
+            self.clear_last_good_if_owned_locked(dir);
+        }
+    }
+
+    /// Like [`Self::clear_last_good_if_owned`], when the caller already holds `mrsm-build.lock`.
+    pub(crate) fn clear_last_good_if_owned_locked(&self, dir: &Path) {
+        let wanted = real_path(dir);
+        if self
+            .read_last_good()
+            .is_some_and(|g| real_path(&g.directory) == wanted)
+        {
+            let _ = fs::remove_file(self.root.join(LAST_GOOD));
+        }
     }
 
     pub(crate) fn record_failure(&self, fp: &str, reason: &str) -> Option<PathBuf> {
@@ -252,10 +275,8 @@ impl BuildDir {
         log: Option<&Path>,
     ) -> Option<Candidate> {
         let wanted = real_path(dir);
-        let shipped_now = fs::read_to_string(dir.join(SHIPPED)).ok();
         let (library, version, id, built) = if let Some(g) = self.read_last_good()
             && real_path(&g.directory) == wanted
-            && g.shipped == shipped_now
             && self.good_path(&g.fingerprint).is_file()
         {
             (
