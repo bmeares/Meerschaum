@@ -753,7 +753,22 @@ async fn plugin_artifacts_belong_to_the_owner_and_exact_source_release() {
     );
     let registered = upload(&f, &owner, &target_uri, &binary).await;
     assert!(tuple_of(&registered).0, "{}", registered.text());
-    assert_eq!(download(&f, &reader, TARGET).await.body.as_ref(), binary);
+    let response = download(&f, &reader, TARGET).await;
+    let header = meerschaum_connector_api::plugin_artifacts::SOURCE_HEADER;
+    assert_eq!(response.headers[header], digest);
+    assert_eq!(response.body.as_ref(), binary);
+    assert!(
+        !get(&f, &reader, "/plugins/demo")
+            .await
+            .headers
+            .contains_key(header)
+    );
+    assert!(
+        !download(&f, &reader, "aarch64-apple-darwin")
+            .await
+            .headers
+            .contains_key(header)
+    );
     assert_eq!(
         download(&f, &reader, "x86_64-unknown-linux-musl")
             .await

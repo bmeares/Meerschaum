@@ -55,6 +55,9 @@ pub fn native_source(path: &Path) -> Option<PathBuf> {
     if path.is_file() {
         return Some(path.to_path_buf());
     }
+    if let Some(file) = meerschaum_plugin::source::packaged_single_file(path) {
+        return Some(file);
+    }
     let manifest = std::fs::read_to_string(path.join("Cargo.toml")).ok()?;
     let cargo: toml::Value = toml::from_str(&manifest).ok()?;
     let relative = cargo
@@ -62,17 +65,32 @@ pub fn native_source(path: &Path) -> Option<PathBuf> {
         .and_then(|lib| lib.get("path"))
         .and_then(toml::Value::as_str)
         .unwrap_or("src/lib.rs");
+    if !Path::new(relative).components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
+        return None;
+    }
     let source = path.join(relative);
     source.is_file().then_some(source)
 }
 
 /// Native descriptors carry versions without importing the plugin; a single `.rs` file declares
-/// `const VERSION: &str = "...";` (none when it does not).
+/// `const VERSION: &str = "...";` (falling back to `plugin.toml` when packaged).
 pub fn native_version(path: &Path) -> Option<String> {
     if path.is_file() {
         return meerschaum_plugin::source::single_file_metadata(path)
             .ok()?
             .version;
+    }
+    if let Some(single) = meerschaum_plugin::source::packaged_single_file(path)
+        && let Some(version) = meerschaum_plugin::source::single_file_metadata(&single)
+            .ok()
+            .and_then(|meta| meta.version)
+    {
+        return Some(version);
     }
     let text = std::fs::read_to_string(path.join("plugin.toml")).ok()?;
     let descriptor: toml::Value = toml::from_str(&text).ok()?;
@@ -418,6 +436,13 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
         }
         let mut entry = entry.map_err(|e| e.to_string())?;
         let name = entry.path().map_err(|e| e.to_string())?.into_owned();
+        // The shipped-source record is written only by the installer, never trusted from archives.
+        if name
+            .components()
+            .any(|c| c.as_os_str() == meerschaum_plugin::source::SHIPPED)
+        {
+            continue;
+        }
         let destination = output_dir.join(&name);
         // Deviation from v4: `Path::starts_with` compares components. v4 compares the strings, so
         // a member such as `../<name>.txt` next to the directory `<name>` passes its check
@@ -483,6 +508,131 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+/// Copy files from the target archive into `destination`, skipping any forged shipped record.
+fn copy_target_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if source
+        .file_name()
+        .is_some_and(|n| n == meerschaum_plugin::source::SHIPPED)
+    {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_target_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    copy_path(source, destination)
+}
+
+/// Overlay files from the verified source archive onto the staged target package:
+/// - Files covered by the verified source digest win over the target archive.
+/// - The loader's native library (`library_name(name)`, case-insensitive) at the root is never
+///   taken from the source archive.
+/// - Other files are copied only when the target archive does not ship them.
+fn overlay_source_tree(
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+    verified: &std::collections::HashSet<PathBuf>,
+    library: &str,
+) -> std::io::Result<()> {
+    if source
+        .file_name()
+        .is_some_and(|n| n == meerschaum_plugin::source::SHIPPED)
+    {
+        return Ok(());
+    }
+    let rel = source.strip_prefix(root).unwrap_or(source);
+    let meta = std::fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        if std::fs::symlink_metadata(destination).is_ok_and(|d| !d.is_dir()) {
+            if rel.as_os_str().is_empty() || verified.iter().any(|v| v.starts_with(rel)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "target archive has a non-directory at verified source path '{}'",
+                        rel.display()
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            overlay_source_tree(
+                root,
+                &entry.path(),
+                &destination.join(entry.file_name()),
+                verified,
+                library,
+            )?;
+        }
+        return Ok(());
+    }
+    if rel.parent().is_none_or(|p| p.as_os_str().is_empty())
+        && rel
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(library))
+    {
+        return Ok(());
+    }
+    if verified.contains(rel) {
+        if std::fs::symlink_metadata(destination).is_ok() {
+            remove_path(destination)?;
+        }
+        return copy_path(source, destination);
+    }
+    if std::fs::symlink_metadata(destination).is_ok() {
+        return Ok(());
+    }
+    copy_path(source, destination)
+}
+
+/// Combine the target archive's binary package with the verified source archive.
+/// Only files covered by the verified source digest override the target archive;
+/// the loader's root native library is never taken from the source archive.
+pub(super) fn stage_native_source(
+    binary: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
+    let library = meerschaum_plugin::discovery::library_name(name);
+    if !binary.join(&library).is_file() {
+        return Err("missing native library in target archive".into());
+    }
+    let stage = tempfile::tempdir_in(binary.parent().ok_or("missing package parent")?)?;
+    let src_stage = stage.path().join(".src");
+    std::fs::create_dir(&src_stage)?;
+    extract_archive(bytes, &src_stage)?;
+    let src_pkg = src_stage.join(name);
+    let single = src_stage.join(format!("{name}.rs"));
+    if std::fs::read_dir(&src_stage)?.count() != 1 {
+        return Err("unexpected archive members".into());
+    }
+    if single.is_file() {
+        std::fs::create_dir(&src_pkg)?;
+        std::fs::rename(&single, src_pkg.join(format!("{name}.rs")))?;
+    } else if !src_pkg.join("Cargo.toml").is_file() || native_source(&src_pkg).is_none() {
+        return Err("missing crate sources".into());
+    }
+    let verified: std::collections::HashSet<PathBuf> =
+        meerschaum_plugin::source::source_file_paths(&src_pkg)?
+            .into_iter()
+            .collect();
+    let package = stage.path().join(name);
+    copy_target_tree(binary, &package)?;
+    overlay_source_tree(&src_pkg, &src_pkg, &package, &verified, &library)?;
+    std::fs::remove_dir_all(&src_stage)?;
+    meerschaum_plugin::source::record_shipped_source(&package)?;
+    Ok(stage)
 }
 
 /// `os.path.abspath`: make absolute and collapse `.` and `..` lexically.
@@ -602,6 +752,7 @@ pub struct Rollback {
     directory: PathBuf,
     backups: Vec<(PathBuf, PathBuf)>,
     prepared: bool,
+    preserve_backup: bool,
 }
 
 impl Rollback {
@@ -622,6 +773,7 @@ impl Rollback {
             directory,
             backups: Vec::new(),
             prepared: false,
+            preserve_backup: false,
         })
     }
 
@@ -639,30 +791,48 @@ impl Rollback {
         Ok(())
     }
 
-    /// `rollback`: remove the tracked paths and restore the copies (a no-op before `prepare`).
+    /// `rollback`: restore every backed-up path and clean up newly created tracked paths.
+    /// A failure on one path never stops restoring the others and keeps the backup directory on disk.
     pub fn restore(&mut self) -> std::io::Result<()> {
         if !self.prepared {
             return Ok(());
         }
+        let mut first_error = None;
+        let backups = std::mem::take(&mut self.backups);
+        for (path, backup) in &backups {
+            let res = remove_path(path)
+                .and_then(|()| path.parent().map_or(Ok(()), std::fs::create_dir_all))
+                .and_then(|()| {
+                    std::fs::rename(backup, path)
+                        .or_else(|_| copy_path(backup, path).and_then(|()| remove_path(backup)))
+                });
+            if let Err(err) = res {
+                self.preserve_backup = true;
+                first_error.get_or_insert(err);
+            }
+        }
         for path in &self.tracked {
-            remove_path(path)?;
-        }
-        for (path, backup) in std::mem::take(&mut self.backups) {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            if std::fs::rename(&backup, &path).is_err() {
-                copy_path(&backup, &path)?;
-                remove_path(&backup)?;
+            if !backups.iter().any(|(b, _)| b == path)
+                && let Err(err) = remove_path(path)
+            {
+                self.preserve_backup = true;
+                first_error.get_or_insert(err);
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), |e| {
+            Err(std::io::Error::new(
+                e.kind(),
+                format!("{e} (backup kept at '{}')", self.directory.display()),
+            ))
+        })
     }
 }
 
 impl Drop for Rollback {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        if !self.preserve_backup {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
     }
 }
 
@@ -834,6 +1004,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(native_version(&file), Some("2.0.1".into()));
+        let package = dir.path().join("rusty");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("plugin.toml"), "name='rusty'\nversion='1.0.0'").unwrap();
+        std::fs::copy(&file, package.join("rusty.rs")).unwrap();
+        meerschaum_plugin::source::record_shipped_source(&package).unwrap();
+        assert_eq!(native_version(&package), Some("2.0.1".into()));
         std::fs::write(&file, "#[make_action]\nfn go() {}\n").unwrap();
         assert_eq!(native_version(&file), None);
     }

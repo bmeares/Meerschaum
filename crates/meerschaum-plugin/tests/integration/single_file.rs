@@ -174,9 +174,11 @@ fn precedence_invalid_names_and_failed_builds() {
                 .reason
                 .contains(&first.join("minimal.rs").display().to_string())
     }));
+    let failed_dir = builds.join("minimal/failed");
+    std::fs::create_dir_all(&failed_dir).unwrap();
     std::fs::write(
-        builds.join("minimal/mrsm-build-failed"),
-        &found.candidates[0].fingerprint,
+        failed_dir.join(format!("{}.txt", found.candidates[0].fingerprint)),
+        "previous error",
     )
     .unwrap();
     let failed = discovery::discover_report_in(std::slice::from_ref(&first), &builds);
@@ -219,14 +221,20 @@ fn compiled_entry(
     let found = discovery::discover_report_in(&[plugins], &root.path().join("build"));
     assert!(found.skipped.is_empty(), "{:?}", found.skipped);
     if legacy {
-        let wrapper = found.candidates[0]
+        let generated = found.candidates[0]
             .build
             .as_ref()
             .unwrap()
             .manifest_path
             .parent()
-            .unwrap()
-            .join("lib.rs");
+            .unwrap();
+        meerschaum_plugin::source::prepare_single_file(
+            &found.candidates[0].directory,
+            &found.candidates[0].name,
+            generated,
+        )
+        .unwrap();
+        let wrapper = generated.join("lib.rs");
         let original = std::fs::read_to_string(&wrapper).unwrap();
         let body = &original
             [original.find("mod user {").unwrap()..original.find("#[unsafe(no_mangle)]").unwrap()];
@@ -486,7 +494,6 @@ fn libraries_without_the_optional_host_extension_still_load_and_run() {
 
 #[test]
 fn cargo_builds_are_lightweight_shared_and_keep_failure_diagnostics() {
-    use meerschaum_plugin::source;
     let root = tempfile::tempdir().unwrap();
     let plugins = root.path().join("plugins");
     let builds = root.path().join("builds");
@@ -503,26 +510,24 @@ fn cargo_builds_are_lightweight_shared_and_keep_failure_diagnostics() {
         "fn fetch() -> Vec<Value> { vec![json!({\"id\": 1})] }",
     )
     .unwrap();
-    let cold = discover();
-    let candidate = &cold.candidates[0];
+    let mut cold = discover();
     let start = std::time::Instant::now();
-    source::build(
-        &candidate.name,
-        candidate.build.as_ref().unwrap(),
-        &candidate.library,
-    )
-    .unwrap();
+    cold.build_pending();
+    assert!(cold.skipped.is_empty(), "{:?}", cold.skipped);
     eprintln!("Cold valid plugin build: {:?}", start.elapsed());
     std::fs::write(
         &file,
         "fn fetch() -> Vec<Value> { vec![json!({\"id\": 1})]; }",
     )
     .unwrap();
-    let found = discover();
-    let first = &found.candidates[0];
     let start = std::time::Instant::now();
-    let reason =
-        source::build(&first.name, first.build.as_ref().unwrap(), &first.library).unwrap_err();
+    let reason = discovery::verify_source(
+        &file,
+        "first",
+        &builds,
+        &meerschaum_plugin::source::compiler::CompilerPolicy::Ambient,
+    )
+    .unwrap_err();
     eprintln!("Invalid edit diagnostic: {:?}", start.elapsed());
     assert!(reason.contains("remove this semicolon"), "{reason}");
     assert!(
@@ -530,16 +535,31 @@ fn cargo_builds_are_lightweight_shared_and_keep_failure_diagnostics() {
         "compiler should point to the user's source: {reason}"
     );
     let failed = discover();
-    assert!(failed.skipped[0].reason.contains("remove this semicolon"));
+    assert!(
+        failed.candidates[0]
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("failed/")),
+        "{:?}",
+        failed.candidates[0].warning
+    );
     std::fs::write(
         &file,
         "fn fetch() -> Vec<Value> { /* corrected */ vec![json!({\"id\": 1})] }",
     )
     .unwrap();
-    let found = discover();
-    let first = &found.candidates[0];
+    let mut found = discover();
+    let shared = found.candidates[0]
+        .build
+        .as_ref()
+        .unwrap()
+        .shared_target
+        .clone()
+        .unwrap();
     let start = std::time::Instant::now();
-    source::build(&first.name, first.build.as_ref().unwrap(), &first.library).unwrap();
+    found.build_pending();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    let first = &found.candidates[0];
     eprintln!(
         "Fixed plugin build: {:?}; library {} bytes",
         start.elapsed(),
@@ -549,15 +569,13 @@ fn cargo_builds_are_lightweight_shared_and_keep_failure_diagnostics() {
     for heavy in ["meerschaum", "polars", "arrow", "tokio"] {
         assert!(!lock.contains(heavy), "unexpected dependency {heavy}");
     }
-    assert!(!builds.join("first/mrsm-build-error.txt").exists());
+    assert!(
+        !builds
+            .join("first/failed")
+            .join(format!("{}.txt", first.fingerprint))
+            .exists()
+    );
     assert!(discover().candidates[0].build.is_none());
-    let shared = first
-        .build
-        .as_ref()
-        .unwrap()
-        .shared_target
-        .as_ref()
-        .unwrap();
     let dependency = build_dir::rlibs(
         &build_dir::dependency_dirs(&shared.join("release")),
         "serde_json",
@@ -569,23 +587,28 @@ fn cargo_builds_are_lightweight_shared_and_keep_failure_diagnostics() {
         "fn fetch() -> Vec<Value> { vec![json!({\"id\": 2})] }",
     )
     .unwrap();
-    let found = discover();
+    let mut found = discover();
+    assert_eq!(
+        found
+            .candidates
+            .iter()
+            .find(|c| c.name == "second")
+            .unwrap()
+            .build
+            .as_ref()
+            .unwrap()
+            .shared_target
+            .as_ref(),
+        Some(&shared)
+    );
+    let start = std::time::Instant::now();
+    found.build_pending();
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
     let second = found
         .candidates
         .iter()
         .find(|c| c.name == "second")
         .unwrap();
-    assert_eq!(
-        second.build.as_ref().unwrap().shared_target.as_ref(),
-        Some(shared)
-    );
-    let start = std::time::Instant::now();
-    source::build(
-        &second.name,
-        second.build.as_ref().unwrap(),
-        &second.library,
-    )
-    .unwrap();
     eprintln!("Second plugin build: {:?}", start.elapsed());
     assert_eq!(dependency.metadata().unwrap().modified().unwrap(), modified);
     for (candidate, id) in [(first, 1), (second, 2)] {
@@ -841,7 +864,6 @@ fn shorthand_errors_report_original_file_and_line() {
 
 #[test]
 fn cargo_dependency_blocks_build_relative_crates_with_features_and_are_cached() {
-    use meerschaum_plugin::source;
     let root = tempfile::tempdir().unwrap();
     let plugins = root.path().join("plugins");
     let helper = plugins.join("helper");
@@ -869,15 +891,11 @@ fn hello() -> (bool, String) {
 "#;
     std::fs::write(&file, content).unwrap();
     let builds = root.path().join("build");
-    let found = discovery::discover_report_in(std::slice::from_ref(&plugins), &builds);
+    let mut found = discovery::discover_report_in(std::slice::from_ref(&plugins), &builds);
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    found.build_pending();
     assert!(found.skipped.is_empty(), "{:?}", found.skipped);
     let candidate = &found.candidates[0];
-    source::build(
-        &candidate.name,
-        candidate.build.as_ref().unwrap(),
-        &candidate.library,
-    )
-    .unwrap();
     // SAFETY: the library was just built from this test's own source (and its local `helper`
     // crate) through the SDK's generated ABI v1 exports.
     let library = unsafe { meerschaum_plugin::LoadedPlugin::load(&candidate.library) }.unwrap();

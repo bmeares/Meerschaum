@@ -5,8 +5,14 @@ connector with a few functions. Meerschaum handles building and loading it.
 
 Save your files in the plugins directory (normally `~/.config/meerschaum/plugins`;
 see [custom paths](../environment.md#mrsm_plugins_dir)). You need a Rust toolchain
-with `cargo` available for the first build and after edits. The first build may
-download dependencies; later runs reuse the compiled plugin.
+with `cargo` available for the first build and after edits. The first build may download
+dependencies; later runs reuse the compiled plugin.
+
+Single-file Rust plugins built on this machine are compiled again after you upgrade
+Meerschaum, so keep `cargo` available. Without it, commands print a warning and keep using
+the previous version if Meerschaum 5.3.3 or later built it; otherwise the plugin is skipped.
+A plugin installed with a prebuilt library for this platform is not compiled again, unless
+you edited it.
 
 To create a starter file, run `mrsm bootstrap plugins greetings` and choose **Rust**
 when the wizard asks which language to use. If you pick an action, say `sing song`,
@@ -18,6 +24,12 @@ Use `mrsm edit plugins greetings` to reopen it. Upload it to a repository with
 `mrsm register plugins greetings -r api:your-repo`, just as you would a Python plugin.
 
 During a port, a native plugin shadows a Python plugin with the same name. The host warns once and loads the native implementation, including its hooks. Shadowing is transitional and discouraged. Remove the Python copy after the port. If the native plugin fails to open, the host reports the error and uses the Python copy.
+
+In the [web console](../api-instance/web-console.md), open **Plugins → Installed → Source**
+and choose **Edit**. Saving starts a build for administrators editing plugins in the server's
+plugin directories; other authors save without building here. If a build fails, the editor shows
+the error and Meerschaum keeps using the last working version when available. Run
+`mrsm verify plugins greetings` to check the current source from the command line.
 
 ## Add a command
 

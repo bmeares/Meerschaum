@@ -1,4 +1,4 @@
-//! `POST /execute/plugins/{name}` with `{"action": "install" | "reinstall" | "update" | "uninstall"}`:
+//! `POST /execute/plugins/{name}` with `{"action": "install" | "reinstall" | "update" | "uninstall" | "build"}`:
 //! the console's plugin lifecycle runs, admitted and started by this server for the caller.
 //!
 //! The Python API host never starts a job itself: a member's team job needs the native host's
@@ -49,7 +49,16 @@ const FULL_INSTALL_TOKEN_MINUTES: i64 = 30;
 
 pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     let body = parse_json_body(&body_bytes(body, ctx.state.config.limits.body).await?)?;
-    let caller = crate::access::require(&ctx.state, &ctx.headers, &["plugins:read"]).await?;
+    let caller = match body
+        .as_ref()
+        .and_then(|b| b.get("action"))
+        .and_then(Json::as_str)
+    {
+        Some("build") => {
+            crate::access::require_fresh(&ctx.state, &ctx.headers, &["plugins:read"]).await?
+        }
+        _ => crate::access::require(&ctx.state, &ctx.headers, &["plugins:read"]).await?,
+    };
     let action = match &body {
         Some(Json::Object(object))
             if object.len() == 1 && object.get("action").is_some_and(Json::is_string) =>
@@ -58,7 +67,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
             PluginAction::parse(text).ok_or_else(|| {
                 invalid(
                     &["body", "action"],
-                    "Input should be 'install', 'reinstall', 'update' or 'uninstall'",
+                    "Input should be 'install', 'reinstall', 'update', 'uninstall' or 'build'",
                     json!(text),
                 )
             })?
@@ -79,14 +88,14 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
     let isolated = check_rights(&ctx.state, &caller, &name, action).await?;
     let job_name = new_execution_name();
     debug_assert!(job_name.starts_with(JOB_PREFIX));
-    let unpack = isolated && action != PluginAction::Uninstall;
+    let unpack = isolated && !matches!(action, PluginAction::Uninstall | PluginAction::Build);
     let mut properties = Map::new();
-    if unpack {
-        // An unpack install from this server (ADR 0015): the member's run, with no team. The
-        // registration binding lets its owner see it; it belongs to no team.
+    if unpack || action == PluginAction::Build {
+        // An unpack install (ADR 0015) and a host-folder console build run on this server
+        // outside any team scope, owned by the caller with no team.
         crate::routes::jobs::stamp_registration(&mut properties, &caller);
         properties.insert(job_access::TEAM_ID_KEY.into(), Value::Null);
-        JobAccess::stamp(&mut properties, Some(&username), None);
+        JobAccess::stamp(&mut properties, caller.username(), None);
     } else {
         crate::routes::jobs::stamp_caller(&mut properties, &caller);
         crate::routes::jobs::mark_team_execution(&ctx.state, &mut properties, &caller).await;
@@ -96,7 +105,7 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
         Value::Map(console_run_record(&username, &name, action, unpack)),
     );
     let repository = match action {
-        PluginAction::Uninstall => None,
+        PluginAction::Uninstall | PluginAction::Build => None,
         PluginAction::Install | PluginAction::Reinstall => {
             Some(plugin_unpack::REPOSITORY.to_string())
         }
@@ -109,6 +118,9 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
         })?),
     };
     let sysargs: Vec<String> = match &repository {
+        None if action == PluginAction::Build => {
+            ["verify", "plugins", &name].map(String::from).to_vec()
+        }
         None => ["uninstall", "plugins", &name, "--yes"]
             .map(String::from)
             .to_vec(),
@@ -184,6 +196,10 @@ async fn check_rights(
     name: &str,
     action: PluginAction,
 ) -> Result<bool, ApiError> {
+    if action == PluginAction::Build {
+        check_build(state, caller, name)?;
+        return Ok(false);
+    }
     if caller.no_auth || (caller.full_admin() && caller.manages_every_plugin()) {
         return Ok(false);
     }
@@ -237,6 +253,44 @@ async fn check_rights(
         }
     }
     Ok(isolated)
+}
+
+/// Only callers whose `verify plugins` runs in this server's own job runner may
+/// start a build on save, and only for a Rust plugin in the server's plugin directories.
+fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<(), ApiError> {
+    let refused = || ApiError::new(403, "You may not build this plugin here.");
+    let allowed = state.config.registration_plugins
+        && !state.config.no_webterm
+        && !name.starts_with(['-', '_'])
+        && name != "mrsm"
+        && caller.full_admin()
+        && caller.manages_every_plugin()
+        && caller.username().is_some()
+        && caller.has("webterm:use");
+    if !allowed {
+        return Err(refused());
+    }
+    let dirs = &state.config.plugins_dirs;
+    let selected = dirs
+        .iter()
+        .find(|dir| installed_on_host(std::slice::from_ref(dir), name).unwrap_or(true))
+        .ok_or_else(refused)?;
+    let (single, package) = (selected.join(format!("{name}.rs")), selected.join(name));
+    if single.is_symlink() || package.is_symlink() {
+        return Err(refused());
+    }
+    let has_source = single.is_file()
+        || (package.join("plugin.toml").is_file()
+            && (package.join("Cargo.toml").is_file()
+                || (package.join(".mrsm-shipped-source").is_file()
+                    && package.join(format!("{name}.rs")).is_file())));
+    if !has_source {
+        return Err(ApiError::new(
+            400,
+            "This plugin has no installed Rust source.",
+        ));
+    }
+    Ok(())
 }
 
 /// The repository `name` was installed from (`.mrsm_origins.json` of the host's plugins

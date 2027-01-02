@@ -44,8 +44,8 @@ MAX_TOKEN_RUNS: int = 60000
 MAX_UPLOAD_BYTES: int = 128 * 1024 * 1024
 MAX_UPLOAD_FILES: int = 2000
 MAX_ARCHIVE_ENTRIES: int = 20000
-UPLOAD_SKIP_PARTS = frozenset({'__pycache__', '.git', '__MACOSX'})
-SKIP_NAMES = frozenset({'.DS_Store'})
+UPLOAD_SKIP_PARTS = frozenset({'__pycache__', '.git', '__MACOSX', '.mrsm-shipped-source'})
+SKIP_NAMES = frozenset({'.DS_Store', '.mrsm-shipped-source'})
 SKIP_SUFFIXES = ('.pyc', '.pyo')
 SINGLE_SUFFIXES = ('.py', '.rs')
 ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.zip')
@@ -502,3 +502,28 @@ def installed_source_target(
     root, candidate, info = installed_plugin_location(name, plugins_dirs)
     relative = candidate.name if info['layout'] == 'file' else candidate.name + '/' + selected
     return root, relative
+
+
+NO_SOURCE = 'No Rust source is installed. Update or reinstall this plugin from a repository that provides source.'
+NO_CARGO = 'Editing Rust plugins requires Cargo on the server.'
+
+
+def rust_source(name, plugins_dirs=None):
+    """Return (is Rust, edit refusal) from the installed entry, never a browser filename."""
+    from meerschaum import _core
+    root, path, info = installed_plugin_location(name, plugins_dirs)
+    if info['kind'] != 'Rust':
+        return False, None
+    if info['layout'] != 'file' and not (
+        (path / 'Cargo.toml').is_file()
+        or ((path / '.mrsm-shipped-source').is_file() and (path / f'{name}.rs').is_file())
+    ):
+        return True, NO_SOURCE
+    from meerschaum.config import paths
+    if root == (paths.ROOT_DIR_PATH / 'team_plugins').resolve():
+        return True, None
+    if not _core.plugin_cargo_available():
+        return True, NO_CARGO
+    if name.startswith('-'):
+        return True, 'Rust plugin names starting with a dash cannot be built here.'
+    return True, None

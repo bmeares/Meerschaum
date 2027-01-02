@@ -432,3 +432,185 @@ print('JSON:' + json.dumps(out))
     assert out['stale'] == 'changed'
     assert out['link'].startswith('ValueError: Linked source paths')
     assert out['leftovers'] == ['__init__.py', 'link']
+
+
+def test_rust_save_starts_a_private_server_build_and_requires_cargo(plugins_dir):
+    root, plugins = plugins_dir
+    (plugins / 'meter.rs').write_text('fn meter() {}')
+    (plugins / 'binary').mkdir()
+    (plugins / 'binary/plugin.toml').write_text('name="binary"')
+    result = _run(root, plugins, '''
+from types import SimpleNamespace
+from unittest.mock import patch
+from meerschaum import _core
+from meerschaum.api.dash.callbacks import plugins as page
+from meerschaum.api.dash._plugins import _build, _fs, _lifecycle
+from meerschaum.api.dash._plugins._policy import rights_for_session
+admin = sign_in('rust-editor', user_type='admin')
+reader = sign_in('rust-reader', role='operator')
+context = {'kind': 'installed', 'name': 'meter', 'edit': {'path': 'meter.rs'}}
+data = {'path': 'meter.rs', 'editing': True, 'digest': _fs.source_digest(b'fn meter() {}')}
+def save(session):
+    return page.plugin_source_action([1], 'meter.rs', context, data, 'broken', session)
+trigger = SimpleNamespace(triggered_id={'action': 'save'}, triggered=[{'value': 1}])
+with patch.object(page.dash, 'callback_context', trigger), patch.object(
+    _lifecycle, 'start_plugin_run', return_value=((True, 'Started'), 'execute-aabbccdd')
+) as start:
+    save(reader)
+    assert not start.called
+    with patch.object(_core, 'plugin_cargo_available', return_value=False):
+        assert _fs.rust_source('binary')[1] == _fs.NO_SOURCE
+        assert 'Cargo' in save(admin)[1].children
+        preview = page.show_plugin_source('meter.rs', context, admin)
+        edit = next(button for button in preview.children[0].children if 'plugin-source-edit' in getattr(button, 'className', ''))
+        assert edit.disabled and 'Cargo' in edit.title
+        assert not start.called
+    with patch.object(_core, 'plugin_cargo_available', return_value=True):
+        closed, alert = save(admin)
+    start.assert_called_once_with('build', 'meter', 'rust-editor', session_id=admin['session-id'])
+    assert closed['edit'] is None and 'Building' in alert[1].children.children
+record = {'origin':'console_plugins', 'owner':'rust-editor', 'plugin':'meter', 'action':'build'}
+job = SimpleNamespace(exists=lambda:True, status='running', sysargs=['verify','plugins','meter'],
+                      get_daemon_properties=lambda:{'mrsm_execution':record})
+def poll(session):
+    return _build.build_result('execute-aabbccdd', rights_for_session(session), job_loader=lambda name:job)
+assert poll(admin) is None
+job.status, job.result = 'stopped', (True, 'ok')
+assert poll(admin)[0]
+from meerschaum.config import paths
+import json
+diagnostic = paths.DAEMON_RESOURCES_PATH / 'execute-aabbccdd' / 'plugin-build.json'
+diagnostic.parent.mkdir(parents=True, exist_ok=True)
+diagnostic.write_text(json.dumps({'plugin': 'meter', 'detail': 'expected expression'}))
+job.result = (False, "The previous version of 'meter' is still in use.")
+success, message, detail = poll(admin)
+assert not success and 'previous version' in message and detail == 'expected expression'
+assert poll(reader)[2] is None
+record['owner'] = 'rust-reader'
+assert poll(reader)[2] is None
+''')
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_non_admin_and_isolated_rust_saves_skip_build_with_info_note_and_uploads_drop_record(plugins_dir):
+    root, plugins = plugins_dir
+    (plugins / 'open_rs.rs').write_text('fn open_rs() {}\n')
+    team_plugins = root / 'team_plugins'
+    team_plugins.mkdir(parents=True, exist_ok=True)
+    (team_plugins / 'iso_rs.rs').write_text('fn iso_rs() {}\n')
+    (team_plugins / 'rem_rs.rs').write_text('fn rem_rs() {}\n')
+    result = _run(root, plugins, '''
+import base64, io, tarfile
+from types import SimpleNamespace
+from unittest.mock import patch
+import meerschaum as mrsm
+from meerschaum import _core
+from meerschaum.api import get_api_connector
+from meerschaum.api.dash.callbacks import plugins as page
+from meerschaum.api.dash._plugins import _archives, _build, _fs, _lifecycle
+from meerschaum.api.dash._plugins._policy import rights_for_session
+
+conn = get_api_connector()
+for tname, uname, attrs in [
+    ('open-team', 'open-author', {'isolated': False, 'plugins_write': True, 'plugins': ['open_rs']}),
+    ('iso-team', 'iso-author', {'isolated': True, 'plugins_write': True, 'plugins': ['iso_rs']}),
+    ('rem-team', 'rem-author', {
+        'isolated': True, 'plugins_write': True, 'plugins': ['rem_rs'],
+        'execution': {'mode': 'container'},
+    }),
+]:
+    sign_in(uname, role='operator')
+    team = mrsm.Team(tname, members={uname: 'member'}, attributes=attrs, instance=conn)
+    assert team.register()[0], tname
+
+open_session = sign_in('open-author', role='operator')
+iso_session = sign_in('iso-author', role='operator')
+rem_session = sign_in('rem-author', role='operator')
+trigger = SimpleNamespace(triggered_id={'action': 'save'}, triggered=[{'value': 1}])
+
+def do_save(name, filename, old_text, new_text, session):
+    context = {'kind': 'installed', 'name': name, 'edit': {'path': filename}}
+    data = {'path': filename, 'editing': True, 'digest': _fs.source_digest(old_text.encode())}
+    return page.plugin_source_action([1], filename, context, data, new_text, session)
+
+with patch.object(page.dash, 'callback_context', trigger), patch.object(
+    _lifecycle, 'start_plugin_run'
+) as start:
+    # Non-isolated member editing server-dir Rust plugin: Edit enabled when Cargo exists, save shows info note, no build.
+    with patch.object(_core, 'plugin_cargo_available', return_value=True):
+        preview = page.show_plugin_source('open_rs.rs', {'kind': 'installed', 'name': 'open_rs'}, open_session)
+        edit = next(b for b in preview.children[0].children if 'plugin-source-edit' in getattr(b, 'className', ''))
+        assert not edit.disabled
+        closed, alert = do_save('open_rs', 'open_rs.rs', 'fn open_rs() {}\\n', 'fn open_rs() { /* v2 */ }\\n', open_session)
+        assert closed['edit'] is None and alert.color == 'info'
+        assert _build.NO_BUILD_NOTE in alert.children
+
+    # Isolated teams in team_plugins do not depend on ambient Cargo and show the same note.
+    with patch.object(_core, 'plugin_cargo_available', return_value=False):
+        preview = page.show_plugin_source('iso_rs.rs', {'kind': 'installed', 'name': 'iso_rs'}, iso_session)
+        edit = next(b for b in preview.children[0].children if 'plugin-source-edit' in getattr(b, 'className', ''))
+        assert not edit.disabled
+        closed, alert = do_save('iso_rs', 'iso_rs.rs', 'fn iso_rs() {}\\n', 'fn iso_rs() { /* v2 */ }\\n', iso_session)
+        assert closed['edit'] is None and alert.color == 'info'
+        assert _build.NO_BUILD_NOTE in alert.children
+
+        closed, alert = do_save('rem_rs', 'rem_rs.rs', 'fn rem_rs() {}\\n', 'fn rem_rs() { /* v2 */ }\\n', rem_session)
+        assert closed['edit'] is None and alert.color == 'info'
+        assert _build.NO_BUILD_NOTE in alert.children
+    assert not start.called
+
+# Uploaded archives drop forged .mrsm-shipped-source files.
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+    for rel, content in [
+        ('forged/plugin.toml', b'name = "forged"\\nversion = "1.0.0"\\n'),
+        ('forged/.mrsm-shipped-source', b'{"name":"forged","version":"9.9.9","fingerprint":"bad"}'),
+    ]:
+        info = tarfile.TarInfo(rel)
+        info.size = len(content)
+        tf.addfile(info, io.BytesIO(content))
+plan = _archives.plan_upload([('forged.tar.gz', buf.getvalue())])
+assert '.mrsm-shipped-source' not in plan['files']
+
+# Rejected upload leaves existing plugin and last-good.json intact; replacing with
+# non-compiling source keeps last-good.json so the previous working version stays usable.
+import json, os, pathlib
+admin = sign_in('upload-admin', user_type='admin')
+root_dir = pathlib.Path(os.environ['MRSM_ROOT_DIR'])
+plugins_dir = pathlib.Path(os.environ['MRSM_PLUGINS_DIR'])
+good_build_dir = root_dir / 'cache' / 'native_build' / 'forged'
+good_build_dir.mkdir(parents=True, exist_ok=True)
+pointer = good_build_dir / 'last-good.json'
+pointer_body = json.dumps({'directory': str(plugins_dir / 'forged'), 'version': '1.0.0', 'fingerprint': 'a' * 64, 'shipped': None})
+pointer.write_text(pointer_body, encoding='utf-8')
+encoded = 'data:application/gzip;base64,' + base64.b64encode(buf.getvalue()).decode()
+ok, msg, _ = _lifecycle.upload_plugin(encoded, 'forged.tar.gz', 'forged', None, False, rights_for_session(admin))
+assert ok, msg
+# Rejected upload (replace=False on existing plugin) changes nothing.
+ok_rej, _, _ = _lifecycle.upload_plugin(encoded, 'forged.tar.gz', 'forged', None, False, rights_for_session(admin))
+assert not ok_rej
+assert pointer.is_file() and pointer.read_text(encoding='utf-8') == pointer_body
+# Replace existing with source that does not compile: last-good.json stays untouched.
+broken_buf = io.BytesIO()
+with tarfile.open(fileobj=broken_buf, mode='w:gz') as tf:
+    for rel, content in [
+        ('forged/plugin.toml', b'name = "forged"\\nversion = "1.0.0"\\n'),
+        ('forged/Cargo.toml', b'[package]\\nname = "forged"\\nversion = "1.0.0"\\n[lib]\\ncrate-type = ["cdylib"]\\n'),
+        ('forged/src/lib.rs', b'not valid rust {{{'),
+    ]:
+        info = tarfile.TarInfo(rel)
+        info.size = len(content)
+        tf.addfile(info, io.BytesIO(content))
+broken_encoded = 'data:application/gzip;base64,' + base64.b64encode(broken_buf.getvalue()).decode()
+ok_rep, msg_rep, _ = _lifecycle.upload_plugin(broken_encoded, 'forged.tar.gz', 'forged', None, True, rights_for_session(admin))
+assert ok_rep, msg_rep
+assert pointer.is_file() and pointer.read_text(encoding='utf-8') == pointer_body
+
+# Replacing an installed package forged/ with a broken single file forged.rs through upload_plugin
+# keeps the plugin in the same plugins folder and removes the old package directory.
+sf_encoded = 'data:text/plain;base64,' + base64.b64encode(b'fn broken(').decode()
+ok_sf, msg_sf, _ = _lifecycle.upload_plugin(sf_encoded, 'forged.rs', 'forged', None, True, rights_for_session(admin))
+assert ok_sf, msg_sf
+assert (plugins_dir / 'forged.rs').is_file() and not (plugins_dir / 'forged').exists()
+''')
+    assert result.returncode == 0, result.stdout + result.stderr

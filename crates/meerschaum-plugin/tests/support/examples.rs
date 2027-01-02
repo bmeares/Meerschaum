@@ -1,7 +1,11 @@
 //! The example plugins of `meerschaum-plugin` (`native_demo`, `native_probe`, `native_api`, `bad_abi`).
 
 use crate::build_dir;
-use std::{path::PathBuf, process::Command, sync::OnceLock};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
 
 /// The library of an example plugin, built in the profile and target directory of this test.
 ///
@@ -26,4 +30,20 @@ pub fn library(name: &str) -> PathBuf {
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_EXTENSION
     ))
+}
+
+/// Write an executable script from another process. A script that this process wrote can fail to run
+/// with "Text file busy" while another test starts a process, which briefly inherits the open file.
+#[allow(
+    dead_code,
+    reason = "not every suite that includes this file runs scripts"
+)]
+pub fn write_script(path: &Path, text: &str) {
+    let status = Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 755 "$2""#, "sh"])
+        .arg(text)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }

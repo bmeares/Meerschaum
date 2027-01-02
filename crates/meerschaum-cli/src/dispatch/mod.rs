@@ -479,7 +479,7 @@ fn main_inner(sysargs: &[String], rt: &mut Runtime<'_>) -> i32 {
     let in_job = (rt.env)(meerschaum_jobs::supervisor::RESULT_PATH_ENV).is_some();
     let unpack_install = (rt.env)(meerschaum_core::plugin_unpack::ENV_VAR).is_some();
     let manifest_error =
-        if unpack_install || starts_with_executor(sysargs, &rt.dates, None).unwrap_or(true) {
+        if unpack_install || starts_without_eager_manifest(sysargs, &rt.dates).unwrap_or(true) {
             None
         } else if starts_interactive_shell(sysargs, &rt.dates, rt.env, in_job) {
             // An interactive shell or webterm opens immediately on cached plugin metadata and
@@ -604,13 +604,21 @@ pub fn starts_with_doctor(
     dates: &DateContext,
     patch_args: Option<&ArgsMap>,
 ) -> Result<bool, PyException> {
-    let mut doctor = false;
-    // Reuse the real parser, stopping before any action executes or later steps are parsed.
+    first_action_matches(sysargs, dates, patch_args, is_read_only_action)
+}
+
+fn first_action_matches(
+    sysargs: &[String],
+    dates: &DateContext,
+    patch_args: Option<&ArgsMap>,
+    predicate: fn(&[String]) -> bool,
+) -> Result<bool, PyException> {
+    let mut matched = false;
     run_chain_inner(sysargs, dates, patch_args, false, |args| {
-        doctor = is_read_only_action(&action_words(&args));
+        matched = predicate(&action_words(&args));
         SuccessTuple::fail("")
     })?;
-    Ok(doctor)
+    Ok(matched)
 }
 
 /// Whether the first effective step starts an executor. Bootstrap uses core argument parsing
@@ -620,16 +628,24 @@ pub fn starts_with_executor(
     dates: &DateContext,
     patch_args: Option<&ArgsMap>,
 ) -> Result<bool, PyException> {
-    let mut executor = false;
-    run_chain_inner(sysargs, dates, patch_args, false, |args| {
-        executor = is_executor_action(&action_words(&args));
-        SuccessTuple::fail("")
-    })?;
-    Ok(executor)
+    first_action_matches(sysargs, dates, patch_args, is_executor_action)
+}
+
+fn starts_without_eager_manifest(
+    sysargs: &[String],
+    dates: &DateContext,
+) -> Result<bool, PyException> {
+    first_action_matches(sysargs, dates, None, |a| {
+        is_executor_action(a) || is_verify_plugins_action(a)
+    })
 }
 
 fn is_executor_action(action: &[String]) -> bool {
     matches!(action, [first, second, ..] if first == "start" && second == "executor")
+}
+
+fn is_verify_plugins_action(action: &[String]) -> bool {
+    matches!(action, [first, second, ..] if first == "verify" && matches!(second.as_str(), "plugin" | "plugins"))
 }
 
 /// Whether `sysargs` opens an interactive shell prompt with no immediate action to run (such as
@@ -884,6 +900,7 @@ fn entry_with_args_inner(mut args: ArgsMap, rt: &mut Runtime<'_>, depth: usize) 
         (rt.env)(meerschaum_core::team_scope::api_execution::PROFILE_VAR).as_deref() == Some("1")
             && meerschaum_server::execute_policy::bound_command_scopes(&sysargs).is_some();
     let bootstrap = is_executor_action(&action);
+    let verify_plugins = is_verify_plugins_action(&action);
     let _bootstrap_manifest = bootstrap.then(|| {
         let session = native::session(rt);
         let was_cached = session.cached_manifest_only();
@@ -894,6 +911,7 @@ fn entry_with_args_inner(mut args: ArgsMap, rt: &mut Runtime<'_>, depth: usize) 
         }
     });
     if !bootstrap
+        && !verify_plugins
         && !captured_graph
         && !bound_command
         && let Ok(manifest) = crate::python::manifest(rt)
@@ -940,7 +958,7 @@ fn entry_with_args_inner(mut args: ArgsMap, rt: &mut Runtime<'_>, depth: usize) 
     // What runs: a plugin's action, a core action, or the shell ([`resolve_target`], the one
     // resolution the server's checks for non-administrators also use).
     let (target, manifest, natives) =
-        if chain_call || daemon || bootstrap || captured_graph || bound_command {
+        if chain_call || daemon || bootstrap || verify_plugins || captured_graph || bound_command {
             (resolve_target(&action, None, None), None, None)
         } else {
             match crate::python::manifest(rt) {

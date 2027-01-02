@@ -9,6 +9,12 @@ pub fn compile(candidate: &meerschaum_plugin::discovery::Candidate) {
         .manifest_path
         .parent()
         .unwrap();
+    if !generated.join("lib.rs").is_file() {
+        let source = meerschaum_plugin::source::packaged_single_file(&candidate.directory)
+            .unwrap_or_else(|| candidate.directory.clone());
+        meerschaum_plugin::source::prepare_single_file(&source, &candidate.name, generated)
+            .unwrap();
+    }
     // Compile the generated runtime against the serialization crates already built by Cargo.
     // Legacy fixtures still link the full SDK to exercise the original Arrow ABI.
     // The real Cargo build and shared dependency cache are covered in single_file.rs.

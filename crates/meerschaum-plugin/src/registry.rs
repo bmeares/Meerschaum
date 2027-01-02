@@ -77,7 +77,7 @@ impl NativePlugins {
                 eprintln!("Warning: {warning}");
             }
             for item in &discovery.skipped {
-                eprintln!("Warning: {}", item.message());
+                eprintln!("Warning: {}", item.log_message());
             }
         }
         let failures_for = |skipped: &[discovery::Skipped]| {
@@ -93,7 +93,7 @@ impl NativePlugins {
                         .and_then(|v| v.get("name"))
                         .and_then(|v| v.as_str())
                         .or_else(|| path.file_stem()?.to_str())?;
-                    Some((name.to_owned(), s.message()))
+                    Some((name.to_owned(), s.log_message()))
                 })
                 .collect()
         };
@@ -111,7 +111,7 @@ impl NativePlugins {
             unsafe { discovery::manifest_for_in(discovery, directories, cache) }?;
         if !quiet {
             for item in load_skipped.iter().skip(known) {
-                eprintln!("Warning: {}", item.message());
+                eprintln!("Warning: {}", item.log_message());
             }
         }
         candidates.retain(|c| manifest["plugins"].get(&c.name).is_some());

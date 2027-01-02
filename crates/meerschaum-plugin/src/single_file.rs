@@ -710,23 +710,72 @@ const RUNTIME_SOURCES: &[(&str, &str)] = runtime_sources![
     "shared/sql_params.rs",
 ];
 
+/// Generated crate files held in memory so scans hash them without locking or writing.
+pub(crate) struct GeneratedCrate {
+    pub(crate) declared: SingleFileMetadata,
+    pub(crate) version: String,
+    files: Vec<(&'static str, String)>,
+}
+
+impl GeneratedCrate {
+    /// Fingerprint the in-memory generated crate plus any on-disk `Cargo.lock` in `directory`
+    /// without touching or locking `directory`.
+    pub(crate) fn fingerprint(
+        &self,
+        directory: &Path,
+        compiler: Option<&dyn crate::source::compiler::SourceCompiler>,
+    ) -> String {
+        let mut entries: Vec<(&str, &[u8])> =
+            self.files.iter().map(|(n, c)| (*n, c.as_bytes())).collect();
+        let disk_lock = (!self.files.iter().any(|(n, _)| *n == "Cargo.lock"))
+            .then(|| std::fs::read(directory.join("Cargo.lock")).ok())
+            .flatten();
+        if let Some(lock) = &disk_lock {
+            entries.push(("Cargo.lock", lock));
+        }
+        crate::source::apply_compiler_identity(crate::source::hash_entries(entries), compiler)
+    }
+
+    pub(crate) fn write_atomic(&self, directory: &Path) -> Result<()> {
+        std::fs::create_dir_all(directory).map_err(error)?;
+        for (filename, contents) in &self.files {
+            let path = directory.join(filename);
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(contents.as_str()) {
+                let parent = path.parent().ok_or_else(|| error("missing parent"))?;
+                let leaf = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| error("missing filename"))?;
+                crate::source::write_stamp(parent, leaf, contents).map_err(error)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Generate the crate for `file` into `directory` and return what the file declares about
 /// itself (its version is the plugin's version).
 pub(crate) fn prepare(file: &Path, name: &str, directory: &Path) -> Result<SingleFileMetadata> {
-    prepare_with_compiler(file, name, directory, None)
+    let generated = generate(file, name, None, None)?;
+    generated.write_atomic(directory)?;
+    Ok(generated.declared)
 }
 
-pub(crate) fn prepare_with_compiler(
+pub(crate) fn generate(
     file: &Path,
     name: &str,
-    directory: &Path,
+    fallback_version: Option<&str>,
     compiler: Option<&dyn crate::source::compiler::SourceCompiler>,
-) -> Result<SingleFileMetadata> {
+) -> Result<GeneratedCrate> {
     let source = std::fs::read_to_string(file).map_err(error)?;
     let parsed = syn::parse_file(&source)
         .map_err(|e| diagnostic(file, e.span(), format!("invalid Rust plugin: {e}")))?;
     let declared = declared_metadata(file, &parsed)?;
-    let version = declared.version.clone().unwrap_or_else(|| "0.0.0".into());
+    let version = declared
+        .version
+        .clone()
+        .or_else(|| fallback_version.map(str::to_owned))
+        .unwrap_or_else(|| "0.0.0".into());
     let mut generated = Generated::default();
     subscription_types(&parsed.items, &mut generated.subscriptions);
     for attr in parsed
@@ -996,8 +1045,7 @@ strip = "debuginfo"
     let lock = compiler
         .map(|compiler| compiler.lockfile(name).map_err(error))
         .transpose()?;
-    std::fs::create_dir_all(directory).map_err(error)?;
-    for (filename, contents) in [
+    let mut files = vec![
         (
             "mrsm-source-path.txt",
             file.canonicalize()
@@ -1016,27 +1064,18 @@ strip = "debuginfo"
                 "#[allow(non_camel_case_types)]\ntype FFI_ArrowArrayStream = std::ffi::c_void;",
             ),
         ),
-    ] {
-        write_source(directory, filename, &contents)?;
-    }
+    ];
     for &(filename, contents) in RUNTIME_SOURCES {
-        write_source(directory, filename, contents)?;
+        files.push((filename, contents.to_owned()));
     }
     if let Some(lock) = lock {
-        write_source(directory, "Cargo.lock", &lock)?;
+        files.push(("Cargo.lock", lock));
     }
-    Ok(declared)
-}
-
-fn write_source(directory: &Path, filename: &str, contents: &str) -> Result<()> {
-    let path = directory.join(filename);
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(contents) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(error)?;
-        }
-        std::fs::write(path, contents).map_err(error)?;
-    }
-    Ok(())
+    Ok(GeneratedCrate {
+        declared,
+        version,
+        files,
+    })
 }
 
 /// The embedded runtime, compiled into this crate for its unit tests.

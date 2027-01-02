@@ -138,11 +138,17 @@ cp crates/meerschaum-plugin/examples/plugin.toml target/release/examples/libnati
    "$MRSM_PLUGINS_DIR/native_demo/"
 ```
 
-**Source auto-build:** Directories with `plugin.toml` + `Cargo.toml` (`cdylib`, `panic = "unwind"`, matching name) and no newer prebuilt library are auto-built via `cargo build --release` (`CARGO_INCREMENTAL=0`) into `<root>/cache/native_build/<name>/`. Ship `Cargo.lock` for read-only directories; delete the cache dir to retry a failed build.
+**Source auto-build:** Directories with `plugin.toml` + `Cargo.toml` (`cdylib`, `panic = "unwind"`, matching name) are built after source changes via `cargo build --release` (`CARGO_INCREMENTAL=0`) into `<root>/cache/native_build/<name>/`. Ship `Cargo.lock` for read-only directories. Run `mrsm verify plugins <name>` to retry a failed build, or edit the source or clear the plugin's build cache.
+
+While a build runs, when the build cache is read-only, or after a compiler error, new commands can use the last working version or the shipped library. When compiler output was saved, the warning points to it. Run `mrsm verify plugins native_demo` to wait for the build and check the current source.
+
+Isolated teams use the host’s pinned compiler for single-file plugins. If compilation fails, the team process skips the plugin. It cannot load a shipped library or a previous build.
 
 ### Install from a plugin repository
 
-`mrsm install plugin native_demo` requests a binary for the target of the running Meerschaum build. For example, a Linux x86-64 build using glibc requests `x86_64-unknown-linux-gnu`. When the repository has that binary, installation works on machines without Cargo. Other targets and older clients receive the source archive.
+`mrsm install plugin native_demo` requests a binary for the target of the running Meerschaum build. For example, a Linux x86-64 build using glibc requests `x86_64-unknown-linux-gnu`. When the repository has that binary, installation works on machines without Cargo. Targets without a published binary, and clients that do not ask for a target, receive the source archive.
+
+When the repository also provides the matching source, the installer checks its SHA-256 and saves it beside the library. You can then run `mrsm edit plugins native_demo` or edit it in the console. Building your edits requires Cargo. If the source is unavailable, the binary still works. Reinstall with `mrsm install plugins native_demo --force` to fetch the source again.
 
 Publish a source archive with the plugin directory at its root. For each supported target, package the same directory name with its `plugin.toml` and compiled library. Build on the oldest OS or libc you support for that target. The target triple distinguishes glibc from musl but does not encode a minimum libc version. Register the source, then attach each binary using the SHA-256 of that source archive.
 
@@ -414,4 +420,4 @@ fn count_words(action: Vec<String>) -> (bool, String) {
 }
 ```
 
-Generated Cargo projects and stamps live under `<root>/cache/native_build/<name>/` (with shared target artifacts in `.single_file_target/` and build errors in `mrsm-build-error.txt`); nothing is written next to your `.rs` file. External path dependencies are not fingerprinted, relative `include_str!` resolves from the cache copy, and remember Rust returns the final expression without a trailing semicolon.
+Generated Cargo projects and stamps live under `<root>/cache/native_build/<name>/` (with shared target artifacts in `.single_file_target/` and build errors in `failed/<fingerprint>.txt`); nothing is written next to your `.rs` file. External path dependencies are not fingerprinted, relative `include_str!` resolves from the cache copy, and remember Rust returns the final expression without a trailing semicolon.

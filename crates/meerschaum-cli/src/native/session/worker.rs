@@ -154,6 +154,18 @@ impl Session {
         Ok(())
     }
 
+    /// Installed Python entry-point plugin names (`meerschaum.plugins`), without building or
+    /// loading native plugins.
+    pub fn entry_point_plugin_names(&self, config: &Config) -> Result<Vec<String>, ActionError> {
+        if !self.worker_enabled() {
+            return Ok(Vec::new());
+        }
+        let paths = config.paths();
+        let pool = self.pool(config);
+        let manifest_file = self.manifest_file(&paths.root_dir);
+        Self::resolve_entry_points(&pool, &manifest_file, &paths.root_dir, true)
+    }
+
     fn resolve_entry_points(
         pool: &WorkerPool,
         manifest_file: &std::path::Path,
@@ -325,7 +337,7 @@ impl Session {
         let mut state = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         let started = std::time::Instant::now();
         let validated = state.validated;
-        self.validate_manifests(&mut state, config, false)?;
+        self.validate_manifest_selection(&mut state, config, false, false)?;
         if !validated {
             meerschaum_core::dprint!(
                 "Validated the plugin manifest in {:?} (cached_only={}).",
@@ -397,15 +409,46 @@ impl Session {
         self.manifest(config)
     }
 
+    /// Verify one native source with the same trusted compiler as normal discovery.
+    pub(crate) fn verify_source(
+        &self,
+        config: &Config,
+        path: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        let compiler = self
+            .source_compiler
+            .get_or_init(|| crate::team::sandbox::source_compiler_policy().unwrap_or_default());
+        let cache = crate::native_plugins::cache_path(&config.paths().root_dir);
+        meerschaum_plugin::discovery::verify_source(
+            path,
+            name,
+            &meerschaum_plugin::discovery::build_dir_for_cache(&cache),
+            compiler,
+        )
+    }
+
     /// `reload`: rebuild the Python manifest unconditionally in a fresh worker, re-open the
     /// native plugins and recycle the worker pool.
     pub fn reload_plugins(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
+        self.reload_plugins_with(config, false)
+    }
+
+    pub fn reload_plugins_quiet(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
+        self.reload_plugins_with(config, true)
+    }
+
+    fn reload_plugins_with(
+        &self,
+        config: &Config,
+        quiet: bool,
+    ) -> Result<Arc<Manifest>, ActionError> {
         // A refused interpreter (a stale `meerschaum`) may have been fixed: ask it again.
         meerschaum_worker::worker::clear_refusals();
         let _ = self.wait_for_background_refresh();
         let mut state = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         state.generation = state.generation.wrapping_add(1);
-        self.validate_manifests(&mut state, config, true)?;
+        self.validate_manifest_selection(&mut state, config, true, quiet)?;
         Ok(state.merged.clone().expect("validated manifest"))
     }
 
@@ -488,14 +531,17 @@ impl Session {
         for source in &sources {
             if natives.contains(&source.name) {
                 let name = &source.name;
-                report_plugin_selection(format!(
-                    "Warning: Native plugin '{name}' shadows Python plugin '{name}' ({}). Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete.",
-                    source.path.display()
-                ));
+                if !quiet {
+                    report_plugin_selection(format!(
+                        "Warning: Native plugin '{name}' shadows Python plugin '{name}' ({}). Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete.",
+                        source.path.display()
+                    ));
+                }
                 shadowed.push(name.clone());
-            } else if let Some(reason) = natives
-                .failure_for(&source.name)
-                .or(state.native_error.as_deref())
+            } else if !quiet
+                && let Some(reason) = natives
+                    .failure_for(&source.name)
+                    .or(state.native_error.as_deref())
             {
                 report_plugin_selection(format!(
                     "Error: Native plugin '{}' failed to open: {reason}. Using its Python copy at {}.",
@@ -506,11 +552,14 @@ impl Session {
         }
         for name in &entry_points {
             if natives.contains(name) && !shadowed.contains(name) {
-                report_plugin_selection(format!(
-                    "Warning: Native plugin '{name}' shadows Python entry-point plugin '{name}'. Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete."
-                ));
+                if !quiet {
+                    report_plugin_selection(format!(
+                        "Warning: Native plugin '{name}' shadows Python entry-point plugin '{name}'. Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete."
+                    ));
+                }
                 shadowed.push(name.clone());
-            } else if !natives.contains(name)
+            } else if !quiet
+                && !natives.contains(name)
                 && let Some(reason) = natives.failure_for(name).or(state.native_error.as_deref())
             {
                 report_plugin_selection(format!(

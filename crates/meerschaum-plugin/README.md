@@ -96,33 +96,44 @@ A plugin directory that is a Cargo crate (`plugin.toml`, `Cargo.toml`, `src/`) a
 up-to-date `lib<name>.<ext>` next to `plugin.toml` is built by the host (`source.rs`):
 `cargo build --release --manifest-path <dir>/Cargo.toml --target-dir <build>/<name>` with
 `CARGO_INCREMENTAL=0`, where `<build>` is `<root>/cache/native_build`. The plugins directory is
-written only by Cargo itself, and only `Cargo.lock` when it is missing or stale (the lock written
-during a build is included in the stamped fingerprint, so it does not cause a rebuild). `cargo` is `$CARGO` or the first one on `PATH`. The crate's package name must equal
+written only by Cargo itself, and only `Cargo.lock` when it is missing or stale (a newly created
+lock is included in the fingerprint; an existing `Cargo.lock` whose bytes change during a build
+triggers one more build against the settled lock). `cargo` is `$CARGO` or the first one on `PATH`. The crate's package name must equal
 the `plugin.toml` name and `[lib] crate-type` must contain `cdylib`; otherwise the plugin is
-skipped as invalid. Without `cargo` the plugin is skipped with `Warning: Skipping native plugin
-at '<dir>': it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or
-ship lib<name>.<ext>)`; a failed build is skipped with the last 20 lines of cargo's stderr. The
+skipped as invalid. Without `cargo` or after a failed build, the last working version or shipped
+library runs when available; without one, missing `cargo` skips the plugin with
+``Warning: Skipping native plugin at '<dir>': it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or ship lib<name>.<ext>)``
+and a failed build reports Cargo’s stderr starting at the first `error` line (or the tail if none). The
 other plugins still load.
 
 * **Fingerprint.** For a source plugin `Candidate::fingerprint` is the content hash of
   every file in the plugin directory except `target/`, hidden entries other than `.cargo/`, and shared
   libraries (so `include_str!` assets and `build.rs` inputs count; not mtimes,
-  so a checkout does not trigger a build). After a successful build the hash is written to
-  `<build>/<name>/mrsm-source-fingerprint`; a build is current when that stamp matches and the
-  library exists. The manifest cache keys on the same fingerprint, so a cache hit builds nothing.
-* **Library path.** `Candidate::library` is the file Cargo produced
-  (`<build>/<name>/release/lib<libname>.<ext>`; hyphens in the package name become underscores);
-  `Candidate::source_crate` is true and the manifest entry gets a `library` field with the path.
-* **Failed builds are remembered.** A failed build writes `<build>/<name>/mrsm-build-failed` with the
-  source fingerprint; until the sources change or the build directory is deleted the plugin is skipped
-  with `the last build failed; edit the sources or delete '<dir>' to retry` and cargo is not run.
-* **A shipped library.** If `lib<name>.<ext>` exists next to the sources it is used unless a build
-  input is newer than it; when it is stale and there is no `cargo`, it is still used, with a warning
-  (`Using native plugin at '<dir>': its library is older than the sources and was not rebuilt`).
+  so a checkout does not trigger a build). A verified build is placed atomically at
+  `<build>/<name>/good/<fingerprint>.<ext>`; its existence is the record of a current build. The
+  manifest cache keys on the same fingerprint, so a cache hit builds nothing.
+* **Library path.** Verified builds load from `<build>/<name>/good/<fingerprint>.<ext>`
+  (falling back to Cargo's `<build>/<name>/release/lib<libname>.<ext>` if the copy could not be
+  written, keeping Cargo's output free to rebuild on Windows and keeping the last few copies for
+  lazy loads); `Candidate::source_crate` is true and the manifest entry gets a `library` field with
+  the path. Ambient builds and verified `good/` hits also update `<build>/<name>/last-good.json`
+  scoped to the plugins folder (regardless of single-file or package layout) for fallback. When a
+  shipped (prebuilt) library is selected to run (including on install/upgrade verification),
+  `last-good.json` for that plugins folder is removed directly without taking the build lock so an
+  older source build does not come back later; a failed install or upgrade restores its remembered
+  pointer, and console uploads behave like edits and keep it.
+* **Failed builds are remembered.** A failed build writes `<build>/<name>/failed/<fingerprint>.txt`
+  with the compiler or loader output. Until the sources change, `mrsm verify plugins <name>` is run
+  (which ignores remembered failures and rebuilds), or the build directory is deleted, ordinary
+  discovery uses the last successful library or the shipped library with a warning, if available.
+* **A shipped library.** A repository install records the source fingerprint beside
+  `lib<name>.<ext>`. Without a record, the library is used unless a build input is newer than it;
+  when it is stale, there is no `cargo` and no later local build worked, it is still used, with a warning
+  (``Using native plugin at '<dir>': no `cargo` was found on PATH. Using the previous version of '<name>'.``).
 * **API.** `discover_report` / `discover_report_in(dirs, build_dir)` only scan: a source plugin that
   needs building comes back with `Candidate::build` set and no library yet.
-  `Discovery::build_pending` runs the builds (a failure moves the plugin to `skipped` with
-  `Skipped::source_crate`). `discover`, `cached_manifest(_report)` and `NativePlugins::open` build
+  `Discovery::build_pending` runs the builds (a failed build moves to `skipped` with
+  `Skipped::source_crate` only when no previous version can be used). `discover`, `cached_manifest(_report)` and `NativePlugins::open` build
   before they read the manifest, using `native_build` next to the cache file. Without an explicit
   build directory the root comes from `meerschaum-core`'s `Paths::from_env` (`MRSM_ROOT_DIR`).
   Path dependencies outside the plugin directory are not fingerprinted.

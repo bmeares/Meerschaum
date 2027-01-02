@@ -55,7 +55,10 @@ async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let instance = Arc::new(MemoryInstance::new("fixture"));
     let admin = instance.seed_user("admin", "pass", Some("admin"));
-    let cfg: ServerConfig = common::config(dir.path());
+    let mut cfg: ServerConfig = common::config(dir.path());
+    cfg.plugins_dirs = vec![dir.path().join("plugins")];
+    cfg.no_webterm = false;
+    cfg.registration_plugins = true;
     let jobs = Arc::new(RecordingJobs::default());
     let unpacks = Arc::new(Unpacks::default());
     let state = AppState::builder(cfg, instance.clone())
@@ -332,4 +335,55 @@ async fn an_administrator_installs_from_this_server_with_a_read_only_bearer() {
         "{}",
         r.text()
     );
+}
+
+#[tokio::test]
+async fn build_requires_authoring_rights_and_runs_only_the_named_verification() {
+    let f = fixture().await;
+    let admin = login(&f.app, "admin", "pass", None).await;
+    let member = team(&f, "Lab", &["lena"], true, true, &["gauge"]).await;
+    let plugins = f._dir.path().join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(plugins.join("gauge.rs"), "").unwrap();
+    let build = json!({"action":"build"});
+    assert_eq!(
+        act(&f, &member, "gauge", build.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        act(&f, &admin, "-h", build.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(act(&f, &admin, "gauge", build).await.status, StatusCode::OK);
+    let (_, args, properties) = only(&f);
+    assert_eq!(args, ["verify", "plugins", "gauge"]);
+    assert_eq!(
+        text(properties["mrsm_execution"].as_map().unwrap(), "action").as_deref(),
+        Some("build")
+    );
+    assert!(started(&f).is_empty());
+}
+
+#[tokio::test]
+async fn build_is_refused_for_non_administrators_and_isolated_teams() {
+    let f = fixture().await;
+    let writer = team(&f, "Lab", &["lena"], false, true, &["gauge"]).await;
+    let isolated = team(&f, "Vault", &["vic"], true, true, &["vault_tool"]).await;
+    let plugins = f._dir.path().join("plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(plugins.join("gauge.rs"), "").unwrap();
+    let team_plugins = f._dir.path().join("team_plugins");
+    std::fs::create_dir_all(&team_plugins).unwrap();
+    std::fs::write(team_plugins.join("vault_tool.rs"), "").unwrap();
+    let build = json!({"action": "build"});
+    assert_eq!(
+        act(&f, &writer, "gauge", build.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        act(&f, &isolated, "vault_tool", build).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(created(&f).is_empty());
+    assert!(started(&f).is_empty());
 }

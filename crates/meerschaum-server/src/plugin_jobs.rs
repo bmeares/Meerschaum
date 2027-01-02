@@ -22,6 +22,7 @@ pub(crate) enum PluginAction {
     Reinstall,
     Update,
     Uninstall,
+    Build,
 }
 
 impl PluginAction {
@@ -32,6 +33,7 @@ impl PluginAction {
             "reinstall" => PluginAction::Reinstall,
             "update" => PluginAction::Update,
             "uninstall" => PluginAction::Uninstall,
+            "build" => PluginAction::Build,
             _ => return None,
         })
     }
@@ -43,6 +45,7 @@ impl PluginAction {
             PluginAction::Reinstall => "reinstall",
             PluginAction::Update => "update",
             PluginAction::Uninstall => "uninstall",
+            PluginAction::Build => "build",
         }
     }
 }

@@ -329,6 +329,7 @@ pub struct Repo {
 /// What the repository received through `POST` and `DELETE` (and the attributes it serves).
 #[derive(Default)]
 pub struct WriteState {
+    targets: HashMap<String, (Vec<u8>, String)>,
     /// `POST /plugins/<name>?...`: the raw request (head and body) per plugin.
     pub uploads: HashMap<String, Vec<u8>>,
     /// Plugin names removed with `DELETE /plugins/<name>`.
@@ -367,6 +368,14 @@ impl Repo {
             }
         });
         repo
+    }
+
+    pub fn target(&self, name: &str, bytes: Vec<u8>, digest: String) {
+        self.state
+            .lock()
+            .unwrap()
+            .targets
+            .insert(name.into(), (bytes, digest));
     }
 
     /// Publish (or replace) a plugin archive.
@@ -527,8 +536,17 @@ fn serve(
             ("200 OK", content_type, body)
         }
     };
+    let mut extra = String::new();
+    let mut body = body;
+    if let ["plugins", name] = segments.as_slice()
+        && head.to_ascii_lowercase().contains("x-mrsm-plugin-target:")
+        && let Some((binary, digest)) = state.lock().unwrap().targets.get(*name)
+    {
+        body = binary.clone();
+        extra = format!("x-mrsm-plugin-source-sha256: {digest}\r\n");
+    }
     let header = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{extra}Content-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
