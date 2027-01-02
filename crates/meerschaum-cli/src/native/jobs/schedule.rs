@@ -34,7 +34,8 @@ pub fn run_schedule_jittered(
     noun: &str,
     mut action: impl FnMut(&mut Runtime<'_>) -> SuccessTuple,
 ) -> SuccessTuple {
-    let now = chrono::Utc::now().fixed_offset();
+    use chrono::SubsecRound;
+    let now = chrono::Utc::now().fixed_offset().trunc_subsecs(6);
     // A job process (`MRSM_DAEMON_ID` is the job name) keeps its schedule per root: a restart
     // resumes the recorded next fire time instead of re-anchoring the cadence. Foreground runs
     // have no job name and keep nothing.
@@ -61,23 +62,32 @@ pub fn run_schedule_jittered(
     let stop = stop_requested_flag();
     let start = Instant::now();
     let scheduler = job.as_ref().map(|_| job_scheduler(rt));
-    let mut pending = match (&scheduler, &job) {
+    let saved = match (&scheduler, &job) {
         (Some(scheduler), Some(job)) => scheduler
             .state(job)
             .filter(|s| s.schedule == schedule)
-            .and_then(|s| s.next_fire)
-            .filter(|next| *next > now),
+            .and_then(|s| {
+                s.next_fire
+                    .filter(|next| *next > now)
+                    .map(|next| (next, s.anchor))
+            }),
         _ => None,
     };
+    let mut pending = saved.map(|(next, _)| next);
     let resumed = pending.is_some();
-    if let Some(resumed) = pending {
-        // Keep the cadence of the resumed fire: an interval (`daily`) drawn from this process's
-        // start would put the fire after it one restart-to-fire gap early.
-        match meerschaum_jobs::parse_schedule_resumed(schedule, resumed, Some(spec)) {
-            Ok(t) => trigger = t,
-            Err(e) => return SuccessTuple::fail(e.py_message()),
+    let anchor = match saved {
+        Some((resumed_fire, saved_anchor)) => {
+            match meerschaum_jobs::resume_schedule(schedule, resumed_fire, saved_anchor, Some(spec))
+            {
+                Ok((t, anchor)) => {
+                    trigger = t;
+                    anchor
+                }
+                Err(e) => return SuccessTuple::fail(e.py_message()),
+            }
         }
-    }
+        None => now,
+    };
     let mut finished = false;
     let mut warned_write_error = false;
     if !resumed && !stop.load(Ordering::SeqCst) {
@@ -85,7 +95,7 @@ pub fn run_schedule_jittered(
         if let Some(first) = pending {
             if first > now
                 && let (Some(scheduler), Some(job)) = (&scheduler, &job)
-                && let Err(err) = scheduler.record_planned(job, schedule, first)
+                && let Err(err) = scheduler.record_planned(job, schedule, first, anchor)
             {
                 warn_record_error(rt, &mut warned_write_error, &err);
             }
@@ -133,7 +143,7 @@ pub fn run_schedule_jittered(
         if let (Some(scheduler), Some(job)) = (&scheduler, &job) {
             // Recorded with the offset of the fire it served (the schedule's zone, if any).
             let fired = chrono::Utc::now().with_timezone(next.offset());
-            if let Err(err) = scheduler.record_fire(job, schedule, fired, pending) {
+            if let Err(err) = scheduler.record_fire(job, schedule, fired, pending, anchor) {
                 warn_record_error(rt, &mut warned_write_error, &err);
             }
         }
@@ -155,6 +165,8 @@ fn job_scheduler(rt: &mut Runtime<'_>) -> RootScheduler {
     }
 }
 
+/// Follows `meerschaum_core::team_scope::sandbox::job_work_dir_from_env`, reading from `rt.env`
+/// instead of `std::env` so `Runtime` callers and tests can inject environment variables.
 fn team_job_work_dir(rt: &Runtime<'_>) -> Option<std::path::PathBuf> {
     use meerschaum_core::team_scope::{sandbox, source_namespace};
     // Remote team-executor launches use a per-launch source namespace and a durable writable

@@ -383,23 +383,13 @@ pub fn parse_schedule_in(
     spec: Option<JitterSpec<'_>>,
     env: &ParseEnv,
 ) -> Result<(Trigger, Vec<String>), ScheduleError> {
-    parse_schedule_in_with(schedule, now, spec, env, false)
-}
-
-fn parse_schedule_in_with(
-    schedule: &str,
-    now: Fire,
-    spec: Option<JitterSpec<'_>>,
-    env: &ParseEnv,
-    resumed: bool,
-) -> Result<(Trigger, Vec<String>), ScheduleError> {
     let (base, suffix, zone) = split_clauses(schedule)?;
     let offset_us = jitter_us(&base, suffix, spec);
     let mut warnings = Vec::new();
     let clause = zone
         .map(|text| parse_zone_clause(&text, env, &mut warnings))
         .transpose()?;
-    let trigger = parse_schedule_unjittered(&base, now, env, &mut warnings, clause, resumed)?;
+    let trigger = parse_schedule_unjittered(&base, now, env, &mut warnings, clause)?;
     if offset_us == 0 {
         return Ok((trigger, warnings));
     }
@@ -415,10 +405,10 @@ fn jitter_us(base: &str, suffix: Option<f64>, spec: Option<JitterSpec<'_>>) -> i
 }
 
 /// [`parse_schedule_jittered`] for a job that resumes `fire`, a fire time an earlier process
-/// drew from this schedule: relative starts (`now`, `in ...`, `today`, `tomorrow`, and bare times
-/// without a date) are not evaluated again—the unjittered saved fire is the anchor—while an
-/// absolute start with a calendar date (such as `monthly starting 2026-01-31`) keeps its anchor
-/// date. Any zone (`tz <zone>` or a host abbreviation) and jitter offset are preserved.
+/// drew from this schedule: the trigger is anchored there, so `next_after(fire)` keeps the
+/// cadence of that fire (`daily` stays 24 hours after it, `daily tz local` stays at its wall-clock
+/// time across a daylight-saving change) instead of starting over from the restart. Cron fields
+/// and an explicit `starting` time do not depend on the anchor.
 pub fn parse_schedule_resumed(
     schedule: &str,
     fire: Fire,
@@ -436,7 +426,60 @@ pub fn parse_schedule_resumed_in(
 ) -> Result<Trigger, ScheduleError> {
     let (base, suffix, _) = split_clauses(schedule)?;
     let offset_us = jitter_us(&base, suffix, spec);
-    parse_schedule_in_with(schedule, add_us(fire, -offset_us), spec, env, true).map(|(t, _)| t)
+    parse_schedule_in(schedule, add_us(fire, -offset_us), spec, env).map(|(t, _)| t)
+}
+
+/// [`parse_schedule_jittered`] rebuilt from `anchor`, the moment the schedule was first parsed:
+/// `today` is the date of `anchor` in the process's local zone so relative starts (including
+/// bare times such as `starting 11:00`) produce the exact same sequence across restarts.
+pub fn parse_schedule_anchored(
+    schedule: &str,
+    anchor: Fire,
+    spec: Option<JitterSpec<'_>>,
+) -> Result<Trigger, ScheduleError> {
+    parse_schedule_anchored_in(schedule, anchor, spec, &ParseEnv::process())
+}
+
+fn parse_schedule_anchored_in(
+    schedule: &str,
+    anchor: Fire,
+    spec: Option<JitterSpec<'_>>,
+    env: &ParseEnv,
+) -> Result<Trigger, ScheduleError> {
+    let today = match &env.local {
+        Some(zone) => zone.today(anchor.to_utc()),
+        None => env
+            .host
+            .map(|tz| anchor.with_timezone(&tz).date_naive())
+            .unwrap_or_else(|| anchor.with_timezone(&chrono::Local).date_naive()),
+    };
+    let anchored_env = ParseEnv {
+        today,
+        ..env.clone()
+    };
+    parse_schedule_in(schedule, anchor, spec, &anchored_env).map(|(t, _)| t)
+}
+
+/// Rebuild a job's trigger when resuming a persisted future `fire`.
+///
+/// With `Some(anchor)` this calls [`parse_schedule_anchored`], reproducing the uninterrupted
+/// sequence. With `None` (a record written by 5.3.2 without `anchor`) it matches
+/// [`parse_schedule_resumed`] and returns the unjittered fire moment as the anchor to persist
+/// for later restarts.
+pub fn resume_schedule(
+    schedule: &str,
+    fire: Fire,
+    anchor: Option<Fire>,
+    spec: Option<JitterSpec<'_>>,
+) -> Result<(Trigger, Fire), ScheduleError> {
+    if let Some(anchor) = anchor {
+        return Ok((parse_schedule_anchored(schedule, anchor, spec)?, anchor));
+    }
+    let (base, suffix, _) = split_clauses(schedule)?;
+    let anchor = add_us(fire, -jitter_us(&base, suffix, spec));
+    let trigger =
+        parse_schedule_in(schedule, anchor, spec, &ParseEnv::process()).map(|(t, _)| t)?;
+    Ok((trigger, anchor))
 }
 
 /// The longest gap between a schedule's next few fire times, in seconds (`every 10 minutes`:
@@ -475,7 +518,6 @@ fn parse_schedule_unjittered(
     env: &ParseEnv,
     warnings: &mut Vec<String>,
     clause: Option<Option<ScheduleZone>>,
-    resumed: bool,
 ) -> Result<Trigger, ScheduleError> {
     let schedule = canonicalize_starting_keyword(schedule);
     let info = parse_start(
@@ -485,11 +527,7 @@ fn parse_schedule_unjittered(
         warnings,
         clause.flatten().as_ref(),
     )?;
-    let (starting_ts, wall) = if resumed && !info.has_date {
-        (now, None)
-    } else {
-        (info.fire, info.wall)
-    };
+    let starting_ts = info.fire;
     // The zone the triggers step in: the clause's, else the host's when the start was written
     // with one of its abbreviations (v4's `tzlocal()`), else none (a fixed offset).
     let zone = match clause {
@@ -499,7 +537,7 @@ fn parse_schedule_unjittered(
     };
     let start = zone.map(|z| Start {
         fire: starting_ts,
-        wall: wall.unwrap_or_else(|| z.wall(&starting_ts)),
+        wall: info.wall.unwrap_or_else(|| z.wall(&starting_ts)),
     });
     // The start's wall-clock fields (a named weekday or month keeps the start's minute).
     let anchor = start.map_or(starting_ts.naive_local(), |s| s.wall);
@@ -671,9 +709,6 @@ struct StartInfo {
     wall: Option<NaiveDateTime>,
     /// Whether the time carried an abbreviation of the host's zone (dateutil's `tzlocal()`).
     local: bool,
-    /// Whether the starting text named an explicit calendar date (not `now`, `in ...`, `today`,
-    /// `tomorrow`, or a bare time).
-    has_date: bool,
 }
 
 /// The starting time of `schedule`. Without `zone` this is v4's `parse_start_time`; with a zone
@@ -696,18 +731,16 @@ fn parse_start(
     .trim();
     let now = now.unwrap_or_else(|| chrono::Utc::now().fixed_offset());
     let err = ScheduleError::StartTime;
-    let instant = |fire: Fire, has_date: bool| StartInfo {
+    let instant = |fire: Fire| StartInfo {
         fire,
         wall: None,
         local: false,
-        has_date,
     };
     // A wall time on the zone's clock.
-    let in_zone = |zone: &ScheduleZone, wall: NaiveDateTime, has_date: bool| StartInfo {
+    let in_zone = |zone: &ScheduleZone, wall: NaiveDateTime| StartInfo {
         fire: zone.start_instant(wall),
         wall: Some(wall),
         local: false,
-        has_date,
     };
     // dateutil fills a bare time with today's date: the zone's today under `tz`.
     let zone_env;
@@ -722,7 +755,7 @@ fn parse_start(
         None => env,
     };
     let starting = if starting_str == "now" {
-        instant(now, false)
+        instant(now)
     } else if starting_str.starts_with("in ") {
         let replaced = starting_str.replace("in ", "");
         let delta_vals: Vec<&str> = replaced.splitn(2, ' ').collect();
@@ -737,7 +770,7 @@ fn parse_start(
             ))
         })?;
         let us = timedelta_us(&unit, num).map_err(err)?;
-        instant(add_us(now, us), false)
+        instant(add_us(now, us))
     } else if starting_str.contains("tomorrow") || starting_str.contains("today") {
         let is_tomorrow = starting_str.contains("tomorrow");
         let time_str = starting_str
@@ -762,34 +795,31 @@ fn parse_start(
                 } else {
                     date
                 };
-                in_zone(zone, date.and_time(NaiveTime::MIN) + clock, false)
+                in_zone(zone, date.and_time(NaiveTime::MIN) + clock)
             }
             None => {
                 // `round_time(now, timedelta(days=1))`: midnight of `now`'s wall-clock date.
                 let today = combine(now.date_naive(), NaiveTime::MIN, *now.offset())
                     .ok_or_else(|| err("Invalid date.".to_string()))?;
                 let tomorrow = today + Duration::days(1);
-                instant((if is_tomorrow { tomorrow } else { today }) + clock, false)
+                instant((if is_tomorrow { tomorrow } else { today }) + clock)
             }
         }
     } else {
-        let (parsed, local, has_date) =
-            parse_datetime_flagged(starting_str, env, warnings).map_err(err)?;
+        let (parsed, local) = parse_datetime_flagged(starting_str, env, warnings).map_err(err)?;
         match (parsed, zone) {
-            (Parsed::Naive(n), Some(zone)) => in_zone(zone, n, has_date),
+            (Parsed::Naive(n), Some(zone)) => in_zone(zone, n),
             (Parsed::Naive(n), None) => instant(
                 FixedOffset::east_opt(0)
                     .and_then(|utc| utc.from_local_datetime(&n).single())
                     .ok_or_else(|| err("Invalid datetime.".to_string()))?,
-                has_date,
             ),
-            (Parsed::Aware(a), Some(_)) => instant(a, has_date),
+            (Parsed::Aware(a), Some(_)) => instant(a),
             // The written wall time on the host's clock (its offset is the zone's on that date).
             (Parsed::Aware(a), None) => StartInfo {
                 fire: a,
                 wall: local.then(|| a.naive_local()),
                 local,
-                has_date,
             },
         }
     };

@@ -246,18 +246,62 @@ fn a_resumed_fire_keeps_its_cadence() {
 }
 
 #[test]
-fn resumed_schedules_match_uninterrupted_sequence_for_relative_and_absolute_starts() {
-    let origin = chrono::DateTime::parse_from_rfc3339("2026-01-15T20:00:00+00:00").unwrap();
-    let env = ParseEnv::in_zone(
-        "America/New_York",
-        origin.to_utc(),
-        NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
-    );
+fn anchored_rebuild_matches_uninterrupted_sequence_across_all_schedules() {
+    let ny = |ts: &str| {
+        let origin = chrono::DateTime::parse_from_rfc3339(ts).unwrap();
+        let local = LocalZone::from_name("America/New_York", origin.to_utc()).unwrap();
+        let env = ParseEnv {
+            today: local.today(origin.to_utc()),
+            host: Some(local.tz()),
+            local: Some(Arc::new(local)),
+        };
+        (origin, env)
+    };
     let spec = JitterSpec {
         default_seconds: 0.0,
         seed: "job",
     };
+
+    let verify = |schedule: &str, origin: Fire, env: &ParseEnv, resume_indices: &[usize]| {
+        let max_idx = resume_indices.iter().copied().max().unwrap_or(0);
+        let need = max_idx + 26;
+        let (mut uninterrupted, _) = parse_schedule_in(schedule, origin, Some(spec), env).unwrap();
+        // A running job calls `next()` once and then `next_after(previous)` after every run.
+        let mut seq = Vec::with_capacity(need);
+        let mut cur = uninterrupted.next().unwrap();
+        seq.push(cur);
+        for _ in 1..need {
+            cur = uninterrupted.next_after(cur).unwrap();
+            seq.push(cur);
+        }
+        for &idx in resume_indices {
+            let saved = seq[idx];
+            // Give the restarted process a deliberately different `today` (30 days later) to prove
+            // `parse_schedule_anchored_in` derives `today` from `origin` in the local zone.
+            let later_env = ParseEnv {
+                today: env.today + Duration::days(30),
+                ..env.clone()
+            };
+            let mut rebuilt =
+                parse_schedule_anchored_in(schedule, origin, Some(spec), &later_env).unwrap();
+            let mut got = Vec::with_capacity(25);
+            let mut prev = saved;
+            for _ in 0..25 {
+                prev = rebuilt.next_after(prev).unwrap();
+                got.push(prev);
+            }
+            assert_eq!(
+                got,
+                &seq[idx + 1..idx + 26],
+                "schedule={schedule:?} origin={origin} resumed at seq[{idx}]={saved}"
+            );
+        }
+    };
+
+    // Standard origin (regular winter day): 25+ runs compared after runs 0, 1, 5, and 20.
+    let (origin, env) = ny("2026-01-15T20:00:00+00:00");
     let cases = [
+        // Relative, calendar, zoned, jittered, and cron schedules
         "every 20 seconds starting in 4 seconds",
         "weekly starting 11:00 tomorrow",
         "daily starting 11:00 tomorrow",
@@ -270,29 +314,127 @@ fn resumed_schedules_match_uninterrupted_sequence_for_relative_and_absolute_star
         "every 6 hours starting 11:00 EST",
         "every 20 seconds starting in 4 seconds jitter 5 seconds",
         "30 3 * * *",
+        // Combined (`or`, `&`) and named-frequency schedules
+        "every 4 seconds or every 6 seconds starting 04:17:53",
+        "every 4 seconds & every 6 seconds starting 04:17:53",
+        "daily starting 02:30 tz America/New_York",
+        "every 30 minutes starting 00:30 tz America/New_York",
+        "mon",
+        "jan",
+        // Clock-change, local-zone, and sub-day schedules
+        "daily starting 02:30 tomorrow tz local",
+        "daily starting 02:30 EST",
+        "every 12 hours starting 02:30 tz America/New_York",
+        "monthly starting 02:30 tz America/New_York",
+        "daily starting 02:00 tz America/New_York",
+        "weekly starting 02:30 tomorrow tz America/New_York",
+        "every 90 minutes",
+        "every 6 hours or every 8 hours starting 11:00",
+        // Pipe-combined (`|`) and afternoon-anchored schedules
+        "daily | 25 4 * * * starting 06:00",
+        "every 10 seconds | every 15 seconds starting 00:00",
+        "mon | 0 12 * * * starting 11:30",
+        "every 12 hours starting 14:30 tz America/New_York",
     ];
     for schedule in cases {
-        let (mut uninterrupted, _) = parse_schedule_in(schedule, origin, Some(spec), &env).unwrap();
-        let seq: Vec<Fire> = (0..5).map(|_| uninterrupted.next().unwrap()).collect();
+        verify(schedule, origin, &env, &[0, 1, 5, 20]);
+    }
 
-        // Resume before the first run (at `seq[0]`) and after a later run (at `seq[1]`).
-        for idx in [0usize, 1] {
-            let saved = seq[idx];
-            // Advance `env.today` to the saved fire's date, as a process restarting on that day sees.
-            let later_env =
-                ParseEnv::in_zone("America/New_York", saved.to_utc(), saved.date_naive());
-            let mut resumed =
-                parse_schedule_resumed_in(schedule, saved, Some(spec), &later_env).unwrap();
-            let got = [
-                resumed.next_after(saved).unwrap(),
-                resumed.next().unwrap(),
-                resumed.next().unwrap(),
-            ];
-            assert_eq!(
-                got,
-                [seq[idx + 1], seq[idx + 2], seq[idx + 3]],
-                "schedule={schedule:?} resumed at seq[{idx}]={saved}"
-            );
+    // Late-evening anchor where UTC date (Jan 16) differs from local America/New_York date (Jan 15).
+    let (late_origin, late_env) = ny("2026-01-16T03:30:00+00:00");
+    assert_eq!(
+        late_env.today,
+        NaiveDate::from_ymd_opt(2026, 1, 15).unwrap()
+    );
+    for schedule in [
+        "every 5 hours starting 11:00",
+        "daily starting 02:30 EST",
+        "daily starting 02:30 tomorrow tz local",
+    ] {
+        verify(schedule, late_origin, &late_env, &[0, 1, 5, 20]);
+    }
+
+    // Spring-forward (2026-03-08, 2027-03-14) and autumn fall-back (2026-11-01): resume directly
+    // on the shifted / repeated clock-change runs.
+    let (spring_2026, env_s26) = ny("2026-03-07T12:00:00-05:00");
+    let (spring_2027, env_s27) = ny("2027-03-13T12:00:00-05:00");
+    let (autumn_2026, env_a26) = ny("2026-10-31T12:00:00-04:00");
+    for (start_at, zenv) in [
+        (spring_2026, &env_s26),
+        (spring_2027, &env_s27),
+        (autumn_2026, &env_a26),
+    ] {
+        for schedule in [
+            "daily starting 02:30 tz America/New_York",
+            "daily starting 02:30 tomorrow tz local",
+            "daily starting 02:30 EST",
+            "daily starting 01:30 tz America/New_York",
+            "daily starting 02:00 tz America/New_York",
+            "every 12 hours starting 02:30 tz America/New_York",
+            "every 12 hours starting 14:30 tz America/New_York",
+            "weekly starting 02:30 tomorrow tz America/New_York",
+            "every 6 hours or every 8 hours starting 11:00",
+        ] {
+            verify(schedule, start_at, zenv, &[0, 1, 2, 3, 5, 20]);
         }
     }
+    // Monthly anchored one month before each clock-change day so seq[0] lands on the change day.
+    for ts in [
+        "2026-02-08T12:00:00-05:00",
+        "2027-02-14T12:00:00-05:00",
+        "2026-10-01T12:00:00-04:00",
+    ] {
+        let (start_at, zenv) = ny(ts);
+        verify(
+            "monthly starting 02:30 tz America/New_York",
+            start_at,
+            &zenv,
+            &[0, 1, 5, 20],
+        );
+    }
+    // Sub-hourly / 90-minute schedules anchored just past midnight on each clock-change day so
+    // seq[0..=6] steps directly through the spring gap and the repeated autumn hour.
+    for ts in [
+        "2026-03-08T00:15:00-05:00",
+        "2027-03-14T00:15:00-05:00",
+        "2026-11-01T00:15:00-04:00",
+    ] {
+        let (start_at, zenv) = ny(ts);
+        for schedule in [
+            "every 30 minutes starting 00:30 tz America/New_York",
+            "every 90 minutes",
+        ] {
+            verify(schedule, start_at, &zenv, &[0, 1, 2, 3, 4, 5, 6, 20]);
+        }
+    }
+}
+
+#[test]
+fn anchored_rebuild_reflects_changed_default_jitter() {
+    let origin = chrono::DateTime::parse_from_rfc3339("2026-01-15T08:00:00+00:00").unwrap();
+    let env = ParseEnv {
+        local: None,
+        today: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+        host: None,
+    };
+    let schedule = "daily starting 11:00";
+    let with_jitter = JitterSpec {
+        default_seconds: 600.0,
+        seed: "jitter-job",
+    };
+    let (mut first_run, _) = parse_schedule_in(schedule, origin, Some(with_jitter), &env).unwrap();
+    let saved = first_run.next().unwrap();
+    let base = chrono::DateTime::parse_from_rfc3339("2026-01-15T11:00:00+00:00").unwrap();
+    assert!(saved > base, "expected non-zero jitter offset: {saved}");
+
+    // Restart with default jitter changed to 0: the next run snaps back to 11:00:00.
+    let no_jitter = JitterSpec {
+        default_seconds: 0.0,
+        seed: "jitter-job",
+    };
+    let mut rebuilt = parse_schedule_anchored_in(schedule, origin, Some(no_jitter), &env).unwrap();
+    assert_eq!(
+        rebuilt.next_after(saved),
+        Some(chrono::DateTime::parse_from_rfc3339("2026-01-16T11:00:00+00:00").unwrap())
+    );
 }

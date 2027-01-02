@@ -48,6 +48,8 @@ pub struct ScheduleState {
     pub last_fire: Option<Fire>,
     /// The next fire time recorded after it.
     pub next_fire: Option<Fire>,
+    /// The moment the schedule was first parsed (`None` in records written before 5.3.3).
+    pub anchor: Option<Fire>,
 }
 
 fn encode_key(key: &str) -> String {
@@ -147,6 +149,10 @@ impl RootScheduler {
                 .get("next_fire")
                 .and_then(|v| v.as_str())
                 .and_then(parse_fire),
+            anchor: value
+                .get("anchor")
+                .and_then(|v| v.as_str())
+                .and_then(parse_fire),
         })
     }
 
@@ -156,6 +162,7 @@ impl RootScheduler {
         schedule: &str,
         last: Option<Fire>,
         next: Option<Fire>,
+        anchor: Fire,
     ) -> std::io::Result<()> {
         let path = self.schedule_path(name);
         if let Some(parent) = path.parent() {
@@ -174,29 +181,38 @@ impl RootScheduler {
             "schedule": schedule,
             "last_fire": last.map(|f| isoformat(&f)),
             "next_fire": next.map(|n| isoformat(&n)),
+            "anchor": isoformat(&anchor),
         });
         write_atomic(&path, value.to_string().as_bytes())
     }
 
-    /// Persist a fire of `name`'s `schedule` and the next fire time after it.
+    /// Persist a fire of `name`'s `schedule`, the next fire time after it, and the `anchor`
+    /// moment from which the schedule was originally parsed.
     pub fn record_fire(
         &self,
         name: &str,
         schedule: &str,
         fired: Fire,
         next: Option<Fire>,
+        anchor: Fire,
     ) -> std::io::Result<()> {
-        self.write_state(name, schedule, Some(fired), next)
+        self.write_state(name, schedule, Some(fired), next, anchor)
     }
 
     /// Persist a planned future run before it fires (keeping any prior `last_fire` of the same
-    /// schedule, or `None` before the first run).
-    pub fn record_planned(&self, name: &str, schedule: &str, next: Fire) -> std::io::Result<()> {
+    /// schedule, or `None` before the first run) along with the schedule's `anchor`.
+    pub fn record_planned(
+        &self,
+        name: &str,
+        schedule: &str,
+        next: Fire,
+        anchor: Fire,
+    ) -> std::io::Result<()> {
         let last = self
             .state(name)
             .filter(|s| s.schedule == schedule)
             .and_then(|s| s.last_fire);
-        self.write_state(name, schedule, last, Some(next))
+        self.write_state(name, schedule, last, Some(next), anchor)
     }
 
     /// Forget `name`'s persisted schedule state.
@@ -338,7 +354,7 @@ mod tests {
         let s = RootScheduler::for_root(dir.path());
         let now = fire("2026-01-01T00:00:00+00:00");
         let first = s.next_fire("job", "every 1 hour", now).unwrap().unwrap();
-        s.record_fire("job", "every 1 hour", now, Some(first))
+        s.record_fire("job", "every 1 hour", now, Some(first), now)
             .unwrap();
         // A restart half an hour later resumes the recorded time.
         let later = fire("2026-01-01T00:30:00+00:00");

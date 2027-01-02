@@ -43,16 +43,16 @@ pub fn parse_datetime_in(
     env: &ParseEnv,
     warnings: &mut Vec<String>,
 ) -> Result<Parsed, String> {
-    parse_datetime_flagged(s, env, warnings).map(|(parsed, _, _)| parsed)
+    parse_datetime_flagged(s, env, warnings).map(|(parsed, _)| parsed)
 }
 
-/// [`parse_datetime_in`], whether the zone was an abbreviation of the host's zone
-/// (dateutil's `tzlocal()`), and whether the string carried an explicit calendar date.
+/// [`parse_datetime_in`], and whether the zone was an abbreviation of the host's zone
+/// (dateutil's `tzlocal()`).
 pub(super) fn parse_datetime_flagged(
     s: &str,
     env: &ParseEnv,
     warnings: &mut Vec<String>,
-) -> Result<(Parsed, bool, bool), String> {
+) -> Result<(Parsed, bool), String> {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(
@@ -146,9 +146,7 @@ pub(super) fn parse_datetime_flagged(
     let naive = NaiveDateTime::new(date, time);
     let rest = caps.name("rest").map_or("", |m| m.as_str());
     let tz = parse_tz_tail(rest, has_time).ok_or_else(unknown)?;
-    build_tzaware(naive, tz, env, warnings)
-        .map(|(parsed, local)| (parsed, local, has_date))
-        .ok_or_else(unknown)
+    build_tzaware(naive, tz, env, warnings).ok_or_else(unknown)
 }
 
 /// `res.tzname` / `res.tzoffset` after dateutil read the text behind a time.

@@ -152,6 +152,7 @@ fn a_resumed_fire_runs_once_and_the_next_one_follows_it() {
             schedule,
             now - TimeDelta::hours(1),
             Some(resumed),
+            resumed - TimeDelta::hours(1),
         )
         .unwrap();
 
@@ -380,8 +381,11 @@ fn a_sandboxed_team_job_keeps_its_schedule_across_restarts() {
     );
     assert!(planned.next_fire.is_some());
     fx.cli(&["stop", "jobs", fx.name, "-y"], true);
+    let anchor = Utc::now().fixed_offset().trunc_subsecs(6) - TimeDelta::days(1);
     let imminent = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::seconds(2);
-    sched.record_planned(fx.name, schedule, imminent).unwrap();
+    sched
+        .record_planned(fx.name, schedule, imminent, anchor)
+        .unwrap();
     fx.cli(&["start", "jobs", fx.name, "-y"], true);
     let after = fx.wait("resumed planned first run", 15, || {
         let rec = health::read_record(&laps).filter(|r| r.laps >= 1)?;
@@ -389,22 +393,28 @@ fn a_sandboxed_team_job_keeps_its_schedule_across_restarts() {
         Some(rec)
     });
     assert_eq!(after.laps, 1);
-    assert_eq!(
-        sched.state(fx.name).and_then(|s| s.next_fire),
-        Some(imminent + TimeDelta::days(1))
-    );
+    let final_state = sched.state(fx.name).unwrap();
+    assert_eq!(final_state.anchor, Some(anchor));
+    assert!(final_state.next_fire.is_some_and(|n| n > imminent));
 }
 
-#[test]
-fn ordinary_planned_first_run_legacy_record_hostile_warn_once_and_source_namespace() {
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    use chrono::{SubsecRound, TimeDelta, Utc};
-    use meerschaum_core::team_scope::{sandbox, source_namespace};
-    use std::io::Write;
-    use std::sync::{Arc, Mutex};
+fn stop_in(ms: u64) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        stop_requested_flag().store(true, Ordering::SeqCst);
+    })
+}
 
-    struct Buf(Arc<Mutex<Vec<u8>>>);
-    impl Write for Buf {
+fn run_with_opts(
+    root: &std::path::Path,
+    env: fn(&str) -> Option<String>,
+    schedule: &str,
+    jitter: Option<f64>,
+    max_runs: usize,
+    err_sink: Option<std::sync::Arc<std::sync::Mutex<Vec<u8>>>>,
+) -> usize {
+    struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(b);
             Ok(b.len())
@@ -413,139 +423,254 @@ fn ordinary_planned_first_run_legacy_record_hostile_warn_once_and_source_namespa
             Ok(())
         }
     }
-    static ENV: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
-    fn team_env(key: &str) -> Option<String> {
-        let s = ENV.lock().unwrap();
-        match key {
-            "MRSM_DAEMON_ID" => Some("team-check".into()),
-            k if k == sandbox::SPEC_VAR => s.0.clone(),
-            k if k == source_namespace::ENV => s.1.clone(),
-            _ => None,
-        }
+    let mut out = Vec::new();
+    let mut rt = Runtime::new(DateContext::system(), 80, &mut out, env);
+    if let Some(buf) = err_sink {
+        rt.err = Box::new(Buf(buf));
     }
-    let stop_in = |ms: u64| {
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(ms));
-            stop_requested_flag().store(true, Ordering::SeqCst);
-        })
-    };
+    let mut opts = ConfigOptions::with_env(vec![
+        ("MRSM_ROOT_DIR".into(), root.to_string_lossy().into_owned()),
+        (
+            "MRSM_PLUGINS_DIR".into(),
+            root.join("plugins").to_string_lossy().into_owned(),
+        ),
+    ]);
+    opts.allow_writes = true;
+    opts.home = root.to_path_buf();
+    rt.config = Some(Config::new(opts).unwrap());
+    stop_requested_flag().store(false, Ordering::SeqCst);
+    let mut runs = 0usize;
+    let res = meerschaum_cli::native::jobs::run_schedule_jittered(
+        &mut rt,
+        schedule,
+        jitter,
+        "run",
+        |_| {
+            runs += 1;
+            if runs >= max_runs {
+                stop_requested_flag().store(true, Ordering::SeqCst);
+            }
+            SuccessTuple::success()
+        },
+    );
+    stop_requested_flag().store(false, Ordering::SeqCst);
+    assert!(res.success, "{res:?}");
+    runs
+}
 
-    // Planned first run on ordinary job + legacy `.internal/schedules/<hex>.json` resume.
+static TEAM_ENV: std::sync::Mutex<(Option<String>, Option<String>)> =
+    std::sync::Mutex::new((None, None));
+
+fn team_env(key: &str) -> Option<String> {
+    use meerschaum_core::team_scope::{sandbox, source_namespace};
+    let s = TEAM_ENV.lock().unwrap();
+    match key {
+        "MRSM_DAEMON_ID" => Some("team-check".into()),
+        k if k == sandbox::SPEC_VAR => s.0.clone(),
+        k if k == source_namespace::ENV => s.1.clone(),
+        _ => None,
+    }
+}
+
+fn setup_team_work(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use meerschaum_core::team_scope::sandbox;
+    std::fs::create_dir_all(root.join("plugins")).unwrap();
+    let job_dir = root.join("jobs/team-check");
+    let work_dir = job_dir.join(sandbox::JOB_WORK_DIR);
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let spec_file = job_dir.join(sandbox::JOB_SPEC_FILE);
+    std::fs::write(&spec_file, "{}").unwrap();
+    (work_dir, spec_file)
+}
+
+#[test]
+fn ordinary_job_records_and_resumes_planned_first_run() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    use chrono::{SubsecRound, TimeDelta, Utc};
+
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join("plugins")).unwrap();
     let schedule = "daily starting 11:00 tomorrow";
     let h = stop_in(300);
     assert_eq!(run_once(root.path(), job_env, schedule), 0);
     h.join().unwrap();
+
     let sched = RootScheduler::for_root(root.path());
-    assert_eq!(sched.state("resumable").expect("planned").last_fire, None);
+    let state = sched.state("resumable").expect("planned first run");
+    assert_eq!(state.last_fire, None);
+    assert!(state.anchor.is_some() && state.next_fire.is_some());
+
+    // Simulate restarting on day 2 just before the planned first run.
+    let anchor = Utc::now().fixed_offset().trunc_subsecs(6) - TimeDelta::hours(12);
     let imminent = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::seconds(2);
     sched
-        .record_planned("resumable", schedule, imminent)
+        .record_planned("resumable", schedule, imminent, anchor)
         .unwrap();
     let h = stop_in(5000);
     assert_eq!(run_once(root.path(), job_env, schedule), 1);
     h.join().unwrap();
-    assert_eq!(
-        sched.state("resumable").and_then(|s| s.next_fire),
-        Some(imminent + TimeDelta::days(1))
-    );
+    let after = sched.state("resumable").unwrap();
+    assert_eq!(after.anchor, Some(anchor));
+    assert!(after.last_fire.is_some());
+    assert!(after.next_fire.is_some_and(|n| n > imminent));
+}
 
-    let legacy = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(legacy.path().join(".internal/schedules")).unwrap();
-    std::fs::create_dir_all(legacy.path().join("plugins")).unwrap();
+#[test]
+fn legacy_v532_record_resumes_and_writes_anchor_for_later_restarts() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    use chrono::{SubsecRound, TimeDelta, Utc};
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join(".internal/schedules")).unwrap();
+    std::fs::create_dir_all(root.path().join("plugins")).unwrap();
     let hex: String = "resumable".bytes().map(|b| format!("{b:02x}")).collect();
-    let future = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::hours(1);
+    let schedule = "every 1 hour";
+    let imminent = Utc::now().fixed_offset().trunc_subsecs(6) + TimeDelta::seconds(2);
+    let past = imminent - TimeDelta::hours(1);
+    // Exact 5.3.2 JSON shape (no `anchor` key).
+    let legacy_json = format!(
+        r#"{{"schedule":"{schedule}","last_fire":"{}","next_fire":"{}"}}"#,
+        meerschaum_jobs::schedule::isoformat(&past),
+        meerschaum_jobs::schedule::isoformat(&imminent),
+    );
     std::fs::write(
-        legacy.path().join(format!(".internal/schedules/{hex}.json")),
-        serde_json::json!({"schedule": "every 1 hour", "last_fire": meerschaum_jobs::schedule::isoformat(&(future - TimeDelta::hours(1))), "next_fire": meerschaum_jobs::schedule::isoformat(&future)}).to_string(),
-    ).unwrap();
+        root.path().join(format!(".internal/schedules/{hex}.json")),
+        legacy_json,
+    )
+    .unwrap();
+
+    let sched = RootScheduler::for_root(root.path());
+    assert_eq!(sched.state("resumable").unwrap().anchor, None);
+
+    // First restart resumes as in 5.3.2, fires at `imminent`, and saves `anchor = imminent`.
+    let h = stop_in(5000);
+    assert_eq!(run_once(root.path(), job_env, schedule), 1);
+    h.join().unwrap();
+    let upgraded = sched.state("resumable").unwrap();
+    assert_eq!(upgraded.anchor, Some(imminent));
+    assert_eq!(upgraded.next_fire, Some(imminent + TimeDelta::hours(1)));
+
+    // Second restart reads `anchor` and waits without firing early.
     let h = stop_in(400);
-    assert_eq!(run_once_without_reset(legacy.path()), 0);
+    assert_eq!(run_once_without_reset(root.path()), 0);
+    h.join().unwrap();
+    assert_eq!(sched.state("resumable").unwrap(), upgraded);
+}
+
+#[test]
+fn changed_default_jitter_applies_to_the_following_run() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    use chrono::{SubsecRound, TimeDelta, Utc};
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("plugins")).unwrap();
+    let schedule = "every 1 hour";
+    let now = Utc::now().fixed_offset().trunc_subsecs(6);
+    let offset = meerschaum_jobs::startup::fixed_offset("resumable", 600.0);
+    let offset_td = TimeDelta::microseconds(offset.as_micros() as i64);
+    assert!(offset_td > TimeDelta::zero());
+    // Saved run was `anchor + offset` (in 2 seconds); restart with default jitter = 0.
+    let saved_fire = now + TimeDelta::seconds(2);
+    let anchor = saved_fire - offset_td;
+    let sched = RootScheduler::for_root(root.path());
+    sched
+        .record_planned("resumable", schedule, saved_fire, anchor)
+        .unwrap();
+
+    let h = stop_in(5000);
+    assert_eq!(
+        run_with_opts(root.path(), job_env, schedule, Some(0.0), 1, None),
+        1
+    );
     h.join().unwrap();
     assert_eq!(
-        RootScheduler::for_root(legacy.path())
-            .state("resumable")
-            .and_then(|s| s.next_fire),
-        Some(future)
+        sched.state("resumable").and_then(|s| s.next_fire),
+        Some(anchor + TimeDelta::hours(1)),
+        "next fire must snap back to the unjittered anchor cadence"
     );
+}
 
-    // Team work dir: oversized record replaced, unwritable path warns once, source-namespace uses root.
-    let job_dir = root.path().join("jobs/team-check");
-    let work_dir = job_dir.join(sandbox::JOB_WORK_DIR);
-    std::fs::create_dir_all(&work_dir).unwrap();
-    let spec_file = job_dir.join(sandbox::JOB_SPEC_FILE);
-    std::fs::write(&spec_file, "{}").unwrap();
-    let record_path = work_dir.join("schedule.json");
-    let run_team = |sched_str: &str, max_runs: usize| -> (usize, String) {
-        let (mut out, err_buf) = (Vec::new(), Arc::new(Mutex::new(Vec::new())));
-        let mut rt = Runtime::new(DateContext::system(), 80, &mut out, team_env);
-        rt.err = Box::new(Buf(err_buf.clone()));
-        let mut opts = ConfigOptions::with_env(vec![
-            (
-                "MRSM_ROOT_DIR".into(),
-                root.path().to_string_lossy().into_owned(),
-            ),
-            (
-                "MRSM_PLUGINS_DIR".into(),
-                root.path().join("plugins").to_string_lossy().into_owned(),
-            ),
-        ]);
-        opts.allow_writes = true;
-        opts.home = root.path().to_path_buf();
-        rt.config = Some(Config::new(opts).unwrap());
-        stop_requested_flag().store(false, Ordering::SeqCst);
-        let mut runs = 0usize;
-        let res = run_schedule(&mut rt, sched_str, |_| {
-            runs += 1;
-            if runs >= max_runs {
-                stop_requested_flag().store(true, Ordering::SeqCst);
-            }
-            SuccessTuple::success()
-        });
-        stop_requested_flag().store(false, Ordering::SeqCst);
-        assert!(res.success, "{res:?}");
-        (
-            runs,
-            String::from_utf8_lossy(&err_buf.lock().unwrap()).into_owned(),
-        )
-    };
+#[test]
+fn hostile_work_dir_record_is_ignored_and_replaced() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let (work_dir, spec_file) = setup_team_work(root.path());
+    *TEAM_ENV.lock().unwrap() = (Some(spec_file.to_string_lossy().into_owned()), None);
+    std::fs::write(work_dir.join("schedule.json"), vec![b'x'; 128 * 1024]).unwrap();
 
-    *ENV.lock().unwrap() = (Some(spec_file.to_string_lossy().into_owned()), None);
-    std::fs::write(&record_path, vec![b'x'; 128 * 1024]).unwrap();
-    assert_eq!(run_team("every 1 hour", 1), (1, String::new()));
+    let err = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    assert_eq!(
+        run_with_opts(
+            root.path(),
+            team_env,
+            "every 1 hour",
+            None,
+            1,
+            Some(err.clone())
+        ),
+        1
+    );
+    assert!(err.lock().unwrap().is_empty());
     assert!(
         RootScheduler::for_job_work_dir(root.path(), &work_dir)
             .state("team-check")
             .is_some()
     );
+}
 
-    std::fs::remove_file(&record_path).unwrap();
-    std::fs::create_dir(&record_path).unwrap();
-    let (runs, err) = run_team("every 1 second", 2);
-    assert_eq!(runs, 2);
+#[test]
+fn unwritable_schedule_record_warns_once() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let (work_dir, spec_file) = setup_team_work(root.path());
+    *TEAM_ENV.lock().unwrap() = (Some(spec_file.to_string_lossy().into_owned()), None);
+    std::fs::create_dir(work_dir.join("schedule.json")).unwrap();
+
+    let err = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     assert_eq!(
-        err.matches("Could not save this job's schedule state")
+        run_with_opts(
+            root.path(),
+            team_env,
+            "every 1 second",
+            None,
+            2,
+            Some(err.clone())
+        ),
+        2
+    );
+    let text = String::from_utf8_lossy(&err.lock().unwrap()).into_owned();
+    assert_eq!(
+        text.matches("Could not save this job's schedule state")
             .count(),
         1,
-        "{err}"
+        "{text}"
     );
-    std::fs::remove_dir(&record_path).unwrap();
+}
 
-    *ENV.lock().unwrap() = (
+#[test]
+fn remote_team_executor_source_namespace_keeps_schedule_in_root() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let (work_dir, spec_file) = setup_team_work(root.path());
+    *TEAM_ENV.lock().unwrap() = (
         Some(spec_file.to_string_lossy().into_owned()),
         Some(
-            job_dir
+            spec_file
+                .parent()
+                .unwrap()
                 .join("source_namespace.json")
                 .to_string_lossy()
                 .into_owned(),
         ),
     );
-    assert_eq!(run_team("every 1 hour", 1), (1, String::new()));
+    assert_eq!(
+        run_with_opts(root.path(), team_env, "every 1 hour", None, 1, None),
+        1
+    );
     assert!(
         RootScheduler::for_root(root.path())
             .state("team-check")
             .is_some()
     );
-    assert!(!record_path.exists());
+    assert!(!work_dir.join("schedule.json").exists());
 }
