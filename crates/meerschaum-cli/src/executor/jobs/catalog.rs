@@ -181,7 +181,7 @@ impl Catalog {
     }
 
     /// [`Self::record_stopped`] for a stop that was observed, not asked for: see
-    /// [`COMPLETION_GRACE_SECONDS`].
+    /// `COMPLETION_GRACE_SECONDS`.
     pub fn observe_stopped(&self, record: &Record) -> Result<(), String> {
         if record.callback.is_some()
             && chrono::Utc::now().timestamp()
