@@ -146,7 +146,7 @@ Isolated teams use the host’s pinned compiler for single-file plugins. If comp
 
 ### Install from a plugin repository
 
-`mrsm install plugin native_demo` requests a binary for the target of the running Meerschaum build. For example, a Linux x86-64 build using glibc requests `x86_64-unknown-linux-gnu`. When the repository has that binary, installation works on machines without Cargo. Other targets and older clients receive the source archive.
+`mrsm install plugin native_demo` requests a binary for the target of the running Meerschaum build. For example, a Linux x86-64 build using glibc requests `x86_64-unknown-linux-gnu`. When the repository has that binary, installation works on machines without Cargo. Targets without a published binary, and clients that do not ask for a target, receive the source archive.
 
 When the repository also provides the matching source, the installer checks its SHA-256 and saves it beside the library. You can then run `mrsm edit plugins native_demo` or edit it in the console. Building your edits requires Cargo. If the source is unavailable, the binary still works. Reinstall with `mrsm install plugins native_demo --force` to fetch the source again.
 
@@ -420,4 +420,4 @@ fn count_words(action: Vec<String>) -> (bool, String) {
 }
 ```
 
-Generated Cargo projects and stamps live under `<root>/cache/native_build/<name>/` (with shared target artifacts in `.single_file_target/` and build errors in `mrsm-build-error.txt`); nothing is written next to your `.rs` file. External path dependencies are not fingerprinted, relative `include_str!` resolves from the cache copy, and remember Rust returns the final expression without a trailing semicolon.
+Generated Cargo projects and stamps live under `<root>/cache/native_build/<name>/` (with shared target artifacts in `.single_file_target/` and build errors in `failed/<fingerprint>.txt`); nothing is written next to your `.rs` file. External path dependencies are not fingerprinted, relative `include_str!` resolves from the cache copy, and remember Rust returns the final expression without a trailing semicolon.

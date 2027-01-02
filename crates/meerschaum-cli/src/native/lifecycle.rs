@@ -207,19 +207,10 @@ pub(super) fn plugin_installed(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str)
 
 /// The names `Plugin` actions work on when none are given (`get_plugins_names()`).
 pub(super) fn all_plugin_names(rt: &mut Runtime<'_>, args: &ArgsMap) -> Vec<String> {
-    all_plugin_names_inner(rt, args, false)
-}
-
-/// Like [`all_plugin_names`], suppressing native discovery warnings while collecting names.
-pub(super) fn all_plugin_names_quiet(rt: &mut Runtime<'_>, args: &ArgsMap) -> Vec<String> {
-    all_plugin_names_inner(rt, args, true)
-}
-
-fn all_plugin_names_inner(rt: &mut Runtime<'_>, args: &ArgsMap, quiet: bool) -> Vec<String> {
     let ctx = Context::new(rt, args);
     let mut no_names = args.clone();
     no_names.shift_remove("action");
-    selected_plugins_inner(rt, &ctx, &no_names, quiet)
+    selected_plugins(rt, &ctx, &no_names)
 }
 
 /// The installed plugin names and which of them are native.
@@ -239,25 +230,12 @@ fn is_native(rt: &mut Runtime<'_>, name: &str) -> bool {
 
 /// The names a lifecycle action works on: the ones asked for, else every installed plugin.
 fn selected_plugins(rt: &mut Runtime<'_>, ctx: &Context, args: &ArgsMap) -> Vec<String> {
-    selected_plugins_inner(rt, ctx, args, false)
-}
-
-fn selected_plugins_inner(
-    rt: &mut Runtime<'_>,
-    ctx: &Context,
-    args: &ArgsMap,
-    quiet: bool,
-) -> Vec<String> {
     let action = words(args, "action");
     if !action.is_empty() {
         return action;
     }
     let mut names = plugin_files::installed_plugin_names(&ctx.plugins_dirs);
-    let manifest = if quiet {
-        session(rt).manifest_quiet(rt.config())
-    } else {
-        crate::python::manifest(rt)
-    };
+    let manifest = crate::python::manifest(rt);
     // PARITY: v4's `get_plugins()` lists `os.listdir(PLUGINS_RESOURCES_PATH)`
     // (`plugins/__init__.py:1010-1018`), the directory of links to every plugins directory's
     // plugins that the worker keeps (`sync_plugins_symlinks`): keep that directory's order, so
@@ -1292,11 +1270,11 @@ fn place_archive(
         if let Err(error) = rollback.prepare() {
             return Err(ActionError::new("OSError", error.to_string()));
         }
-        // Set aside only the fallback pointer; content-addressed copies in `good/` stay untouched.
+        // Snapshot the fallback pointer so a failed install can restore it; nothing is removed beforehand.
         if !ctx.mode.unpacks() {
             let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
             let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
-            *last_good = Some(meerschaum_plugin::source::set_aside_last_good(
+            *last_good = Some(meerschaum_plugin::source::snapshot_last_good(
                 &builds,
                 name,
                 &install_dir,

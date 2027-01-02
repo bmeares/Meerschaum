@@ -622,12 +622,17 @@ pub fn verify_source(
         }
     }
     verify_library(&candidate.library, &candidate.name, &candidate.version)?;
-    if !policy.is_confined() && candidate.source_crate && is_good_copy(&candidate.library) {
-        BuildDir::new(build_dir.join(&candidate.name)).ensure_last_good(
-            &candidate.directory,
-            &candidate.version,
-            &candidate.fingerprint,
-        );
+    if !policy.is_confined() && candidate.source_crate {
+        let bd = BuildDir::new(build_dir.join(&candidate.name));
+        if is_good_copy(&candidate.library) {
+            bd.ensure_last_good(
+                &candidate.directory,
+                &candidate.version,
+                &candidate.fingerprint,
+            );
+        } else {
+            bd.adopt_legacy(&mut candidate);
+        }
     }
     Ok(())
 }
@@ -635,16 +640,24 @@ pub fn verify_source(
 fn source_inputs_hash(directory: &Path, source_file: Option<&Path>) -> Option<String> {
     if let Some(file) = source_file {
         let mut items = vec![("source.rs", std::fs::read(file).ok()?)];
-        if directory.is_dir()
-            && let Ok(desc) = std::fs::read(directory.join("plugin.toml"))
-        {
-            items.push(("plugin.toml", desc));
+        if directory.is_dir() {
+            if let Ok(desc) = std::fs::read(directory.join("plugin.toml")) {
+                items.push(("plugin.toml", desc));
+            }
+            if let Ok(shipped) = std::fs::read(directory.join(source::SHIPPED)) {
+                items.push((source::SHIPPED, shipped));
+            }
         }
         Some(source::hash_entries(
             items.iter().map(|(k, v)| (*k, v.as_slice())),
         ))
     } else {
-        source::hash_sources(directory, false).ok()
+        let mut hash = source::hash_sources(directory, false).ok()?;
+        if let Ok(shipped) = std::fs::read(directory.join(source::SHIPPED)) {
+            hash =
+                source::hash_entries([("sources", hash.as_bytes()), (source::SHIPPED, &shipped)]);
+        }
+        Some(hash)
     }
 }
 
@@ -714,7 +727,7 @@ fn build_locked(
         .parent()
         .unwrap_or(&spec.target_dir)
         .to_path_buf();
-    for attempt in 0..3 {
+    for _ in 0..3 {
         let source_file = candidate
             .directory
             .is_file()
@@ -734,26 +747,22 @@ fn build_locked(
             candidate.library = good;
             candidate.version = fresh.version;
             if ambient {
-                build_dir.ensure_last_good(
-                    &candidate.directory,
-                    &candidate.version,
-                    &candidate.fingerprint,
-                );
+                if is_good_copy(&candidate.library) {
+                    build_dir.ensure_last_good(
+                        &candidate.directory,
+                        &candidate.version,
+                        &candidate.fingerprint,
+                    );
+                } else {
+                    build_dir.adopt_legacy_locked(candidate);
+                }
             }
             return Ok(());
         }
         if !wait && let Some((log, reason)) = build_dir.failed(&fresh.fingerprint) {
             return Err(("the current build failed", Some(log), reason));
         }
-        // Migrate any legacy build before write_atomic overwrites source/mrsm-source-path.txt
-        // and remove the legacy stamp before Cargo overwrites release/lib….
-        build_dir.migrate_legacy(
-            &candidate.directory,
-            &candidate.name,
-            Some(&fresh.legacy_lib),
-            fresh.source_file.as_deref(),
-            ambient,
-        );
+        // Remove any legacy stamp before generating files or overwriting release/lib….
         build_dir.remove_legacy_stamp().map_err(|e| {
             (
                 "the build cache is not writable",
@@ -775,7 +784,7 @@ fn build_locked(
             continue;
         }
         let after_lock = std::fs::read(manifest_dir.join("Cargo.lock")).ok();
-        if attempt == 0 && before_lock.is_some() && after_lock != before_lock {
+        if before_lock.is_some() && after_lock != before_lock {
             continue;
         }
         let final_fp = match &fresh.generated {
@@ -845,14 +854,18 @@ impl Discovery {
             } else if self.ambient
                 && candidate.source_crate
                 && candidate.warning.is_none()
-                && is_good_copy(&candidate.library)
                 && let Some(root) = candidate.library.parent().and_then(|p| p.parent())
             {
-                BuildDir::new(root.to_path_buf()).ensure_last_good(
-                    &candidate.directory,
-                    &candidate.version,
-                    &candidate.fingerprint,
-                );
+                let bd = BuildDir::new(root.to_path_buf());
+                if is_good_copy(&candidate.library) {
+                    bd.ensure_last_good(
+                        &candidate.directory,
+                        &candidate.version,
+                        &candidate.fingerprint,
+                    );
+                } else {
+                    bd.adopt_legacy(&mut candidate);
+                }
             }
             ready.push(candidate);
         }

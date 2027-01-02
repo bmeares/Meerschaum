@@ -321,19 +321,11 @@ impl Session {
     /// once per [`Session::invalidate_manifest`]. Starts no Python for an empty plugin tree or
     /// an unchanged cache.
     pub fn manifest(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
-        self.manifest_with(config, false)
-    }
-
-    pub fn manifest_quiet(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
-        self.manifest_with(config, true)
-    }
-
-    fn manifest_with(&self, config: &Config, quiet: bool) -> Result<Arc<Manifest>, ActionError> {
         self.wait_for_background_refresh()?;
         let mut state = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         let started = std::time::Instant::now();
         let validated = state.validated;
-        self.validate_manifest_selection(&mut state, config, false, quiet)?;
+        self.validate_manifest_selection(&mut state, config, false, false)?;
         if !validated {
             meerschaum_core::dprint!(
                 "Validated the plugin manifest in {:?} (cached_only={}).",
@@ -527,14 +519,17 @@ impl Session {
         for source in &sources {
             if natives.contains(&source.name) {
                 let name = &source.name;
-                report_plugin_selection(format!(
-                    "Warning: Native plugin '{name}' shadows Python plugin '{name}' ({}). Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete.",
-                    source.path.display()
-                ));
+                if !quiet {
+                    report_plugin_selection(format!(
+                        "Warning: Native plugin '{name}' shadows Python plugin '{name}' ({}). Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete.",
+                        source.path.display()
+                    ));
+                }
                 shadowed.push(name.clone());
-            } else if let Some(reason) = natives
-                .failure_for(&source.name)
-                .or(state.native_error.as_deref())
+            } else if !quiet
+                && let Some(reason) = natives
+                    .failure_for(&source.name)
+                    .or(state.native_error.as_deref())
             {
                 report_plugin_selection(format!(
                     "Error: Native plugin '{}' failed to open: {reason}. Using its Python copy at {}.",
@@ -545,11 +540,14 @@ impl Session {
         }
         for name in &entry_points {
             if natives.contains(name) && !shadowed.contains(name) {
-                report_plugin_selection(format!(
-                    "Warning: Native plugin '{name}' shadows Python entry-point plugin '{name}'. Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete."
-                ));
+                if !quiet {
+                    report_plugin_selection(format!(
+                        "Warning: Native plugin '{name}' shadows Python entry-point plugin '{name}'. Shadowing is transitional and discouraged. Remove the Python plugin once the native port is complete."
+                    ));
+                }
                 shadowed.push(name.clone());
-            } else if !natives.contains(name)
+            } else if !quiet
+                && !natives.contains(name)
                 && let Some(reason) = natives.failure_for(name).or(state.native_error.as_deref())
             {
                 report_plugin_selection(format!(

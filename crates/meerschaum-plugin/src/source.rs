@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 pub(crate) mod build_dir;
 pub mod compiler;
-pub use build_dir::{LastGoodSnapshot, forget_last_good, remove_build_dir, set_aside_last_good};
+pub use build_dir::{LastGoodSnapshot, remove_build_dir, snapshot_last_good};
 
 use compiler::{CompileRequest, SourceCompiler};
 use std::{
@@ -363,10 +363,9 @@ pub(crate) fn run_cargo(
             } else {
                 stderr.into_owned()
             };
-        let lines: Vec<&str> = stderr.lines().collect();
-        let tail = lines[lines.len().saturating_sub(FAILURE_TAIL_LINES)..].join("\n");
+        let excerpt = format_cargo_stderr(&stderr, FAILURE_TAIL_LINES);
         return Err(format!(
-            "`cargo build --release` failed ({}):\n{tail}",
+            "`cargo build --release` failed ({}):\n{excerpt}",
             output.status
         ));
     }
@@ -389,6 +388,27 @@ pub(crate) fn run_cargo(
         ));
     }
     Ok(())
+}
+
+/// Keep compiler output from the first line starting with `error` up to `limit` lines
+/// (reporting omitted lines), or fall back to the trailing `limit` lines when none starts with `error`.
+fn format_cargo_stderr(stderr: &str, limit: usize) -> String {
+    let lines: Vec<&str> = stderr.lines().collect();
+    if let Some(start) = lines.iter().position(|line| line.starts_with("error")) {
+        let rest = &lines[start..];
+        if rest.len() <= limit {
+            rest.join("\n")
+        } else {
+            let omitted = rest.len() - limit;
+            format!(
+                "{}\n... ({omitted} more line{} omitted)",
+                rest[..limit].join("\n"),
+                if omitted == 1 { "" } else { "s" }
+            )
+        }
+    } else {
+        lines[lines.len().saturating_sub(limit)..].join("\n")
+    }
 }
 
 /// Write `<target_dir>/<file>` atomically (a dot-prefixed temporary sibling, then rename).

@@ -961,9 +961,11 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
         &env,
     );
     assert!(replaced.success, "{}", replaced.text());
+    let shown = home.run_with(&["show", "plugins"], &[NO_PYTHON]);
     assert!(
-        !good_json.exists(),
-        "replacing installation must forget prior last-good"
+        shown.success && shown.text().contains("native_demo"),
+        "{}",
+        shown.text()
     );
 
     // Uninstall removes the plugin's build folder while leaving .single_file_target intact.
@@ -1078,6 +1080,71 @@ fn verify_plugins_prints_error_once_without_fallback_warning_and_rollback_keeps_
     assert!(
         std::path::Path::new(kept).is_dir(),
         "backup must stay on disk: {kept}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn r4_verify_plugins_without_names_matches_named_order_and_hides_shadowed_open_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    home.write_plugin(
+        "native_demo/plugin.toml",
+        "name = \"native_demo\"\nversion = \"1.0.0\"\n",
+    );
+    home.write_plugin(
+        "native_demo/Cargo.toml",
+        "[package]\nname = \"native_demo\"\nversion = \"1.0.0\"\n[lib]\ncrate-type = [\"cdylib\"]\n",
+    );
+    home.write_plugin("native_demo/src/lib.rs", "// broken\n");
+    home.write_plugin("native_demo.py", "x = 1\n");
+
+    let fail_cargo = home.root.join("cargo-fail");
+    std::fs::write(
+        &fail_cargo,
+        "#!/bin/sh\necho 'error[E0425]: shadow_dup_token' >&2\nexit 101\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fail_cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let has_python = std::env::var_os("MRSM_PYTHON").is_some_and(|p| {
+        std::process::Command::new(p)
+            .args(["-c", "import meerschaum"])
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    let run = if has_python {
+        home.run_with(
+            &["verify", "plugins"],
+            &[("CARGO", fail_cargo.to_str().unwrap())],
+        )
+    } else {
+        std::fs::remove_file(home.plugins.join("native_demo.py")).unwrap();
+        home.run_with(
+            &["verify", "plugins"],
+            &[NO_PYTHON, ("CARGO", fail_cargo.to_str().unwrap())],
+        )
+    };
+    assert!(!run.success);
+    let out = run.text();
+    let header_pos = out
+        .find("Verifying 1 plugins")
+        .expect("missing Verifying header");
+    let build_pos = out
+        .find("Building native plugin 'native_demo'")
+        .expect("missing Building line");
+    assert!(
+        header_pos < build_pos,
+        "header must appear before build lines:\n{out}"
+    );
+    assert!(
+        !out.contains("failed to open"),
+        "verify plugins without names must not print shadowed open error:\n{out}"
+    );
+    assert_eq!(
+        out.matches("shadow_dup_token").count(),
+        1,
+        "compiler error must print once:\n{out}"
     );
 }
 

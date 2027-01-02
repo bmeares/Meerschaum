@@ -1,9 +1,6 @@
 //! Content-addressed build cache for one native source plugin (`<build_root>/<name>/`):
 //! `good/<fp>.<ext>`, `failed/<fp>.txt`, `last-good.json`, and `mrsm-build.lock`.
-use super::{
-    SHIPPED, built_library, next_temp_id, read_crate, shipped_source, source_fingerprint,
-    write_stamp,
-};
+use super::{SHIPPED, next_temp_id, shipped_source, source_fingerprint, write_stamp};
 use crate::discovery::{Candidate, fingerprint, library_name};
 use meerschaum_core::{sha256, terminal_request::is_plugin_name};
 use serde::{Deserialize, Serialize};
@@ -193,77 +190,60 @@ impl BuildDir {
         }
     }
 
-    /// Read a loadable build made by an older Meerschaum without writing anything.
-    fn read_legacy(
-        &self,
-        dir: &Path,
-        name: &str,
-        explicit_lib: Option<&Path>,
-        single: Option<&Path>,
-    ) -> Option<(PathBuf, String, String)> {
-        let stamp = fs::read_to_string(self.root.join(LEGACY_STAMP)).ok()?;
-        let old_fp = stamp.trim();
-        if !sha256::valid_digest(old_fp) {
-            return None;
+    /// Take over a legacy 5.3.1 build once when its stamp matches `candidate.fingerprint`.
+    /// Tries the lock without waiting; if locked, read-only, or unloadable, keeps using the
+    /// legacy library in place without error.
+    pub(crate) fn adopt_legacy(&self, candidate: &mut Candidate) {
+        if let Ok(Some(_lock)) = self.lock(false) {
+            self.adopt_legacy_locked(candidate);
         }
-        let marker = self.root.join("source/mrsm-source-path.txt");
-        match single {
-            Some(f)
-                if real_path(Path::new(fs::read_to_string(&marker).ok()?.trim()))
-                    != real_path(f) =>
-            {
-                return None;
-            }
-            None if marker.is_file() => return None,
-            _ => {}
-        }
-        let lib = explicit_lib.map(Path::to_path_buf).unwrap_or_else(|| {
-            let n = read_crate(dir)
-                .map(|i| i.library_name)
-                .unwrap_or_else(|_| name.replace('-', "_"));
-            built_library(&self.root, &n)
-        });
-        // SAFETY: the existing build came from the trusted plugin directory.
-        let plugin = lib
-            .is_file()
-            .then(|| unsafe { crate::LoadedPlugin::load(&lib) }.ok())??;
-        let version = (plugin.name == name).then(|| plugin.version.clone())?;
-        drop(plugin);
-        Some((lib, version, old_fp.to_owned()))
     }
 
-    /// Copy a loadable legacy build into `good/` under the build lock before `write_atomic` or
-    /// Cargo runs. Updates `last-good.json` only for ambient builds when no pointer exists yet or
-    /// the existing pointer belongs to `dir` and is older than the legacy stamp.
-    pub(crate) fn migrate_legacy(
-        &self,
-        dir: &Path,
-        name: &str,
-        explicit_lib: Option<&Path>,
-        single: Option<&Path>,
-        ambient: bool,
-    ) {
-        let Some((lib, version, old_fp)) = self.read_legacy(dir, name, explicit_lib, single) else {
+    /// Like [`Self::adopt_legacy`], when the caller already holds `mrsm-build.lock`.
+    pub(crate) fn adopt_legacy_locked(&self, candidate: &mut Candidate) {
+        if !sha256::valid_digest(&candidate.fingerprint) {
+            return;
+        }
+        let good = self.good_path(&candidate.fingerprint);
+        if good.is_file() {
+            candidate.library = good;
+            self.ensure_last_good(
+                &candidate.directory,
+                &candidate.version,
+                &candidate.fingerprint,
+            );
+            let _ = self.remove_legacy_stamp();
+            return;
+        }
+        let matches = fs::read_to_string(self.root.join(LEGACY_STAMP))
+            .ok()
+            .is_some_and(|s| s.trim() == candidate.fingerprint);
+        if !matches || !candidate.library.is_file() {
+            return;
+        }
+        // SAFETY: the legacy build came from the trusted plugin directory.
+        let Ok(plugin) = (unsafe { crate::LoadedPlugin::load(&candidate.library) }) else {
             return;
         };
-        let pointer_path = self.root.join(LAST_GOOD);
-        let update_pointer = ambient
-            && match self.read_last_good() {
-                None => !pointer_path.exists(),
-                Some(g) if real_path(&g.directory) == real_path(dir) => {
-                    let stamp_m = fs::metadata(self.root.join(LEGACY_STAMP))
-                        .and_then(|m| m.modified())
-                        .ok();
-                    let ptr_m = fs::metadata(&pointer_path).and_then(|m| m.modified()).ok();
-                    stamp_m.is_some() && stamp_m > ptr_m
-                }
-                Some(_) => false,
-            };
-        let _ = self.publish_good(&lib, dir, &version, &old_fp, update_pointer);
+        let valid = plugin.name == candidate.name && plugin.version == candidate.version;
+        drop(plugin);
+        if !valid {
+            return;
+        }
+        if let Ok(path) = self.publish_good(
+            &candidate.library,
+            &candidate.directory,
+            &candidate.version,
+            &candidate.fingerprint,
+            true,
+        ) {
+            candidate.library = path;
+            let _ = self.remove_legacy_stamp();
+        }
     }
 
     /// One read-only fallback resolver for every failure: pointer of this installation,
-    /// else shipped library, else a legacy build in place (only when no pointer exists).
+    /// else shipped library.
     pub(crate) fn fallback(
         &self,
         dir: &Path,
@@ -284,17 +264,8 @@ impl BuildDir {
                 g.fingerprint,
                 true,
             )
-        } else if let Some(shipped) = shipped_fallback(dir, name) {
-            shipped
-        } else if !self.root.join(LAST_GOOD).exists() {
-            let single = dir
-                .is_file()
-                .then(|| dir.to_path_buf())
-                .or_else(|| super::packaged_single_file(dir));
-            let (lib, ver, fp) = self.read_legacy(dir, name, None, single.as_deref())?;
-            (lib, ver, fp, true)
         } else {
-            return None;
+            shipped_fallback(dir, name)?
         };
         let source = if dir.is_file() {
             fs::read(dir).ok().map(|b| sha256::digest(&b))
@@ -302,9 +273,16 @@ impl BuildDir {
             source_fingerprint(dir).ok()
         }
         .unwrap_or_default();
-        let suffix = log
-            .map(|p| format!(" Compiler output: {}", p.display()))
-            .unwrap_or_default();
+        let suffix = if let Some(p) = log {
+            format!(" Compiler output: {}", p.display())
+        } else if matches!(
+            reason,
+            "the current source could not be built" | "the current build failed"
+        ) {
+            format!(" Run `mrsm verify plugins {name}` to see the error.")
+        } else {
+            String::new()
+        };
         Some(Candidate {
             name: name.into(),
             version,
@@ -380,7 +358,7 @@ fn prune_dir(dir: &Path, ext: &str, current: &str, other: Option<&str>, limit: u
     }
 }
 
-/// Snapshot of an installation's `last-good.json` pointer set aside during install or upgrade.
+/// Snapshot of an installation's `last-good.json` pointer so a failed install can restore it.
 pub struct LastGoodSnapshot {
     target: Option<PathBuf>,
     owner: PathBuf,
@@ -393,7 +371,7 @@ fn owned_by(rec: &Path, owner: &Path) -> bool {
 }
 
 impl LastGoodSnapshot {
-    /// Restore `last-good.json` best effort without waiting on the build lock.
+    /// Restore `last-good.json` after a failed install, without waiting on the build lock.
     pub fn restore(&self) {
         let Some(dir) = self.target.as_ref().map(|t| BuildDir::new(t.clone())) else {
             return;
@@ -409,9 +387,8 @@ impl LastGoodSnapshot {
     }
 }
 
-/// Set aside `last-good.json` belonging to `directory` (plugin path or its parent folder),
-/// clearing `failed/` without touching `good/` or waiting on the build lock.
-pub fn set_aside_last_good(build_dir: &Path, name: &str, directory: &Path) -> LastGoodSnapshot {
+/// Remember this installation's `last-good.json` pointer without modifying or removing anything.
+pub fn snapshot_last_good(build_dir: &Path, name: &str, directory: &Path) -> LastGoodSnapshot {
     let (owner, target) = (real_path(directory), build_dir.join(name));
     let mut snap = LastGoodSnapshot {
         target: None,
@@ -422,26 +399,14 @@ pub fn set_aside_last_good(build_dir: &Path, name: &str, directory: &Path) -> La
         return snap;
     }
     snap.target = Some(target.clone());
-    if !target.exists() {
-        return snap;
-    }
     let dir = BuildDir::new(target);
     if dir
         .read_last_good()
-        .is_none_or(|g| owned_by(&g.directory, &snap.owner))
+        .is_some_and(|g| owned_by(&g.directory, &snap.owner))
     {
         snap.saved = fs::read_to_string(dir.root.join(LAST_GOOD)).ok();
-        let _ = fs::remove_file(dir.root.join(LAST_GOOD));
-        let _ = fs::remove_dir_all(dir.root.join("failed"));
     }
     snap
-}
-
-/// Discard this installation's fallback pointer and remembered failures without touching `good/`.
-pub fn forget_last_good(build_dir: &Path, name: &str, directory: &Path) {
-    if let Some(t) = set_aside_last_good(build_dir, name, directory).target {
-        let _ = fs::remove_file(t.join(LEGACY_STAMP));
-    }
 }
 
 /// Remove a plugin's own build folder on uninstall (best effort), leaving `.single_file_target/`.

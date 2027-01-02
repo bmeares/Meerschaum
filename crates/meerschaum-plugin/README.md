@@ -96,8 +96,9 @@ A plugin directory that is a Cargo crate (`plugin.toml`, `Cargo.toml`, `src/`) a
 up-to-date `lib<name>.<ext>` next to `plugin.toml` is built by the host (`source.rs`):
 `cargo build --release --manifest-path <dir>/Cargo.toml --target-dir <build>/<name>` with
 `CARGO_INCREMENTAL=0`, where `<build>` is `<root>/cache/native_build`. The plugins directory is
-written only by Cargo itself, and only `Cargo.lock` when it is missing or stale (the lock written
-during a build is included in the stamped fingerprint, so it does not cause a rebuild). `cargo` is `$CARGO` or the first one on `PATH`. The crate's package name must equal
+written only by Cargo itself, and only `Cargo.lock` when it is missing or stale (a newly created
+lock is included in the fingerprint; an existing `Cargo.lock` whose bytes change during a build
+triggers one more build against the settled lock). `cargo` is `$CARGO` or the first one on `PATH`. The crate's package name must equal
 the `plugin.toml` name and `[lib] crate-type` must contain `cdylib`; otherwise the plugin is
 skipped as invalid. Without `cargo` the plugin is skipped with `Warning: Skipping native plugin
 at '<dir>': it is a source crate and no `cargo` was found on PATH (install a Rust toolchain or
@@ -126,8 +127,8 @@ other plugins still load.
   (`Using native plugin at '<dir>': no \`cargo\` was found on PATH. Using the previous version of '<name>'.`).
 * **API.** `discover_report` / `discover_report_in(dirs, build_dir)` only scan: a source plugin that
   needs building comes back with `Candidate::build` set and no library yet.
-  `Discovery::build_pending` runs the builds (a failure moves the plugin to `skipped` with
-  `Skipped::source_crate`). `discover`, `cached_manifest(_report)` and `NativePlugins::open` build
+  `Discovery::build_pending` runs the builds (a failed build moves to `skipped` with
+  `Skipped::source_crate` only when no previous version can be used). `discover`, `cached_manifest(_report)` and `NativePlugins::open` build
   before they read the manifest, using `native_build` next to the cache file. Without an explicit
   build directory the root comes from `meerschaum-core`'s `Paths::from_env` (`MRSM_ROOT_DIR`).
   Path dependencies outside the plugin directory are not fingerprinted.

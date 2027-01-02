@@ -50,6 +50,11 @@ def plugins_server():
         native=False,
         webterm=True,
     )
+    fake_cargo = server.root / 'bin' / 'cargo'
+    fake_cargo.parent.mkdir(parents=True, exist_ok=True)
+    fake_cargo.write_text('#!/bin/sh\nexit 1\n')
+    fake_cargo.chmod(0o755)
+    server.env['CARGO'] = str(fake_cargo)
     (server.plugins / 'rc28_conflict.py').write_text('VALUE = "start"\n')
     try:
         server.start()

@@ -34,8 +34,7 @@ use crate::value::{ArgsMap, PyValue};
 
 use super::ask::{Ask, ask};
 use super::lifecycle::{
-    all_plugin_names, all_plugin_names_quiet, exception, named_repository, plugin_installed,
-    refresh, repo_connector,
+    all_plugin_names, exception, named_repository, plugin_installed, refresh, repo_connector,
 };
 use super::plugin_files::{
     is_native_plugin_dir, native_plugin_path, native_source, native_version, plugin_file,
@@ -423,19 +422,8 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let action = words(args, "action");
     let dirs = plugins_dirs(rt);
     let session = session(rt);
-    let mut native_results = std::collections::HashMap::new();
     let names = if action.is_empty() {
-        // Verify native plugins before reading the Python manifest so each source builds once
-        // and no fallback warning prints before verify's own report.
-        for name in super::plugin_files::installed_plugin_names(&dirs) {
-            if let Some(path) = native_plugin_path(&dirs, &name) {
-                native_results.insert(
-                    name.clone(),
-                    session.verify_source(rt.config(), &path, &name),
-                );
-            }
-        }
-        all_plugin_names_quiet(rt, args)
+        super::plugin_files::installed_plugin_names(&dirs)
     } else {
         action.clone()
     };
@@ -453,11 +441,10 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     let text = rt.with_formatter(|f| f.print_options(&names, &opts));
     rt.print(&text);
 
+    let mut native_results = std::collections::HashMap::new();
     for requested in &names {
         let name = plugin_name(requested)?;
-        if !native_results.contains_key(&name)
-            && let Some(path) = native_plugin_path(&dirs, &name)
-        {
+        if let Some(path) = native_plugin_path(&dirs, &name) {
             native_results.insert(
                 name.clone(),
                 session.verify_source(rt.config(), &path, &name),

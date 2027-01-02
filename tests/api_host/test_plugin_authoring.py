@@ -572,12 +572,38 @@ with tarfile.open(fileobj=buf, mode='w:gz') as tf:
 plan = _archives.plan_upload([('forged.tar.gz', buf.getvalue())])
 assert '.mrsm-shipped-source' not in plan['files']
 
-# Replacing a plugin via upload forgets its old last-good copy.
+# Rejected upload leaves existing plugin and last-good.json intact; replacing with
+# non-compiling source keeps last-good.json so the previous working version stays usable.
+import json, os, pathlib
 admin = sign_in('upload-admin', user_type='admin')
-with patch.object(_core, 'forget_plugin_last_good') as forget:
-    encoded = 'data:application/gzip;base64,' + base64.b64encode(buf.getvalue()).decode()
-    ok, msg, _ = _lifecycle.upload_plugin(encoded, 'forged.tar.gz', 'forged', None, True, rights_for_session(admin))
-    assert ok, msg
-    forget.assert_called_once()
+root_dir = pathlib.Path(os.environ['MRSM_ROOT_DIR'])
+plugins_dir = pathlib.Path(os.environ['MRSM_PLUGINS_DIR'])
+good_build_dir = root_dir / 'cache' / 'native_build' / 'forged'
+good_build_dir.mkdir(parents=True, exist_ok=True)
+pointer = good_build_dir / 'last-good.json'
+pointer_body = json.dumps({'directory': str(plugins_dir / 'forged'), 'version': '1.0.0', 'fingerprint': 'a' * 64, 'shipped': None})
+pointer.write_text(pointer_body, encoding='utf-8')
+encoded = 'data:application/gzip;base64,' + base64.b64encode(buf.getvalue()).decode()
+ok, msg, _ = _lifecycle.upload_plugin(encoded, 'forged.tar.gz', 'forged', None, False, rights_for_session(admin))
+assert ok, msg
+# Rejected upload (replace=False on existing plugin) changes nothing.
+ok_rej, _, _ = _lifecycle.upload_plugin(encoded, 'forged.tar.gz', 'forged', None, False, rights_for_session(admin))
+assert not ok_rej
+assert pointer.is_file() and pointer.read_text(encoding='utf-8') == pointer_body
+# Replace existing with source that does not compile: last-good.json stays untouched.
+broken_buf = io.BytesIO()
+with tarfile.open(fileobj=broken_buf, mode='w:gz') as tf:
+    for rel, content in [
+        ('forged/plugin.toml', b'name = "forged"\\nversion = "1.0.0"\\n'),
+        ('forged/Cargo.toml', b'[package]\\nname = "forged"\\nversion = "1.0.0"\\n[lib]\\ncrate-type = ["cdylib"]\\n'),
+        ('forged/src/lib.rs', b'not valid rust {{{'),
+    ]:
+        info = tarfile.TarInfo(rel)
+        info.size = len(content)
+        tf.addfile(info, io.BytesIO(content))
+broken_encoded = 'data:application/gzip;base64,' + base64.b64encode(broken_buf.getvalue()).decode()
+ok_rep, msg_rep, _ = _lifecycle.upload_plugin(broken_encoded, 'forged.tar.gz', 'forged', None, True, rights_for_session(admin))
+assert ok_rep, msg_rep
+assert pointer.is_file() and pointer.read_text(encoding='utf-8') == pointer_body
 ''')
     assert result.returncode == 0, result.stdout + result.stderr

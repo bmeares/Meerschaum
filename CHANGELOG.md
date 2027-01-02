@@ -13,7 +13,7 @@ Edits and rebuilds Rust plugins in the web console.
 #### Rust plugins
 
 - **Edit and rebuild installed Rust plugins in the console.**  
-  Open the plugin under **Plugins → Installed** and choose **Edit** in its **Source** section. For administrators, **Save** now builds the plugin in the background and shows the result, with the compiler's message if it fails. Other authors save as before. The server needs [Cargo](https://rustup.rs/). New commands use a successful build right away; restart the API and running jobs to load it there.
+  Open the plugin under **Plugins → Installed** and choose **Edit** in its **Source** section. For administrators editing plugins in the server's plugin directories, **Save** now builds the plugin in the background and shows the result, with the compiler's message if it fails. Other authors save as before. The server needs [Cargo](https://rustup.rs/). New commands use a successful build right away; restart the API and running jobs to load it there.
 - **A plugin installed as a binary now brings its source.**  
   Only the source that the binary was built from is installed, and installing still works without Cargo. The repository must run 5.3.3 too; from an older one you get the binary and a warning. For plugins you already have, fetch the source once:
 
