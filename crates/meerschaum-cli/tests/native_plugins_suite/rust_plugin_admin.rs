@@ -1430,7 +1430,16 @@ fn r6_source_overlay_collision_falls_back_without_source_and_keeps_other_root_li
         std::fs::read(home2.plugins.join("native_demo/libvendor.so")).unwrap(),
         b"VENDOR_HELPER"
     );
-    assert!(!home2.plugins.join(&upper_lib_rel).exists() || upper_lib_rel == lib_rel);
+    // By entry name: on a case-insensitive filesystem the upper-case path also opens the library.
+    let names: Vec<_> = std::fs::read_dir(home2.plugins.join("native_demo"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(names.contains(&lib_name.clone().into()), "{names:?}");
+    assert!(
+        !names.contains(&lib_name.to_ascii_uppercase().into()),
+        "{names:?}"
+    );
     let installed = std::fs::read(home2.plugins.join(&lib_rel)).unwrap();
     assert!(
         installed

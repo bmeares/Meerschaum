@@ -90,23 +90,12 @@ impl Skipped {
 }
 
 /// The result of scanning the plugin directories: the usable plugins and the ones skipped.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Discovery {
     pub candidates: Vec<Candidate>,
     pub skipped: Vec<Skipped>,
-    ambient: bool,
+    /// Where the builds and their fallbacks are, unless the builds are confined.
     build_dir: Option<PathBuf>,
-}
-
-impl Default for Discovery {
-    fn default() -> Self {
-        Self {
-            candidates: Vec::new(),
-            skipped: Vec::new(),
-            ambient: true,
-            build_dir: None,
-        }
-    }
 }
 
 fn warn_candidates(candidates: &[Candidate]) {
@@ -540,7 +529,6 @@ fn scan(directories: &[PathBuf], build_root: &BuildRoot<'_>) -> Discovery {
     let mut seen = HashMap::new();
     let ambient = !build_root.policy.is_confined();
     let mut found = Discovery {
-        ambient,
         build_dir: ambient.then(|| build_root.resolve().ok()).flatten(),
         ..Discovery::default()
     };
@@ -647,22 +635,25 @@ pub fn verify_source(
     }
     verify_library(&candidate.library, &candidate.name, &candidate.version)?;
     if !policy.is_confined() {
-        let bd = BuildDir::new(build_dir.join(&candidate.name));
-        if candidate.source_crate {
-            if is_good_copy(&candidate.library) {
-                bd.ensure_last_good(
-                    &candidate.directory,
-                    &candidate.version,
-                    &candidate.fingerprint,
-                );
-            } else {
-                bd.adopt_legacy(&mut candidate);
-            }
-        } else {
-            bd.clear_last_good_if_owned(&candidate.directory);
-        }
+        track_selected(&mut candidate, build_dir);
     }
     Ok(())
+}
+
+/// Make the fallback in `builds` follow the library that was selected to run.
+fn track_selected(candidate: &mut Candidate, builds: &Path) {
+    let build_dir = BuildDir::new(builds.join(&candidate.name));
+    if !candidate.source_crate {
+        build_dir.clear_last_good_if_owned(&candidate.directory);
+    } else if is_good_copy(&candidate.library) {
+        build_dir.ensure_last_good(
+            &candidate.directory,
+            &candidate.version,
+            &candidate.fingerprint,
+        );
+    } else {
+        build_dir.adopt_legacy(candidate);
+    }
 }
 
 fn source_inputs_hash(directory: &Path, source_file: Option<&Path>) -> Option<String> {
@@ -874,6 +865,15 @@ impl Discovery {
     /// `cargo build --release`. Keep an ambient plugin's previous library on failure.
     /// Without a usable fallback the plugin moves to `skipped` with the compiler error.
     pub fn build_pending(&mut self) {
+        // Before the builds: they can take minutes, and another command may install or edit a
+        // scanned plugin in that time.
+        if let Some(builds) = self.build_dir.as_deref() {
+            for candidate in &mut self.candidates {
+                if candidate.build.is_none() && candidate.warning.is_none() {
+                    track_selected(candidate, builds);
+                }
+            }
+        }
         let mut ready = Vec::with_capacity(self.candidates.len());
         for mut candidate in std::mem::take(&mut self.candidates) {
             if let Some(spec) = candidate.build.take() {
@@ -888,24 +888,6 @@ impl Discovery {
                         });
                         continue;
                     }
-                }
-            } else if self.ambient && candidate.warning.is_none() {
-                if candidate.source_crate {
-                    if let Some(root) = candidate.library.parent().and_then(|p| p.parent()) {
-                        let bd = BuildDir::new(root.to_path_buf());
-                        if is_good_copy(&candidate.library) {
-                            bd.ensure_last_good(
-                                &candidate.directory,
-                                &candidate.version,
-                                &candidate.fingerprint,
-                            );
-                        } else {
-                            bd.adopt_legacy(&mut candidate);
-                        }
-                    }
-                } else if let Some(builds) = &self.build_dir {
-                    BuildDir::new(builds.join(&candidate.name))
-                        .clear_last_good_if_owned(&candidate.directory);
                 }
             }
             ready.push(candidate);

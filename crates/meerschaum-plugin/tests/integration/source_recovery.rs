@@ -1215,3 +1215,51 @@ fn r6_installation_folder_ownership_and_lockless_pointer_clearing() {
         );
     }
 }
+
+#[test]
+fn a_slow_build_of_another_plugin_does_not_restore_an_old_fallback() {
+    let fx = Fixture::new();
+    let demo = fx.crate_dir("native_demo", "native_demo", true);
+    std::fs::write(demo.join("src/lib.rs"), "// TAG:OLD\n").unwrap();
+    let tagged = fx.root.path().join("cargo-tagged");
+    let log = fx.root.path().join("cargo.log");
+    write_tagged_cargo(&tagged, &log, "");
+    fx.scan(Some(&tagged)).build_pending();
+    let pointer = fx.build_dir().join("native_demo/last-good.json");
+    let saved = fx.root.path().join("saved.json");
+    std::fs::copy(&pointer, &saved).unwrap();
+
+    // `a_slow` sorts first. While it builds, another command changes the pointer of `native_demo`.
+    let slow = fx.crate_dir("a_slow", "a_slow", true);
+    std::fs::write(
+        slow.join("plugin.toml"),
+        "name = \"a_slow\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let during_build = |hook: String| {
+        // Each build needs another source, and it may fail: only what it does meanwhile counts.
+        std::fs::write(slow.join("src/lib.rs"), format!("// {hook}\n")).unwrap();
+        let cargo = fx.root.path().join("cargo-slow");
+        write_tagged_cargo(&cargo, &log, &hook);
+        let builds = fx.builds();
+        let mut found = fx.scan(Some(&cargo));
+        assert_eq!(found.candidates.len(), 2);
+        assert!(found.candidates[1].build.is_none());
+        found.build_pending();
+        assert!(fx.builds() > builds);
+    };
+
+    // It ran a prebuilt version, which cleared the pointer.
+    during_build(format!("rm '{}'", pointer.display()));
+    assert!(!pointer.exists());
+
+    // This command selected a prebuilt library; the other one built an edit and ran it.
+    std::fs::copy(
+        library("native_demo"),
+        demo.join(discovery::library_name("native_demo")),
+    )
+    .unwrap();
+    meerschaum_plugin::source::record_shipped_source(&demo).unwrap();
+    during_build(format!("cp '{}' '{}'", saved.display(), pointer.display()));
+    assert!(pointer.is_file());
+}
