@@ -543,20 +543,20 @@ with patch.object(page.dash, 'callback_context', trigger), patch.object(
         assert not edit.disabled
         closed, alert = do_save('open_rs', 'open_rs.rs', 'fn open_rs() {}\\n', 'fn open_rs() { /* v2 */ }\\n', open_session)
         assert closed['edit'] is None and alert.color == 'info'
-        assert _build.NO_BUILD_HOST in alert.children
+        assert _build.NO_BUILD_NOTE in alert.children
 
-    # Isolated teams in team_plugins do not depend on ambient Cargo and show host vs delegated notes.
+    # Isolated teams in team_plugins do not depend on ambient Cargo and show the same note.
     with patch.object(_core, 'plugin_cargo_available', return_value=False):
         preview = page.show_plugin_source('iso_rs.rs', {'kind': 'installed', 'name': 'iso_rs'}, iso_session)
         edit = next(b for b in preview.children[0].children if 'plugin-source-edit' in getattr(b, 'className', ''))
         assert not edit.disabled
         closed, alert = do_save('iso_rs', 'iso_rs.rs', 'fn iso_rs() {}\\n', 'fn iso_rs() { /* v2 */ }\\n', iso_session)
         assert closed['edit'] is None and alert.color == 'info'
-        assert _build.NO_BUILD_HOST in alert.children
+        assert _build.NO_BUILD_NOTE in alert.children
 
         closed, alert = do_save('rem_rs', 'rem_rs.rs', 'fn rem_rs() {}\\n', 'fn rem_rs() { /* v2 */ }\\n', rem_session)
         assert closed['edit'] is None and alert.color == 'info'
-        assert _build.NO_BUILD_DELEGATED in alert.children
+        assert _build.NO_BUILD_NOTE in alert.children
     assert not start.called
 
 # Uploaded archives drop forged .mrsm-shipped-source files.

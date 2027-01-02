@@ -147,10 +147,8 @@ mod tests {
         assert_eq!(first_build.cargo, root.path().join("host-cargo"));
         assert!(first_build.compiler_required);
         assert!(
-            first_build
-                .manifest_path
-                .with_file_name("Cargo.lock")
-                .is_file()
+            !build.exists(),
+            "scanning must not write to the build cache"
         );
     }
 
@@ -158,19 +156,27 @@ mod tests {
     fn restored_build_cannot_recover_skipped_host_authority() {
         let root = tempfile::tempdir().unwrap();
         let plugins = source(root.path(), "");
-        let report = discover_report_in_with_policy(
+        let mut report = discover_report_in_with_policy(
             &[plugins],
             &root.path().join("build"),
             &policy(root.path(), 'a'),
         );
-        let candidate = &report.candidates[0];
+        let candidate = &mut report.candidates[0];
+        let library = candidate.library.clone();
         let encoded = serde_json::to_value(candidate.build.as_ref().unwrap()).unwrap();
         assert!(encoded.get("compiler").is_none());
         let restored: crate::source::SourceBuild = serde_json::from_value(encoded).unwrap();
         assert!(restored.compiler.is_none());
-        let error = crate::source::build("sample", &restored, &candidate.library).unwrap_err();
-        assert!(error.contains("lost its host-owned compiler policy"));
-        assert!(!candidate.library.exists());
+        candidate.build = Some(restored);
+        report.build_pending();
+        assert!(report.candidates.is_empty());
+        assert_eq!(report.skipped.len(), 1);
+        assert!(
+            report.skipped[0]
+                .reason
+                .contains("lost its host-owned compiler policy")
+        );
+        assert!(!library.exists());
     }
 
     #[test]

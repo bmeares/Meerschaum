@@ -3,16 +3,15 @@
 //! `cargo build --release` into `<root>/cache/native_build/<name>` (the plugins directory stays
 //! clean and may be read-only) and loads the library from there.
 //!
-//! A build is skipped while the stamp written after the last successful build equals the
-//! fingerprint of the sources (the contents of every file in the crate directory except
-//! `target/`, hidden entries other than `.cargo/`, and shared libraries) and the library still
-//! exists.
+//! Verified builds live under `good/<fingerprint>.<ext>` and failures under
+//! `failed/<fingerprint>.txt`, where `<fingerprint>` is the content hash of every file in the
+//! crate directory except `target/`, hidden entries other than `.cargo/`, and shared libraries.
 use crate::{Result, error};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub(crate) mod build_dir;
 pub mod compiler;
-pub(crate) mod recovery;
-pub use recovery::forget_last_good;
+pub use build_dir::{LastGoodSnapshot, forget_last_good, remove_build_dir, set_aside_last_good};
 
 use compiler::{CompileRequest, SourceCompiler};
 use std::{
@@ -24,14 +23,13 @@ use std::{
 };
 
 pub const SHIPPED: &str = ".mrsm-shipped-source";
+pub const NO_CARGO_REASON: &str = "no `cargo` was found on PATH";
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ShippedSource {
     pub name: String,
     pub version: String,
     pub fingerprint: String,
-    #[serde(default)]
-    pub stat_fingerprint: Option<String>,
 }
 
 pub(crate) fn shipped_source(directory: &Path) -> Option<ShippedSource> {
@@ -41,19 +39,17 @@ pub(crate) fn shipped_source(directory: &Path) -> Option<ShippedSource> {
 /// Bind a repository library to the extracted sources, independent of archive mtimes.
 pub fn record_shipped_source(directory: &Path) -> Result<()> {
     let text = std::fs::read_to_string(directory.join("plugin.toml")).map_err(error)?;
-    let descriptor: toml::Value = toml::from_str(&text).map_err(error)?;
-    let field = |key: &str| {
-        descriptor
-            .get(key)
+    let desc: toml::Value = toml::from_str(&text).map_err(error)?;
+    let str_field = |k| {
+        desc.get(k)
             .and_then(toml::Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| error("invalid plugin descriptor"))
     };
     let record = ShippedSource {
-        name: field("name")?,
-        version: field("version")?,
+        name: str_field("name")?,
+        version: str_field("version")?,
         fingerprint: source_fingerprint(directory)?,
-        stat_fingerprint: source_stat_fingerprint(directory).ok(),
     };
     write_stamp(
         directory,
@@ -101,8 +97,6 @@ fn compiler_not_required(required: &bool) -> bool {
 /// The directory below the Meerschaum root's `cache` directory that holds the build output.
 pub const BUILD_DIR_NAME: &str = "native_build";
 
-const STAMP_NAME: &str = "mrsm-source-fingerprint";
-const FAILED_NAME: &str = "mrsm-build-failed";
 const FAILURE_TAIL_LINES: usize = 80;
 
 static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -211,30 +205,35 @@ fn source_files(directory: &Path, include_lock: bool) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Fast metadata fingerprint (sorted relative paths, sizes and nanosecond mtimes) of
-/// the source inputs, so unchanged prebuilt plugins skip reading file bytes on startup.
-pub(crate) fn source_stat_fingerprint(directory: &Path) -> Result<String> {
+/// Hash `(relative_path, bytes)` pairs in relative-path order so in-memory single-file
+/// generation and on-disk directory hashing agree byte for byte.
+pub(crate) fn hash_entries<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
+    let mut items: Vec<_> = entries.into_iter().collect();
+    items.sort_unstable_by_key(|(rel, _)| *rel);
     let mut hash = Sha256::new();
-    hash.update(b"mrsm-source-stat-v1\0");
-    for file in source_files(directory, true)? {
-        let rel = file
-            .strip_prefix(directory)
-            .map_err(error)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let meta = std::fs::metadata(&file).map_err(error)?;
-        let modified = meta
-            .modified()
-            .map_err(error)?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(error)?
-            .as_nanos();
+    hash.update(b"mrsm-source-plugin-v1\0");
+    for (rel, bytes) in items {
         hash.update(rel.as_bytes());
         hash.update([0]);
-        hash.update(meta.len().to_le_bytes());
-        hash.update(modified.to_le_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
     }
-    Ok(hex::encode(hash.finalize()))
+    hex::encode(hash.finalize())
+}
+
+pub(crate) fn apply_compiler_identity(
+    source_fp: String,
+    compiler: Option<&dyn SourceCompiler>,
+) -> String {
+    let Some(compiler) = compiler else {
+        return source_fp;
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"mrsm-owned-source-compiler-v1\0");
+    hash.update(source_fp.as_bytes());
+    hash.update([0]);
+    hash.update(compiler.identity().as_bytes());
+    hex::encode(hash.finalize())
 }
 
 /// SHA-256 of the relative paths and contents of the source files. Content based, so it does
@@ -247,34 +246,25 @@ pub(crate) fn build_fingerprint(
     directory: &Path,
     compiler: Option<&dyn SourceCompiler>,
 ) -> Result<String> {
-    let source = source_fingerprint(directory)?;
-    let Some(compiler) = compiler else {
-        return Ok(source);
-    };
-    let mut hash = Sha256::new();
-    hash.update(b"mrsm-owned-source-compiler-v1\0");
-    hash.update(source.as_bytes());
-    hash.update([0]);
-    hash.update(compiler.identity().as_bytes());
-    Ok(hex::encode(hash.finalize()))
+    Ok(apply_compiler_identity(
+        source_fingerprint(directory)?,
+        compiler,
+    ))
 }
 
-fn hash_sources(directory: &Path, include_lock: bool) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(b"mrsm-source-plugin-v1\0");
+pub(crate) fn hash_sources(directory: &Path, include_lock: bool) -> Result<String> {
+    let mut items = Vec::new();
     for file in source_files(directory, include_lock)? {
         let rel = file
             .strip_prefix(directory)
             .map_err(error)?
             .to_string_lossy()
             .replace('\\', "/");
-        let bytes = std::fs::read(&file).map_err(error)?;
-        hash.update(rel.as_bytes());
-        hash.update([0]);
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(&bytes);
+        items.push((rel, std::fs::read(&file).map_err(error)?));
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok(hash_entries(
+        items.iter().map(|(r, b)| (r.as_str(), b.as_slice())),
+    ))
 }
 
 /// Whether a build input (not `plugin.toml`) was modified after `library`. Used only to
@@ -291,20 +281,6 @@ pub fn sources_newer_than(directory: &Path, library: &Path) -> bool {
         .filter(|f| f.file_name().is_none_or(|n| n != "plugin.toml"))
         .filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
         .any(|modified: SystemTime| modified > built)
-}
-
-/// The stamped source fingerprint if valid, without locking or writing.
-pub(crate) fn current_stamp(target_dir: &Path) -> Option<String> {
-    let stamp = std::fs::read_to_string(target_dir.join(STAMP_NAME)).ok()?;
-    let trimmed = stamp.trim();
-    meerschaum_core::sha256::valid_digest(trimmed).then(|| trimmed.to_owned())
-}
-
-/// Whether the build in `target_dir` was made from the sources with `fingerprint`.
-pub fn build_is_current(target_dir: &Path, library: &Path, fingerprint: &str) -> bool {
-    (library.is_file() || recovery::current_copy(target_dir, fingerprint).is_some())
-        && std::fs::read_to_string(target_dir.join(STAMP_NAME))
-            .is_ok_and(|stamp| stamp.trim() == fingerprint)
 }
 
 /// The `cargo` to run: `$CARGO` when set (and present), otherwise `cargo` found on `PATH`.
@@ -341,74 +317,14 @@ fn search_path(program: &std::ffi::OsStr, path: Option<&std::ffi::OsStr>) -> Opt
     None
 }
 
-/// Build the library. Prints a one-line notice on stderr; on failure the error carries the
-/// last lines of cargo's stderr. Returns the fingerprint of the sources after the build:
-/// cargo may create or update `Cargo.lock`, which changes the fingerprint, so when nothing but
-/// the lock changed during the build the new fingerprint is the one stamped (otherwise the next
-/// run would rebuild for nothing). A source edited during the build keeps the old stamp and is
-/// rebuilt next time.
-pub fn build(
+pub(crate) fn run_cargo(
     name: &str,
     spec: &SourceBuild,
     library: &Path,
-) -> std::result::Result<String, String> {
-    let _lock = recovery::lock(&spec.target_dir, true).map_err(|e| e.to_string())?;
-    match compile_locked(name, spec, library) {
-        Ok(fingerprint) => {
-            record_success(&spec.target_dir, &fingerprint)?;
-            Ok(fingerprint)
-        }
-        Err((fingerprint, reason)) => {
-            record_failure(&spec.target_dir, &fingerprint, &reason);
-            Err(reason)
-        }
-    }
-}
-
-pub(crate) fn compile_locked(
-    name: &str,
-    spec: &SourceBuild,
-    library: &Path,
-) -> std::result::Result<String, (String, String)> {
-    if spec.compiler_required && spec.compiler.is_none() {
-        return Err((
-            spec.fingerprint.clone(),
-            "The confined build lost its host-owned compiler policy.".into(),
-        ));
-    }
-    let directory = spec.manifest_path.parent().unwrap_or(Path::new("."));
-    let before =
-        hash_sources(directory, false).map_err(|e| (spec.fingerprint.clone(), e.to_string()))?;
-    let result = run_cargo(name, spec, library);
-    let fingerprint = match hash_sources(directory, false) {
-        Ok(after) if after == before => build_fingerprint(directory, spec.compiler.as_deref())
-            .unwrap_or_else(|_| spec.fingerprint.clone()),
-        _ => spec.fingerprint.clone(),
-    };
-    match result {
-        Ok(()) => Ok(fingerprint),
-        Err(reason) => Err((fingerprint, reason)),
-    }
-}
-
-pub(crate) fn record_success(
-    target_dir: &Path,
-    fingerprint: &str,
 ) -> std::result::Result<(), String> {
-    write_stamp(target_dir, STAMP_NAME, fingerprint)
-        .map_err(|e| format!("could not write the build stamp: {e}"))?;
-    let _ = std::fs::remove_file(target_dir.join(FAILED_NAME));
-    let _ = std::fs::remove_file(target_dir.join(recovery::LOG));
-    Ok(())
-}
-
-pub(crate) fn record_failure(target_dir: &Path, fingerprint: &str, reason: &str) {
-    // Remember the failure so the next runs skip or fall back instead of rebuilding.
-    let _ = write_stamp(target_dir, recovery::LOG, reason);
-    let _ = write_stamp(target_dir, FAILED_NAME, fingerprint);
-}
-
-fn run_cargo(name: &str, spec: &SourceBuild, library: &Path) -> std::result::Result<(), String> {
+    if spec.compiler_required && spec.compiler.is_none() {
+        return Err("The confined build lost its host-owned compiler policy.".into());
+    }
     eprintln!("Building native plugin '{name}' (cargo build --release)...");
     let output = if let Some(compiler) = &spec.compiler {
         if spec.cargo != compiler.cargo() {
@@ -488,13 +404,6 @@ pub(crate) fn write_stamp(target_dir: &Path, file: &str, content: &str) -> std::
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&temp);
         })
-}
-
-/// Whether the last build of exactly these sources failed (deleting the build directory or
-/// editing the sources clears it).
-pub fn build_failed_before(target_dir: &Path, fingerprint: &str) -> bool {
-    std::fs::read_to_string(target_dir.join(FAILED_NAME))
-        .is_ok_and(|stamp| stamp.trim() == fingerprint)
 }
 
 /// Generate a single-file plugin crate in the cache, leaving the user's source untouched.

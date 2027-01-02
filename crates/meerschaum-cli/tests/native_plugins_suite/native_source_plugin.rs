@@ -161,11 +161,8 @@ fn source_plugin_is_built_cached_and_rebuilt_on_change() {
             .unwrap(),
     );
     assert!(
-        loaded.starts_with(
-            home.root
-                .path()
-                .join("cache/native_build/native_demo/last-good")
-        ) && loaded.is_file(),
+        loaded.starts_with(home.root.path().join("cache/native_build/native_demo/good"))
+            && loaded.is_file(),
         "{loaded:?}"
     );
     let built_at = std::fs::metadata(&library).unwrap().modified().unwrap();
@@ -310,7 +307,8 @@ fn a_stale_shipped_library_loads_with_a_warning_when_there_is_no_cargo() {
     let err = stderr(&output);
     assert!(
         err.contains("Warning: Using native plugin at '")
-            && err.contains("its library is older than the sources and was not rebuilt"),
+            && err.contains("no `cargo` was found on PATH")
+            && !err.contains("Compiler output:"),
         "{err}"
     );
     assert!(!home.root.path().join("cache/native_build").exists());

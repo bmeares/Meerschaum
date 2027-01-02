@@ -102,16 +102,12 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
                 failure = Some(e.to_string());
             }
         }
-        let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
-        let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
         for dir in &dirs {
             let source = dir.join(format!("{name}.rs"));
             if source.is_file() {
                 removed = true;
                 if let Err(e) = std::fs::remove_file(&source) {
                     failure.get_or_insert(e.to_string());
-                } else {
-                    meerschaum_plugin::source::forget_last_good(&builds, name, &source);
                 }
             }
             let native = dir.join(name);
@@ -119,8 +115,6 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
                 removed = true;
                 if let Err(e) = std::fs::remove_dir_all(&native) {
                     failure.get_or_insert(e.to_string());
-                } else {
-                    meerschaum_plugin::source::forget_last_good(&builds, name, &native);
                 }
             }
         }
@@ -135,6 +129,11 @@ fn uninstall_plugin(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str) -> Success
             None if removed => info(rt, &format!("Removed source files for plugin '{name}'.")),
             None => {}
         }
+    }
+    if native_plugin_path(&dirs, name).is_none() {
+        let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
+        let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
+        meerschaum_plugin::source::remove_build_dir(&builds, name);
     }
 
     let venv_path = {
@@ -408,7 +407,14 @@ fn verification_diagnostic(
             &serde_json::json!({"plugin":name, "detail":&detail[start..]}),
         );
     }
-    previous.then(|| format!("The previous version of '{name}' is still in use."))
+    let mut notes = Vec::new();
+    if detail.contains(meerschaum_plugin::source::NO_CARGO_REASON) {
+        notes.push("No `cargo` was found on PATH.".to_string());
+    }
+    if previous {
+        notes.push(format!("The previous version of '{name}' is still in use."));
+    }
+    (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
 /// `verify plugins [names]`: check that each plugin imports.
@@ -446,8 +452,9 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
         }
     }
     // A fresh worker imports every plugin again, so a package installed since is seen.
+    // Quiet so fallback warnings do not duplicate verify_plugins' own error output.
     let manifest = session
-        .reload_plugins(rt.config())
+        .reload_plugins_quiet(rt.config())
         .map_err(|e| ActionError::new("WorkerError", e.message))?;
     let natives = session.native_plugins(rt.config())?;
     let mut failed: Vec<String> = Vec::new();

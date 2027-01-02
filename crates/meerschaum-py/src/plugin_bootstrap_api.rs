@@ -231,10 +231,8 @@ fn forget_plugin_last_good(py: Python<'_>, name: &str, directory: &str) -> PyRes
     let root = crate::facade::merged_config(py)?.paths().root_dir.clone();
     let cache = meerschaum_cli::native_plugins::cache_path(&root);
     let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
-    let dir = std::path::Path::new(directory);
     py.detach(|| {
-        meerschaum_plugin::source::forget_last_good(&builds, name, &dir.join(name));
-        meerschaum_plugin::source::forget_last_good(&builds, name, &dir.join(format!("{name}.rs")));
+        meerschaum_plugin::source::forget_last_good(&builds, name, std::path::Path::new(directory));
     });
     Ok(())
 }

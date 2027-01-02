@@ -594,12 +594,6 @@ fn target_archive_cannot_overwrite_verified_source_or_forge_shipped_record() {
         "native_demo/.mrsm-shipped-source",
         r#"{"name":"native_demo","version":"9.9.9","fingerprint":"forged"}"#,
     );
-    let target = meerschaum_cli::native::plugin_admin::plugin_archive(
-        std::slice::from_ref(&publisher.plugins),
-        "native_demo",
-        false,
-    )
-    .unwrap();
     // Build a raw target archive containing the binary, evil src/lib.rs and forged record.
     let mut raw_target = Vec::new();
     {
@@ -637,7 +631,6 @@ fn target_archive_cannot_overwrite_verified_source_or_forge_shipped_record() {
         }
         tar.into_inner().unwrap().finish().unwrap();
     }
-    let _ = target;
 
     // 1. With matching verified source: source archive's src/lib.rs wins, installer writes record.
     let canonical = archive(&[
@@ -732,9 +725,9 @@ fn job_logs_hide_compiler_output_including_shadowed_python_but_keep_fixed_reason
     .unwrap();
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // In a job, neither the warning nor the shadowed-Python message may leak compiler output.
+    // In a job (including with --debug), neither warnings nor debug output may leak compiler output.
     let run = home.run_with(
-        &["show", "plugins"],
+        &["show", "plugins", "--debug"],
         &[
             NO_PYTHON,
             ("CARGO", cargo.to_str().unwrap()),
@@ -743,9 +736,9 @@ fn job_logs_hide_compiler_output_including_shadowed_python_but_keep_fixed_reason
     );
     let out = run.text();
     assert!(!out.contains("secret_identifier_xyz"), "{out}");
-    assert!(out.contains("mrsm-build-error.txt"), "{out}");
+    assert!(out.contains("failed/"), "{out}");
 
-    // Without Cargo in a job, the fixed reason stays visible.
+    // Without Cargo in a job, verify plugins surfaces that Cargo was not found in its result.
     let home2 = Home::new();
     home2.write_plugin(
         "native_demo/plugin.toml",
@@ -768,6 +761,22 @@ fn job_logs_hide_compiler_output_including_shadowed_python_but_keep_fixed_reason
         run2.text().contains("no `cargo` was found"),
         "{}",
         run2.text()
+    );
+    let verify_no_cargo = home2.run_with(
+        &["verify", "plugins", "native_demo"],
+        &[
+            NO_PYTHON,
+            ("CARGO", "/nonexistent/cargo"),
+            ("MRSM_DAEMON_ID", "test-job-3"),
+        ],
+    );
+    assert!(!verify_no_cargo.success);
+    assert!(
+        verify_no_cargo
+            .text()
+            .contains("No `cargo` was found on PATH."),
+        "{}",
+        verify_no_cargo.text()
     );
 }
 
@@ -822,11 +831,12 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
     assert!(first.success, "{}", first.text());
     let good_json = home
         .root
-        .join("cache/native_build/native_demo/mrsm-last-good.json");
+        .join("cache/native_build/native_demo/last-good.json");
     assert!(good_json.is_file());
     let v1_good = std::fs::read_to_string(&good_json).unwrap();
 
     // Upgrade to v2.0.0 whose descriptor mismatches the exported 1.0.0 library -> fails & rolls back.
+    // Even if the build cache is read-only, rollback restores the plugin files cleanly.
     let v2_bad = archive(&[
         (
             "native_demo/plugin.toml",
@@ -858,10 +868,6 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
     assert_eq!(std::fs::read_to_string(&good_json).unwrap(), v1_good);
 
     // Replace with a prebuilt v1.0.0 (`--force`): old source last-good is forgotten.
-    let v1_prebuilt = archive(&[(
-        "native_demo/plugin.toml",
-        "name = \"native_demo\"\nversion = \"1.0.0\"\n",
-    )]);
     let mut prebuilt_bytes = Vec::new();
     {
         let enc =
@@ -888,7 +894,6 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
         }
         tar.into_inner().unwrap().finish().unwrap();
     }
-    let _ = v1_prebuilt;
     repo.publish("native_demo", prebuilt_bytes);
     let replaced = home.run_with(
         &[
@@ -905,6 +910,120 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
     assert!(
         !good_json.exists(),
         "replacing installation must forget prior last-good"
+    );
+
+    // Uninstall removes the plugin's build folder while leaving .single_file_target intact.
+    let shared_target = home.root.join("cache/native_build/.single_file_target");
+    std::fs::create_dir_all(&shared_target).unwrap();
+    std::fs::write(shared_target.join("keep"), "ok").unwrap();
+    let uninstalled = home.run_with(
+        &["uninstall", "plugins", "native_demo", "--yes"],
+        &[NO_PYTHON],
+    );
+    assert!(uninstalled.success, "{}", uninstalled.text());
+    assert!(!home.root.join("cache/native_build/native_demo").exists());
+    assert!(shared_target.join("keep").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_plugins_prints_error_once_without_fallback_warning_and_rollback_keeps_backup_on_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let demo_src = Home::new();
+    install_native_demo(&demo_src.plugins);
+    let demo_lib = demo_src
+        .plugins
+        .join("native_demo")
+        .join(meerschaum_plugin::discovery::library_name("native_demo"));
+
+    let home = Home::new();
+    home.write_plugin(
+        "native_demo/plugin.toml",
+        "name = \"native_demo\"\nversion = \"1.0.0\"\n",
+    );
+    home.write_plugin(
+        "native_demo/Cargo.toml",
+        "[package]\nname = \"native_demo\"\nversion = \"1.0.0\"\n[lib]\ncrate-type = [\"cdylib\"]\n",
+    );
+    home.write_plugin("native_demo/src/lib.rs", "// good\n");
+    let ok_cargo = home.root.join("cargo-ok");
+    std::fs::write(
+        &ok_cargo,
+        format!(
+            "#!/bin/sh\ntd=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --target-dir ]; then td=\"$2\"; fi; shift; done\nmkdir -p \"$td/release\"\ncp '{}' \"$td/release/{}\"\n",
+            demo_lib.display(),
+            meerschaum_plugin::discovery::library_name("native_demo")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ok_cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fail_cargo = home.root.join("cargo-fail");
+    std::fs::write(
+        &fail_cargo,
+        "#!/bin/sh\necho 'error[E0425]: unique_err_token' >&2\nexit 101\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fail_cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Build v1 cleanly so a previous good version exists.
+    let first = home.run_with(
+        &["verify", "plugins", "native_demo"],
+        &[NO_PYTHON, ("CARGO", ok_cargo.to_str().unwrap())],
+    );
+    assert!(first.success, "{}", first.text());
+
+    // Break the source and run verify plugins: prints the compiler error once, without
+    // "the last build failed" and without the fallback warning beside it.
+    home.write_plugin("native_demo/src/lib.rs", "// broken\n");
+    let failed = home.run_with(
+        &["verify", "plugins", "native_demo"],
+        &[NO_PYTHON, ("CARGO", fail_cargo.to_str().unwrap())],
+    );
+    assert!(!failed.success);
+    let out = failed.text();
+    assert_eq!(out.matches("unique_err_token").count(), 1, "{out}");
+    assert!(!out.contains("the last build failed"), "{out}");
+    assert!(!out.contains("Using the previous version"), "{out}");
+
+    // Even with the failure remembered on disk, `verify plugins` ignores failed/ and retries.
+    let retried = home.run_with(
+        &["verify", "plugins", "native_demo"],
+        &[NO_PYTHON, ("CARGO", ok_cargo.to_str().unwrap())],
+    );
+    assert!(retried.success, "{}", retried.text());
+
+    // Rollback preserves backup directory and prints its path if a tracked path cannot be restored.
+    let tmp = tempfile::tempdir().unwrap();
+    let locked_dir = tmp.path().join("locked");
+    let good_file = tmp.path().join("good.txt");
+    std::fs::create_dir_all(&locked_dir).unwrap();
+    let locked_file = locked_dir.join("plugin.rs");
+    std::fs::write(&locked_file, "original").unwrap();
+    std::fs::write(&good_file, "keep me").unwrap();
+    let mut rb = meerschaum_cli::native::plugin_files::Rollback::new(
+        "demo",
+        tmp.path(),
+        vec![locked_file.clone(), good_file.clone()],
+    )
+    .unwrap();
+    rb.prepare().unwrap();
+    std::fs::write(&good_file, "replaced").unwrap();
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let err = rb.restore().unwrap_err().to_string();
+    drop(rb);
+    std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(std::fs::read_to_string(&good_file).unwrap(), "keep me");
+    assert!(err.contains("backup kept at '"), "{err}");
+    let kept = err
+        .split("backup kept at '")
+        .nth(1)
+        .unwrap()
+        .split('\'')
+        .next()
+        .unwrap();
+    assert!(
+        std::path::Path::new(kept).is_dir(),
+        "backup must stay on disk: {kept}"
     );
 }
 

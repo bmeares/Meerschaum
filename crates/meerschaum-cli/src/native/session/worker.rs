@@ -419,12 +419,24 @@ impl Session {
     /// `reload`: rebuild the Python manifest unconditionally in a fresh worker, re-open the
     /// native plugins and recycle the worker pool.
     pub fn reload_plugins(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
+        self.reload_plugins_with(config, false)
+    }
+
+    pub fn reload_plugins_quiet(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
+        self.reload_plugins_with(config, true)
+    }
+
+    fn reload_plugins_with(
+        &self,
+        config: &Config,
+        quiet: bool,
+    ) -> Result<Arc<Manifest>, ActionError> {
         // A refused interpreter (a stale `meerschaum`) may have been fixed: ask it again.
         meerschaum_worker::worker::clear_refusals();
         let _ = self.wait_for_background_refresh();
         let mut state = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         state.generation = state.generation.wrapping_add(1);
-        self.validate_manifests(&mut state, config, true)?;
+        self.validate_manifest_selection(&mut state, config, true, quiet)?;
         Ok(state.merged.clone().expect("validated manifest"))
     }
 

@@ -278,7 +278,10 @@ def watch_source_build(ticks, poll, session):
     if result is None:
         raise PreventUpdate
     success, message, detail = result
-    return _source_alert(success, [message, html.Pre(detail)] if detail else message), True
+    return _source_alert(
+        success,
+        [message, html.Pre(detail, className='mt-2 mb-0')] if detail else message,
+    ), True
 
 
 def _source_alert(success: bool, message: Any, *, color: Optional[str] = None):

@@ -107,21 +107,23 @@ other plugins still load.
 * **Fingerprint.** For a source plugin `Candidate::fingerprint` is the content hash of
   every file in the plugin directory except `target/`, hidden entries other than `.cargo/`, and shared
   libraries (so `include_str!` assets and `build.rs` inputs count; not mtimes,
-  so a checkout does not trigger a build). After a successful build the hash is written to
-  `<build>/<name>/mrsm-source-fingerprint`; a build is current when that stamp matches and the
-  library exists. The manifest cache keys on the same fingerprint, so a cache hit builds nothing.
-* **Library path.** Ambient builds load the preserved fingerprint-named copy under
-  `<build>/<name>/last-good/<fingerprint>.<ext>` (falling back to Cargo's
-  `<build>/<name>/release/lib<libname>.<ext>` if the copy could not be written, keeping
-  Cargo's output free to rebuild on Windows and keeping the last few copies for lazy loads);
-  `Candidate::source_crate` is true and the manifest entry gets a `library` field with the path.
-* **Failed builds are remembered.** A failed build writes `<build>/<name>/mrsm-build-failed` with the
-  source fingerprint. Until the sources change or the build directory is deleted, discovery
-  uses the last successful library or the shipped library with a warning, if available.
-  `mrsm verify plugins <name>` reports the current build’s error even when a library is usable.
+  so a checkout does not trigger a build). A verified build is placed atomically at
+  `<build>/<name>/good/<fingerprint>.<ext>`; its existence is the record of a current build. The
+  manifest cache keys on the same fingerprint, so a cache hit builds nothing.
+* **Library path.** Verified builds load from `<build>/<name>/good/<fingerprint>.<ext>`
+  (falling back to Cargo's `<build>/<name>/release/lib<libname>.<ext>` if the copy could not be
+  written, keeping Cargo's output free to rebuild on Windows and keeping the last few copies for
+  lazy loads); `Candidate::source_crate` is true and the manifest entry gets a `library` field with
+  the path. Ambient builds also update `<build>/<name>/last-good.json` scoped to the installation
+  directory for fallback.
+* **Failed builds are remembered.** A failed build writes `<build>/<name>/failed/<fingerprint>.txt`
+  with the compiler or loader output. Until the sources change, `mrsm verify plugins <name>` is run
+  (which ignores remembered failures and rebuilds), or the build directory is deleted, ordinary
+  discovery uses the last successful library or the shipped library with a warning, if available.
 * **A shipped library.** A repository install records the source fingerprint beside
-  `lib<name>.<ext>`. Without a record, the library is used unless a build input is newer than it; when it is stale and there is no `cargo`, it is still used, with a warning
-  (`Using native plugin at '<dir>': its library is older than the sources and was not rebuilt`).
+  `lib<name>.<ext>`. Without a record, the library is used unless a build input is newer than it;
+  when it is stale and there is no `cargo`, it is still used, with a warning
+  (`Using native plugin at '<dir>': no \`cargo\` was found on PATH. Using the previous version of '<name>'.`).
 * **API.** `discover_report` / `discover_report_in(dirs, build_dir)` only scan: a source plugin that
   needs building comes back with `Candidate::build` set and no library yet.
   `Discovery::build_pending` runs the builds (a failure moves the plugin to `skipped` with

@@ -679,6 +679,7 @@ pub struct Rollback {
     directory: PathBuf,
     backups: Vec<(PathBuf, PathBuf)>,
     prepared: bool,
+    preserve_backup: bool,
 }
 
 impl Rollback {
@@ -699,6 +700,7 @@ impl Rollback {
             directory,
             backups: Vec::new(),
             prepared: false,
+            preserve_backup: false,
         })
     }
 
@@ -716,30 +718,48 @@ impl Rollback {
         Ok(())
     }
 
-    /// `rollback`: remove the tracked paths and restore the copies (a no-op before `prepare`).
+    /// `rollback`: restore every backed-up path and clean up newly created tracked paths.
+    /// A failure on one path never stops restoring the others and keeps the backup directory on disk.
     pub fn restore(&mut self) -> std::io::Result<()> {
         if !self.prepared {
             return Ok(());
         }
+        let mut first_error = None;
+        let backups = std::mem::take(&mut self.backups);
+        for (path, backup) in &backups {
+            let res = remove_path(path)
+                .and_then(|()| path.parent().map_or(Ok(()), std::fs::create_dir_all))
+                .and_then(|()| {
+                    std::fs::rename(backup, path)
+                        .or_else(|_| copy_path(backup, path).and_then(|()| remove_path(backup)))
+                });
+            if let Err(err) = res {
+                self.preserve_backup = true;
+                first_error.get_or_insert(err);
+            }
+        }
         for path in &self.tracked {
-            remove_path(path)?;
-        }
-        for (path, backup) in std::mem::take(&mut self.backups) {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            if std::fs::rename(&backup, &path).is_err() {
-                copy_path(&backup, &path)?;
-                remove_path(&backup)?;
+            if !backups.iter().any(|(b, _)| b == path)
+                && let Err(err) = remove_path(path)
+            {
+                self.preserve_backup = true;
+                first_error.get_or_insert(err);
             }
         }
-        Ok(())
+        first_error.map_or(Ok(()), |e| {
+            Err(std::io::Error::new(
+                e.kind(),
+                format!("{e} (backup kept at '{}')", self.directory.display()),
+            ))
+        })
     }
 }
 
 impl Drop for Rollback {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        if !self.preserve_backup {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
     }
 }
 

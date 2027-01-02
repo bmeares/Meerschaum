@@ -49,15 +49,15 @@ const FULL_INSTALL_TOKEN_MINUTES: i64 = 30;
 
 pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> ApiResult {
     let body = parse_json_body(&body_bytes(body, ctx.state.config.limits.body).await?)?;
-    let caller = if body
+    let caller = match body
         .as_ref()
         .and_then(|b| b.get("action"))
         .and_then(Json::as_str)
-        == Some("build")
     {
-        crate::access::require_fresh(&ctx.state, &ctx.headers, &["plugins:read"]).await?
-    } else {
-        crate::access::require(&ctx.state, &ctx.headers, &["plugins:read"]).await?
+        Some("build") => {
+            crate::access::require_fresh(&ctx.state, &ctx.headers, &["plugins:read"]).await?
+        }
+        _ => crate::access::require(&ctx.state, &ctx.headers, &["plugins:read"]).await?,
     };
     let action = match &body {
         Some(Json::Object(object))
@@ -259,20 +259,14 @@ async fn check_rights(
 /// start a build on save, and only for a Rust plugin in the server's plugin directories.
 fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<(), ApiError> {
     let refused = || ApiError::new(403, "You may not build this plugin here.");
-    if !state.config.registration_plugins
-        || state.config.no_webterm
-        || name.starts_with(['-', '_'])
-        || name == "mrsm"
-    {
-        return Err(refused());
-    }
-    // Non-administrators (and isolated teams) either route to the API-only profile, which
-    // refuses `verify plugins`, or run confined/delegated without host build diagnostics.
-    let allowed = caller.no_auth
-        || (caller.full_admin()
-            && caller.manages_every_plugin()
-            && caller.username().is_some()
-            && caller.has("webterm:use"));
+    let allowed = state.config.registration_plugins
+        && !state.config.no_webterm
+        && !name.starts_with(['-', '_'])
+        && name != "mrsm"
+        && caller.full_admin()
+        && caller.manages_every_plugin()
+        && caller.username().is_some()
+        && caller.has("webterm:use");
     if !allowed {
         return Err(refused());
     }
@@ -281,17 +275,16 @@ fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<(), ApiE
         .iter()
         .find(|dir| installed_on_host(std::slice::from_ref(dir), name).unwrap_or(true))
         .ok_or_else(refused)?;
-    let single = selected.join(format!("{name}.rs"));
-    let package = selected.join(name);
+    let (single, package) = (selected.join(format!("{name}.rs")), selected.join(name));
     if single.is_symlink() || package.is_symlink() {
         return Err(refused());
     }
-    if !single.is_file()
-        && !(package.join("plugin.toml").is_file()
+    let has_source = single.is_file()
+        || (package.join("plugin.toml").is_file()
             && (package.join("Cargo.toml").is_file()
                 || (package.join(".mrsm-shipped-source").is_file()
-                    && package.join(format!("{name}.rs")).is_file())))
-    {
+                    && package.join(format!("{name}.rs")).is_file())));
+    if !has_source {
         return Err(ApiError::new(
             400,
             "This plugin has no installed Rust source.",

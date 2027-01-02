@@ -983,21 +983,27 @@ fn install_archive(
         tracked.push(dir.join(format!("{name}.rs")));
     }
     tracked.push(venvs_dir.join(name));
-    if !ctx.mode.unpacks() && is_safe_plugin_name(name) {
-        let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
-        let target = meerschaum_plugin::discovery::build_dir_for_cache(&cache).join(name);
-        tracked.push(target.join("last-good"));
-        tracked.push(target.join("mrsm-last-good.json"));
-        tracked.push(target.join("mrsm-source-fingerprint"));
-        tracked.push(target.join("mrsm-build-failed"));
-        tracked.push(target.join("mrsm-build-error.txt"));
-        tracked.push(meerschaum_plugin::source::built_library(
-            &target,
-            &name.replace('-', "_"),
-        ));
-    }
     let mut rollback = Rollback::new(name, &ctx.temp_dir, tracked)
         .map_err(|e| ActionError::new("OSError", e.to_string()))?;
+    let mut last_good: Option<meerschaum_plugin::source::LastGoodSnapshot> = None;
+    // Restore the previous plugin and best-effort fallback pointer after a failed install.
+    let rollback_all = |rt: &mut Runtime<'_>,
+                        rb: &mut Rollback,
+                        lg: &Option<meerschaum_plugin::source::LastGoodSnapshot>,
+                        res: SuccessTuple| {
+        let restored = rb.restore();
+        if let Some(s) = lg {
+            s.restore();
+        }
+        refresh(rt);
+        match restored {
+            Ok(()) => res,
+            Err(error) => SuccessTuple::fail(format!(
+                "{}\nFailed to roll back plugin '{name}': {error}",
+                res.message
+            )),
+        }
+    };
 
     let lock = super::pip::InstallLock::acquire(&ctx.env, name);
     let placed = place_archive(
@@ -1009,19 +1015,23 @@ fn install_archive(
         force,
         skip_deps,
         &mut rollback,
+        &mut last_good,
     );
     drop(lock);
     let placed = match placed {
         Ok(placed) => placed,
         Err(error) => {
             let _ = rollback.restore();
+            if let Some(s) = &last_good {
+                s.restore();
+            }
             refresh(rt);
             return Err(error);
         }
     };
     let (result, install_dir) = match placed {
         Placed::Done(result) if result.success => return Ok(result),
-        Placed::Done(result) => return Ok(rollback_failed(rt, &mut rollback, name, result)),
+        Placed::Done(result) => return Ok(rollback_all(rt, &mut rollback, &last_good, result)),
         Placed::Installed {
             result,
             install_dir,
@@ -1045,10 +1055,10 @@ fn install_archive(
         } else {
             reason
         };
-        return Ok(rollback_failed(
+        return Ok(rollback_all(
             rt,
             &mut rollback,
-            name,
+            &last_good,
             SuccessTuple::fail(detail),
         ));
     }
@@ -1073,26 +1083,7 @@ fn install_archive(
         plugin_files::write_origin(&install_dir, &ctx.origins_filename, name, keys);
         Ok(result)
     } else {
-        Ok(rollback_failed(rt, &mut rollback, name, result))
-    }
-}
-
-/// Restore the previous plugin after a failed installation (`rollback()`); a failure to do so
-/// is appended to the message.
-fn rollback_failed(
-    rt: &mut Runtime<'_>,
-    rollback: &mut Rollback,
-    name: &str,
-    result: SuccessTuple,
-) -> SuccessTuple {
-    let restored = rollback.restore();
-    refresh(rt);
-    match restored {
-        Ok(()) => result,
-        Err(error) => SuccessTuple::fail(format!(
-            "{}\nFailed to roll back plugin '{name}': {error}",
-            result.message
-        )),
+        Ok(rollback_all(rt, &mut rollback, &last_good, result))
     }
 }
 
@@ -1128,6 +1119,7 @@ fn place_archive(
     force: bool,
     skip_deps: bool,
     rollback: &mut Rollback,
+    last_good: &mut Option<meerschaum_plugin::source::LastGoodSnapshot>,
 ) -> Result<Placed, ActionError> {
     // The name becomes a path component below (temp dir, plugins dir); a repository answer or a
     // `required` entry must not be able to smuggle a path (`a/../..`, an absolute path, `..`).
@@ -1269,16 +1261,15 @@ fn place_archive(
         if let Err(error) = rollback.prepare() {
             return Err(ActionError::new("OSError", error.to_string()));
         }
-        // Replacing an installation invalidates its prior recovery copy (restored on rollback).
+        // Set aside only the fallback pointer; content-addressed copies in `good/` stay untouched.
         if !ctx.mode.unpacks() {
             let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
             let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
-            for existing in [
-                install_dir.join(name),
-                install_dir.join(format!("{name}.rs")),
-            ] {
-                meerschaum_plugin::source::forget_last_good(&builds, name, &existing);
-            }
+            *last_good = Some(meerschaum_plugin::source::set_aside_last_good(
+                &builds,
+                name,
+                &install_dir,
+            ));
         }
         let source = temp_dir.join(&first);
         let combined = if native
