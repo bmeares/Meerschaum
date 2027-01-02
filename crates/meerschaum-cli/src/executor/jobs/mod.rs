@@ -24,6 +24,7 @@ mod commit_journal;
 mod delegating_backend;
 mod log_sanitizer;
 mod schedules;
+pub(crate) use catalog::COMPLETION_GRACE_SECONDS;
 pub use catalog::Catalog;
 pub use log_sanitizer::LogSanitizer;
 pub(crate) use schedules::JobSchedule;
@@ -684,6 +685,10 @@ impl DelegatingJobs {
                 CreateJob::Exists => return CreateJob::Exists,
             }
         };
+        if result.success {
+            let now = chrono::Utc::now().timestamp();
+            let _ = self.catalog.update(&record, |r| r.admitted_at = now);
+        }
         // Keep an uncertain reservation on failure: a lost response may follow a successful
         // remote creation. A retry must never run a duplicate operation under another owner.
         CreateJob::Started(SuccessTuple {
@@ -833,8 +838,11 @@ impl DelegatingJobs {
             }
             let saved = match operation {
                 "delete" => self.catalog.remove(&record).map(|_| ()),
-                "start" => self.catalog.update(&record, |r| r.completed_at = None),
-                "stop" => self.catalog.observe_stopped(&record),
+                "start" => self.catalog.update(&record, |r| {
+                    r.completed_at = None;
+                    r.admitted_at = chrono::Utc::now().timestamp();
+                }),
+                "stop" => self.catalog.record_stopped(&record),
                 "promote" => self.catalog.update(&record, |r| {
                     if let Some(Value::Map(execution)) = r.properties.get_mut("mrsm_execution") {
                         execution.insert("kind".into(), "persistent_job".into());
@@ -950,8 +958,11 @@ impl DelegatingJobs {
             }
             let saved = match operation {
                 "delete" => self.catalog.remove(record).map(|_| ()),
-                "start" => self.catalog.update(record, |r| r.completed_at = None),
-                "stop" => self.catalog.observe_stopped(record),
+                "start" => self.catalog.update(record, |r| {
+                    r.completed_at = None;
+                    r.admitted_at = chrono::Utc::now().timestamp();
+                }),
+                "stop" => self.catalog.record_stopped(record),
                 "promote" => self.catalog.update(record, |r| {
                     if let Some(Value::Map(execution)) = r.properties.get_mut("mrsm_execution") {
                         execution.insert("kind".into(), "persistent_job".into());

@@ -9,7 +9,7 @@
 
 use super::Controller;
 use super::{PreparedExecutor, pipe_operation, source_selection, team_pipe_job};
-use crate::executor::jobs::{Catalog, JobPlacement, Record};
+use crate::executor::jobs::{COMPLETION_GRACE_SECONDS, Catalog, JobPlacement, Record};
 use meerschaum_connector_api::APIConnector;
 use meerschaum_connector_api::client::{Method, RequestOptions};
 use meerschaum_core::{SuccessTuple, Value};
@@ -23,7 +23,11 @@ mod job_admission;
 mod job_callbacks;
 mod pipe_windows;
 
-use job_admission::{admit_job, job_credential};
+use job_admission::{LiveAdmission, admit_job, confirm_live_admission, job_credential};
+
+/// How long after its start a job may report `completion_unavailable` and keep its authority: on a
+/// busy machine it takes a while until the supervisor has published its process.
+const STARTUP_GRACE_SECONDS: i64 = 30;
 
 #[cfg(test)]
 mod context_delivery_tests;
@@ -173,26 +177,45 @@ impl Controller {
     /// Starting an already running process is idempotent. Recheck its original source without
     /// replacing its credential file, generation or revision underneath that live process.
     pub(crate) async fn keep_running_job(&self, record: &Record) -> SuccessTuple {
+        let mut current = record.clone();
+        let state = match self.state() {
+            Ok(state) => state,
+            Err(error) => return SuccessTuple::fail(error),
+        };
         let checked = async {
-            let state = self.state()?;
-            if let Some(grant) = record.callback {
-                let identity = admit_job(self, &state, record, grant).await?;
-                self.confirm_job_sources(record, &identity.caller()).await?;
-                callbacks::load_identity(&state, grant, launch(record)?)
+            if let Some(grant) = current.callback {
+                let identity = match confirm_live_admission(self, &state, &mut current, grant).await
+                {
+                    LiveAdmission::Admitted(identity) => *identity,
+                    LiveAdmission::RecordChanged(error) => return Err((false, error)),
+                    LiveAdmission::Refused(error) => return Err((true, error)),
+                };
+                self.confirm_job_sources(&current, &identity.caller())
                     .await
-                    .map_err(|_| "The running job's original authority is inactive.".to_string())?;
-                if record.callback_suspended {
-                    return Err("The running job's original authority is suspended.".into());
+                    .map_err(|e| (true, e))?;
+                callbacks::load_identity(&state, grant, launch(&current).map_err(|e| (true, e))?)
+                    .await
+                    .map_err(|e| {
+                        (
+                            e.status.is_client_error(),
+                            "The running job's original authority is inactive.".into(),
+                        )
+                    })?;
+                if current.callback_suspended {
+                    return Err((true, "The running job's original authority is suspended.".into()));
                 }
             } else if !state.config.no_auth {
-                return Err("The running job has no provable original source; stop it and recreate it explicitly.".into());
+                return Err((true, "The running job has no provable original source; stop it and recreate it explicitly.".into()));
             }
-            Ok::<_, String>(())
-        }.await;
+            Ok::<_, (bool, String)>(())
+        }
+        .await;
         match checked {
             Ok(()) => SuccessTuple::ok(format!("Job '{}' is already running.", record.name)),
-            Err(error) => {
-                self.suspend_job_context(record, false).await;
+            Err((suspend, error)) => {
+                if suspend {
+                    self.suspend_job_context(&current, false).await;
+                }
                 SuccessTuple::fail(error)
             }
         }
@@ -260,6 +283,23 @@ impl Controller {
         .map_err(|_| "The job's launch lease is busy or unavailable.".into())
     }
 
+    /// End the authority of a job that has finished, or whose supervisor died without a result.
+    async fn suspend_ended_job(&self, record: &Record, metadata: &serde_json::Value) {
+        let age = chrono::Utc::now()
+            .timestamp()
+            .saturating_sub(record.admitted_at);
+        if super::completed_result(metadata).is_some() {
+            if age >= COMPLETION_GRACE_SECONDS {
+                let _ = Catalog::new(&self.root).observe_stopped(record);
+                self.suspend_job_context(record, false).await;
+            }
+        } else if metadata["completion_unavailable"] == true && age >= STARTUP_GRACE_SECONDS {
+            // Missing/dead supervisor proof never keeps source authority alive or marks a write
+            // completed. Preserve uncertain history.
+            self.suspend_job_context(record, false).await;
+        }
+    }
+
     pub(super) async fn maintain_jobs(self: &Arc<Self>) {
         self.expire_host_jobs();
         let Ok(records) = Catalog::new(&self.root).records() else {
@@ -314,18 +354,8 @@ impl Controller {
                         };
                         let metadata =
                             context::scope(None, jobs.backend().try_get(&record.remote_name)).await;
-                        if let Some(metadata) = metadata.ok().flatten()
-                            && chrono::Utc::now().timestamp()
-                                >= record.admitted_at.saturating_add(5)
-                        {
-                            if super::completed_result(&metadata).is_some() {
-                                let _ = Catalog::new(&controller.root).observe_stopped(&record);
-                                controller.suspend_job_context(&record, false).await;
-                            } else if metadata["completion_unavailable"] == true {
-                                // Missing/dead supervisor proof never keeps source authority
-                                // alive or marks a write completed. Preserve uncertain history.
-                                controller.suspend_job_context(&record, false).await;
-                            }
+                        if let Some(metadata) = metadata.ok().flatten() {
+                            controller.suspend_ended_job(&record, &metadata).await;
                         }
                         return;
                     }
@@ -336,17 +366,8 @@ impl Controller {
                     let Ok(metadata) = api.get_job_metadata(&record.remote_name).await else {
                         return;
                     };
-                    if chrono::Utc::now().timestamp() < record.admitted_at.saturating_add(5) {
-                        return;
-                    }
-                    let Ok(metadata) = serde_json::to_value(metadata) else {
-                        return;
-                    };
-                    if super::completed_result(&metadata).is_some() {
-                        let _ = Catalog::new(&controller.root).observe_stopped(&record);
-                        controller.suspend_job_context(&record, false).await;
-                    } else if metadata["completion_unavailable"] == true {
-                        controller.suspend_job_context(&record, false).await;
+                    if let Ok(metadata) = serde_json::to_value(metadata) {
+                        controller.suspend_ended_job(&record, &metadata).await;
                     }
                 })
                 .await;
@@ -383,3 +404,6 @@ mod missing_definition_tests;
 
 #[cfg(test)]
 mod identity_tests;
+
+#[cfg(test)]
+mod maintain_jobs_tests;

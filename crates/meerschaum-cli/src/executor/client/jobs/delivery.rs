@@ -1,7 +1,7 @@
 //! Delivery of a job's runtime context to its executor under the canonical job lease: rotation,
 //! retirement of the previous generation and suspension.
 
-use super::{admit_job, job_credential, launch};
+use super::{LiveAdmission, confirm_live_admission, job_credential, launch};
 use crate::executor::client::Controller;
 use crate::executor::jobs::{Catalog, JobPlacement, Record};
 use meerschaum_connector_api::APIConnector;
@@ -32,6 +32,22 @@ impl Controller {
         self.deliver_job_context_for(record, true, true)
     }
 
+    async fn admit_or_suspend(
+        &self,
+        state: &meerschaum_server::AppState,
+        record: &mut Record,
+        grant: uuid::Uuid,
+    ) -> Result<callbacks::Identity, String> {
+        match confirm_live_admission(self, state, record, grant).await {
+            LiveAdmission::Admitted(identity) => Ok(*identity),
+            LiveAdmission::RecordChanged(error) => Err(error),
+            LiveAdmission::Refused(error) => {
+                self.suspend_job_context(record, false).await;
+                Err(error)
+            }
+        }
+    }
+
     fn deliver_job_context_for<'a>(
         &'a self,
         record: &'a mut Record,
@@ -60,14 +76,8 @@ impl Controller {
             if !restart && record.schedule.is_some() && record.context_revision == 1 {
                 return Err("The saved job is waiting for its first scheduled fire.".into());
             }
-            let identity = match admit_job(self, &state, record, previous).await {
-                Ok(identity) => identity,
-                Err(error) => {
-                    // No reissue has occurred. An ambient administrator cannot replace the source.
-                    self.suspend_job_context(record, false).await;
-                    return Err(error);
-                }
-            };
+            // No reissue has occurred. An ambient administrator cannot replace the source.
+            let identity = self.admit_or_suspend(&state, record, previous).await?;
             if let Err(error) = Box::pin(self.confirm_job_sources(record, &identity.caller())).await
             {
                 self.suspend_job_context(record, false).await;
@@ -174,15 +184,10 @@ impl Controller {
                 };
                 record.operation = candidate.operation;
                 record.callback = Some(grant.id);
+                record.callback_suspended = false;
                 let _ = callbacks::revoke(&state, previous).await;
             }
-            let identity = match admit_job(self, &state, record, grant.id).await {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.suspend_job_context(record, false).await;
-                    return Err(error);
-                }
-            };
+            let identity = self.admit_or_suspend(&state, record, grant.id).await?;
             let caller = identity.caller();
             let actor = context::actor(&caller);
             let owner_id = if let Some(username) = caller.username() {
@@ -253,7 +258,9 @@ impl Controller {
             // Keep the delivery future out of the nested caller-scope stack frames.
             let result = context::scope(Some(Arc::new(caller)), Box::pin(async {
                 if record.placement == JobPlacement::HostApi {
-                    let identity = admit_job(self, &state, record, grant.id).await?;
+                    let identity = confirm_live_admission(self, &state, record, grant.id)
+                        .await
+                        .into_result()?;
                     update.credential = job_credential(self, &state, record, grant.id).await?;
                     let jobs = self.host_jobs()?;
                     let state = state.clone();
@@ -278,11 +285,7 @@ impl Controller {
                 let api = self.prepare_job_executor(record).await?;
                 // Setup may construct a runtime. Do not adopt stale source authority or send a
                 // credential that expired while preparing that runtime.
-                if let Err(error) = admit_job(self, &state, record, grant.id).await {
-                    self.suspend_job_context(record, false).await;
-                    return Err(error);
-                }
-                let identity = admit_job(self, &state, record, grant.id).await?;
+                let identity = self.admit_or_suspend(&state, record, grant.id).await?;
                 Box::pin(self.confirm_job_sources(record, &identity.caller())).await?;
                 update.credential = job_credential(self, &state, record, grant.id).await?;
                 match put_context(&api, &update).await? {
@@ -295,7 +298,9 @@ impl Controller {
                             )?;
                         // Pulling may take time. Recheck the original source and rotate only the
                         // same signed selector; no other refusal authorizes this retry.
-                        let _ = admit_job(self, &state, record, grant.id).await?;
+                        let _ = confirm_live_admission(self, &state, record, grant.id)
+                            .await
+                            .into_result()?;
                         update.credential = job_credential(self, &state, record, grant.id).await?;
                         match put_context(&api, &update).await? {
                         ContextDelivery::Applied => Ok(()),

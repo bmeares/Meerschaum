@@ -11,6 +11,9 @@ use uuid::Uuid;
 const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CATALOG_JOBS: usize = 10_000;
 
+/// Right after a start, the executor may still answer with the result of the previous run.
+pub(crate) const COMPLETION_GRACE_SECONDS: i64 = 5;
+
 /// Owner-only, process-shared canonical metadata. Only the main API reads and writes it.
 #[derive(Clone)]
 pub struct Catalog {
@@ -177,14 +180,21 @@ impl Catalog {
         Ok(true)
     }
 
-    /// Stamp completion locally for retention, disregarding executor-supplied filesystem paths
-    /// and timestamps. Metadata refreshes cannot repeatedly move the retention deadline.
+    /// [`Self::record_stopped`] for a stop that was observed, not asked for: see
+    /// `COMPLETION_GRACE_SECONDS`.
     pub fn observe_stopped(&self, record: &Record) -> Result<(), String> {
         if record.callback.is_some()
-            && chrono::Utc::now().timestamp() < record.admitted_at.saturating_add(5)
+            && chrono::Utc::now().timestamp()
+                < record.admitted_at.saturating_add(COMPLETION_GRACE_SECONDS)
         {
             return Ok(());
         }
+        self.record_stopped(record)
+    }
+
+    /// Stamp completion locally for retention, disregarding executor-supplied filesystem paths
+    /// and timestamps. Metadata refreshes cannot repeatedly move the retention deadline.
+    pub fn record_stopped(&self, record: &Record) -> Result<(), String> {
         if record.completed_at.is_some() {
             return Ok(());
         }
