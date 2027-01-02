@@ -723,16 +723,11 @@ impl GeneratedCrate {
     pub(crate) fn fingerprint(
         &self,
         directory: &Path,
-        include_lock: bool,
         compiler: Option<&dyn crate::source::compiler::SourceCompiler>,
     ) -> String {
-        let mut entries: Vec<(&str, &[u8])> = self
-            .files
-            .iter()
-            .filter(|(n, _)| include_lock || *n != "Cargo.lock")
-            .map(|(n, c)| (*n, c.as_bytes()))
-            .collect();
-        let disk_lock = (include_lock && !self.files.iter().any(|(n, _)| *n == "Cargo.lock"))
+        let mut entries: Vec<(&str, &[u8])> =
+            self.files.iter().map(|(n, c)| (*n, c.as_bytes())).collect();
+        let disk_lock = (!self.files.iter().any(|(n, _)| *n == "Cargo.lock"))
             .then(|| std::fs::read(directory.join("Cargo.lock")).ok())
             .flatten();
         if let Some(lock) = &disk_lock {

@@ -321,11 +321,19 @@ impl Session {
     /// once per [`Session::invalidate_manifest`]. Starts no Python for an empty plugin tree or
     /// an unchanged cache.
     pub fn manifest(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
+        self.manifest_with(config, false)
+    }
+
+    pub fn manifest_quiet(&self, config: &Config) -> Result<Arc<Manifest>, ActionError> {
+        self.manifest_with(config, true)
+    }
+
+    fn manifest_with(&self, config: &Config, quiet: bool) -> Result<Arc<Manifest>, ActionError> {
         self.wait_for_background_refresh()?;
         let mut state = self.manifests.lock().unwrap_or_else(|e| e.into_inner());
         let started = std::time::Instant::now();
         let validated = state.validated;
-        self.validate_manifests(&mut state, config, false)?;
+        self.validate_manifest_selection(&mut state, config, false, quiet)?;
         if !validated {
             meerschaum_core::dprint!(
                 "Validated the plugin manifest in {:?} (cached_only={}).",

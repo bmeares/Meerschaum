@@ -94,21 +94,34 @@ impl BuildDir {
         }
     }
 
-    /// Publish a verified build into `good/<fp>.<ext>` (never replacing an existing copy)
-    /// and, for ambient builds, update `last-good.json`.
+    /// Publish a verified build into `good/<fp>.<ext>` (synced before atomic rename, never
+    /// replacing an existing copy) and, when `write_pointer` is true, update `last-good.json`.
     pub(crate) fn publish_good(
         &self,
         built_lib: &Path,
         dir: &Path,
         version: &str,
         fp: &str,
-        ambient: bool,
+        write_pointer: bool,
     ) -> io::Result<PathBuf> {
         let dst = self.good_path(fp);
         if !dst.is_file() {
             fs::create_dir_all(self.root.join("good"))?;
-            let tmp = dst.with_extension(format!("{}.{}.tmp", std::process::id(), next_temp_id()));
-            fs::copy(built_lib, &tmp).inspect_err(|_| drop(fs::remove_file(&tmp)))?;
+            let tmp = self.root.join("good").join(format!(
+                ".{fp}.{}.{}.tmp",
+                std::process::id(),
+                next_temp_id()
+            ));
+            let copy = (|| -> io::Result<()> {
+                let mut src = File::open(built_lib)?;
+                let mut out = File::create(&tmp)?;
+                io::copy(&mut src, &mut out)?;
+                out.sync_all()
+            })();
+            if let Err(e) = copy {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
             let placed = dst.is_file()
                 || fs::hard_link(&tmp, &dst).is_ok()
                 || fs::rename(&tmp, &dst).is_ok()
@@ -123,14 +136,8 @@ impl BuildDir {
         }
         let _ = fs::remove_file(self.failed_path(fp));
         let prev = self.read_last_good().map(|e| e.fingerprint);
-        if ambient {
-            let good = LastGood {
-                directory: real_path(dir),
-                version: version.to_owned(),
-                fingerprint: fp.to_owned(),
-                shipped: fs::read_to_string(dir.join(SHIPPED)).ok(),
-            };
-            write_stamp(&self.root, LAST_GOOD, &serde_json::to_string(&good)?)?;
+        if write_pointer {
+            self.write_last_good(dir, version, fp)?;
         }
         prune_dir(
             &self.root.join("good"),
@@ -142,6 +149,35 @@ impl BuildDir {
         Ok(dst)
     }
 
+    fn write_last_good(&self, dir: &Path, version: &str, fp: &str) -> io::Result<()> {
+        let good = LastGood {
+            directory: real_path(dir),
+            version: version.to_owned(),
+            fingerprint: fp.to_owned(),
+            shipped: fs::read_to_string(dir.join(SHIPPED)).ok(),
+        };
+        write_stamp(&self.root, LAST_GOOD, &serde_json::to_string(&good)?)
+    }
+
+    /// Ensure `last-good.json` points to an already-existing `good/<fp>.<ext>` copy; writes
+    /// only when it differs, best effort (silent on read-only cache).
+    pub(crate) fn ensure_last_good(&self, dir: &Path, version: &str, fp: &str) {
+        if !sha256::valid_digest(fp) || !self.good_path(fp).is_file() {
+            return;
+        }
+        let wanted = real_path(dir);
+        let shipped_now = fs::read_to_string(dir.join(SHIPPED)).ok();
+        if let Some(g) = self.read_last_good()
+            && real_path(&g.directory) == wanted
+            && g.version == version
+            && g.fingerprint == fp
+            && g.shipped == shipped_now
+        {
+            return;
+        }
+        let _ = self.write_last_good(dir, version, fp);
+    }
+
     pub(crate) fn record_failure(&self, fp: &str, reason: &str) -> Option<PathBuf> {
         let dir = sha256::valid_digest(fp).then(|| self.root.join("failed"))?;
         write_stamp(&dir, &format!("{fp}.txt"), reason).ok()?;
@@ -149,18 +185,22 @@ impl BuildDir {
         Some(self.failed_path(fp))
     }
 
-    /// Recognize a loadable build from an older Meerschaum when no `last-good.json` exists,
-    /// copying it to `good/` when writable and using it in place otherwise.
-    pub(crate) fn migrate_legacy(
+    /// Remove any legacy `mrsm-source-fingerprint` stamp before Cargo overwrites `release/lib…`.
+    pub(crate) fn remove_legacy_stamp(&self) -> io::Result<()> {
+        match fs::remove_file(self.root.join(LEGACY_STAMP)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    /// Read a loadable build made by an older Meerschaum without writing anything.
+    fn read_legacy(
         &self,
         dir: &Path,
         name: &str,
         explicit_lib: Option<&Path>,
         single: Option<&Path>,
     ) -> Option<(PathBuf, String, String)> {
-        if self.root.join(LAST_GOOD).exists() {
-            return None;
-        }
         let stamp = fs::read_to_string(self.root.join(LEGACY_STAMP)).ok()?;
         let old_fp = stamp.trim();
         if !sha256::valid_digest(old_fp) {
@@ -189,14 +229,41 @@ impl BuildDir {
             .then(|| unsafe { crate::LoadedPlugin::load(&lib) }.ok())??;
         let version = (plugin.name == name).then(|| plugin.version.clone())?;
         drop(plugin);
-        let ready = self
-            .publish_good(&lib, dir, &version, old_fp, true)
-            .unwrap_or(lib);
-        Some((ready, version, old_fp.to_owned()))
+        Some((lib, version, old_fp.to_owned()))
     }
 
-    /// One fallback resolver for every failure: pointer of this installation,
-    /// else shipped library, else a legacy build (only when no pointer exists).
+    /// Copy a loadable legacy build into `good/` under the build lock before `write_atomic` or
+    /// Cargo runs. Updates `last-good.json` only for ambient builds when no pointer exists yet or
+    /// the existing pointer belongs to `dir` and is older than the legacy stamp.
+    pub(crate) fn migrate_legacy(
+        &self,
+        dir: &Path,
+        name: &str,
+        explicit_lib: Option<&Path>,
+        single: Option<&Path>,
+        ambient: bool,
+    ) {
+        let Some((lib, version, old_fp)) = self.read_legacy(dir, name, explicit_lib, single) else {
+            return;
+        };
+        let pointer_path = self.root.join(LAST_GOOD);
+        let update_pointer = ambient
+            && match self.read_last_good() {
+                None => !pointer_path.exists(),
+                Some(g) if real_path(&g.directory) == real_path(dir) => {
+                    let stamp_m = fs::metadata(self.root.join(LEGACY_STAMP))
+                        .and_then(|m| m.modified())
+                        .ok();
+                    let ptr_m = fs::metadata(&pointer_path).and_then(|m| m.modified()).ok();
+                    stamp_m.is_some() && stamp_m > ptr_m
+                }
+                Some(_) => false,
+            };
+        let _ = self.publish_good(&lib, dir, &version, &old_fp, update_pointer);
+    }
+
+    /// One read-only fallback resolver for every failure: pointer of this installation,
+    /// else shipped library, else a legacy build in place (only when no pointer exists).
     pub(crate) fn fallback(
         &self,
         dir: &Path,
@@ -219,13 +286,15 @@ impl BuildDir {
             )
         } else if let Some(shipped) = shipped_fallback(dir, name) {
             shipped
-        } else {
+        } else if !self.root.join(LAST_GOOD).exists() {
             let single = dir
                 .is_file()
                 .then(|| dir.to_path_buf())
                 .or_else(|| super::packaged_single_file(dir));
-            let (lib, ver, fp) = self.migrate_legacy(dir, name, None, single.as_deref())?;
+            let (lib, ver, fp) = self.read_legacy(dir, name, None, single.as_deref())?;
             (lib, ver, fp, true)
+        } else {
+            return None;
         };
         let source = if dir.is_file() {
             fs::read(dir).ok().map(|b| sha256::digest(&b))
@@ -324,12 +393,9 @@ fn owned_by(rec: &Path, owner: &Path) -> bool {
 }
 
 impl LastGoodSnapshot {
-    /// Restore `last-good.json` best effort after a failed install or upgrade.
+    /// Restore `last-good.json` best effort without waiting on the build lock.
     pub fn restore(&self) {
         let Some(dir) = self.target.as_ref().map(|t| BuildDir::new(t.clone())) else {
-            return;
-        };
-        let Ok(Some(_lock)) = dir.lock(true) else {
             return;
         };
         if let Some(text) = &self.saved {
@@ -344,7 +410,7 @@ impl LastGoodSnapshot {
 }
 
 /// Set aside `last-good.json` belonging to `directory` (plugin path or its parent folder),
-/// clearing `failed/` without touching `good/`.
+/// clearing `failed/` without touching `good/` or waiting on the build lock.
 pub fn set_aside_last_good(build_dir: &Path, name: &str, directory: &Path) -> LastGoodSnapshot {
     let (owner, target) = (real_path(directory), build_dir.join(name));
     let mut snap = LastGoodSnapshot {
@@ -355,14 +421,11 @@ pub fn set_aside_last_good(build_dir: &Path, name: &str, directory: &Path) -> La
     if !is_plugin_name(name) {
         return snap;
     }
+    snap.target = Some(target.clone());
     if !target.exists() {
-        snap.target = Some(target);
         return snap;
     }
-    let dir = BuildDir::new(target.clone());
-    let Ok(Some(_lock)) = dir.lock(true) else {
-        return snap;
-    };
+    let dir = BuildDir::new(target);
     if dir
         .read_last_good()
         .is_none_or(|g| owned_by(&g.directory, &snap.owner))
@@ -371,7 +434,6 @@ pub fn set_aside_last_good(build_dir: &Path, name: &str, directory: &Path) -> La
         let _ = fs::remove_file(dir.root.join(LAST_GOOD));
         let _ = fs::remove_dir_all(dir.root.join("failed"));
     }
-    snap.target = Some(target);
     snap
 }
 

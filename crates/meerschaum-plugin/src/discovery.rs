@@ -90,10 +90,21 @@ impl Skipped {
 }
 
 /// The result of scanning the plugin directories: the usable plugins and the ones skipped.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Discovery {
     pub candidates: Vec<Candidate>,
     pub skipped: Vec<Skipped>,
+    ambient: bool,
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        Self {
+            candidates: Vec::new(),
+            skipped: Vec::new(),
+            ambient: true,
+        }
+    }
 }
 
 fn warn_candidates(candidates: &[Candidate]) {
@@ -121,6 +132,14 @@ impl Skip {
             reason: e.to_string(),
             source_crate: false,
             job_reason: None,
+            log: None,
+        }
+    }
+    fn invalid_for_job(e: impl std::fmt::Display, job_reason: &str) -> Skip {
+        Skip {
+            reason: e.to_string(),
+            source_crate: false,
+            job_reason: Some(job_reason.to_owned()),
             log: None,
         }
     }
@@ -183,8 +202,10 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn read_descriptor(directory: &Path) -> std::result::Result<Descriptor, Skip> {
-    let text = std::fs::read_to_string(directory.join("plugin.toml")).map_err(Skip::invalid)?;
-    let desc: Descriptor = toml::from_str(&text).map_err(Skip::invalid)?;
+    let text = std::fs::read_to_string(directory.join("plugin.toml"))
+        .map_err(|e| Skip::invalid_for_job(e, "could not read 'plugin.toml'"))?;
+    let desc: Descriptor = toml::from_str(&text)
+        .map_err(|e| Skip::invalid_for_job(e, "could not read 'plugin.toml'"))?;
     if !valid_name(&desc.name) || desc.version.is_empty() {
         return Err(Skip::invalid("invalid native plugin descriptor"));
     }
@@ -342,8 +363,8 @@ fn inspect_source(
         let generated_dir = build_dir.root.join("source");
         let crate_files =
             crate::single_file::generate(&file, name, fallback_version.as_deref(), compiler)
-                .map_err(Skip::invalid)?;
-        let fingerprint = crate_files.fingerprint(&generated_dir, true, compiler);
+                .map_err(|e| Skip::invalid_for_job(e, "could not parse plugin source"))?;
+        let fingerprint = crate_files.fingerprint(&generated_dir, compiler);
         return Ok(SourceSpec {
             version: crate_files.version.clone(),
             legacy_lib: source::built_library(&build_dir.root, &name.replace('-', "_")),
@@ -360,7 +381,8 @@ fn inspect_source(
             "The plugin name differs from its descriptor.",
         ));
     }
-    let info = source::read_crate(directory).map_err(Skip::invalid)?;
+    let info = source::read_crate(directory)
+        .map_err(|e| Skip::invalid_for_job(e, "could not read 'Cargo.toml'"))?;
     if info.package_name != desc.name {
         return Err(Skip::invalid(format!(
             "the crate's package name '{}' does not match the plugin.toml name '{}'",
@@ -494,7 +516,10 @@ pub fn discover_report_in_with_policy(
 
 fn scan(directories: &[PathBuf], build_root: &BuildRoot<'_>) -> Discovery {
     let mut seen = HashMap::new();
-    let mut found = Discovery::default();
+    let mut found = Discovery {
+        ambient: !build_root.policy.is_confined(),
+        ..Discovery::default()
+    };
     for root in directories {
         if !root.exists() {
             continue;
@@ -556,6 +581,10 @@ fn verify_library(library: &Path, name: &str, version: &str) -> std::result::Res
     Ok(())
 }
 
+fn is_good_copy(library: &Path) -> bool {
+    library.parent().and_then(|p| p.file_name()) == Some(std::ffi::OsStr::new("good"))
+}
+
 /// Unlike ordinary discovery, explicit verification waits for the current source
 /// and reports its diagnostic even if a previous library is available.
 pub fn verify_source(
@@ -575,13 +604,32 @@ pub fn verify_source(
     if candidate.name != name {
         return Err("The plugin name differs from its descriptor.".into());
     }
+    // If a cached good/ copy is damaged, remove it and rebuild once.
+    if candidate.build.is_none()
+        && candidate.source_crate
+        && is_good_copy(&candidate.library)
+        && verify_library(&candidate.library, &candidate.name, &candidate.version).is_err()
+    {
+        let _ = std::fs::remove_file(&candidate.library);
+        candidate = read_candidate(directory, &HashMap::new(), &root)
+            .map_err(|skip| skip.reason)?
+            .ok_or("Missing native descriptor.")?;
+    }
     if let Some(spec) = candidate.build.take() {
         build_candidate(&mut candidate, spec, true).map_err(|(_, reason)| reason)?;
         if let Some(warning) = &candidate.warning {
             eprintln!("Warning: {warning}");
         }
     }
-    verify_library(&candidate.library, &candidate.name, &candidate.version)
+    verify_library(&candidate.library, &candidate.name, &candidate.version)?;
+    if !policy.is_confined() && candidate.source_crate && is_good_copy(&candidate.library) {
+        BuildDir::new(build_dir.join(&candidate.name)).ensure_last_good(
+            &candidate.directory,
+            &candidate.version,
+            &candidate.fingerprint,
+        );
+    }
+    Ok(())
 }
 
 fn source_inputs_hash(directory: &Path, source_file: Option<&Path>) -> Option<String> {
@@ -666,7 +714,13 @@ fn build_locked(
         .parent()
         .unwrap_or(&spec.target_dir)
         .to_path_buf();
-    for _ in 0..3 {
+    for attempt in 0..3 {
+        let source_file = candidate
+            .directory
+            .is_file()
+            .then(|| candidate.directory.clone())
+            .or_else(|| source::packaged_single_file(&candidate.directory));
+        let before = source_inputs_hash(&candidate.directory, source_file.as_deref());
         let fresh = inspect_source(
             &candidate.directory,
             &candidate.name,
@@ -679,35 +733,56 @@ fn build_locked(
             candidate.fingerprint = fresh.fingerprint;
             candidate.library = good;
             candidate.version = fresh.version;
+            if ambient {
+                build_dir.ensure_last_good(
+                    &candidate.directory,
+                    &candidate.version,
+                    &candidate.fingerprint,
+                );
+            }
             return Ok(());
         }
         if !wait && let Some((log, reason)) = build_dir.failed(&fresh.fingerprint) {
             return Err(("the current build failed", Some(log), reason));
         }
-        let before = source_inputs_hash(&candidate.directory, fresh.source_file.as_deref());
+        // Migrate any legacy build before write_atomic overwrites source/mrsm-source-path.txt
+        // and remove the legacy stamp before Cargo overwrites release/lib….
+        build_dir.migrate_legacy(
+            &candidate.directory,
+            &candidate.name,
+            Some(&fresh.legacy_lib),
+            fresh.source_file.as_deref(),
+            ambient,
+        );
+        build_dir.remove_legacy_stamp().map_err(|e| {
+            (
+                "the build cache is not writable",
+                None,
+                format!("the build cache is not writable: {e}"),
+            )
+        })?;
+        let manifest_dir = fresh.manifest_path.parent().unwrap_or(&candidate.directory);
         if let Some(generated) = &fresh.generated {
             generated
-                .write_atomic(fresh.manifest_path.parent().unwrap_or(&build_dir.root))
+                .write_atomic(manifest_dir)
                 .map_err(|e| ("the build cache is not writable", None, e.to_string()))?;
         }
-        if ambient {
-            let _ = build_dir.migrate_legacy(
-                &candidate.directory,
-                &candidate.name,
-                Some(&fresh.legacy_lib),
-                fresh.source_file.as_deref(),
-            );
-        }
-        spec.manifest_path = fresh.manifest_path;
+        let before_lock = std::fs::read(manifest_dir.join("Cargo.lock")).ok();
+        spec.manifest_path = fresh.manifest_path.clone();
         spec.shared_target = fresh.shared_target;
-        spec.fingerprint = fresh.fingerprint.clone();
         let built = source::run_cargo(&candidate.name, spec, &fresh.legacy_lib);
         if source_inputs_hash(&candidate.directory, fresh.source_file.as_deref()) != before {
             continue;
         }
-        let manifest_dir = spec.manifest_path.parent().unwrap_or(&candidate.directory);
-        let final_fp = source::build_fingerprint(manifest_dir, spec.compiler.as_deref())
-            .unwrap_or(fresh.fingerprint);
+        let after_lock = std::fs::read(manifest_dir.join("Cargo.lock")).ok();
+        if attempt == 0 && before_lock.is_some() && after_lock != before_lock {
+            continue;
+        }
+        let final_fp = match &fresh.generated {
+            Some(generated) => generated.fingerprint(manifest_dir, spec.compiler.as_deref()),
+            None => source::build_fingerprint(manifest_dir, spec.compiler.as_deref())
+                .unwrap_or(fresh.fingerprint),
+        };
         match built
             .and_then(|()| verify_library(&fresh.legacy_lib, &candidate.name, &fresh.version))
         {
@@ -767,6 +842,17 @@ impl Discovery {
                         continue;
                     }
                 }
+            } else if self.ambient
+                && candidate.source_crate
+                && candidate.warning.is_none()
+                && is_good_copy(&candidate.library)
+                && let Some(root) = candidate.library.parent().and_then(|p| p.parent())
+            {
+                BuildDir::new(root.to_path_buf()).ensure_last_good(
+                    &candidate.directory,
+                    &candidate.version,
+                    &candidate.fingerprint,
+                );
             }
             ready.push(candidate);
         }
@@ -1018,6 +1104,7 @@ pub(crate) unsafe fn manifest_for_in(
     let Discovery {
         candidates,
         mut skipped,
+        ..
     } = discovery;
     let key = manifest_cache_key(&candidates);
     if let Some(v) = read_valid_cached_manifest(cache, &key) {

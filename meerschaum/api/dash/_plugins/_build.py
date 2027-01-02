@@ -11,9 +11,8 @@ RESTART = 'New processes use this build. Restart the API and running jobs to loa
 NO_BUILD_NOTE = 'It was not built here. The change is used the next time Meerschaum builds this plugin.'
 
 
-def build_on_save_note(name, rights, *, plugins_dirs=None, conn=None):
+def build_on_save_note(name, rights, *, plugins_dirs=None):
     """Return `None` when saving `name` starts a server build, else an informational note."""
-    del conn
     from meerschaum.config import paths
     root, _, _ = installed_plugin_location(name, plugins_dirs)
     in_team_store = root == (paths.ROOT_DIR_PATH / 'team_plugins').resolve()

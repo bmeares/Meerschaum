@@ -640,7 +640,7 @@ fn best_effort_preserve_keeps_finished_build_with_one_warning() {
 }
 
 #[test]
-fn fingerprint_copies_keep_previous_build_and_lazy_load_rescans_once() {
+fn fingerprint_copies_keep_previous_build_live_for_lazy_load() {
     let fx = Fixture::new();
     let dir = fx.crate_dir("native_demo", "native_demo", true);
     let cargo = fx.fake_cargo(false);
@@ -684,7 +684,7 @@ fn skipped_job_message_hides_only_compiler_output() {
     assert!(job.contains("the current build failed"), "{job}");
     assert!(job.contains("failed/"), "{job}");
 
-    // Non-build skip reasons stay visible in job logs.
+    // Non-build skip reasons stay visible in job logs, while malformed manifests hide file text.
     let fx3 = Fixture::new();
     fx3.crate_dir("native_demo", "native_demo", false);
     let non_cdylib = fx3.scan(None);
@@ -692,6 +692,34 @@ fn skipped_job_message_hides_only_compiler_output() {
         non_cdylib.skipped[0].job_message(),
         non_cdylib.skipped[0].message()
     );
+
+    let fx4 = Fixture::new();
+    let bad_toml = fx4.crate_dir("native_demo", "native_demo", true);
+    std::fs::write(
+        bad_toml.join("Cargo.toml"),
+        "secret_line_xyz = [unterminated\n",
+    )
+    .unwrap();
+    let bad_cargo = fx4.scan(None);
+    assert!(
+        !bad_cargo.skipped[0]
+            .job_message()
+            .contains("secret_line_xyz")
+    );
+    assert!(bad_cargo.skipped[0].job_message().contains("Cargo.toml"));
+
+    std::fs::write(
+        bad_toml.join("plugin.toml"),
+        "secret_plugin_xyz = [unterminated\n",
+    )
+    .unwrap();
+    let bad_plugin = fx4.scan(None);
+    assert!(
+        !bad_plugin.skipped[0]
+            .job_message()
+            .contains("secret_plugin_xyz")
+    );
+    assert!(bad_plugin.skipped[0].job_message().contains("plugin.toml"));
 }
 
 #[test]
@@ -1042,4 +1070,453 @@ fn single_file_scan_writes_nothing_and_packaged_single_file_uses_descriptor_vers
         !fx.build_dir().exists(),
         "scanning a single-file plugin must not create or write build_dir"
     );
+}
+
+fn write_tagged_cargo(script: &Path, log: &Path, hook: &str) {
+    let text = format!(
+        "#!/bin/sh\n\
+         echo \"$CARGO_INCREMENTAL $@\" >> '{log}'\n\
+         td=''; mp=''\n\
+         while [ $# -gt 0 ]; do\n\
+           if [ \"$1\" = --target-dir ]; then td=\"$2\"; fi\n\
+           if [ \"$1\" = --manifest-path ]; then mp=\"$2\"; fi\n\
+           shift\n\
+         done\n\
+         mdir=\"$(dirname \"$mp\")\"\n\
+         src=\"$mdir/src/lib.rs\"; [ -f \"$src\" ] || src=\"$mdir/user.rs\"\n\
+         tag=$(sed -n 's|.*// TAG:\\([^ ]*\\).*|\\1|p' \"$src\" | head -n 1)\n\
+         lock_tag='none'\n\
+         if [ -f \"$mdir/Cargo.lock\" ]; then lock_tag=$(head -n 1 \"$mdir/Cargo.lock\"); fi\n\
+         {hook}\n\
+         mkdir -p \"$td/release\"\n\
+         cp '{lib}' \"$td/release/libnative_demo.so\"\n\
+         printf '\\nMRSM_TAG:%s:%s\\n' \"$tag\" \"$lock_tag\" >> \"$td/release/libnative_demo.so\"\n",
+        log = log.display(),
+        lib = library("native_demo").display(),
+    );
+    std::fs::write(script, text).unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn library_tag(path: &Path) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    let needle = b"MRSM_TAG:";
+    let pos = bytes
+        .windows(needle.len())
+        .rposition(|w| w == needle)
+        .expect("library should carry MRSM_TAG");
+    let rest = &bytes[pos + needle.len()..];
+    let end = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+    String::from_utf8_lossy(&rest[..end]).into_owned()
+}
+
+#[test]
+fn legacy_stamp_is_migrated_and_removed_before_building_so_undo_never_runs_wrong_library() {
+    use meerschaum_plugin::source::compiler::{CompileRequest, CompilerPolicy, SourceCompiler};
+    use std::sync::Arc;
+
+    // 1a. 5.3.1 built S1; this version builds S2, S3, S4 over release/lib; undo to S1 must run S1, never S4.
+    let fx = Fixture::new();
+    let dir = fx.crate_dir("native_demo", "native_demo", true);
+    let tagged = fx.root.path().join("cargo-tagged");
+    write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    let mut s1 = fx.scan(Some(&tagged));
+    s1.build_pending();
+    let fp_s1 = s1.candidates[0].fingerprint.clone();
+    assert_eq!(library_tag(&s1.candidates[0].library), "S1:none");
+
+    // Simulate a 5.3.1 cache: only mrsm-source-fingerprint + release/lib (no good/ or last-good.json).
+    let target = fx.build_dir().join("native_demo");
+    std::fs::remove_file(target.join("last-good.json")).unwrap();
+    std::fs::remove_dir_all(target.join("good")).unwrap();
+    std::fs::write(target.join("mrsm-source-fingerprint"), &fp_s1).unwrap();
+
+    for label in ["S2", "S3", "S4"] {
+        std::fs::write(dir.join("src/lib.rs"), format!("// TAG:{label}\n")).unwrap();
+        let mut build = fx.scan(Some(&tagged));
+        build.build_pending();
+        assert!(build.skipped.is_empty(), "{:?}", build.skipped);
+        assert_eq!(
+            library_tag(&build.candidates[0].library),
+            format!("{label}:none")
+        );
+    }
+    assert!(
+        !target.join("mrsm-source-fingerprint").exists(),
+        "legacy stamp must be removed before Cargo runs"
+    );
+
+    // Undo back to S1 (whose good/ copy was pruned after S2..S4): must rebuild S1, never serve S4.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    let mut undo = fx.scan(Some(&tagged));
+    undo.build_pending();
+    assert!(undo.skipped.is_empty(), "{:?}", undo.skipped);
+    assert_eq!(library_tag(&undo.candidates[0].library), "S1:none");
+
+    // 1b. Downgrade to 5.3.1 and back: last-good.json exists (S1) while 5.3.1 left stamp for S5.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S5\n").unwrap();
+    let fp_s5 = meerschaum_plugin::source::source_fingerprint(&dir).unwrap();
+    let release_lib = meerschaum_plugin::source::built_library(&target, "native_demo");
+    let mut s5_bytes = std::fs::read(library("native_demo")).unwrap();
+    s5_bytes.extend_from_slice(b"\nMRSM_TAG:S5:none\n");
+    std::fs::write(&release_lib, s5_bytes).unwrap();
+    std::fs::write(target.join("mrsm-source-fingerprint"), &fp_s5).unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(target.join("mrsm-source-fingerprint"))
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+
+    // Edit to S6 with failing cargo: S5 must be migrated before Cargo runs, and stamp removed.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S6\n").unwrap();
+    let mut s6_fail = fx.scan(Some(&fx.fake_cargo(true)));
+    s6_fail.build_pending();
+    assert!(!target.join("mrsm-source-fingerprint").exists());
+    assert!(target.join("good").join(format!("{fp_s5}.so")).is_file());
+    assert_eq!(library_tag(&s6_fail.candidates[0].library), "S5:none");
+
+    // 1c. Confined build also removes legacy stamp before running Cargo.
+    #[derive(Debug)]
+    struct ConfinedStub {
+        identity: String,
+        cargo: PathBuf,
+    }
+    impl SourceCompiler for ConfinedStub {
+        fn identity(&self) -> &str {
+            &self.identity
+        }
+        fn cargo(&self) -> &Path {
+            &self.cargo
+        }
+        fn lockfile(&self, name: &str) -> std::result::Result<String, String> {
+            Ok(format!(
+                "version = 4\n[[package]]\nname = {name:?}\nversion = \"0.0.0\"\n"
+            ))
+        }
+        fn compile(
+            &self,
+            req: &CompileRequest<'_>,
+        ) -> std::result::Result<std::process::Output, String> {
+            let out = req.target.join("release").join("libnative_demo.so");
+            std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+            let mut bytes = std::fs::read(library("native_demo")).unwrap();
+            let src = std::fs::read_to_string(req.manifest.with_file_name("user.rs")).unwrap();
+            let tag = if src.contains("C2") { "C2" } else { "C1" };
+            bytes.extend_from_slice(format!("\nMRSM_TAG:{tag}:none\n").as_bytes());
+            std::fs::write(&out, bytes).unwrap();
+            Ok(std::process::Command::new("true").output().unwrap())
+        }
+    }
+    let fx_c = Fixture::new();
+    std::fs::create_dir_all(fx_c.plugins()).unwrap();
+    let sf = fx_c.plugins().join("native_demo.rs");
+    std::fs::write(
+        &sf,
+        "// TAG:C1\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![] }\n",
+    )
+    .unwrap();
+    let policy = CompilerPolicy::Confined(Some(Arc::new(ConfinedStub {
+        identity: "b".repeat(64),
+        cargo: fx_c.root.path().join("host-cargo"),
+    })));
+    let scan_c1 =
+        discovery::discover_report_in_with_policy(&[fx_c.plugins()], &fx_c.build_dir(), &policy);
+    let fp_c1 = scan_c1.candidates[0].fingerprint.clone();
+    let c_target = fx_c
+        .build_dir()
+        .join(format!("owned-{}", "b".repeat(64)))
+        .join("native_demo");
+    std::fs::create_dir_all(c_target.join("release")).unwrap();
+    std::fs::copy(
+        library("native_demo"),
+        c_target.join("release/libnative_demo.so"),
+    )
+    .unwrap();
+    std::fs::write(c_target.join("mrsm-source-fingerprint"), &fp_c1).unwrap();
+
+    std::fs::write(&sf, "// TAG:C2\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![json!({})] }\n").unwrap();
+    let mut build_c2 =
+        discovery::discover_report_in_with_policy(&[fx_c.plugins()], &fx_c.build_dir(), &policy);
+    build_c2.build_pending();
+    assert!(build_c2.skipped.is_empty(), "{:?}", build_c2.skipped);
+    assert!(!c_target.join("mrsm-source-fingerprint").exists());
+}
+
+#[test]
+fn legacy_single_file_migration_never_adopts_another_folders_library() {
+    let fx = Fixture::new();
+    let dir_a = fx.root.path().join("plugins_a");
+    let dir_b = fx.root.path().join("plugins_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let file_a = dir_a.join("native_demo.rs");
+    let file_b = dir_b.join("native_demo.rs");
+    std::fs::write(
+        &file_a,
+        "// TAG:A1\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &file_b,
+        "// TAG:B2\nconst VERSION: &str = \"2.0.0\";\nfn fetch() -> Vec<Value> { vec![json!({})] }\n",
+    )
+    .unwrap();
+
+    let tagged = fx.root.path().join("cargo-tagged");
+    write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+    let mut built_a = discovery::discover_report_in(std::slice::from_ref(&dir_a), &fx.build_dir());
+    built_a.candidates[0].build.as_mut().unwrap().cargo = tagged;
+    built_a.build_pending();
+    assert!(built_a.skipped.is_empty(), "{:?}", built_a.skipped);
+    let fp_a = built_a.candidates[0].fingerprint.clone();
+
+    // Turn A's build into a legacy 5.3.1 build (stamp + release/lib + source/mrsm-source-path.txt -> A).
+    let target = fx.build_dir().join("native_demo");
+    std::fs::remove_file(target.join("last-good.json")).unwrap();
+    std::fs::remove_dir_all(target.join("good")).unwrap();
+    std::fs::write(target.join("mrsm-source-fingerprint"), &fp_a).unwrap();
+
+    // Switch MRSM_PLUGINS_DIR to B with a failing compiler: B must NOT adopt A's library or claim it.
+    let mut failed_b = discovery::discover_report_in(std::slice::from_ref(&dir_b), &fx.build_dir());
+    failed_b.candidates[0].build.as_mut().unwrap().cargo = fx.fake_cargo(true);
+    failed_b.build_pending();
+    assert!(
+        failed_b.candidates.is_empty(),
+        "folder B must not adopt folder A's legacy library: {:?}",
+        failed_b.candidates
+    );
+    assert_eq!(failed_b.skipped.len(), 1);
+    assert!(
+        !target.join("last-good.json").exists(),
+        "no pointer may claim folder B owns folder A's library"
+    );
+}
+
+#[test]
+fn last_good_pointer_follows_reused_good_copies_on_undo_reinstall_and_second_folder() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fx = Fixture::new();
+    let dir = fx.crate_dir("native_demo", "native_demo", true);
+    let tagged = fx.root.path().join("cargo-tagged");
+    write_tagged_cargo(&tagged, &fx.root.path().join("cargo.log"), "");
+
+    // Build S1, then build S2.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    let mut s1 = fx.scan(Some(&tagged));
+    s1.build_pending();
+    assert_eq!(library_tag(&s1.candidates[0].library), "S1:none");
+
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S2\n").unwrap();
+    let mut s2 = fx.scan(Some(&tagged));
+    s2.build_pending();
+    assert_eq!(library_tag(&s2.candidates[0].library), "S2:none");
+
+    // Undo to S1 -> reuses good/<fp(S1)> without rebuilding and updates last-good.json to S1.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    let mut undo = fx.scan(Some(&tagged));
+    assert!(undo.candidates[0].build.is_none());
+    undo.build_pending();
+    assert_eq!(fx.builds(), 2);
+
+    // Unchanged start writes nothing (last-good.json inode stays identical).
+    let pointer = fx.build_dir().join("native_demo/last-good.json");
+    let ino_before = std::fs::metadata(&pointer).unwrap().ino();
+    let mut unchanged = fx.scan(Some(&tagged));
+    unchanged.build_pending();
+    assert_eq!(std::fs::metadata(&pointer).unwrap().ino(), ino_before);
+
+    // Broken edit after undo to S1 must fall back to S1, NOT S2.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:BROKEN\n").unwrap();
+    let mut broken = fx.scan(Some(&fx.fake_cargo(true)));
+    broken.build_pending();
+    assert_eq!(library_tag(&broken.candidates[0].library), "S1:none");
+
+    // Reinstall --force / forget_last_good with identical S1, then broken edit: S1 stays usable.
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    meerschaum_plugin::source::forget_last_good(&fx.build_dir(), "native_demo", &dir);
+    assert!(!pointer.exists());
+    let mut after_forget = fx.scan(Some(&tagged));
+    after_forget.build_pending();
+    assert!(
+        pointer.is_file(),
+        "reusing good/ must restore last-good.json"
+    );
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:BROKEN2\n").unwrap();
+    let mut broken2 = fx.scan(Some(&fx.fake_cargo(true)));
+    broken2.build_pending();
+    assert_eq!(library_tag(&broken2.candidates[0].library), "S1:none");
+
+    // Second plugins folder with identical S1 reuses good/<fp(S1)> and updates pointer to folder B.
+    let dir_b = fx.root.path().join("plugins_b");
+    let pkg_b = dir_b.join("native_demo");
+    std::fs::create_dir_all(pkg_b.join("src")).unwrap();
+    std::fs::copy(dir.join("plugin.toml"), pkg_b.join("plugin.toml")).unwrap();
+    std::fs::copy(dir.join("Cargo.toml"), pkg_b.join("Cargo.toml")).unwrap();
+    std::fs::write(pkg_b.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    let mut reuse_b = discovery::discover_report_in(std::slice::from_ref(&dir_b), &fx.build_dir());
+    assert!(reuse_b.candidates[0].build.is_none());
+    reuse_b.build_pending();
+    std::fs::write(pkg_b.join("src/lib.rs"), "// TAG:BROKEN_B\n").unwrap();
+    let mut broken_b = discovery::discover_report_in(std::slice::from_ref(&dir_b), &fx.build_dir());
+    broken_b.candidates[0].build.as_mut().unwrap().cargo = fx.fake_cargo(true);
+    broken_b.build_pending();
+    assert_eq!(library_tag(&broken_b.candidates[0].library), "S1:none");
+}
+
+#[test]
+fn cargo_lock_modified_during_build_does_not_publish_under_new_fingerprint() {
+    let fx = Fixture::new();
+    let dir = fx.crate_dir("native_demo", "native_demo", true);
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:S1\n").unwrap();
+    std::fs::write(dir.join("Cargo.lock"), "lock-v1\n").unwrap();
+
+    let started = fx.root.path().join("lock_started");
+    let release = fx.root.path().join("lock_release");
+    let slow = fx.root.path().join("cargo-slow-lock");
+    write_tagged_cargo(
+        &slow,
+        &fx.root.path().join("cargo.log"),
+        &format!(
+            "if [ ! -f '{started}' ]; then : > '{started}'; while [ ! -f '{release}' ]; do sleep 0.02; done; fi",
+            started = started.display(),
+            release = release.display(),
+        ),
+    );
+
+    let mut run = fx.scan(Some(&slow));
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| run.build_pending());
+        while !started.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::fs::write(dir.join("Cargo.lock"), "lock-v2\n").unwrap();
+        std::fs::write(&release, "go").unwrap();
+        handle.join().unwrap();
+    });
+
+    assert!(run.skipped.is_empty(), "{:?}", run.skipped);
+    assert_eq!(
+        library_tag(&run.candidates[0].library),
+        "S1:lock-v2",
+        "published library must match the settled Cargo.lock, not the stale lock-v1"
+    );
+    let settled = fx.scan(Some(&slow));
+    assert!(settled.candidates[0].build.is_none());
+    assert_eq!(library_tag(&settled.candidates[0].library), "S1:lock-v2");
+}
+
+#[test]
+fn verify_repairs_damaged_good_copy_single_file_ignores_stray_tmp_and_legacy_scan_is_read_only() {
+    use meerschaum_plugin::source::compiler::CompilerPolicy;
+
+    // Item 5: verify_source deletes a damaged good/ copy and attempts a rebuild.
+    let fx = Fixture::new();
+    let dir = fx.crate_dir("native_demo", "native_demo", true);
+    std::fs::write(dir.join("src/lib.rs"), "// TAG:R1\n").unwrap();
+    let mut first = fx.scan(Some(&fx.fake_cargo(false)));
+    first.build_pending();
+    let good_copy = first.candidates[0].library.clone();
+    std::fs::write(&good_copy, b"corrupted-elf").unwrap();
+    let _ = discovery::verify_source(
+        &dir,
+        "native_demo",
+        &fx.build_dir(),
+        &CompilerPolicy::Ambient,
+    );
+    assert!(
+        !good_copy.is_file() || std::fs::read(&good_copy).unwrap() != b"corrupted-elf",
+        "verify_source must remove or replace a damaged good/ copy"
+    );
+
+    // Item 6: a leftover user.rs.123.0.tmp in source/ does not cause a single-file rebuild.
+    let fx_sf = Fixture::new();
+    std::fs::create_dir_all(fx_sf.plugins()).unwrap();
+    let sf = fx_sf.plugins().join("native_demo.rs");
+    std::fs::write(
+        &sf,
+        "// TAG:SF1\nconst VERSION: &str = \"1.0.0\";\nfn fetch() -> Vec<Value> { vec![] }\n",
+    )
+    .unwrap();
+    let sf_source = fx_sf.build_dir().join("native_demo/source");
+    std::fs::create_dir_all(&sf_source).unwrap();
+    std::fs::write(sf_source.join("user.rs.123.0.tmp"), "// leftover\n").unwrap();
+    let mut sf_build = fx_sf.scan(Some(&fx_sf.fake_cargo(false)));
+    sf_build.build_pending();
+    assert!(sf_build.skipped.is_empty(), "{:?}", sf_build.skipped);
+    assert_eq!(fx_sf.builds(), 1);
+    let sf_again = fx_sf.scan(Some(&fx_sf.fake_cargo(false)));
+    assert!(
+        sf_again.candidates[0].build.is_none(),
+        "stray temp file in source/ must not cause a second build"
+    );
+
+    // Item 14: a scan fallback on a legacy 5.3.1 build is strictly read-only.
+    let fx_leg = Fixture::new();
+    let leg_dir = fx_leg.crate_dir("native_demo", "native_demo", true);
+    let leg_target = fx_leg.build_dir().join("native_demo");
+    std::fs::create_dir_all(leg_target.join("release")).unwrap();
+    std::fs::copy(
+        library("native_demo"),
+        leg_target.join("release/libnative_demo.so"),
+    )
+    .unwrap();
+    std::fs::write(leg_target.join("mrsm-source-fingerprint"), "a".repeat(64)).unwrap();
+    std::fs::write(leg_dir.join("src/lib.rs"), "// TAG:EDITED\n").unwrap();
+    let scanned =
+        discovery::discover_report_in(std::slice::from_ref(&fx_leg.plugins()), &fx_leg.build_dir());
+    // Force read-only fallback via a missing compiler:
+    let _ = scanned;
+    let leg_missing = fx_leg.scan(None);
+    // When scan hits a non-build error (invalid Cargo.toml), recover() uses legacy in place without writing.
+    std::fs::write(leg_dir.join("Cargo.toml"), "broken = [\n").unwrap();
+    let fallback_scan =
+        discovery::discover_report_in(std::slice::from_ref(&fx_leg.plugins()), &fx_leg.build_dir());
+    assert_eq!(fallback_scan.candidates.len(), 1);
+    assert_eq!(
+        fallback_scan.candidates[0].library,
+        leg_target.join("release/libnative_demo.so")
+    );
+    assert!(
+        !leg_target.join("good").exists(),
+        "scan fallback must not create good/"
+    );
+    assert!(
+        !leg_target.join("last-good.json").exists(),
+        "scan fallback must not write last-good.json"
+    );
+    let _ = leg_missing;
+
+    // Item 17: set_aside_last_good / forget_last_good do not wait on mrsm-build.lock.
+    let lock_file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(fx_sf.build_dir().join("native_demo/mrsm-build.lock"))
+        .unwrap();
+    lock_file.lock().unwrap();
+    let snap = meerschaum_plugin::source::set_aside_last_good(
+        &fx_sf.build_dir(),
+        "native_demo",
+        &fx_sf.plugins(),
+    );
+    assert!(
+        !fx_sf
+            .build_dir()
+            .join("native_demo/last-good.json")
+            .exists()
+    );
+    snap.restore();
+    assert!(
+        fx_sf
+            .build_dir()
+            .join("native_demo/last-good.json")
+            .is_file()
+    );
+    drop(lock_file);
 }

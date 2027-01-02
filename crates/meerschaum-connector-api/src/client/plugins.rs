@@ -186,12 +186,6 @@ impl APIConnector {
         Ok((response, None))
     }
 
-    /// Download the archive for an installation using the same error contract as a plain download.
-    pub async fn download_installable_plugin(&self, name: &str) -> ConnectorResult<Vec<u8>> {
-        self.download_plugin_with(name, Self::plugin_install_options())
-            .await
-    }
-
     async fn download_plugin_with(
         &self,
         name: &str,

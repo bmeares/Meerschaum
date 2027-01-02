@@ -795,11 +795,13 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
     let repo = Repo::start();
     let (key, value) = repo.connector("loop");
 
+    let build_log = home.root.join("cargo-calls.log");
     let fake_cargo = home.root.join("fake-cargo");
     std::fs::write(
         &fake_cargo,
         format!(
-            "#!/bin/sh\ntd=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --target-dir ]; then td=\"$2\"; fi; shift; done\nmkdir -p \"$td/release\"\ncp '{}' \"$td/release/{}\"\n",
+            "#!/bin/sh\necho build >> '{}'\ntd=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --target-dir ]; then td=\"$2\"; fi; shift; done\nmkdir -p \"$td/release\"\ncp '{}' \"$td/release/{}\"\n",
+            build_log.display(),
             demo_lib.display(),
             meerschaum_plugin::discovery::library_name("native_demo")
         ),
@@ -849,6 +851,10 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
         ("native_demo/src/lib.rs", "// v2 bad\n"),
     ]);
     repo.publish("native_demo", v2_bad);
+    let before_upgrade_calls = std::fs::read_to_string(&build_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
     let upgrade = home.run_with(
         &["install", "plugins", "native_demo", "-r", "api:loop"],
         &env,
@@ -860,6 +866,54 @@ fn rollback_discards_rejected_build_and_replacement_forgets_old_last_good() {
         "{}",
         upgrade.text()
     );
+    // Item 8: a failed source install compiles only once (no duplicate refresh build).
+    let after_upgrade_calls = std::fs::read_to_string(&build_log)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    assert_eq!(
+        after_upgrade_calls - before_upgrade_calls,
+        1,
+        "failed source install must compile only once"
+    );
+    // Item 15: `verify plugins` without names prints no fallback warning before verifying.
+    std::fs::write(home.plugins.join("native_demo/src/lib.rs"), "// edited\n").unwrap();
+    let fail_cargo = home.root.join("fail-cargo");
+    std::fs::write(
+        &fail_cargo,
+        "#!/bin/sh\necho 'error[E0425]: boom' >&2\nexit 101\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fail_cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let verify_all = home.run_with(
+        &["verify", "plugins"],
+        &[NO_PYTHON, ("CARGO", fail_cargo.to_str().unwrap())],
+    );
+    assert!(!verify_all.success);
+    assert!(
+        !verify_all.text().contains("Using the previous version"),
+        "verify plugins without names must not print fallback warnings: {}",
+        verify_all.text()
+    );
+    std::fs::write(home.plugins.join("native_demo/src/lib.rs"), "// v1\n").unwrap();
+    // Item 5: corrupting the cached good/ library is repaired by `verify plugins`.
+    let good_dir = home.root.join("cache/native_build/native_demo/good");
+    let good_file = std::fs::read_dir(&good_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.extension()
+                .is_some_and(|e| e == std::env::consts::DLL_EXTENSION)
+        })
+        .expect("cached good library");
+    std::fs::write(&good_file, b"corrupted-elf").unwrap();
+    let repaired = home.run_with(
+        &["verify", "plugins", "native_demo"],
+        &[NO_PYTHON, ("CARGO", fake_cargo.to_str().unwrap())],
+    );
+    assert!(repaired.success, "{}", repaired.text());
+    assert_ne!(std::fs::read(&good_file).unwrap(), b"corrupted-elf");
     // Rolled back to v1.0.0, and v1.0.0's last-good is restored intact.
     assert_eq!(
         std::fs::read_to_string(home.plugins.join("native_demo/src/lib.rs")).unwrap(),

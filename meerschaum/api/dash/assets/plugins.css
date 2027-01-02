@@ -31,6 +31,7 @@
 .plugin-source-browser { min-width: 0; }
 .plugin-source-alert:empty { display: none; }
 .plugin-source-alert .alert { margin: 0 0 8px; }
+.plugin-source-alert pre { max-height: 45vh; overflow: auto; }
 .plugin-source-workspace {
     display: grid;
     grid-template-columns: minmax(11rem, 17rem) minmax(0, 1fr);

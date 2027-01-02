@@ -114,8 +114,8 @@ other plugins still load.
   (falling back to Cargo's `<build>/<name>/release/lib<libname>.<ext>` if the copy could not be
   written, keeping Cargo's output free to rebuild on Windows and keeping the last few copies for
   lazy loads); `Candidate::source_crate` is true and the manifest entry gets a `library` field with
-  the path. Ambient builds also update `<build>/<name>/last-good.json` scoped to the installation
-  directory for fallback.
+  the path. Ambient builds and verified `good/` hits also update `<build>/<name>/last-good.json`
+  scoped to the installation directory for fallback.
 * **Failed builds are remembered.** A failed build writes `<build>/<name>/failed/<fingerprint>.txt`
   with the compiler or loader output. Until the sources change, `mrsm verify plugins <name>` is run
   (which ignores remembered failures and rebuilds), or the build directory is deleted, ordinary

@@ -140,7 +140,7 @@ cp crates/meerschaum-plugin/examples/plugin.toml target/release/examples/libnati
 
 **Source auto-build:** Directories with `plugin.toml` + `Cargo.toml` (`cdylib`, `panic = "unwind"`, matching name) are built after source changes via `cargo build --release` (`CARGO_INCREMENTAL=0`) into `<root>/cache/native_build/<name>/`. Ship `Cargo.lock` for read-only directories. Run `mrsm verify plugins <name>` to retry a failed build, or edit the source or clear the plugin's build cache.
 
-While a build runs, when the build cache is read-only, or after a compiler error, new commands can use the last successful build or the shipped library. When compiler output was saved, the warning points to it. Run `mrsm verify plugins native_demo` to wait for the build and check the current source.
+While a build runs, when the build cache is read-only, or after a compiler error, new commands can use the last working version or the shipped library. When compiler output was saved, the warning points to it. Run `mrsm verify plugins native_demo` to wait for the build and check the current source.
 
 Isolated teams use the host’s pinned compiler for single-file plugins. If compilation fails, the team process skips the plugin. It cannot load a shipped library or a previous build.
 

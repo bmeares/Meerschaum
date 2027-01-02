@@ -509,9 +509,9 @@ def upload_plugin(
                 if not success:
                     raise UploadError(detail)
 
-            write_plugin(plan, directory, replace=(replace is True), after_write=record_grant)
             from meerschaum import _core
             _core.forget_plugin_last_good(name, str(directory))
+            write_plugin(plan, directory, replace=(replace is True), after_write=record_grant)
         message = f"Uploaded plugin '{name}'."
         if team is not None:
             published, detail = refresh_plugin_scope(team[0])

@@ -207,10 +207,19 @@ pub(super) fn plugin_installed(rt: &mut Runtime<'_>, args: &ArgsMap, name: &str)
 
 /// The names `Plugin` actions work on when none are given (`get_plugins_names()`).
 pub(super) fn all_plugin_names(rt: &mut Runtime<'_>, args: &ArgsMap) -> Vec<String> {
+    all_plugin_names_inner(rt, args, false)
+}
+
+/// Like [`all_plugin_names`], suppressing native discovery warnings while collecting names.
+pub(super) fn all_plugin_names_quiet(rt: &mut Runtime<'_>, args: &ArgsMap) -> Vec<String> {
+    all_plugin_names_inner(rt, args, true)
+}
+
+fn all_plugin_names_inner(rt: &mut Runtime<'_>, args: &ArgsMap, quiet: bool) -> Vec<String> {
     let ctx = Context::new(rt, args);
     let mut no_names = args.clone();
     no_names.shift_remove("action");
-    selected_plugins(rt, &ctx, &no_names)
+    selected_plugins_inner(rt, &ctx, &no_names, quiet)
 }
 
 /// The installed plugin names and which of them are native.
@@ -230,12 +239,25 @@ fn is_native(rt: &mut Runtime<'_>, name: &str) -> bool {
 
 /// The names a lifecycle action works on: the ones asked for, else every installed plugin.
 fn selected_plugins(rt: &mut Runtime<'_>, ctx: &Context, args: &ArgsMap) -> Vec<String> {
+    selected_plugins_inner(rt, ctx, args, false)
+}
+
+fn selected_plugins_inner(
+    rt: &mut Runtime<'_>,
+    ctx: &Context,
+    args: &ArgsMap,
+    quiet: bool,
+) -> Vec<String> {
     let action = words(args, "action");
     if !action.is_empty() {
         return action;
     }
     let mut names = plugin_files::installed_plugin_names(&ctx.plugins_dirs);
-    let manifest = crate::python::manifest(rt);
+    let manifest = if quiet {
+        session(rt).manifest_quiet(rt.config())
+    } else {
+        crate::python::manifest(rt)
+    };
     // PARITY: v4's `get_plugins()` lists `os.listdir(PLUGINS_RESOURCES_PATH)`
     // (`plugins/__init__.py:1010-1018`), the directory of links to every plugins directory's
     // plugins that the worker keeps (`sync_plugins_symlinks`): keep that directory's order, so
@@ -1021,11 +1043,20 @@ fn install_archive(
     let placed = match placed {
         Ok(placed) => placed,
         Err(error) => {
-            let _ = rollback.restore();
+            let restored = rollback.restore();
             if let Some(s) = &last_good {
                 s.restore();
             }
             refresh(rt);
+            if let Err(rb_err) = restored {
+                return Err(ActionError::new(
+                    &error.class,
+                    format!(
+                        "{}\nFailed to roll back plugin '{name}': {rb_err}",
+                        error.message
+                    ),
+                ));
+            }
             return Err(error);
         }
     };
@@ -1334,10 +1365,14 @@ fn place_archive(
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     // Reload the plugin: the venv, then the plugin trees.
+    // A placed native plugin is verified by `install_archive` first, which refreshes right after,
+    // avoiding compiling a broken source archive twice.
     if !native && !ctx.mode.unpacks() {
         ctx.env.init_venv(rt, name, true, ctx.debug);
     }
-    refresh(rt);
+    if !(native && success && !abort && !ctx.mode.unpacks()) {
+        refresh(rt);
+    }
 
     if abort {
         plugin_files::write_origin(&install_dir, &ctx.origins_filename, name, keys);

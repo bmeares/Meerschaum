@@ -391,11 +391,11 @@ pub(crate) fn run_cargo(
     Ok(())
 }
 
-/// Write `<target_dir>/<file>` atomically (a unique temporary sibling, then rename).
+/// Write `<target_dir>/<file>` atomically (a dot-prefixed temporary sibling, then rename).
 pub(crate) fn write_stamp(target_dir: &Path, file: &str, content: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(target_dir)?;
     let temp = target_dir.join(format!(
-        "{file}.{}.{}.tmp",
+        ".{file}.{}.{}.tmp",
         std::process::id(),
         next_temp_id()
     ));

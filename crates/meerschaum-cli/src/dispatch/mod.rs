@@ -604,13 +604,21 @@ pub fn starts_with_doctor(
     dates: &DateContext,
     patch_args: Option<&ArgsMap>,
 ) -> Result<bool, PyException> {
-    let mut doctor = false;
-    // Reuse the real parser, stopping before any action executes or later steps are parsed.
+    first_action_matches(sysargs, dates, patch_args, is_read_only_action)
+}
+
+fn first_action_matches(
+    sysargs: &[String],
+    dates: &DateContext,
+    patch_args: Option<&ArgsMap>,
+    predicate: fn(&[String]) -> bool,
+) -> Result<bool, PyException> {
+    let mut matched = false;
     run_chain_inner(sysargs, dates, patch_args, false, |args| {
-        doctor = is_read_only_action(&action_words(&args));
+        matched = predicate(&action_words(&args));
         SuccessTuple::fail("")
     })?;
-    Ok(doctor)
+    Ok(matched)
 }
 
 /// Whether the first effective step starts an executor. Bootstrap uses core argument parsing
@@ -620,25 +628,16 @@ pub fn starts_with_executor(
     dates: &DateContext,
     patch_args: Option<&ArgsMap>,
 ) -> Result<bool, PyException> {
-    let mut executor = false;
-    run_chain_inner(sysargs, dates, patch_args, false, |args| {
-        executor = is_executor_action(&action_words(&args));
-        SuccessTuple::fail("")
-    })?;
-    Ok(executor)
+    first_action_matches(sysargs, dates, patch_args, is_executor_action)
 }
 
 fn starts_without_eager_manifest(
     sysargs: &[String],
     dates: &DateContext,
 ) -> Result<bool, PyException> {
-    let mut skip = false;
-    run_chain_inner(sysargs, dates, None, false, |args| {
-        let a = action_words(&args);
-        skip = is_executor_action(&a) || is_verify_plugins_action(&a);
-        SuccessTuple::fail("")
-    })?;
-    Ok(skip)
+    first_action_matches(sysargs, dates, None, |a| {
+        is_executor_action(a) || is_verify_plugins_action(a)
+    })
 }
 
 fn is_executor_action(action: &[String]) -> bool {
