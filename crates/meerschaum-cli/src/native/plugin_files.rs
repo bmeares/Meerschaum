@@ -78,14 +78,19 @@ pub fn native_source(path: &Path) -> Option<PathBuf> {
 }
 
 /// Native descriptors carry versions without importing the plugin; a single `.rs` file declares
-/// `const VERSION: &str = "...";` (none when it does not).
+/// `const VERSION: &str = "...";` (falling back to `plugin.toml` when packaged).
 pub fn native_version(path: &Path) -> Option<String> {
-    let single = meerschaum_plugin::source::packaged_single_file(path);
-    let path = single.as_deref().unwrap_or(path);
     if path.is_file() {
         return meerschaum_plugin::source::single_file_metadata(path)
             .ok()?
             .version;
+    }
+    if let Some(single) = meerschaum_plugin::source::packaged_single_file(path)
+        && let Some(version) = meerschaum_plugin::source::single_file_metadata(&single)
+            .ok()
+            .and_then(|meta| meta.version)
+    {
+        return Some(version);
     }
     let text = std::fs::read_to_string(path.join("plugin.toml")).ok()?;
     let descriptor: toml::Value = toml::from_str(&text).ok()?;
@@ -431,6 +436,13 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
         }
         let mut entry = entry.map_err(|e| e.to_string())?;
         let name = entry.path().map_err(|e| e.to_string())?.into_owned();
+        // The shipped-source record is written only by the installer, never trusted from archives.
+        if name
+            .components()
+            .any(|c| c.as_os_str() == meerschaum_plugin::source::SHIPPED)
+        {
+            continue;
+        }
         let destination = output_dir.join(&name);
         // Deviation from v4: `Path::starts_with` compares components. v4 compares the strings, so
         // a member such as `../<name>.txt` next to the directory `<name>` passes its check
@@ -498,8 +510,35 @@ pub fn extract_archive(archive: &[u8], output_dir: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Extract into a second tree. The target package supplies the library and runtime
-/// assets, and stays intact if any part of the source archive is unusable.
+/// Copy runtime files from the target package without overwriting verified source files
+/// or adopting a shipped-source record from the archive.
+fn copy_missing(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if source
+        .file_name()
+        .is_some_and(|n| n == meerschaum_plugin::source::SHIPPED)
+    {
+        return Ok(());
+    }
+    let meta = std::fs::symlink_metadata(source)?;
+    if meta.is_dir() {
+        if std::fs::symlink_metadata(destination).is_ok_and(|d| !d.is_dir()) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_missing(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(destination).is_ok() {
+        return Ok(());
+    }
+    copy_path(source, destination)
+}
+
+/// Extract into a second tree. Verified source files always win over the target package,
+/// which supplies the library and missing runtime assets; the record is written here only.
 pub(super) fn stage_native_source(
     binary: &Path,
     name: &str,
@@ -518,7 +557,7 @@ pub(super) fn stage_native_source(
     } else if !package.join("Cargo.toml").is_file() || native_source(&package).is_none() {
         return Err("missing crate sources".into());
     }
-    copy_path(binary, &package)?;
+    copy_missing(binary, &package)?;
     meerschaum_plugin::source::record_shipped_source(&package)?;
     Ok(stage)
 }

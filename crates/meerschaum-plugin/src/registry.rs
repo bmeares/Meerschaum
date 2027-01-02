@@ -21,6 +21,9 @@ pub struct NativePlugins {
     failures: HashMap<String, String>,
     manifest: Value,
     loaded: Mutex<HashMap<String, Arc<LoadedPlugin>>>,
+    directories: Vec<PathBuf>,
+    cache: PathBuf,
+    policy: crate::source::compiler::CompilerPolicy,
 }
 
 impl NativePlugins {
@@ -68,6 +71,14 @@ impl NativePlugins {
             policy,
         );
         discovery.build_pending();
+        let in_job = std::env::var_os("MRSM_DAEMON_ID").is_some();
+        let skipped_message = |item: &discovery::Skipped| {
+            if in_job {
+                item.job_message()
+            } else {
+                item.message()
+            }
+        };
         if !quiet {
             for warning in discovery
                 .candidates
@@ -77,14 +88,7 @@ impl NativePlugins {
                 eprintln!("Warning: {warning}");
             }
             for item in &discovery.skipped {
-                if std::env::var_os("MRSM_DAEMON_ID").is_some() {
-                    eprintln!(
-                        "Warning: Skipping native plugin at '{}'.",
-                        item.directory.display()
-                    );
-                } else {
-                    eprintln!("Warning: {}", item.message());
-                }
+                eprintln!("Warning: {}", skipped_message(item));
             }
         }
         let failures_for = |skipped: &[discovery::Skipped]| {
@@ -100,7 +104,7 @@ impl NativePlugins {
                         .and_then(|v| v.get("name"))
                         .and_then(|v| v.as_str())
                         .or_else(|| path.file_stem()?.to_str())?;
-                    Some((name.to_owned(), s.message()))
+                    Some((name.to_owned(), skipped_message(s)))
                 })
                 .collect()
         };
@@ -118,7 +122,7 @@ impl NativePlugins {
             unsafe { discovery::manifest_for_in(discovery, directories, cache) }?;
         if !quiet {
             for item in load_skipped.iter().skip(known) {
-                eprintln!("Warning: {}", item.message());
+                eprintln!("Warning: {}", skipped_message(item));
             }
         }
         candidates.retain(|c| manifest["plugins"].get(&c.name).is_some());
@@ -127,6 +131,9 @@ impl NativePlugins {
             candidates,
             manifest,
             loaded: Mutex::new(HashMap::new()),
+            directories: directories.to_vec(),
+            cache: cache.to_path_buf(),
+            policy: policy.clone(),
         })
     }
 
@@ -137,16 +144,10 @@ impl NativePlugins {
             failures: HashMap::new(),
             manifest: Value::Null,
             loaded: Mutex::new(HashMap::new()),
+            directories: Vec::new(),
+            cache: PathBuf::new(),
+            policy: crate::source::compiler::CompilerPolicy::Ambient,
         }
-    }
-
-    /// A previous version is usable, but installing these sources must still roll back.
-    pub fn build_warning(&self, name: &str) -> Option<&str> {
-        self.candidates
-            .iter()
-            .find(|c| c.name == name)?
-            .warning
-            .as_deref()
     }
 
     /// Discovery or loading error for a native plugin that could not be selected.
@@ -192,7 +193,32 @@ impl NativePlugins {
             .find(|c| c.name == name)
             .ok_or_else(|| error(format!("unknown native plugin: {name}")))?;
         // SAFETY: trusted plugin directory.
-        let plugin = unsafe { LoadedPlugin::load(&candidate.library) }?;
+        let plugin = match unsafe { LoadedPlugin::load(&candidate.library) } {
+            Ok(plugin) => plugin,
+            Err(first) if !candidate.library.is_file() && !self.directories.is_empty() => {
+                // Another process may have rotated copies between discovery and first use; rescan once.
+                let fresh = discovery::discover_report_in_with_policy(
+                    &self.directories,
+                    &discovery::build_dir_for_cache(&self.cache),
+                    &self.policy,
+                );
+                let Some(next) = fresh.candidates.into_iter().find(|c| {
+                    c.name == name
+                        && c.build.is_none()
+                        && c.library.is_file()
+                        && c.library != candidate.library
+                }) else {
+                    return Err(first);
+                };
+                // SAFETY: trusted plugin directory.
+                let plugin = unsafe { LoadedPlugin::load(&next.library) }?;
+                if plugin.name != next.name || plugin.version != next.version {
+                    return Err(error("descriptor and exported metadata differ"));
+                }
+                plugin
+            }
+            Err(e) => return Err(e),
+        };
         loaded.insert(name.to_owned(), plugin.clone());
         Ok(plugin)
     }

@@ -44,8 +44,8 @@ MAX_TOKEN_RUNS: int = 60000
 MAX_UPLOAD_BYTES: int = 128 * 1024 * 1024
 MAX_UPLOAD_FILES: int = 2000
 MAX_ARCHIVE_ENTRIES: int = 20000
-UPLOAD_SKIP_PARTS = frozenset({'__pycache__', '.git', '__MACOSX'})
-SKIP_NAMES = frozenset({'.DS_Store'})
+UPLOAD_SKIP_PARTS = frozenset({'__pycache__', '.git', '__MACOSX', '.mrsm-shipped-source'})
+SKIP_NAMES = frozenset({'.DS_Store', '.mrsm-shipped-source'})
 SKIP_SUFFIXES = ('.pyc', '.pyo')
 SINGLE_SUFFIXES = ('.py', '.rs')
 ARCHIVE_SUFFIXES = ('.tar.gz', '.tgz', '.zip')
@@ -508,7 +508,7 @@ NO_SOURCE = 'No Rust source is installed. Update or reinstall this plugin from a
 NO_CARGO = 'Editing Rust plugins requires Cargo on the server.'
 
 
-def rust_source(name, plugins_dirs=None, *, rights=None):
+def rust_source(name, plugins_dirs=None):
     """Return (is Rust, edit refusal) from the installed entry, never a browser filename."""
     from meerschaum import _core
     root, path, info = installed_plugin_location(name, plugins_dirs)
@@ -521,10 +521,7 @@ def rust_source(name, plugins_dirs=None, *, rights=None):
         return True, NO_SOURCE
     from meerschaum.config import paths
     if root == (paths.ROOT_DIR_PATH / 'team_plugins').resolve():
-        if info['layout'] != 'file':
-            return True, 'The confined Rust compiler supports single-file plugins only.'
-        if rights is not None and not rights.viewer.is_isolated:
-            return True, 'Select the isolated writing team to build this plugin.'
+        return True, None
     if not _core.plugin_cargo_available():
         return True, NO_CARGO
     if name.startswith('-'):

@@ -187,7 +187,7 @@ def show_plugin_source(selected, context, session):
         source, digest = _lifecycle.read_source_with_digest(kind, context.get('name'), selected, rights)
         editable = kind == 'installed' and can_edit_source(rights, context.get('name'))
         refusal = (
-            rust_source(context.get('name'), rights=rights)[1] if editable else None
+            rust_source(context.get('name'))[1] if editable else None
         )
         editing = context.get('edit')
         in_editor = bool(
@@ -247,6 +247,9 @@ def plugin_source_action(clicks, selected, context, data, text, session):
         return closed, _source_alert(False, f"{message} The installed plugin changed. Reopen it.")
     if not native:
         return closed, _source_alert(True, message)
+    note = _build.build_on_save_note(name, rights)
+    if note is not None:
+        return closed, _source_alert(True, f"{message} {note}", color='info')
     (started, detail), job = _lifecycle.start_plugin_run(
         'build', name, rights.viewer.username, session_id=(session or {}).get('session-id'),
     )
@@ -278,10 +281,10 @@ def watch_source_build(ticks, poll, session):
     return _source_alert(success, [message, html.Pre(detail)] if detail else message), True
 
 
-def _source_alert(success: bool, message: str):
+def _source_alert(success: bool, message: Any, *, color: Optional[str] = None):
     return dbc.Alert(
         message,
-        color=('success' if success else 'danger'),
+        color=(color or ('success' if success else 'danger')),
         dismissable=True,
         id='plugin-source-save-alert',
         class_name='plugin-source-save-alert',

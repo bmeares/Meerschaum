@@ -169,7 +169,7 @@ def save_source(
             root, relative = installed_source_target(
                 name, selected, plugins_dirs, max_entries=max_entries, max_files=max_files,
             )
-            _, refusal = rust_source(name, plugins_dirs, rights=rights)
+            _, refusal = rust_source(name, plugins_dirs)
             if refusal:
                 return False, refusal, None
             replace_file_cas(root, relative, data, expected, limit=max_file_bytes)

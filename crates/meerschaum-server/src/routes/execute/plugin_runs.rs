@@ -90,24 +90,15 @@ pub(super) async fn start(ctx: Ctx, Path(name): Path<String>, body: Body) -> Api
     debug_assert!(job_name.starts_with(JOB_PREFIX));
     let unpack = isolated && !matches!(action, PluginAction::Uninstall | PluginAction::Build);
     let mut properties = Map::new();
-    if unpack {
-        // An unpack install from this server (ADR 0015): the member's run, with no team. The
-        // registration binding lets its owner see it; it belongs to no team.
+    if unpack || action == PluginAction::Build {
+        // An unpack install (ADR 0015) and a host-folder console build run on this server
+        // outside any team scope, owned by the caller with no team.
         crate::routes::jobs::stamp_registration(&mut properties, &caller);
         properties.insert(job_access::TEAM_ID_KEY.into(), Value::Null);
-        JobAccess::stamp(&mut properties, Some(&username), None);
+        JobAccess::stamp(&mut properties, caller.username(), None);
     } else {
         crate::routes::jobs::stamp_caller(&mut properties, &caller);
         crate::routes::jobs::mark_team_execution(&ctx.state, &mut properties, &caller).await;
-        if action == PluginAction::Build
-            && isolated
-            && !properties.contains_key(job_access::TEAM_EXECUTION_KEY)
-        {
-            return Err(ApiError::new(
-                403,
-                "The team's confined build environment is unavailable.",
-            ));
-        }
     }
     properties.insert(
         "mrsm_execution".into(),
@@ -206,7 +197,8 @@ async fn check_rights(
     action: PluginAction,
 ) -> Result<bool, ApiError> {
     if action == PluginAction::Build {
-        return check_build(state, caller, name).await;
+        check_build(state, caller, name)?;
+        return Ok(false);
     }
     if caller.no_auth || (caller.full_admin() && caller.manages_every_plugin()) {
         return Ok(false);
@@ -263,90 +255,35 @@ async fn check_rights(
     Ok(isolated)
 }
 
-/// Match the editor's authoring and placement rules. A team-store source is
-/// never passed to a host job, even for an administrator.
-async fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<bool, ApiError> {
+/// Only callers whose `verify plugins` runs in this server's own job runner may
+/// start a build on save, and only for a Rust plugin in the server's plugin directories.
+fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<(), ApiError> {
     let refused = || ApiError::new(403, "You may not build this plugin here.");
-    if caller.no_auth
-        || !state.config.registration_plugins
+    if !state.config.registration_plugins
+        || state.config.no_webterm
         || name.starts_with(['-', '_'])
         || name == "mrsm"
-        || caller.username().is_none()
     {
         return Err(refused());
     }
-    let isolated = if caller.manages_every_plugin() {
-        if !caller.full_admin() || state.config.no_webterm || !caller.has("webterm:use") {
-            return Err(refused());
-        }
-        false
-    } else {
-        if !state.config.actions_non_admin
-            || !rules::can_use_plugin(&caller.principal, name)
-            || !caller.principal.grants.plugins.contains(name)
-        {
-            return Err(refused());
-        }
-        let teams = state.instance().get_teams().await.map_err(|_| refused())?;
-        let writer = caller
-            .team_records
-            .iter()
-            .filter(|team| team.may_write_plugins())
-            .min_by_key(|team| team.name != caller.primary_team)
-            .ok_or_else(refused)?;
-        let writer = teams
-            .iter()
-            .find(|team| team.name == writer.name && team.id == writer.id)
-            .ok_or_else(refused)?;
-        if !writer.may_write_plugins()
-            || writer.id.as_deref().is_none_or(str::is_empty)
-            || (!caller.principal.is_admin
-                && !writer
-                    .members
-                    .contains_key(caller.username().unwrap_or_default()))
-            || !writer.granted_plugins().iter().any(|p| p == name)
-            || teams
-                .iter()
-                .any(|t| t.name != writer.name && t.granted_plugins().iter().any(|p| p == name))
-            || (writer.is_isolated() && writer.name != caller.primary_team)
-            || (!writer.is_isolated()
-                && (caller.principal.is_isolated()
-                    || caller
-                        .team_records
-                        .iter()
-                        .any(|t| t.name == caller.primary_team && t.is_isolated())))
-        {
-            return Err(refused());
-        }
-        writer.is_isolated()
-    };
-    let dirs = &state.config.plugins_dirs;
-    let store = plugin_unpack::unpacked_plugins_dir(&state.config.root_dir);
-    if let Ok(resolved) = store.canonicalize() {
-        for dir in dirs {
-            if let Ok(host) = dir.canonicalize()
-                && (resolved.starts_with(&host) || host.starts_with(&resolved))
-            {
-                return Err(refused());
-            }
-        }
+    // Non-administrators (and isolated teams) either route to the API-only profile, which
+    // refuses `verify plugins`, or run confined/delegated without host build diagnostics.
+    let allowed = caller.no_auth
+        || (caller.full_admin()
+            && caller.manages_every_plugin()
+            && caller.username().is_some()
+            && caller.has("webterm:use"));
+    if !allowed {
+        return Err(refused());
     }
-    let selected = if isolated {
-        if installed_on_host(dirs, name).map_err(|_| refused())? || store.is_symlink() {
-            return Err(refused());
-        }
-        &store
-    } else {
-        dirs.iter()
-            .find(|dir| installed_on_host(std::slice::from_ref(dir), name).unwrap_or(true))
-            .ok_or_else(refused)?
-    };
+    let dirs = &state.config.plugins_dirs;
+    let selected = dirs
+        .iter()
+        .find(|dir| installed_on_host(std::slice::from_ref(dir), name).unwrap_or(true))
+        .ok_or_else(refused)?;
     let single = selected.join(format!("{name}.rs"));
     let package = selected.join(name);
-    if single.is_symlink()
-        || package.is_symlink()
-        || (isolated && (package.exists() || selected.join(format!("{name}.py")).exists()))
-    {
+    if single.is_symlink() || package.is_symlink() {
         return Err(refused());
     }
     if !single.is_file()
@@ -360,7 +297,7 @@ async fn check_build(state: &AppState, caller: &Access, name: &str) -> Result<bo
             "This plugin has no installed Rust source.",
         ));
     }
-    Ok(isolated)
+    Ok(())
 }
 
 /// The repository `name` was installed from (`.mrsm_origins.json` of the host's plugins

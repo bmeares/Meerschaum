@@ -20,9 +20,10 @@ Use `mrsm edit plugins greetings` to reopen it. Upload it to a repository with
 During a port, a native plugin shadows a Python plugin with the same name. The host warns once and loads the native implementation, including its hooks. Shadowing is transitional and discouraged. Remove the Python copy after the port. If the native plugin fails to open, the host reports the error and uses the Python copy.
 
 In the [web console](../api-instance/web-console.md), open **Plugins → Installed → Source**
-and choose **Edit**. Saving starts a build. If it fails, the editor shows the error and
-Meerschaum keeps using the last working version when available. Run `mrsm verify plugins greetings`
-to check the current source from the command line.
+and choose **Edit**. Saving starts a build for administrators editing plugins in the server's
+plugin directories; other authors save without building here. If a build fails, the editor shows
+the error and Meerschaum keeps using the last working version when available. Run
+`mrsm verify plugins greetings` to check the current source from the command line.
 
 ## Add a command
 

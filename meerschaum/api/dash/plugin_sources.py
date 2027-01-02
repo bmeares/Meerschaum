@@ -77,7 +77,7 @@ def build_source_browser(
         files = _lifecycle.source_files(kind, name, rights)
         if kind == 'installed':
             from ._plugins._fs import NO_SOURCE, rust_source
-            _, refusal = rust_source(name, rights=rights)
+            _, refusal = rust_source(name)
             if refusal == NO_SOURCE:
                 return ui.section('Source', dbc.Alert(refusal, color='secondary'))
             if refusal:

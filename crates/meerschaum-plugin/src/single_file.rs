@@ -710,19 +710,44 @@ const RUNTIME_SOURCES: &[(&str, &str)] = runtime_sources![
     "shared/sql_params.rs",
 ];
 
+/// Generated crate files held in memory so scans can compare before locking or writing.
+pub(crate) struct GeneratedCrate {
+    pub(crate) declared: SingleFileMetadata,
+    files: Vec<(&'static str, String)>,
+}
+
+impl GeneratedCrate {
+    pub(crate) fn matches(&self, directory: &Path) -> bool {
+        self.files.iter().all(|(filename, contents)| {
+            std::fs::read_to_string(directory.join(filename))
+                .ok()
+                .as_deref()
+                == Some(contents.as_str())
+        })
+    }
+
+    pub(crate) fn write(&self, directory: &Path) -> Result<()> {
+        std::fs::create_dir_all(directory).map_err(error)?;
+        for (filename, contents) in &self.files {
+            write_source(directory, filename, contents)?;
+        }
+        Ok(())
+    }
+}
+
 /// Generate the crate for `file` into `directory` and return what the file declares about
 /// itself (its version is the plugin's version).
 pub(crate) fn prepare(file: &Path, name: &str, directory: &Path) -> Result<SingleFileMetadata> {
-    prepare_with_compiler(file, name, directory, None, None)
+    let generated = generate(file, name, None)?;
+    generated.write(directory)?;
+    Ok(generated.declared)
 }
 
-pub(crate) fn prepare_with_compiler(
+pub(crate) fn generate(
     file: &Path,
     name: &str,
-    directory: &Path,
     compiler: Option<&dyn crate::source::compiler::SourceCompiler>,
-    lock_target: Option<&Path>,
-) -> Result<SingleFileMetadata> {
+) -> Result<GeneratedCrate> {
     let source = std::fs::read_to_string(file).map_err(error)?;
     let parsed = syn::parse_file(&source)
         .map_err(|e| diagnostic(file, e.span(), format!("invalid Rust plugin: {e}")))?;
@@ -997,14 +1022,7 @@ strip = "debuginfo"
     let lock = compiler
         .map(|compiler| compiler.lockfile(name).map_err(error))
         .transpose()?;
-    // Confined discovery must reject unsupported inputs before creating any
-    // cache files. Compilation and ambient discovery already hold this lock.
-    let _guard = lock_target
-        .map(|target| crate::source::recovery::lock(target, true))
-        .transpose()
-        .map_err(error)?;
-    std::fs::create_dir_all(directory).map_err(error)?;
-    for (filename, contents) in [
+    let mut files = vec![
         (
             "mrsm-source-path.txt",
             file.canonicalize()
@@ -1023,16 +1041,14 @@ strip = "debuginfo"
                 "#[allow(non_camel_case_types)]\ntype FFI_ArrowArrayStream = std::ffi::c_void;",
             ),
         ),
-    ] {
-        write_source(directory, filename, &contents)?;
-    }
+    ];
     for &(filename, contents) in RUNTIME_SOURCES {
-        write_source(directory, filename, contents)?;
+        files.push((filename, contents.to_owned()));
     }
     if let Some(lock) = lock {
-        write_source(directory, "Cargo.lock", &lock)?;
+        files.push(("Cargo.lock", lock));
     }
-    Ok(declared)
+    Ok(GeneratedCrate { declared, files })
 }
 
 fn write_source(directory: &Path, filename: &str, contents: &str) -> Result<()> {

@@ -110,8 +110,10 @@ other plugins still load.
   so a checkout does not trigger a build). After a successful build the hash is written to
   `<build>/<name>/mrsm-source-fingerprint`; a build is current when that stamp matches and the
   library exists. The manifest cache keys on the same fingerprint, so a cache hit builds nothing.
-* **Library path.** `Candidate::library` is the file Cargo produced
-  (`<build>/<name>/release/lib<libname>.<ext>`; hyphens in the package name become underscores);
+* **Library path.** Ambient builds load the preserved fingerprint-named copy under
+  `<build>/<name>/last-good/<fingerprint>.<ext>` (falling back to Cargo's
+  `<build>/<name>/release/lib<libname>.<ext>` if the copy could not be written, keeping
+  Cargo's output free to rebuild on Windows and keeping the last few copies for lazy loads);
   `Candidate::source_crate` is true and the manifest entry gets a `library` field with the path.
 * **Failed builds are remembered.** A failed build writes `<build>/<name>/mrsm-build-failed` with the
   source fingerprint. Until the sources change or the build directory is deleted, discovery

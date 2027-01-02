@@ -365,19 +365,25 @@ async fn build_requires_authoring_rights_and_runs_only_the_named_verification() 
 }
 
 #[tokio::test]
-async fn a_build_needs_the_writing_teams_exclusive_grant() {
+async fn build_is_refused_for_non_administrators_and_isolated_teams() {
     let f = fixture().await;
     let writer = team(&f, "Lab", &["lena"], false, true, &["gauge"]).await;
+    let isolated = team(&f, "Vault", &["vic"], true, true, &["vault_tool"]).await;
     let plugins = f._dir.path().join("plugins");
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(plugins.join("gauge.rs"), "").unwrap();
-    let build = json!({"action":"build"});
-    let response = act(&f, &writer, "gauge", build.clone()).await;
-    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
-    team(&f, "Archive", &["vic"], false, false, &["gauge"]).await;
+    let team_plugins = f._dir.path().join("team_plugins");
+    std::fs::create_dir_all(&team_plugins).unwrap();
+    std::fs::write(team_plugins.join("vault_tool.rs"), "").unwrap();
+    let build = json!({"action": "build"});
     assert_eq!(
-        act(&f, &writer, "gauge", build).await.status,
+        act(&f, &writer, "gauge", build.clone()).await.status,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(created(&f).len(), 1);
+    assert_eq!(
+        act(&f, &isolated, "vault_tool", build).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(created(&f).is_empty());
+    assert!(started(&f).is_empty());
 }

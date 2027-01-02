@@ -455,19 +455,7 @@ pub fn verify_plugins(args: &ArgsMap, rt: &mut Runtime<'_>) -> ActionResult {
     for requested in &names {
         let name = plugin_name(requested)?;
         let imported = if let Some(result) = native_results.get(&name) {
-            if let Some(detail) = result
-                .as_ref()
-                .err()
-                .map(String::as_str)
-                .or_else(|| natives.build_warning(&name))
-                .or_else(|| {
-                    (!natives.contains(&name)).then(|| {
-                        natives
-                            .failure_for(&name)
-                            .unwrap_or("Native plugin did not load.")
-                    })
-                })
-            {
+            if let Err(detail) = result {
                 if let Some(message) = verification_diagnostic(
                     rt,
                     &name,

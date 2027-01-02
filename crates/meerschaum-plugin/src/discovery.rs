@@ -53,16 +53,26 @@ pub struct Skipped {
     /// The plugin is a valid source crate that could not be built (no toolchain, failed
     /// build) rather than an invalid plugin.
     pub source_crate: bool,
+    /// Fixed reason and log path used in job logs so compiler output is never leaked there.
+    pub(crate) job_reason: Option<String>,
 }
 
 impl Skipped {
     /// The warning text printed for this plugin.
     pub fn message(&self) -> String {
+        self.format_with(&self.reason)
+    }
+
+    /// Warning text safe for shared job logs: keeps fixed reasons and the log path, omits compiler output.
+    pub fn job_message(&self) -> String {
+        self.format_with(self.job_reason.as_deref().unwrap_or(&self.reason))
+    }
+
+    fn format_with(&self, reason: &str) -> String {
         format!(
-            "Skipping {}native plugin at '{}': {}",
+            "Skipping {}native plugin at '{}': {reason}",
             if self.source_crate { "" } else { "invalid " },
             self.directory.display(),
-            self.reason
         )
     }
 }
@@ -89,6 +99,7 @@ fn warn_skipped(skipped: &[Skipped]) {
 struct Skip {
     reason: String,
     source_crate: bool,
+    job_reason: Option<String>,
 }
 
 impl Skip {
@@ -96,12 +107,24 @@ impl Skip {
         Skip {
             reason: e.to_string(),
             source_crate: false,
+            job_reason: None,
         }
     }
     fn source(reason: String) -> Skip {
         Skip {
             reason,
             source_crate: true,
+            job_reason: None,
+        }
+    }
+    fn build_failed(reason: String, log: &Path) -> Skip {
+        Skip {
+            reason,
+            source_crate: true,
+            job_reason: Some(format!(
+                "the current build failed. Compiler output: {}",
+                log.display()
+            )),
         }
     }
 }
@@ -211,11 +234,13 @@ fn read_candidate(
     let prebuilt = library.is_file()
         && (!is_source
             || if record.exists() {
-                let current = source::source_fingerprint(directory).map_err(Skip::invalid)?;
                 source::shipped_source(directory).is_some_and(|saved| {
-                    saved.fingerprint == current
-                        && saved.name == desc.name
+                    saved.name == desc.name
                         && saved.version == desc.version
+                        && (saved.stat_fingerprint.as_deref().is_some_and(|stat| {
+                            source::source_stat_fingerprint(directory).ok().as_deref() == Some(stat)
+                        }) || source::source_fingerprint(directory).ok().as_deref()
+                            == Some(saved.fingerprint.as_str()))
                 })
             } else {
                 !source::sources_newer_than(directory, &library)
@@ -284,40 +309,41 @@ fn single_candidate(
         .resolve()
         .map_err(|e| Skip::source(e.to_string()))?
         .join(name);
-    // Generation rewrites files in Cargo's input tree. Serialize it with compilation.
-    let wait = build_root.verify;
-    let _lock = if build_root.policy.is_confined() {
-        None
-    } else {
-        match recovery::lock(&target, wait).map_err(Skip::invalid)? {
-            Some(lock) => Some(lock),
-            None => {
-                if !wait
-                    && let Some(ready) =
-                        recovery::fallback(directory, name, &target, "a build is running")
-                {
-                    return Ok(Some(ready));
-                }
-                recovery::lock(&target, true).map_err(Skip::invalid)?
-            }
-        }
-    };
     let result = (|| {
         let compiler = build_root.policy.selected().map_err(Skip::source)?;
         let generated = target.join("source");
-        let declared = crate::single_file::prepare_with_compiler(
-            file,
-            name,
-            &generated,
-            compiler.as_deref(),
-            compiler.as_ref().map(|_| target.as_path()),
-        )
-        .map_err(Skip::invalid)?;
+        // Generate in memory first so unchanged scans never lock or write the cache.
+        let crate_files =
+            crate::single_file::generate(file, name, compiler.as_deref()).map_err(Skip::invalid)?;
+        let _lock = if crate_files.matches(&generated) {
+            None
+        } else {
+            let wait = build_root.verify || build_root.policy.is_confined();
+            let guard = match recovery::lock(&target, wait).map_err(Skip::invalid)? {
+                Some(lock) => Some(lock),
+                None => {
+                    if !wait
+                        && let Some(ready) =
+                            recovery::fallback(directory, name, &target, "a build is running")
+                    {
+                        return Ok(Some(ready));
+                    }
+                    recovery::lock(&target, true).map_err(Skip::invalid)?
+                }
+            };
+            if !crate_files.matches(&generated) {
+                crate_files.write(&generated).map_err(Skip::invalid)?;
+            }
+            guard
+        };
         let mut candidate = source_candidate(
             &generated,
             Descriptor {
                 name: name.into(),
-                version: declared.version.unwrap_or_else(|| "0.0.0".into()),
+                version: crate_files
+                    .declared
+                    .version
+                    .unwrap_or_else(|| "0.0.0".into()),
             },
             build_root,
         )?;
@@ -374,14 +400,23 @@ fn source_candidate(
         warning: None,
     };
     if source::build_is_current(&target_dir, &candidate.library, &candidate.fingerprint) {
+        if compiler.is_none()
+            && let Some(copy) = recovery::current_copy(&target_dir, &candidate.fingerprint)
+        {
+            candidate.library = copy;
+        }
         return Ok(Some(candidate));
     }
     if source::build_failed_before(&target_dir, &candidate.fingerprint) {
-        return Err(Skip::source(format!(
-            "the last build failed; edit the sources or delete '{}' to retry\n{}",
-            target_dir.display(),
-            std::fs::read_to_string(target_dir.join("mrsm-build-error.txt")).unwrap_or_default()
-        )));
+        let log = target_dir.join(recovery::LOG);
+        return Err(Skip::build_failed(
+            format!(
+                "the last build failed; edit the sources or delete '{}' to retry\n{}",
+                target_dir.display(),
+                std::fs::read_to_string(&log).unwrap_or_default()
+            ),
+            &log,
+        ));
     }
     let cargo = compiler
         .as_ref()
@@ -479,6 +514,7 @@ fn scan(directories: &[PathBuf], build_root: &BuildRoot<'_>) -> Discovery {
                         directory: root.clone(),
                         reason: e.to_string(),
                         source_crate: false,
+                        job_reason: None,
                     });
                     continue;
                 }
@@ -506,12 +542,25 @@ fn scan(directories: &[PathBuf], build_root: &BuildRoot<'_>) -> Discovery {
                         directory,
                         reason: skip.reason,
                         source_crate: skip.source_crate,
+                        job_reason: skip.job_reason,
                     })
                 }
             }
         }
     }
     found
+}
+
+fn verify_library(library: &Path, name: &str, version: &str) -> std::result::Result<(), String> {
+    // SAFETY: the library was discovered or built from a trusted plugin directory.
+    let plugin = unsafe { LoadedPlugin::load(library) }.map_err(|e| e.to_string())?;
+    if plugin.name != name || plugin.version != version {
+        return Err(format!(
+            "descriptor and exported metadata differ (descriptor: {name} {version}, library: {} {})",
+            plugin.name, plugin.version
+        ));
+    }
+    Ok(())
 }
 
 /// Unlike ordinary discovery, explicit verification waits for the current source
@@ -535,8 +584,11 @@ pub fn verify_source(
     }
     if let Some(spec) = candidate.build.take() {
         build_candidate(&mut candidate, spec, true)?;
+        if let Some(warning) = &candidate.warning {
+            eprintln!("Warning: {warning}");
+        }
     }
-    Ok(())
+    verify_library(&candidate.library, &candidate.name, &candidate.version)
 }
 
 fn build_candidate(
@@ -567,32 +619,66 @@ fn build_candidate(
         if spec.shared_target.is_some() {
             let file = source::packaged_single_file(&candidate.directory)
                 .unwrap_or_else(|| candidate.directory.clone());
-            let metadata = crate::single_file::prepare_with_compiler(
-                &file,
-                &candidate.name,
-                directory,
-                spec.compiler.as_deref(),
-                None,
-            )
-            .map_err(|e| e.to_string())?;
-            candidate.version = metadata.version.unwrap_or_else(|| "0.0.0".into());
+            let crate_files =
+                crate::single_file::generate(&file, &candidate.name, spec.compiler.as_deref())
+                    .map_err(|e| e.to_string())?;
+            if !crate_files.matches(directory) {
+                crate_files.write(directory).map_err(|e| e.to_string())?;
+            }
+            candidate.version = crate_files
+                .declared
+                .version
+                .unwrap_or_else(|| "0.0.0".into());
         }
         spec.fingerprint = source::build_fingerprint(directory, spec.compiler.as_deref())
             .map_err(|e| e.to_string())?;
         if source::build_is_current(&target, &candidate.library, &spec.fingerprint) {
-            return Ok(spec.fingerprint.clone());
+            return Ok((spec.fingerprint.clone(), false));
         }
         if source::build_failed_before(&target, &spec.fingerprint) {
             return Err(std::fs::read_to_string(target.join(recovery::LOG)).unwrap_or_default());
         }
+        if ambient {
+            recovery::preserve_existing(
+                &candidate.directory,
+                &candidate.name,
+                &candidate.library,
+                &target,
+            );
+        }
         recovery::invalidate(&target).map_err(|e| e.to_string())?;
-        source::build_locked(&candidate.name, &spec, &candidate.library)
+        let fingerprint = match source::compile_locked(&candidate.name, &spec, &candidate.library) {
+            Ok(fingerprint) => fingerprint,
+            Err((fingerprint, reason)) => {
+                source::record_failure(&target, &fingerprint, &reason);
+                return Err(reason);
+            }
+        };
+        if let Err(reason) = verify_library(&candidate.library, &candidate.name, &candidate.version)
+        {
+            source::record_failure(&target, &fingerprint, &reason);
+            return Err(reason);
+        }
+        source::record_success(&target, &fingerprint)?;
+        Ok((fingerprint, true))
     })();
     match result {
-        Ok(fingerprint) => {
+        Ok((fingerprint, rebuilt)) => {
             candidate.fingerprint = fingerprint;
             if ambient {
-                recovery::preserve(candidate, &target).map_err(|e| e.to_string())?;
+                if rebuilt {
+                    match recovery::preserve(candidate, &target) {
+                        Ok(copy) => candidate.library = copy,
+                        Err(e) => {
+                            candidate.warning = Some(format!(
+                                "Could not save a recovery copy of native plugin '{}': {e}",
+                                candidate.name
+                            ));
+                        }
+                    }
+                } else if let Some(copy) = recovery::current_copy(&target, &candidate.fingerprint) {
+                    candidate.library = copy;
+                }
             }
             Ok(())
         }
@@ -617,6 +703,7 @@ impl Discovery {
         let mut ready = Vec::with_capacity(self.candidates.len());
         for mut candidate in std::mem::take(&mut self.candidates) {
             if let Some(spec) = candidate.build.take() {
+                let log = spec.target_dir.join(recovery::LOG);
                 match build_candidate(&mut candidate, spec, false) {
                     Ok(()) => (),
                     Err(reason) => {
@@ -624,6 +711,10 @@ impl Discovery {
                             directory: candidate.directory,
                             reason,
                             source_crate: true,
+                            job_reason: Some(format!(
+                                "the current build failed. Compiler output: {}",
+                                log.display()
+                            )),
                         });
                         continue;
                     }
@@ -904,6 +995,7 @@ pub(crate) unsafe fn manifest_for_in(
                     directory: candidate.directory,
                     reason: e.to_string(),
                     source_crate: false,
+                    job_reason: None,
                 });
                 continue;
             }
@@ -913,6 +1005,7 @@ pub(crate) unsafe fn manifest_for_in(
                 directory: candidate.directory,
                 reason: "descriptor and exported metadata differ".to_owned(),
                 source_crate: false,
+                job_reason: None,
             });
             continue;
         }

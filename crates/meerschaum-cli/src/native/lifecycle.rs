@@ -983,6 +983,19 @@ fn install_archive(
         tracked.push(dir.join(format!("{name}.rs")));
     }
     tracked.push(venvs_dir.join(name));
+    if !ctx.mode.unpacks() && is_safe_plugin_name(name) {
+        let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
+        let target = meerschaum_plugin::discovery::build_dir_for_cache(&cache).join(name);
+        tracked.push(target.join("last-good"));
+        tracked.push(target.join("mrsm-last-good.json"));
+        tracked.push(target.join("mrsm-source-fingerprint"));
+        tracked.push(target.join("mrsm-build-failed"));
+        tracked.push(target.join("mrsm-build-error.txt"));
+        tracked.push(meerschaum_plugin::source::built_library(
+            &target,
+            &name.replace('-', "_"),
+        ));
+    }
     let mut rollback = Rollback::new(name, &ctx.temp_dir, tracked)
         .map_err(|e| ActionError::new("OSError", e.to_string()))?;
 
@@ -1255,6 +1268,17 @@ fn place_archive(
     } else if is_new_version || force {
         if let Err(error) = rollback.prepare() {
             return Err(ActionError::new("OSError", error.to_string()));
+        }
+        // Replacing an installation invalidates its prior recovery copy (restored on rollback).
+        if !ctx.mode.unpacks() {
+            let cache = crate::native_plugins::cache_path(&rt.config().paths().root_dir);
+            let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
+            for existing in [
+                install_dir.join(name),
+                install_dir.join(format!("{name}.rs")),
+            ] {
+                meerschaum_plugin::source::forget_last_good(&builds, name, &existing);
+            }
         }
         let source = temp_dir.join(&first);
         let combined = if native

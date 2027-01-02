@@ -150,6 +150,7 @@ pub fn bootstrap_plugin<'py>(
 /// Register the bindings.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plugin_cargo_available, m)?)?;
+    m.add_function(wrap_pyfunction!(forget_plugin_last_good, m)?)?;
     m.add_function(wrap_pyfunction!(bootstrap_plugin_choices, m)?)?;
     m.add_function(wrap_pyfunction!(bootstrap_plugin, m)?)?;
     m.add_function(wrap_pyfunction!(plugin_archive, m)?)?;
@@ -222,4 +223,18 @@ pub fn plugin_archive<'py>(
 #[pyfunction]
 fn plugin_cargo_available() -> bool {
     meerschaum_plugin::source::find_cargo().is_some()
+}
+
+/// Discard the preserved build copy after the console replaces a plugin installation.
+#[pyfunction]
+fn forget_plugin_last_good(py: Python<'_>, name: &str, directory: &str) -> PyResult<()> {
+    let root = crate::facade::merged_config(py)?.paths().root_dir.clone();
+    let cache = meerschaum_cli::native_plugins::cache_path(&root);
+    let builds = meerschaum_plugin::discovery::build_dir_for_cache(&cache);
+    let dir = std::path::Path::new(directory);
+    py.detach(|| {
+        meerschaum_plugin::source::forget_last_good(&builds, name, &dir.join(name));
+        meerschaum_plugin::source::forget_last_good(&builds, name, &dir.join(format!("{name}.rs")));
+    });
+    Ok(())
 }
