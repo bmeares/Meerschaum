@@ -244,3 +244,318 @@ fn a_resumed_fire_keeps_its_cadence() {
     let mut fresh = parse_schedule_jittered("30 3 * * *", restart, Some(spec)).unwrap();
     assert_eq!(cron.next_after(resumed), fresh.next_after(resumed));
 }
+
+#[test]
+fn anchored_rebuild_matches_uninterrupted_sequence_across_all_schedules() {
+    let ny = |ts: &str| {
+        let origin = chrono::DateTime::parse_from_rfc3339(ts).unwrap();
+        let local = LocalZone::from_name("America/New_York", origin.to_utc()).unwrap();
+        let env = ParseEnv {
+            today: local.today(origin.to_utc()),
+            host: Some(local.tz()),
+            local: Some(Arc::new(local)),
+        };
+        (origin, env)
+    };
+    let spec = JitterSpec {
+        default_seconds: 0.0,
+        seed: "job",
+    };
+
+    let verify = |schedule: &str, origin: Fire, env: &ParseEnv, resume_indices: &[usize]| {
+        let max_idx = resume_indices.iter().copied().max().unwrap_or(0);
+        let need = max_idx + 26;
+        let (mut uninterrupted, _) = parse_schedule_in(schedule, origin, Some(spec), env).unwrap();
+        // A running job calls `next()` once and then `next_after(previous)` after every run.
+        let mut seq = Vec::with_capacity(need);
+        let mut cur = uninterrupted.next().unwrap();
+        seq.push(cur);
+        for _ in 1..need {
+            cur = uninterrupted.next_after(cur).unwrap();
+            seq.push(cur);
+        }
+        for &idx in resume_indices {
+            let saved = seq[idx];
+            // The restarted process has another `today`: the anchor's date must be used.
+            let later_env = ParseEnv {
+                today: env.today + Duration::days(30),
+                ..env.clone()
+            };
+            let anchor = first_read(schedule, origin, env, spec);
+            let mut resumed =
+                resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &later_env).unwrap();
+            assert_eq!(
+                runs_after(&mut resumed.trigger, resumed.after, 25),
+                &seq[idx + 1..idx + 26],
+                "schedule={schedule:?} origin={origin} resumed at seq[{idx}]={saved}"
+            );
+        }
+    };
+
+    // Standard origin (regular winter day): 25+ runs compared after runs 0, 1, 5, and 20.
+    let (origin, env) = ny("2026-01-15T20:00:00+00:00");
+    let cases = [
+        // Relative, calendar, zoned, jittered, and cron schedules
+        "every 20 seconds starting in 4 seconds",
+        "weekly starting 11:00 tomorrow",
+        "daily starting 11:00 tomorrow",
+        "every 6 hours starting 11:00 tomorrow",
+        "every 5 hours starting 11:00",
+        "monthly starting 2026-01-31",
+        "every 2 days starting 11:00 tomorrow",
+        "every 1 minute starting in 1 hour",
+        "daily starting 11:00 tomorrow tz America/New_York",
+        "every 6 hours starting 11:00 EST",
+        "every 20 seconds starting in 4 seconds jitter 5 seconds",
+        "30 3 * * *",
+        // Combined (`or`, `&`) and named-frequency schedules
+        "every 4 seconds or every 6 seconds starting 04:17:53",
+        "every 4 seconds & every 6 seconds starting 04:17:53",
+        "daily starting 02:30 tz America/New_York",
+        "every 30 minutes starting 00:30 tz America/New_York",
+        "mon",
+        "jan",
+        // Clock-change, local-zone, and sub-day schedules
+        "daily starting 02:30 tomorrow tz local",
+        "daily starting 02:30 EST",
+        "every 12 hours starting 02:30 tz America/New_York",
+        "monthly starting 02:30 tz America/New_York",
+        "daily starting 02:00 tz America/New_York",
+        "weekly starting 02:30 tomorrow tz America/New_York",
+        "every 90 minutes",
+        "every 6 hours or every 8 hours starting 11:00",
+        // Pipe-combined (`|`) and afternoon-anchored schedules
+        "daily | 25 4 * * * starting 06:00",
+        "every 10 seconds | every 15 seconds starting 00:00",
+        "mon | 0 12 * * * starting 11:30",
+        "every 12 hours starting 14:30 tz America/New_York",
+    ];
+    for schedule in cases {
+        verify(schedule, origin, &env, &[0, 1, 5, 20]);
+    }
+
+    // Late-evening anchor where UTC date (Jan 16) differs from local America/New_York date (Jan 15).
+    let (late_origin, late_env) = ny("2026-01-16T03:30:00+00:00");
+    assert_eq!(
+        late_env.today,
+        NaiveDate::from_ymd_opt(2026, 1, 15).unwrap()
+    );
+    for schedule in [
+        "every 5 hours starting 11:00",
+        "daily starting 02:30 EST",
+        "daily starting 02:30 tomorrow tz local",
+    ] {
+        verify(schedule, late_origin, &late_env, &[0, 1, 5, 20]);
+    }
+
+    // Spring-forward (2026-03-08, 2027-03-14) and autumn fall-back (2026-11-01): resume directly
+    // on the shifted / repeated clock-change runs.
+    let (spring_2026, env_s26) = ny("2026-03-07T12:00:00-05:00");
+    let (spring_2027, env_s27) = ny("2027-03-13T12:00:00-05:00");
+    let (autumn_2026, env_a26) = ny("2026-10-31T12:00:00-04:00");
+    for (start_at, zenv) in [
+        (spring_2026, &env_s26),
+        (spring_2027, &env_s27),
+        (autumn_2026, &env_a26),
+    ] {
+        for schedule in [
+            "daily starting 02:30 tz America/New_York",
+            "daily starting 02:30 tomorrow tz local",
+            "daily starting 02:30 EST",
+            "daily starting 01:30 tz America/New_York",
+            "daily starting 02:00 tz America/New_York",
+            "every 12 hours starting 02:30 tz America/New_York",
+            "every 12 hours starting 14:30 tz America/New_York",
+            "weekly starting 02:30 tomorrow tz America/New_York",
+            "every 6 hours or every 8 hours starting 11:00",
+        ] {
+            verify(schedule, start_at, zenv, &[0, 1, 2, 3, 5, 20]);
+        }
+    }
+    // Monthly anchored one month before each clock-change day so seq[0] lands on the change day.
+    for ts in [
+        "2026-02-08T12:00:00-05:00",
+        "2027-02-14T12:00:00-05:00",
+        "2026-10-01T12:00:00-04:00",
+    ] {
+        let (start_at, zenv) = ny(ts);
+        verify(
+            "monthly starting 02:30 tz America/New_York",
+            start_at,
+            &zenv,
+            &[0, 1, 5, 20],
+        );
+    }
+    // Sub-hourly / 90-minute schedules anchored just past midnight on each clock-change day so
+    // seq[0..=6] steps directly through the spring gap and the repeated autumn hour.
+    for ts in [
+        "2026-03-08T00:15:00-05:00",
+        "2027-03-14T00:15:00-05:00",
+        "2026-11-01T00:15:00-04:00",
+    ] {
+        let (start_at, zenv) = ny(ts);
+        for schedule in [
+            "every 30 minutes starting 00:30 tz America/New_York",
+            "every 90 minutes",
+        ] {
+            verify(schedule, start_at, &zenv, &[0, 1, 2, 3, 4, 5, 6, 20]);
+        }
+    }
+}
+
+/// The anchor of a job that first read its schedule at `now` in `env`.
+fn first_read(schedule: &str, now: Fire, env: &ParseEnv, spec: JitterSpec<'_>) -> ScheduleAnchor {
+    let (base, suffix, _) = split_clauses(schedule).unwrap();
+    ScheduleAnchor {
+        now,
+        today: env.today,
+        host: env.host,
+        jitter_us: jitter_us(&base, suffix, Some(spec)),
+    }
+}
+
+/// The `count` runs after `after`, as a running job computes them.
+fn runs_after(trigger: &mut Trigger, mut after: Fire, count: usize) -> Vec<Fire> {
+    (0..count)
+        .map(|_| {
+            after = trigger.next_after(after).unwrap();
+            after
+        })
+        .collect()
+}
+
+#[test]
+fn a_changed_default_jitter_neither_repeats_nor_skips_a_run() {
+    let origin = chrono::DateTime::parse_from_rfc3339("2026-01-15T08:00:00+00:00").unwrap();
+    let env = ParseEnv {
+        local: None,
+        today: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+        host: None,
+    };
+    let spec = |default_seconds| JitterSpec {
+        default_seconds,
+        seed: "jitter-job",
+    };
+    for schedule in [
+        "every 1 hour",
+        "every 1 hour starting 11:00",
+        "daily",
+        "daily starting 11:00",
+        "0 11 * * *",
+        "every 4 hours or every 6 hours starting 11:00",
+    ] {
+        for (before, now) in [(0.0, 600.0), (600.0, 0.0), (30.0, 600.0), (600.0, 30.0)] {
+            let anchor = first_read(schedule, origin, &env, spec(before));
+            let (mut old, _) =
+                parse_schedule_in(schedule, origin, Some(spec(before)), &env).unwrap();
+            let (mut new, _) = parse_schedule_in(schedule, origin, Some(spec(now)), &env).unwrap();
+            let (old_first, new_first) = (old.next().unwrap(), new.next().unwrap());
+            // The third run is recorded with the old jitter. The runs after it have the new one.
+            let saved = runs_after(&mut old, old_first, 2)[1];
+            let expected = runs_after(&mut new, new_first, 12).split_off(2);
+            let mut resumed =
+                resume_schedule_in(schedule, saved, Some(anchor), Some(spec(now)), &env).unwrap();
+            assert_eq!(
+                runs_after(&mut resumed.trigger, resumed.after, 10),
+                expected,
+                "{schedule:?} from jitter {before} to {now}"
+            );
+            assert_eq!(
+                resumed.anchor,
+                first_read(schedule, origin, &env, spec(now))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_5_3_2_record_keeps_one_cadence_when_its_jitter_crosses_midnight() {
+    let schedule = "every 5 hours starting 03:59 jitter 5 minutes";
+    let spec = JitterSpec {
+        default_seconds: 0.0,
+        seed: "midnight-job",
+    };
+    let on = |day| ParseEnv {
+        local: None,
+        today: NaiveDate::from_ymd_opt(2026, 1, day).unwrap(),
+        host: None,
+    };
+    let base = chrono::DateTime::parse_from_rfc3339("2026-01-15T23:59:00+00:00").unwrap();
+    let saved = add_us(base, jitter_us("", Some(300.0), Some(spec)));
+    assert_eq!(saved.date_naive(), on(16).today);
+
+    // The first restart is before or after midnight, the second one the next day.
+    for day in [15, 16] {
+        let mut first = resume_schedule_in(schedule, saved, None, Some(spec), &on(day)).unwrap();
+        assert_eq!(first.after, saved);
+        let runs = runs_after(&mut first.trigger, first.after, 15);
+        let next_day = runs
+            .iter()
+            .position(|run| run.date_naive() == on(17).today)
+            .unwrap();
+        let (saved, expected) = (runs[next_day], &runs[next_day + 1..]);
+        let mut second =
+            resume_schedule_in(schedule, saved, Some(first.anchor), Some(spec), &on(17)).unwrap();
+        assert_eq!(second.anchor, first.anchor);
+        assert_eq!(
+            runs_after(&mut second.trigger, second.after, expected.len()),
+            expected,
+            "first restart on day {day}"
+        );
+    }
+}
+
+#[test]
+fn a_record_from_another_host_zone_resumes_like_one_of_5_3_2() {
+    let utc = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).unwrap();
+    let spec = JitterSpec {
+        default_seconds: 30.0,
+        seed: "zone-job",
+    };
+    let env = |zone: &str, at: Fire| {
+        let local = LocalZone::from_name(zone, at.to_utc()).unwrap();
+        ParseEnv::in_zone(zone, at.to_utc(), local.today(at.to_utc()))
+    };
+    for (schedule, first_read_at) in [
+        ("daily tz local", "2027-03-13T11:00:00+00:00"),
+        ("daily starting 11:00 tz local", "2027-03-13T11:00:00+00:00"),
+        (
+            "every 5 hours starting 01:00 EST",
+            "2027-07-02T01:00:00+00:00",
+        ),
+        (
+            "every 5 hours starting 01:00 EDT",
+            "2027-07-02T01:00:00+00:00",
+        ),
+        ("weekly starting 11:00 tz utc", "2026-01-02T01:00:00+00:00"),
+        (
+            "every 6 hours starting in 10 minutes",
+            "2026-01-02T01:00:00+00:00",
+        ),
+        ("30 3 * * *", "2026-01-02T01:00:00+00:00"),
+    ] {
+        let origin = utc(first_read_at);
+        for (from, to) in [
+            ("America/New_York", "UTC"),
+            ("UTC", "America/New_York"),
+            ("America/New_York", "America/Jamaica"),
+        ] {
+            let before = env(from, origin);
+            let anchor = first_read(schedule, origin, &before, spec);
+            let (mut trigger, _) =
+                parse_schedule_in(schedule, origin, Some(spec), &before).unwrap();
+            let saved = trigger.next_after(origin).unwrap();
+            let after = env(to, saved - Duration::minutes(1));
+            let mut resumed =
+                resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &after).unwrap();
+            let mut expected =
+                parse_schedule_resumed_in(schedule, saved, Some(spec), &after).unwrap();
+            assert_eq!(
+                runs_after(&mut resumed.trigger, resumed.after, 10),
+                runs_after(&mut expected, saved, 10),
+                "{schedule:?} from {from} to {to}"
+            );
+            assert_eq!(resumed.anchor.host, after.host);
+        }
+    }
+}

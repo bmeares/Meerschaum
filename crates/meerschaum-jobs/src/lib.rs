@@ -87,8 +87,8 @@ pub use remote::{RemoteJobs, RemoteJobsResolver};
 pub use rotating::RotatingFile;
 pub use runner::{FakeSystemctl, ProcessRunner, SystemRunner};
 pub use schedule::{
-    JitterSpec, Trigger, parse_schedule, parse_schedule_jittered, parse_schedule_resumed,
-    parse_schedule_warned,
+    JitterSpec, ResumedSchedule, ScheduleAnchor, Trigger, anchor_schedule, parse_schedule,
+    parse_schedule_jittered, parse_schedule_resumed, parse_schedule_warned, resume_schedule,
 };
 pub use scheduler::{RootScheduler, ScheduleState};
 pub use startup::{StartKind, StartupConfig, StartupPolicy};

@@ -429,6 +429,93 @@ pub fn parse_schedule_resumed_in(
     parse_schedule_in(schedule, add_us(fire, -offset_us), spec, env).map(|(t, _)| t)
 }
 
+/// What a job first read its schedule with. The same text read with it again has exactly the run
+/// times of a job that never stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduleAnchor {
+    /// The moment the schedule was read.
+    pub now: Fire,
+    /// The date that a bare time (`starting 11:00`) took.
+    pub today: NaiveDate,
+    /// The host's zone, which `tz local` and abbreviations such as `EST` refer to.
+    pub host: Option<Tz>,
+    /// The jitter in the recorded run times, in microseconds.
+    pub jitter_us: i64,
+}
+
+/// A schedule that continues where an earlier process stopped.
+pub struct ResumedSchedule {
+    /// The schedule as it was first read, with the current jitter.
+    pub trigger: Trigger,
+    /// What to record with the next runs.
+    pub anchor: ScheduleAnchor,
+    /// The runs after the recorded one are `trigger.next_after(after)`. It is later than the
+    /// recorded run when the jitter has grown since, so that no run is served twice.
+    pub after: Fire,
+}
+
+/// [`parse_schedule_warned`] for a job's first start, with the anchor to record.
+pub fn anchor_schedule(
+    schedule: &str,
+    now: Fire,
+    spec: Option<JitterSpec<'_>>,
+) -> Result<(Trigger, ScheduleAnchor, Vec<String>), ScheduleError> {
+    let env = ParseEnv::process();
+    let (base, suffix, _) = split_clauses(schedule)?;
+    let (trigger, warnings) = parse_schedule_in(schedule, now, spec, &env)?;
+    let anchor = ScheduleAnchor {
+        now,
+        today: env.today,
+        host: env.host,
+        jitter_us: jitter_us(&base, suffix, spec),
+    };
+    Ok((trigger, anchor, warnings))
+}
+
+/// Continue a schedule whose recorded next run is `fire`. A record of 5.3.2 has no anchor: it
+/// resumes like [`parse_schedule_resumed`], and the returned anchor makes later restarts exact.
+/// A record from another host zone resumes the same way, as its text may mean other times now.
+pub fn resume_schedule(
+    schedule: &str,
+    fire: Fire,
+    anchor: Option<ScheduleAnchor>,
+    spec: Option<JitterSpec<'_>>,
+) -> Result<ResumedSchedule, ScheduleError> {
+    resume_schedule_in(schedule, fire, anchor, spec, &ParseEnv::process())
+}
+
+fn resume_schedule_in(
+    schedule: &str,
+    fire: Fire,
+    anchor: Option<ScheduleAnchor>,
+    spec: Option<JitterSpec<'_>>,
+    env: &ParseEnv,
+) -> Result<ResumedSchedule, ScheduleError> {
+    let (base, suffix, _) = split_clauses(schedule)?;
+    let jitter_us = jitter_us(&base, suffix, spec);
+    let recorded = anchor
+        .filter(|a| a.host == env.host)
+        .unwrap_or(ScheduleAnchor {
+            now: add_us(fire, -jitter_us),
+            today: env.today,
+            host: env.host,
+            jitter_us,
+        });
+    let env = ParseEnv {
+        today: recorded.today,
+        ..env.clone()
+    };
+    let (trigger, _) = parse_schedule_in(schedule, recorded.now, spec, &env)?;
+    Ok(ResumedSchedule {
+        trigger,
+        anchor: ScheduleAnchor {
+            jitter_us,
+            ..recorded
+        },
+        after: add_us(fire, (jitter_us - recorded.jitter_us).max(0)),
+    })
+}
+
 /// The longest gap between a schedule's next few fire times, in seconds (`every 10 minutes`:
 /// 600; `weekly`: a week). `None` for a schedule that does not parse, fires fewer than twice, or
 /// combines schedules with `and` (finding its fire times can take long). Job health expects a

@@ -44,6 +44,12 @@ fn read_at(path: &Path, limit: usize, consume: bool) -> io::Result<Vec<u8>> {
     };
     let parent = absolute.parent().ok_or_else(invalid)?;
     let name = absolute.file_name().ok_or_else(invalid)?;
+    // On Linux, `O_PATH` still refuses symlinks at every component (`O_NOFOLLOW | O_DIRECTORY`)
+    // and pins each directory inode, without requiring `READ_DIR` on intermediate directories
+    // that a Landlock sandbox denies listing (such as `/`).
+    #[cfg(target_os = "linux")]
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mut directory = open("/", flags, Mode::empty())?;
     // Hold every selected directory while resolving its next component. A child cannot

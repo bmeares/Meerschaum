@@ -34,7 +34,8 @@ pub fn run_schedule_jittered(
     noun: &str,
     mut action: impl FnMut(&mut Runtime<'_>) -> SuccessTuple,
 ) -> SuccessTuple {
-    let now = chrono::Utc::now().fixed_offset();
+    use chrono::SubsecRound;
+    let now = chrono::Utc::now().fixed_offset().trunc_subsecs(6);
     // A job process (`MRSM_DAEMON_ID` is the job name) keeps its schedule per root: a restart
     // resumes the recorded next fire time instead of re-anchoring the cadence. Foreground runs
     // have no job name and keep nothing.
@@ -48,53 +49,72 @@ pub fn run_schedule_jittered(
     };
     // The one parse of this run that warns (an unknown zone abbreviation after `starting`): the
     // warning reaches the job's log once, not once per helper that re-parses the schedule.
-    let mut trigger = match meerschaum_jobs::parse_schedule_warned(schedule, now, Some(spec)) {
-        Ok((t, warnings)) => {
-            for message in warnings {
-                super::warn(rt, &message);
+    let (mut trigger, mut anchor) =
+        match meerschaum_jobs::anchor_schedule(schedule, now, Some(spec)) {
+            Ok((trigger, anchor, warnings)) => {
+                for message in warnings {
+                    super::warn(rt, &message);
+                }
+                (trigger, anchor)
             }
-            t
-        }
-        Err(e) => return SuccessTuple::fail(e.py_message()),
-    };
+            Err(e) => return SuccessTuple::fail(e.py_message()),
+        };
     install_stop_handler(&super::session(rt));
     let stop = stop_requested_flag();
     let start = Instant::now();
-    let scheduler = job
-        .as_ref()
-        .map(|_| RootScheduler::for_root(&rt.config().paths().root_dir));
-    let mut pending = match (&scheduler, &job) {
+    let scheduler = job.as_ref().map(|_| job_scheduler(rt));
+    let saved = match (&scheduler, &job) {
         (Some(scheduler), Some(job)) => scheduler
-            .next_fire_jittered(job, schedule, now, default_jitter)
-            .ok()
-            .flatten()
-            .filter(|next| {
-                scheduler
-                    .state(job)
-                    .is_some_and(|s| s.next_fire == Some(*next))
+            .state(job)
+            .filter(|s| s.schedule == schedule)
+            .and_then(|s| {
+                s.next_fire
+                    .filter(|next| *next > now)
+                    .map(|next| (next, s.anchor))
             }),
         _ => None,
     };
-    if let Some(resumed) = pending {
-        // Keep the cadence of the resumed fire: an interval (`daily`) drawn from this process's
-        // start would put the fire after it one restart-to-fire gap early.
-        match meerschaum_jobs::parse_schedule_resumed(schedule, resumed, Some(spec)) {
-            Ok(t) => trigger = t,
+    let mut pending = None;
+    // Where the runs after a resumed one are counted from (see `ResumedSchedule::after`).
+    let mut resumed_after = None;
+    if let Some((next, saved_anchor)) = saved {
+        match meerschaum_jobs::resume_schedule(schedule, next, saved_anchor, Some(spec)) {
+            Ok(resumed) => {
+                trigger = resumed.trigger;
+                anchor = resumed.anchor;
+                pending = Some(next);
+                resumed_after = Some(resumed.after);
+            }
             Err(e) => return SuccessTuple::fail(e.py_message()),
         }
     }
     let mut finished = false;
+    let mut warned_write_error = false;
+    if pending.is_none() && !stop.load(Ordering::SeqCst) {
+        pending = trigger.next();
+        if let Some(first) = pending {
+            if first > now
+                && let (Some(scheduler), Some(job)) = (&scheduler, &job)
+                && let Err(err) = scheduler.record_planned(job, schedule, first, anchor)
+            {
+                warn_record_error(rt, &mut warned_write_error, &err);
+            }
+        } else {
+            finished = true;
+        }
+    }
     // Job health: each scheduled run is a lap, expected every period of the schedule (the gap
     // to the next fire, measured as the schedule runs; see `meerschaum_jobs::health`).
     let mut heartbeat =
         super::jobs_laps::heartbeat(meerschaum_jobs::schedule::period_seconds(schedule), noun);
-    while !stop.load(Ordering::SeqCst) {
+    while !finished && !stop.load(Ordering::SeqCst) {
         let Some(next) = pending.take().or_else(|| trigger.next()) else {
             break;
         };
         let now = chrono::Utc::now().with_timezone(next.offset());
+        let after = resumed_after.take().unwrap_or(next);
         if next <= now {
-            pending = trigger.next_after(now);
+            pending = trigger.next_after(after.max(now));
             finished = pending.is_none();
         }
         let wait = (next - now).num_microseconds().unwrap_or(0).max(0) as f64 / 1e6;
@@ -118,13 +138,15 @@ pub fn run_schedule_jittered(
             // The fire after the one just served. A resumed fire (a restart between two fires) is
             // `trigger`'s first occurrence: its `next()` would return it again, already due, and
             // run the job twice.
-            pending = trigger.next_after(next);
+            pending = trigger.next_after(after);
             finished = pending.is_none();
         }
         if let (Some(scheduler), Some(job)) = (&scheduler, &job) {
             // Recorded with the offset of the fire it served (the schedule's zone, if any).
             let fired = chrono::Utc::now().with_timezone(next.offset());
-            let _ = scheduler.record_fire(job, schedule, fired, pending);
+            if let Err(err) = scheduler.record_fire(job, schedule, fired, pending, anchor) {
+                warn_record_error(rt, &mut warned_write_error, &err);
+            }
         }
         if finished {
             break;
@@ -134,4 +156,42 @@ pub fn run_schedule_jittered(
         "Exited scheduler after {}.",
         super::sync::interval_str(start.elapsed().as_secs_f64())
     ))
+}
+
+fn job_scheduler(rt: &mut Runtime<'_>) -> RootScheduler {
+    let root = rt.config().paths().root_dir;
+    match team_job_work_dir(rt) {
+        Some(work_dir) => RootScheduler::for_job_work_dir(&root, work_dir),
+        None => RootScheduler::for_root(&root),
+    }
+}
+
+/// Follows `meerschaum_core::team_scope::sandbox::job_work_dir_from_env`, reading from `rt.env`
+/// instead of `std::env` so `Runtime` callers and tests can inject environment variables.
+fn team_job_work_dir(rt: &Runtime<'_>) -> Option<std::path::PathBuf> {
+    use meerschaum_core::team_scope::{sandbox, source_namespace};
+    // Remote team-executor launches use a per-launch source namespace and a durable writable
+    // team root (`MRSM_ROOT_DIR`), so their schedules stay in the root.
+    if (rt.env)(source_namespace::ENV).is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let spec = std::path::PathBuf::from((rt.env)(sandbox::SPEC_VAR).filter(|v| !v.is_empty())?);
+    if spec.file_name()? != sandbox::JOB_SPEC_FILE {
+        return None;
+    }
+    let work = spec.parent()?.join(sandbox::JOB_WORK_DIR);
+    work.is_dir().then_some(work)
+}
+
+fn warn_record_error(rt: &mut Runtime<'_>, warned: &mut bool, err: &std::io::Error) {
+    if !*warned {
+        *warned = true;
+        super::warn(
+            rt,
+            &format!(
+                "Could not save this job's schedule state; it may not keep its next run time \
+                 after a restart ({err})."
+            ),
+        );
+    }
 }
