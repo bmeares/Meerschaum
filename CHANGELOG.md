@@ -6,8 +6,6 @@
 
 ### 5.3.3
 
-Not released yet.
-
 Edits and rebuilds Rust plugins in the web console, and fixes team jobs that stopped or skipped a run.
 
 #### Rust plugins
