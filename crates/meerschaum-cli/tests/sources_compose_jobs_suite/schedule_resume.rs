@@ -558,12 +558,12 @@ fn legacy_v532_record_resumes_and_writes_anchor_for_later_restarts() {
     assert_eq!(sched.state("resumable").unwrap(), upgraded);
 }
 
-/// The anchor of a job that first read its schedule at `now`, without jitter.
+/// The anchor of a job that first read its schedule at `now` on this host, without jitter.
 fn anchor_at(now: meerschaum_jobs::schedule::Fire) -> meerschaum_jobs::ScheduleAnchor {
     meerschaum_jobs::ScheduleAnchor {
         now,
         today: now.date_naive(),
-        host: None,
+        host: meerschaum_jobs::local_zone::host_tz(),
         jitter_us: 0,
     }
 }

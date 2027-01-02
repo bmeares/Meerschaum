@@ -488,67 +488,75 @@ fn a_5_3_2_record_keeps_one_cadence_when_its_jitter_crosses_midnight() {
     for day in [15, 16] {
         let mut first = resume_schedule_in(schedule, saved, None, Some(spec), &on(day)).unwrap();
         assert_eq!(first.after, saved);
-        let runs = runs_after(&mut first.trigger, first.after, 10);
+        let runs = runs_after(&mut first.trigger, first.after, 15);
+        let next_day = runs
+            .iter()
+            .position(|run| run.date_naive() == on(17).today)
+            .unwrap();
+        let (saved, expected) = (runs[next_day], &runs[next_day + 1..]);
         let mut second =
-            resume_schedule_in(schedule, runs[0], Some(first.anchor), Some(spec), &on(17)).unwrap();
+            resume_schedule_in(schedule, saved, Some(first.anchor), Some(spec), &on(17)).unwrap();
         assert_eq!(second.anchor, first.anchor);
         assert_eq!(
-            runs_after(&mut second.trigger, second.after, 9),
-            runs[1..].to_vec(),
+            runs_after(&mut second.trigger, second.after, expected.len()),
+            expected,
             "first restart on day {day}"
         );
     }
 }
 
 #[test]
-fn a_changed_host_zone_does_not_repeat_a_local_run() {
+fn a_record_from_another_host_zone_resumes_like_one_of_5_3_2() {
     let utc = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).unwrap();
     let spec = JitterSpec {
-        default_seconds: 0.0,
+        default_seconds: 30.0,
         seed: "zone-job",
     };
-    let origin = utc("2027-03-13T11:00:00+00:00");
-    let before = ParseEnv::in_zone("America/New_York", origin.to_utc(), origin.date_naive());
-    let after = ParseEnv::in_zone("UTC", origin.to_utc(), origin.date_naive());
-    // The New York clock changed on 14 March, so the saved run is an hour earlier in UTC.
-    let anchor = first_read("daily tz local", origin, &before, spec);
-    let saved = utc("2027-03-14T10:00:00+00:00");
-    for env in [&before, &after] {
-        let mut resumed =
-            resume_schedule_in("daily tz local", saved, Some(anchor), Some(spec), env).unwrap();
-        assert_eq!(
-            runs_after(&mut resumed.trigger, resumed.after, 2),
-            ["2027-03-15T10:00:00+00:00", "2027-03-16T10:00:00+00:00"].map(utc)
-        );
-        assert_eq!(resumed.anchor.host, env.host);
+    let env = |zone: &str, at: Fire| {
+        let local = LocalZone::from_name(zone, at.to_utc()).unwrap();
+        ParseEnv::in_zone(zone, at.to_utc(), local.today(at.to_utc()))
+    };
+    for (schedule, first_read_at) in [
+        ("daily tz local", "2027-03-13T11:00:00+00:00"),
+        ("daily starting 11:00 tz local", "2027-03-13T11:00:00+00:00"),
+        (
+            "every 5 hours starting 01:00 EST",
+            "2027-07-02T01:00:00+00:00",
+        ),
+        (
+            "every 5 hours starting 01:00 EDT",
+            "2027-07-02T01:00:00+00:00",
+        ),
+        ("weekly starting 11:00 tz utc", "2026-01-02T01:00:00+00:00"),
+        (
+            "every 6 hours starting in 10 minutes",
+            "2026-01-02T01:00:00+00:00",
+        ),
+        ("30 3 * * *", "2026-01-02T01:00:00+00:00"),
+    ] {
+        let origin = utc(first_read_at);
+        for (from, to) in [
+            ("America/New_York", "UTC"),
+            ("UTC", "America/New_York"),
+            ("America/New_York", "America/Jamaica"),
+        ] {
+            let before = env(from, origin);
+            let anchor = first_read(schedule, origin, &before, spec);
+            let (mut trigger, _) =
+                parse_schedule_in(schedule, origin, Some(spec), &before).unwrap();
+            let first = trigger.next().unwrap();
+            let saved = trigger.next_after(first).unwrap();
+            let after = env(to, saved - Duration::minutes(1));
+            let mut resumed =
+                resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &after).unwrap();
+            let mut expected =
+                parse_schedule_resumed_in(schedule, saved, Some(spec), &after).unwrap();
+            assert_eq!(
+                runs_after(&mut resumed.trigger, resumed.after, 10),
+                runs_after(&mut expected, saved, 10),
+                "{schedule:?} from {from} to {to}"
+            );
+            assert_eq!(resumed.anchor.host, after.host);
+        }
     }
-}
-
-#[test]
-fn a_changed_host_zone_does_not_move_a_schedule_with_its_own_zone() {
-    let utc = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).unwrap();
-    let spec = JitterSpec {
-        default_seconds: 0.0,
-        seed: "zone-job",
-    };
-    let schedule = "weekly starting 11:00 tz utc";
-    let origin = utc("2026-01-02T01:00:00+00:00");
-    let before = ParseEnv::in_zone("UTC", origin.to_utc(), origin.date_naive());
-    // The same moment is still 1 January in New York.
-    let after = ParseEnv::in_zone(
-        "America/New_York",
-        origin.to_utc(),
-        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
-    );
-    let anchor = first_read(schedule, origin, &before, spec);
-    let saved = utc("2026-01-02T11:00:00+00:00");
-    let mut resumed =
-        resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &after).unwrap();
-    assert_eq!(
-        runs_after(&mut resumed.trigger, resumed.after, 2),
-        [
-            utc("2026-01-09T11:00:00+00:00"),
-            utc("2026-01-16T11:00:00+00:00")
-        ]
-    );
 }
