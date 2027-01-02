@@ -684,6 +684,10 @@ impl DelegatingJobs {
                 CreateJob::Exists => return CreateJob::Exists,
             }
         };
+        if result.success {
+            let now = chrono::Utc::now().timestamp();
+            let _ = self.catalog.update(&record, |r| r.admitted_at = now);
+        }
         // Keep an uncertain reservation on failure: a lost response may follow a successful
         // remote creation. A retry must never run a duplicate operation under another owner.
         CreateJob::Started(SuccessTuple {
@@ -833,7 +837,10 @@ impl DelegatingJobs {
             }
             let saved = match operation {
                 "delete" => self.catalog.remove(&record).map(|_| ()),
-                "start" => self.catalog.update(&record, |r| r.completed_at = None),
+                "start" => self.catalog.update(&record, |r| {
+                    r.completed_at = None;
+                    r.admitted_at = chrono::Utc::now().timestamp();
+                }),
                 "stop" => self.catalog.observe_stopped(&record),
                 "promote" => self.catalog.update(&record, |r| {
                     if let Some(Value::Map(execution)) = r.properties.get_mut("mrsm_execution") {
@@ -950,7 +957,10 @@ impl DelegatingJobs {
             }
             let saved = match operation {
                 "delete" => self.catalog.remove(record).map(|_| ()),
-                "start" => self.catalog.update(record, |r| r.completed_at = None),
+                "start" => self.catalog.update(record, |r| {
+                    r.completed_at = None;
+                    r.admitted_at = chrono::Utc::now().timestamp();
+                }),
                 "stop" => self.catalog.observe_stopped(record),
                 "promote" => self.catalog.update(record, |r| {
                     if let Some(Value::Map(execution)) = r.properties.get_mut("mrsm_execution") {

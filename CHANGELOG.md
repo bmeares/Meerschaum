@@ -4,6 +4,15 @@
 
 ## Meerschaum 5
 
+### 5.3.3
+
+Not released yet.
+
+#### Jobs
+
+- **Remote team jobs no longer stop partway for no reason.**  
+  The main API could end a healthy job while it was still starting on a busy executor, or just after it had added a column to its pipe.
+
 ### 5.3.2
 
 Sends much less data when syncing to a remote API.

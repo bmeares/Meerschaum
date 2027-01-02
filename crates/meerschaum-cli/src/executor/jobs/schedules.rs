@@ -307,6 +307,7 @@ impl DelegatingJobs {
             current.schedule = Some(schedule);
             if result.is_ok() {
                 current.completed_at = None;
+                current.admitted_at = chrono::Utc::now().timestamp();
             }
         })?;
         result

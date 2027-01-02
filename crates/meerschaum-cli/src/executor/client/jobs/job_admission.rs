@@ -3,12 +3,30 @@
 
 use super::{contains_uncaptured_graph, launch};
 use crate::executor::client::Controller;
-use crate::executor::jobs::{JobPlacement, Record};
+use crate::executor::jobs::{Catalog, JobPlacement, Record};
 use meerschaum_server::executor::pipe_operation::GraphOperation;
 use meerschaum_server::executor::{admission, callbacks, environment};
 use std::future::Future;
 use std::pin::Pin;
 use uuid::Uuid;
+
+const OPERATION_ADMISSION_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+const OPERATION_ADMISSION_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub(super) enum LiveAdmission {
+    Admitted(Box<callbacks::Identity>),
+    RecordChanged(String),
+    Refused(String),
+}
+
+impl LiveAdmission {
+    pub(super) fn into_result(self) -> Result<callbacks::Identity, String> {
+        match self {
+            Self::Admitted(identity) => Ok(*identity),
+            Self::RecordChanged(error) | Self::Refused(error) => Err(error),
+        }
+    }
+}
 
 pub(super) fn admit_job<'a>(
     controller: &'a Controller,
@@ -235,14 +253,64 @@ fn admit_job_source<'a>(
     }
 }
 
+/// Recheck a live job's authority, confirming a refusal for a typed pipe operation across brief
+/// native metadata-inference commits before callers suspend the job.
+pub(super) fn confirm_live_admission<'a>(
+    controller: &'a Controller,
+    state: &'a meerschaum_server::AppState,
+    record: &'a mut Record,
+    grant: Uuid,
+) -> Pin<Box<impl Future<Output = LiveAdmission> + Send + 'a>> {
+    Box::pin(async move {
+        let mut last_error = match admit_job(controller, state, record, grant).await {
+            Ok(identity) => return LiveAdmission::Admitted(Box::new(identity)),
+            Err(error) => error,
+        };
+        if record.operation.is_none() || record.callback_suspended {
+            return LiveAdmission::Refused(last_error);
+        }
+        let deadline = tokio::time::Instant::now() + OPERATION_ADMISSION_WINDOW;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return LiveAdmission::Refused(last_error);
+            }
+            tokio::time::sleep(OPERATION_ADMISSION_RETRY.min(remaining)).await;
+            let current = match Catalog::new(&controller.root).get(&record.name) {
+                Ok(Some(current))
+                    if current.remote_name == record.remote_name
+                        && current.callback == Some(grant)
+                        && current.context_revision == record.context_revision
+                        && !current.callback_suspended =>
+                {
+                    current
+                }
+                Ok(_) => {
+                    return LiveAdmission::RecordChanged(
+                        "This canonical job was removed, replaced or suspended.".into(),
+                    );
+                }
+                Err(error) => return LiveAdmission::RecordChanged(error),
+            };
+            *record = current;
+            match admit_job(controller, state, record, grant).await {
+                Ok(identity) => return LiveAdmission::Admitted(Box::new(identity)),
+                Err(error) => last_error = error,
+            }
+        }
+    })
+}
+
 pub(super) async fn job_credential(
     controller: &Controller,
     state: &meerschaum_server::AppState,
-    record: &Record,
+    record: &mut Record,
     grant: Uuid,
 ) -> Result<meerschaum_connector_api::models::ExecutionCredential, String> {
     // Discovery retains original source proof on Main, never a reusable callback bearer.
-    let _ = admit_job(controller, state, record, grant).await?;
+    let _ = confirm_live_admission(controller, state, record, grant)
+        .await
+        .into_result()?;
     if let Some(discovery) = &record.discovery {
         return Ok(discovery.credential());
     }
