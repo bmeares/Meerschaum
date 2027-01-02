@@ -26,10 +26,17 @@ use chrono::{DateTime, Utc};
 use crate::daemon::JobsContext;
 use crate::schedule::{Fire, JitterSpec, ScheduleError, isoformat, parse_schedule_jittered};
 
+/// Maximum size of a persisted schedule state file read through [`crate::untrusted_file::read_regular`].
+const MAX_SCHEDULE_BYTES: usize = 64 * 1024;
+
+/// Schedule state filename inside a sandboxed team job's work directory, next to `laps.json`.
+const WORK_DIR_SCHEDULE_FILE: &str = "schedule.json";
+
 /// Per-root schedule and debounce state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootScheduler {
     root: PathBuf,
+    schedule_file: Option<PathBuf>,
 }
 
 /// A job's persisted schedule state.
@@ -62,6 +69,16 @@ impl RootScheduler {
     pub fn for_root(root: impl AsRef<Path>) -> RootScheduler {
         RootScheduler {
             root: root.as_ref().to_path_buf(),
+            schedule_file: None,
+        }
+    }
+
+    /// The scheduler of a sandboxed team job whose schedule record lives in its own work
+    /// directory (`jobs/<name>/.mrsm_team_work/schedule.json`), next to `laps.json`.
+    pub fn for_job_work_dir(root: impl AsRef<Path>, work_dir: impl AsRef<Path>) -> RootScheduler {
+        RootScheduler {
+            root: root.as_ref().to_path_buf(),
+            schedule_file: Some(work_dir.as_ref().join(WORK_DIR_SCHEDULE_FILE)),
         }
     }
 
@@ -79,14 +96,47 @@ impl RootScheduler {
     }
 
     fn schedule_path(&self, name: &str) -> PathBuf {
-        self.schedules_dir()
-            .join(format!("{}.json", encode_key(name)))
+        match &self.schedule_file {
+            Some(path) => path.clone(),
+            None => self
+                .schedules_dir()
+                .join(format!("{}.json", encode_key(name))),
+        }
     }
 
     /// The persisted state of a job's schedule, if any.
+    ///
+    /// Team work-directory records are read through the bounded regular-file helper
+    /// (`untrusted_file::read_regular`) after resolving the host-owned job directory, so symlinks,
+    /// FIFOs and oversized files in a writable work directory are refused without blocking while
+    /// a linked default root keeps working. Ordinary `{root}/.internal/schedules` records use a
+    /// plain read.
     pub fn state(&self, name: &str) -> Option<ScheduleState> {
-        let text = fs::read_to_string(self.schedule_path(name)).ok()?;
-        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let value: serde_json::Value = match &self.schedule_file {
+            Some(path) => {
+                // Resolve only the host-owned job directory (`jobs/<name>`, read-only to the
+                // team) so a symlinked root works while `.mrsm_team_work` and `schedule.json`
+                // stay guarded by `read_regular`.
+                let safe_path = match path
+                    .parent()
+                    .and_then(|work| Some((work.parent()?, work.file_name()?, path.file_name()?)))
+                {
+                    Some((job_dir, work_name, file_name)) => fs::canonicalize(job_dir)
+                        .ok()?
+                        .join(work_name)
+                        .join(file_name),
+                    None => path.clone(),
+                };
+                let bytes =
+                    crate::untrusted_file::read_regular(&safe_path, MAX_SCHEDULE_BYTES, false)
+                        .ok()??;
+                serde_json::from_slice(&bytes).ok()?
+            }
+            None => {
+                let text = fs::read_to_string(self.schedule_path(name)).ok()?;
+                serde_json::from_str(&text).ok()?
+            }
+        };
         Some(ScheduleState {
             schedule: value.get("schedule")?.as_str()?.to_string(),
             last_fire: value
@@ -100,6 +150,34 @@ impl RootScheduler {
         })
     }
 
+    fn write_state(
+        &self,
+        name: &str,
+        schedule: &str,
+        last: Option<Fire>,
+        next: Option<Fire>,
+    ) -> std::io::Result<()> {
+        let path = self.schedule_path(name);
+        if let Some(parent) = path.parent() {
+            if self.schedule_file.is_some() {
+                if !parent.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "the job's work directory is gone",
+                    ));
+                }
+            } else {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let value = serde_json::json!({
+            "schedule": schedule,
+            "last_fire": last.map(|f| isoformat(&f)),
+            "next_fire": next.map(|n| isoformat(&n)),
+        });
+        write_atomic(&path, value.to_string().as_bytes())
+    }
+
     /// Persist a fire of `name`'s `schedule` and the next fire time after it.
     pub fn record_fire(
         &self,
@@ -108,16 +186,20 @@ impl RootScheduler {
         fired: Fire,
         next: Option<Fire>,
     ) -> std::io::Result<()> {
-        fs::create_dir_all(self.schedules_dir())?;
-        let value = serde_json::json!({
-            "schedule": schedule,
-            "last_fire": isoformat(&fired),
-            "next_fire": next.map(|n| isoformat(&n)),
-        });
-        write_atomic(&self.schedule_path(name), value.to_string().as_bytes())
+        self.write_state(name, schedule, Some(fired), next)
     }
 
-    /// Forget `name`'s schedule state (when the job is deleted or its schedule is changed).
+    /// Persist a planned future run before it fires (keeping any prior `last_fire` of the same
+    /// schedule, or `None` before the first run).
+    pub fn record_planned(&self, name: &str, schedule: &str, next: Fire) -> std::io::Result<()> {
+        let last = self
+            .state(name)
+            .filter(|s| s.schedule == schedule)
+            .and_then(|s| s.last_fire);
+        self.write_state(name, schedule, last, Some(next))
+    }
+
+    /// Forget `name`'s persisted schedule state.
     pub fn clear(&self, name: &str) {
         let _ = fs::remove_file(self.schedule_path(name));
     }
@@ -206,10 +288,28 @@ impl RootScheduler {
     }
 }
 
+static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no directory"))?;
+    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = parent.join(format!(".sched.{}.{seq}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(file);
+    fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]

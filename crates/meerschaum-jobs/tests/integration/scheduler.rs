@@ -126,3 +126,241 @@ fn two_roots_list_their_own_jobs() {
         "the job's supervisor did not exit"
     );
 }
+
+#[test]
+fn planned_first_run_survives_restart_before_first_fire_for_root_and_work_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("jobs/daily-team/.mrsm_team_work");
+    std::fs::create_dir_all(&work).unwrap();
+    let schedule = "daily starting 11:00 tomorrow";
+    let day1 = fire("2027-01-01T20:00:00+00:00");
+    let day2_early = fire("2027-01-02T02:00:00+00:00");
+    let day2_run = fire("2027-01-02T11:00:00+00:00");
+
+    for (label, scheduler) in [
+        ("ordinary", RootScheduler::for_root(dir.path())),
+        ("team", RootScheduler::for_job_work_dir(dir.path(), &work)),
+    ] {
+        let planned = meerschaum_jobs::parse_schedule(schedule, day1)
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(planned, day2_run, "{label}");
+        scheduler
+            .record_planned("daily-job", schedule, planned)
+            .unwrap();
+        let state = scheduler.state("daily-job").expect(label);
+        assert_eq!(state.last_fire, None, "{label}");
+        assert_eq!(state.next_fire, Some(day2_run), "{label}");
+        // Restarting on day 2 before 11:00 must keep day 2 11:00 instead of pushing to day 3.
+        assert_eq!(
+            scheduler
+                .next_fire("daily-job", schedule, day2_early)
+                .unwrap(),
+            Some(day2_run),
+            "{label}"
+        );
+    }
+    assert!(work.join("schedule.json").is_file());
+}
+
+#[test]
+fn deleted_and_recreated_unchanged_job_resumes_its_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = common::sh_context(dir.path());
+    let scheduler = RootScheduler::for_context(&ctx);
+    let schedule = "daily starting 11:00 tomorrow";
+    let day2_early = fire("2027-01-02T02:00:00+00:00");
+    let day2_run = fire("2027-01-02T11:00:00+00:00");
+
+    let mut job = meerschaum_jobs::Job::new(
+        "compose-job",
+        Some(vec!["echo".into()]),
+        meerschaum_jobs::JobOptions::default(),
+        &ctx,
+    )
+    .unwrap();
+    assert!(job.daemon().write_properties().success);
+    scheduler
+        .record_planned("compose-job", schedule, day2_run)
+        .unwrap();
+    assert!(job.delete().success);
+
+    // Recreating the same job with the same schedule (as `compose up` does) keeps its cadence.
+    let mut recreated = meerschaum_jobs::Job::new(
+        "compose-job",
+        Some(vec!["echo".into()]),
+        meerschaum_jobs::JobOptions::default(),
+        &ctx,
+    )
+    .unwrap();
+    assert!(recreated.daemon().write_properties().success);
+    assert_eq!(
+        scheduler.state("compose-job").and_then(|s| s.next_fire),
+        Some(day2_run)
+    );
+    assert_eq!(
+        scheduler
+            .next_fire("compose-job", schedule, day2_early)
+            .unwrap(),
+        Some(day2_run)
+    );
+}
+
+#[test]
+fn longest_fitting_job_name_saves_and_reads_its_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let scheduler = RootScheduler::for_root(dir.path());
+    // 125 ASCII bytes hex-encode to 250 chars + ".json" = 255 bytes (NAME_MAX).
+    let long_name = "a".repeat(125);
+    let now = fire("2027-01-01T10:00:00+00:00");
+    let next = fire("2027-01-01T11:00:00+00:00");
+    scheduler
+        .record_fire(&long_name, "every 1 hour", now, Some(next))
+        .unwrap();
+    let state = scheduler
+        .state(&long_name)
+        .expect("record for 125-byte job name must be readable");
+    assert_eq!(state.next_fire, Some(next));
+}
+
+#[cfg(unix)]
+#[test]
+fn default_root_behind_a_symlink_resumes_ordinary_and_team_schedules() {
+    use meerschaum_core::config::{Config, ConfigOptions};
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let real_root = tmp.path().join("real-mrsm");
+    std::fs::create_dir_all(&real_root).unwrap();
+    let fake_home = tmp.path().join("home");
+    std::fs::create_dir_all(fake_home.join(".config")).unwrap();
+    let linked_default_root = fake_home.join(".config/meerschaum");
+    symlink(&real_root, &linked_default_root).unwrap();
+
+    // Default root without MRSM_ROOT_DIR: Config resolves it under HOME/.config/meerschaum
+    // without canonicalizing the symlink.
+    let mut opts = ConfigOptions::with_env(vec![]);
+    opts.home = fake_home.clone();
+    let config = Config::new(opts).unwrap();
+    let root_dir = config.paths().root_dir;
+    assert_eq!(root_dir, linked_default_root);
+
+    let next = fire("2027-01-02T11:00:00+00:00");
+    let ordinary = RootScheduler::for_root(&root_dir);
+    ordinary
+        .record_planned("ordinary-linked", "daily starting 11:00 tomorrow", next)
+        .unwrap();
+    assert_eq!(
+        ordinary.state("ordinary-linked").and_then(|s| s.next_fire),
+        Some(next),
+        "ordinary job must read its schedule when default root is behind a symlink"
+    );
+
+    let work = root_dir.join("jobs/team-linked/.mrsm_team_work");
+    std::fs::create_dir_all(&work).unwrap();
+    let team = RootScheduler::for_job_work_dir(&root_dir, &work);
+    team.record_planned("team-linked", "daily starting 11:00 tomorrow", next)
+        .unwrap();
+    assert_eq!(
+        team.state("team-linked").and_then(|s| s.next_fire),
+        Some(next),
+        "team job must read its schedule when default root is behind a symlink"
+    );
+}
+
+#[test]
+fn hostile_schedule_files_are_refused_without_following_or_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("jobs/hostile/.mrsm_team_work");
+    std::fs::create_dir_all(&work).unwrap();
+    let scheduler = RootScheduler::for_job_work_dir(dir.path(), &work);
+    let record_path = work.join("schedule.json");
+    let now = fire("2027-01-01T10:00:00+00:00");
+    let next = fire("2027-01-01T11:00:00+00:00");
+
+    // Oversized file (> 64 KiB) is ignored on read and cleanly replaced on write.
+    std::fs::write(&record_path, vec![b' '; 128 * 1024]).unwrap();
+    assert!(scheduler.state("hostile").is_none());
+    scheduler
+        .record_planned("hostile", "every 1 hour", next)
+        .unwrap();
+    assert_eq!(
+        scheduler.state("hostile").and_then(|s| s.next_fire),
+        Some(next)
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        // Symlink to an outside file is never followed on read or overwritten on write.
+        let outside = dir.path().join("outside-secret.json");
+        let outside_body = serde_json::json!({
+            "schedule": "every 1 hour",
+            "last_fire": null,
+            "next_fire": "2027-01-01T12:00:00+00:00",
+        })
+        .to_string();
+        std::fs::write(&outside, &outside_body).unwrap();
+        std::fs::remove_file(&record_path).unwrap();
+        symlink(&outside, &record_path).unwrap();
+        assert!(
+            scheduler.state("hostile").is_none(),
+            "symlinked schedule record must not be followed"
+        );
+        scheduler
+            .record_fire("hostile", "every 1 hour", now, Some(next))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), outside_body);
+        assert!(
+            !std::fs::symlink_metadata(&record_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            scheduler.state("hostile").and_then(|s| s.next_fire),
+            Some(next)
+        );
+
+        // FIFO is rejected without blocking and replaced cleanly on write, with a real time cap.
+        std::fs::remove_file(&record_path).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&record_path)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sched_bg = scheduler.clone();
+        std::thread::spawn(move || {
+            let read = sched_bg.state("hostile");
+            let write = sched_bg.record_planned("hostile", "every 1 hour", next);
+            let _ = tx.send((read, write));
+        });
+        let (read, write) = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("FIFO schedule read/write blocked past 3s timeout");
+        assert!(read.is_none());
+        write.unwrap();
+        assert_eq!(
+            scheduler.state("hostile").and_then(|s| s.next_fire),
+            Some(next)
+        );
+
+        // A symlinked `.mrsm_team_work` directory itself is still refused (only the host-owned
+        // job directory is resolved).
+        let linked_job = dir.path().join("jobs/hostile-dir");
+        std::fs::create_dir_all(&linked_job).unwrap();
+        let linked_work = linked_job.join(".mrsm_team_work");
+        symlink(&work, &linked_work).unwrap();
+        assert!(
+            RootScheduler::for_job_work_dir(dir.path(), &linked_work)
+                .state("hostile-dir")
+                .is_none()
+        );
+    }
+}

@@ -244,3 +244,55 @@ fn a_resumed_fire_keeps_its_cadence() {
     let mut fresh = parse_schedule_jittered("30 3 * * *", restart, Some(spec)).unwrap();
     assert_eq!(cron.next_after(resumed), fresh.next_after(resumed));
 }
+
+#[test]
+fn resumed_schedules_match_uninterrupted_sequence_for_relative_and_absolute_starts() {
+    let origin = chrono::DateTime::parse_from_rfc3339("2026-01-15T20:00:00+00:00").unwrap();
+    let env = ParseEnv::in_zone(
+        "America/New_York",
+        origin.to_utc(),
+        NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+    );
+    let spec = JitterSpec {
+        default_seconds: 0.0,
+        seed: "job",
+    };
+    let cases = [
+        "every 20 seconds starting in 4 seconds",
+        "weekly starting 11:00 tomorrow",
+        "daily starting 11:00 tomorrow",
+        "every 6 hours starting 11:00 tomorrow",
+        "every 5 hours starting 11:00",
+        "monthly starting 2026-01-31",
+        "every 2 days starting 11:00 tomorrow",
+        "every 1 minute starting in 1 hour",
+        "daily starting 11:00 tomorrow tz America/New_York",
+        "every 6 hours starting 11:00 EST",
+        "every 20 seconds starting in 4 seconds jitter 5 seconds",
+        "30 3 * * *",
+    ];
+    for schedule in cases {
+        let (mut uninterrupted, _) = parse_schedule_in(schedule, origin, Some(spec), &env).unwrap();
+        let seq: Vec<Fire> = (0..5).map(|_| uninterrupted.next().unwrap()).collect();
+
+        // Resume before the first run (at `seq[0]`) and after a later run (at `seq[1]`).
+        for idx in [0usize, 1] {
+            let saved = seq[idx];
+            // Advance `env.today` to the saved fire's date, as a process restarting on that day sees.
+            let later_env =
+                ParseEnv::in_zone("America/New_York", saved.to_utc(), saved.date_naive());
+            let mut resumed =
+                parse_schedule_resumed_in(schedule, saved, Some(spec), &later_env).unwrap();
+            let got = [
+                resumed.next_after(saved).unwrap(),
+                resumed.next().unwrap(),
+                resumed.next().unwrap(),
+            ];
+            assert_eq!(
+                got,
+                [seq[idx + 1], seq[idx + 2], seq[idx + 3]],
+                "schedule={schedule:?} resumed at seq[{idx}]={saved}"
+            );
+        }
+    }
+}
