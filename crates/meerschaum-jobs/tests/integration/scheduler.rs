@@ -154,9 +154,12 @@ fn an_unreadable_anchor_is_read_as_a_record_without_one() {
         r#""2026-01-15T10:00:00+00:00""#,
         "5",
         "{}",
-        r#"{"now":"2026-01-15T10:00:00+00:00","today":"garbage","jitter_us":0}"#,
-        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15","jitter_us":-1}"#,
-        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15"}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"garbage","host_zone":"UTC","jitter_us":0}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"+262142-12-31","host_zone":"UTC","jitter_us":0}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15","host_zone":"Not/A_Zone","jitter_us":0}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15","jitter_us":0}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15","host_zone":"UTC","jitter_us":-1}"#,
+        r#"{"now":"2026-01-15T10:00:00+00:00","today":"2026-01-15","host_zone":"UTC"}"#,
     ] {
         let record = format!(
             r#"{{"schedule":"every 1 hour","last_fire":null,"next_fire":"2026-01-15T11:00:00+00:00","anchor":{anchor}}}"#

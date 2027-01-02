@@ -311,11 +311,17 @@ impl RootScheduler {
 fn parse_anchor(value: &serde_json::Value) -> Option<ScheduleAnchor> {
     Some(ScheduleAnchor {
         now: parse_fire(value.get("now")?.as_str()?)?,
-        today: value.get("today")?.as_str()?.parse().ok()?,
-        host: value
-            .get("host_zone")
-            .and_then(|v| v.as_str())
-            .and_then(|name| name.parse().ok()),
+        // Four-digit years only: `chrono` also reads later ones, and adding to those can overflow.
+        today: value
+            .get("today")?
+            .as_str()
+            .filter(|day| day.len() == "2026-01-15".len())?
+            .parse()
+            .ok()?,
+        host: match value.get("host_zone")? {
+            serde_json::Value::Null => None,
+            name => Some(name.as_str()?.parse().ok()?),
+        },
         jitter_us: value.get("jitter_us")?.as_i64().filter(|us| *us >= 0)?,
     })
 }

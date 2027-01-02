@@ -544,8 +544,7 @@ fn a_record_from_another_host_zone_resumes_like_one_of_5_3_2() {
             let anchor = first_read(schedule, origin, &before, spec);
             let (mut trigger, _) =
                 parse_schedule_in(schedule, origin, Some(spec), &before).unwrap();
-            let first = trigger.next().unwrap();
-            let saved = trigger.next_after(first).unwrap();
+            let saved = trigger.next_after(origin).unwrap();
             let after = env(to, saved - Duration::minutes(1));
             let mut resumed =
                 resume_schedule_in(schedule, saved, Some(anchor), Some(spec), &after).unwrap();
