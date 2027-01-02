@@ -10,7 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use uuid::Uuid;
 
-const OPERATION_ADMISSION_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+const OPERATION_ADMISSION_RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 const OPERATION_ADMISSION_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(super) enum LiveAdmission {

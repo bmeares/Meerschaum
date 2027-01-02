@@ -9,7 +9,7 @@
 
 use super::Controller;
 use super::{PreparedExecutor, pipe_operation, source_selection, team_pipe_job};
-use crate::executor::jobs::{Catalog, JobPlacement, Record};
+use crate::executor::jobs::{COMPLETION_GRACE_SECONDS, Catalog, JobPlacement, Record};
 use meerschaum_connector_api::APIConnector;
 use meerschaum_connector_api::client::{Method, RequestOptions};
 use meerschaum_core::{SuccessTuple, Value};
@@ -25,9 +25,8 @@ mod pipe_windows;
 
 use job_admission::{LiveAdmission, admit_job, confirm_live_admission, job_credential};
 
-/// Wait after launch before treating missing supervisor metadata as `completion_unavailable`:
-/// a busy machine may need longer than 5 s until the supervisor has published its process.
-/// A job whose supervisor died keeps an unused authority at most this much longer.
+/// How long after its start a job may report `completion_unavailable` and keep its authority: on a
+/// busy machine it takes a while until the supervisor has published its process.
 const STARTUP_GRACE_SECONDS: i64 = 30;
 
 #[cfg(test)]
@@ -284,6 +283,23 @@ impl Controller {
         .map_err(|_| "The job's launch lease is busy or unavailable.".into())
     }
 
+    /// End the authority of a job that has finished, or whose supervisor died without a result.
+    async fn suspend_ended_job(&self, record: &Record, metadata: &serde_json::Value) {
+        let age = chrono::Utc::now()
+            .timestamp()
+            .saturating_sub(record.admitted_at);
+        if super::completed_result(metadata).is_some() {
+            if age >= COMPLETION_GRACE_SECONDS {
+                let _ = Catalog::new(&self.root).observe_stopped(record);
+                self.suspend_job_context(record, false).await;
+            }
+        } else if metadata["completion_unavailable"] == true && age >= STARTUP_GRACE_SECONDS {
+            // Missing/dead supervisor proof never keeps source authority alive or marks a write
+            // completed. Preserve uncertain history.
+            self.suspend_job_context(record, false).await;
+        }
+    }
+
     pub(super) async fn maintain_jobs(self: &Arc<Self>) {
         self.expire_host_jobs();
         let Ok(records) = Catalog::new(&self.root).records() else {
@@ -338,18 +354,8 @@ impl Controller {
                         };
                         let metadata =
                             context::scope(None, jobs.backend().try_get(&record.remote_name)).await;
-                        if let Some(metadata) = metadata.ok().flatten()
-                            && chrono::Utc::now().timestamp()
-                                >= record.admitted_at.saturating_add(STARTUP_GRACE_SECONDS)
-                        {
-                            if super::completed_result(&metadata).is_some() {
-                                let _ = Catalog::new(&controller.root).observe_stopped(&record);
-                                controller.suspend_job_context(&record, false).await;
-                            } else if metadata["completion_unavailable"] == true {
-                                // Missing/dead supervisor proof never keeps source authority
-                                // alive or marks a write completed. Preserve uncertain history.
-                                controller.suspend_job_context(&record, false).await;
-                            }
+                        if let Some(metadata) = metadata.ok().flatten() {
+                            controller.suspend_ended_job(&record, &metadata).await;
                         }
                         return;
                     }
@@ -360,19 +366,8 @@ impl Controller {
                     let Ok(metadata) = api.get_job_metadata(&record.remote_name).await else {
                         return;
                     };
-                    if chrono::Utc::now().timestamp()
-                        < record.admitted_at.saturating_add(STARTUP_GRACE_SECONDS)
-                    {
-                        return;
-                    }
-                    let Ok(metadata) = serde_json::to_value(metadata) else {
-                        return;
-                    };
-                    if super::completed_result(&metadata).is_some() {
-                        let _ = Catalog::new(&controller.root).observe_stopped(&record);
-                        controller.suspend_job_context(&record, false).await;
-                    } else if metadata["completion_unavailable"] == true {
-                        controller.suspend_job_context(&record, false).await;
+                    if let Ok(metadata) = serde_json::to_value(metadata) {
+                        controller.suspend_ended_job(&record, &metadata).await;
                     }
                 })
                 .await;

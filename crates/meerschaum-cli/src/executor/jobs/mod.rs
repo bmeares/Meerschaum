@@ -24,6 +24,7 @@ mod commit_journal;
 mod delegating_backend;
 mod log_sanitizer;
 mod schedules;
+pub(crate) use catalog::COMPLETION_GRACE_SECONDS;
 pub use catalog::Catalog;
 pub use log_sanitizer::LogSanitizer;
 pub(crate) use schedules::JobSchedule;
@@ -841,7 +842,7 @@ impl DelegatingJobs {
                     r.completed_at = None;
                     r.admitted_at = chrono::Utc::now().timestamp();
                 }),
-                "stop" => self.catalog.observe_stopped(&record),
+                "stop" => self.catalog.record_stopped(&record),
                 "promote" => self.catalog.update(&record, |r| {
                     if let Some(Value::Map(execution)) = r.properties.get_mut("mrsm_execution") {
                         execution.insert("kind".into(), "persistent_job".into());
@@ -961,7 +962,7 @@ impl DelegatingJobs {
                     r.completed_at = None;
                     r.admitted_at = chrono::Utc::now().timestamp();
                 }),
-                "stop" => self.catalog.observe_stopped(record),
+                "stop" => self.catalog.record_stopped(record),
                 "promote" => self.catalog.update(record, |r| {
                     if let Some(Value::Map(execution)) = r.properties.get_mut("mrsm_execution") {
                         execution.insert("kind".into(), "persistent_job".into());

@@ -34,7 +34,7 @@ use meerschaum_server::executor::pipe_operation::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
@@ -49,6 +49,7 @@ struct ControlledExecutor {
     config_entered: Arc<Notify>,
     config_release: Arc<Notify>,
     job_reply: Arc<Mutex<serde_json::Value>>,
+    started_at: Arc<AtomicI64>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -68,6 +69,7 @@ impl ControlledExecutor {
         let config_entered = Arc::new(Notify::new());
         let config_release = Arc::new(Notify::new());
         let job_reply = Arc::new(Mutex::new(json!({"status": "running"})));
+        let started_at = Arc::new(AtomicI64::new(0));
 
         let put_sha = sha.clone();
         let put_hold = hold_config.clone();
@@ -137,6 +139,27 @@ impl ControlledExecutor {
                 }),
             );
 
+        // A slow start: the executor confirms it after more than a second.
+        let confirmed = started_at.clone();
+        let router = router.route(
+            "/jobs/{name}/{operation}",
+            axum::routing::any(
+                move |AxumPath((_, operation)): AxumPath<(String, String)>| {
+                    let confirmed = confirmed.clone();
+                    async move {
+                        if operation == "exists" {
+                            return "true";
+                        }
+                        if operation == "start" {
+                            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+                            confirmed.store(chrono::Utc::now().timestamp(), Ordering::SeqCst);
+                        }
+                        r#"[true, "Success"]"#
+                    }
+                },
+            ),
+        );
+
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -147,6 +170,7 @@ impl ControlledExecutor {
             config_entered,
             config_release,
             job_reply,
+            started_at,
             server,
         }
     }
@@ -660,6 +684,18 @@ impl Frames for PausedFrames {
     }
 }
 
+/// The pipe as the job's own write leaves it after inferring a column.
+fn with_inferred_column(pipe: &Pipe) -> Pipe {
+    let mut inferred = pipe.clone();
+    let mut params = pipe.raw_parameters().clone();
+    params.insert(
+        "dtypes".into(),
+        Value::Map(Map::from_iter([("payload".into(), "bytes".into())])),
+    );
+    inferred.set_parameters(params);
+    inferred
+}
+
 fn pipe_params_basic() -> Map {
     map(json!({
         "columns": {"id": "id"},
@@ -675,13 +711,7 @@ async fn stale_in_memory_record_keeps_authority_after_inference_receipt() {
             .reserve_pipe_operation_job(placement, pipe_params_basic())
             .await;
 
-        let mut inferred = stored_pipe.clone();
-        let mut params = stored_pipe.raw_parameters().clone();
-        params.insert(
-            "dtypes".into(),
-            Value::Map(Map::from_iter([("payload".into(), "bytes".into())])),
-        );
-        inferred.set_parameters(params);
+        let inferred = with_inferred_column(&stored_pipe);
 
         let maintain_task = if placement == JobPlacement::Remote {
             fixture.executor.hold_config.store(true, Ordering::SeqCst);
@@ -764,17 +794,11 @@ async fn stale_in_memory_record_keeps_authority_after_inference_receipt() {
 async fn maintenance_between_inference_commit_and_receipt_keeps_authority() {
     for placement in [JobPlacement::Remote, JobPlacement::HostApi] {
         let fixture = Fixture::new(placement).await;
-        let (stored_pipe, _record, grant_id, launch_id) = fixture
+        let (stored_pipe, record, grant_id, launch_id) = fixture
             .reserve_pipe_operation_job(placement, pipe_params_basic())
             .await;
 
-        let mut inferred = stored_pipe.clone();
-        let mut params = stored_pipe.raw_parameters().clone();
-        params.insert(
-            "dtypes".into(),
-            Value::Map(Map::from_iter([("payload".into(), "bytes".into())])),
-        );
-        inferred.set_parameters(params);
+        let inferred = with_inferred_column(&stored_pipe);
 
         let exec_caller = callbacks::load_identity(&fixture.state, grant_id, launch_id)
             .await
@@ -799,14 +823,20 @@ async fn maintenance_between_inference_commit_and_receipt_keeps_authority() {
         tokio::time::timeout(std::time::Duration::from_secs(5), entered_commit.notified())
             .await
             .expect("edit_inferred_metadata did not reach post-commit hook");
+        assert!(
+            admit_job(&fixture.controller, &fixture.state, &record, grant_id)
+                .await
+                .is_err(),
+            "{placement:?}: the pipe must differ from the record until the receipt arrives"
+        );
 
         let maintain_controller = fixture.controller.clone();
         let maintain_task = tokio::spawn(async move {
             maintain_controller.maintain_jobs().await;
         });
-        // Hold past the first admission attempt so maintain_jobs sees the committed DB row
+        // Hold past the first admission attempts so maintain_jobs sees the committed DB row
         // before the receipt lands in catalog.json.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         release_commit.notify_one();
 
         let edit_result = edit_task.await.unwrap();
@@ -923,6 +953,74 @@ async fn dead_supervisor_past_grace_period_loses_authority() {
             assert_eq!(fixture.executor.revoked.load(Ordering::SeqCst), 1);
         }
     }
+}
+
+/// The executor's answer about a job that has finished.
+fn finished(mut metadata: serde_json::Value) -> serde_json::Value {
+    metadata["status"] = json!("stopped");
+    metadata["completion_unavailable"] = json!(false);
+    metadata["daemon"]["properties"]["process"]["ended"] = json!("2026-01-01T00:00:01");
+    metadata["daemon"]["properties"]["result"] = json!([true, "Success"]);
+    metadata
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finished_job_is_recorded_without_waiting_for_the_startup_grace_period() {
+    let fixture = Fixture::new(JobPlacement::Remote).await;
+    let (_remote_root, _record, _, _) = fixture
+        .reserve_unstarted_supervisor_job(JobPlacement::Remote, 10)
+        .await;
+    let answer = finished(fixture.executor.job_reply.lock().unwrap().clone());
+    assert!(crate::executor::client::completed_result(&answer).is_some());
+    *fixture.executor.job_reply.lock().unwrap() = answer;
+
+    fixture.controller.maintain_jobs().await;
+    let after = Catalog::new(&fixture.root_path)
+        .get("starting-job")
+        .unwrap()
+        .unwrap();
+    assert!(after.completed_at.is_some());
+    assert!(after.callback_suspended);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_counts_from_its_confirmation_and_an_early_stop_is_recorded() {
+    let fixture = Fixture::new(JobPlacement::Remote).await;
+    let (_remote_root, _record, _, _) = fixture
+        .reserve_unstarted_supervisor_job(JobPlacement::Remote, 60)
+        .await;
+    let answer = finished(fixture.executor.job_reply.lock().unwrap().clone());
+    *fixture.executor.job_reply.lock().unwrap() = answer;
+    let jobs = crate::executor::jobs::DelegatingJobs::new(
+        &fixture.root_path,
+        Arc::new(crate::jobs_backend::LocalJobsBackend::new(
+            JobsContext::for_root(&fixture.root_path),
+        )),
+        fixture.controller.clone(),
+    );
+    let caller = Some(Arc::new(fixture.caller.clone()));
+
+    let started = context::scope(caller.clone(), jobs.start("starting-job")).await;
+    assert!(started.success, "{}", started.message);
+    let running = Catalog::new(&fixture.root_path)
+        .get("starting-job")
+        .unwrap()
+        .unwrap();
+    let confirmed = fixture.executor.started_at.load(Ordering::SeqCst);
+    assert!(confirmed > 0 && running.admitted_at >= confirmed);
+    assert!(running.completed_at.is_none() && !running.callback_suspended);
+
+    let stopped = context::scope(caller, jobs.stop("starting-job")).await;
+    assert!(stopped.success, "{}", stopped.message);
+    let after = Catalog::new(&fixture.root_path)
+        .get("starting-job")
+        .unwrap()
+        .unwrap();
+    assert!(after.callback_suspended);
+    assert!(
+        after.completed_at.is_some(),
+        "a stop right after the start must record its time"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
