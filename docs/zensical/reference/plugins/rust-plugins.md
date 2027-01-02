@@ -5,11 +5,14 @@ connector with a few functions. Meerschaum handles building and loading it.
 
 Save your files in the plugins directory (normally `~/.config/meerschaum/plugins`;
 see [custom paths](../environment.md#mrsm_plugins_dir)). You need a Rust toolchain
-with `cargo` available for the first build and after edits. Single-file Rust plugins
-built on this machine are also compiled again after upgrading Meerschaum, so the first
-command after an upgrade needs `cargo`. One installed with a prebuilt library for this
-platform is not, unless you edited it. The first build may download dependencies; later runs reuse
-the compiled plugin.
+with `cargo` available for the first build and after edits. The first build may download
+dependencies; later runs reuse the compiled plugin.
+
+Single-file Rust plugins built on this machine are compiled again after you upgrade
+Meerschaum, so keep `cargo` available. Without it, commands print a warning and keep using
+the previous version if Meerschaum 5.3.3 or later built it; otherwise the plugin is skipped.
+A plugin installed with a prebuilt library for this platform is not compiled again, unless
+you edited it.
 
 To create a starter file, run `mrsm bootstrap plugins greetings` and choose **Rust**
 when the wizard asks which language to use. If you pick an action, say `sing song`,

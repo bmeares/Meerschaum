@@ -128,7 +128,7 @@ other plugins still load.
   discovery uses the last successful library or the shipped library with a warning, if available.
 * **A shipped library.** A repository install records the source fingerprint beside
   `lib<name>.<ext>`. Without a record, the library is used unless a build input is newer than it;
-  when it is stale and there is no `cargo`, it is still used, with a warning
+  when it is stale, there is no `cargo` and no later local build worked, it is still used, with a warning
   (``Using native plugin at '<dir>': no `cargo` was found on PATH. Using the previous version of '<name>'.``).
 * **API.** `discover_report` / `discover_report_in(dirs, build_dir)` only scan: a source plugin that
   needs building comes back with `Candidate::build` set and no library yet.
